@@ -18,7 +18,9 @@
 // The cleanup addresses are evaluated here too, while the emulated memory exists.
 
 use super::pe_edit::{self as pe, Sec};
-use super::rules::{AddrExpr, AddrMode, ArchFilter, Cleanup, CompiledRule, Locate, Recover, RestoreBlock, ValueExpr};
+use super::rules::{
+    AddrExpr, AddrMode, ArchFilter, Cleanup, CompiledRule, Locate, Recover, RestoreBlock, ValueExpr,
+};
 use crate::unpacker::engine::{Sample, UnpackerEngine};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -90,7 +92,11 @@ fn read_le(uc: &Unicorn<'_, ()>, addr: u64, size: u8) -> Option<u64> {
 
 fn sign_extend(v: u64, size: u8) -> i64 {
     let bits = size as u32 * 8;
-    if bits >= 64 { v as i64 } else { ((v << (64 - bits)) as i64) >> (64 - bits) }
+    if bits >= 64 {
+        v as i64
+    } else {
+        ((v << (64 - bits)) as i64) >> (64 - bits)
+    }
 }
 
 fn eval_value(uc: &Unicorn<'_, ()>, start: u64, v: &ValueExpr) -> Option<u64> {
@@ -119,7 +125,9 @@ fn eval_addr(
             match a.mode {
                 AddrMode::Absolute => v.wrapping_add(add),
                 AddrMode::Rva => base.wrapping_add(v).wrapping_add(add),
-                AddrMode::Relative => start.wrapping_add(add).wrapping_add(sign_extend(v, a.size) as u64),
+                AddrMode::Relative => start
+                    .wrapping_add(add)
+                    .wrapping_add(sign_extend(v, a.size) as u64),
                 AddrMode::RelativeBack => start.wrapping_add(add).wrapping_sub(v),
                 _ => unreachable!(),
             }
@@ -151,7 +159,10 @@ fn read_restore_blocks(
             return Err("patient zero: the virus body stores no original code".into());
         }
         if size > r.max_size {
-            return Err(format!("stored code size {size} is over the definition's limit {}", r.max_size));
+            return Err(format!(
+                "stored code size {size} is over the definition's limit {}",
+                r.max_size
+            ));
         }
         let src_va = match r.scratch_index {
             Some(idx) => {
@@ -160,7 +171,9 @@ fn read_restore_blocks(
                     .and_then(|s| *s)
                     .ok_or("restore scratch buffer is not mapped")?;
                 if r.data_offset.saturating_add(size) > cap {
-                    return Err(format!("stored code size {size} overflows scratch[{idx}] ({cap} bytes)"));
+                    return Err(format!(
+                        "stored code size {size} overflows scratch[{idx}] ({cap} bytes)"
+                    ));
                 }
                 base_va.wrapping_add(r.data_offset)
             }
@@ -170,10 +183,13 @@ fn read_restore_blocks(
             .mem_read_as_vec(src_va, size as usize)
             .map_err(|_| "stored original code is not readable".to_string())?;
         if let Some(key) = &rule.xor_keys[i] {
-            data.iter_mut().zip(key.iter().cycle()).for_each(|(b, k)| *b ^= k);
+            data.iter_mut()
+                .zip(key.iter().cycle())
+                .for_each(|(b, k)| *b ^= k);
         }
         let to = match &r.to {
-            Some(t) => eval_addr(uc, start, st.base, st.mask, t, call_ret).ok_or("restore target is not readable")?,
+            Some(t) => eval_addr(uc, start, st.base, st.mask, t, call_ret)
+                .ok_or("restore target is not readable")?,
             None => oep,
         };
         out.push((to, data));
@@ -182,11 +198,19 @@ fn read_restore_blocks(
 }
 
 /// Original entry point and stored bytes of a `stored` definition.
-fn read_stored(uc: &Unicorn<'_, ()>, st: &State, ci: usize, start: u64) -> Result<(u64, Vec<(u64, Vec<u8>)>), String> {
+fn read_stored(
+    uc: &Unicorn<'_, ()>,
+    st: &State,
+    ci: usize,
+    start: u64,
+) -> Result<(u64, Vec<(u64, Vec<u8>)>), String> {
     let rule = &st.rules[ci];
-    let Recover::Stored { oep, restore } = &rule.rule.recover else { unreachable!() };
+    let Recover::Stored { oep, restore } = &rule.rule.recover else {
+        unreachable!()
+    };
     let oep = match oep {
-        Some(expr) => eval_addr(uc, start, st.base, st.mask, expr, None).ok_or("original entry point is not readable")?,
+        Some(expr) => eval_addr(uc, start, st.base, st.mask, expr, None)
+            .ok_or("original entry point is not readable")?,
         None => st.ep,
     };
     let out = read_restore_blocks(uc, st, ci, start, oep, restore, None, &[])?;
@@ -197,7 +221,10 @@ fn virus_region(st: &State, ci: usize, start: u64) -> (u64, u64) {
     if let Some(n) = st.rules[ci].rule.body_size {
         return (start, start.saturating_add(n));
     }
-    match start.checked_sub(st.base).and_then(|r| pe::section_of_rva(&st.secs, r as u32)) {
+    match start
+        .checked_sub(st.base)
+        .and_then(|r| pe::section_of_rva(&st.secs, r as u32))
+    {
         Some(s) => (start, st.base + s.span_end() as u64),
         None => (start, st.image_end.max(start + 1)),
     }
@@ -235,7 +262,9 @@ fn on_block(uc: &mut Unicorn<'_, ()>, st: &mut State, addr: u64) {
             Locate::EntryPoint if addr != st.ep => continue,
             Locate::Emulate | Locate::EntryPoint => {}
         }
-        let Ok(buf) = uc.mem_read_as_vec(addr, rule.sig_span) else { continue };
+        let Ok(buf) = uc.mem_read_as_vec(addr, rule.sig_span) else {
+            continue;
+        };
         if !rule.matches(&buf) {
             continue;
         }
@@ -251,7 +280,8 @@ fn on_block(uc: &mut Unicorn<'_, ()>, st: &mut State, addr: u64) {
         };
         match &rule.rule.recover {
             Recover::None => {
-                hit.fail = Some("the definition recognises this virus but has no repair routine".into());
+                hit.fail =
+                    Some("the definition recognises this virus but has no repair routine".into());
                 st.done = true;
                 let _ = uc.emu_stop();
             }
@@ -324,7 +354,12 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
     let (ci, start, region, base, image_end, ep, mask, compiled) = {
         let st = state.borrow();
         let Some(hit) = st.hit.as_ref() else { return };
-        if hit.fail.is_some() || !matches!(st.rules[hit.rule].rule.recover, Recover::CallFunction { .. }) {
+        if hit.fail.is_some()
+            || !matches!(
+                st.rules[hit.rule].rule.recover,
+                Recover::CallFunction { .. }
+            )
+        {
             return;
         }
         (
@@ -355,7 +390,8 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
     let outcome: Result<(u64, Vec<(u64, Vec<u8>)>, u64), String> = (|| {
         let (func_va, call_args, scratches) = {
             let uc = engine.unicorn_mut().ok_or("emulator not initialized")?;
-            let fva = eval_addr(uc, start, base, mask, func, None).ok_or("decryptor function address is not readable")?;
+            let fva = eval_addr(uc, start, base, mask, func, None)
+                .ok_or("decryptor function address is not readable")?;
             if fva < base || fva >= image_end {
                 return Err(format!("decryptor function 0x{fva:x} is outside the image"));
             }
@@ -363,11 +399,13 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
             let mut scratches = Vec::with_capacity(args.len());
             for a in args {
                 if let Some(ad) = &a.addr {
-                    let v = eval_addr(uc, start, base, mask, ad, None).ok_or("call_function argument address is not readable")?;
+                    let v = eval_addr(uc, start, base, mask, ad, None)
+                        .ok_or("call_function argument address is not readable")?;
                     cargs.push(v);
                     scratches.push(None);
                 } else if let Some(val) = &a.value {
-                    let v = eval_value(uc, start, val).ok_or("call_function argument value is not readable")?;
+                    let v = eval_value(uc, start, val)
+                        .ok_or("call_function argument value is not readable")?;
                     cargs.push(v);
                     scratches.push(None);
                 } else if let Some(sz) = a.scratch {
@@ -380,16 +418,31 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
         };
 
         let ret = engine
-            .call_function(func_va, &call_args, timeout_ms.saturating_mul(1000), *max_instructions as usize)
+            .call_function(
+                func_va,
+                &call_args,
+                timeout_ms.saturating_mul(1000),
+                *max_instructions as usize,
+            )
             .map_err(|e| format!("call_function failed: {e}"))?;
 
         let uc = engine.unicorn_mut().ok_or("emulator not initialized")?;
         let st = state.borrow();
         let resolved_oep = match oep {
-            Some(expr) => eval_addr(uc, start, base, mask, expr, Some(ret)).ok_or("original entry point is not readable")?,
+            Some(expr) => eval_addr(uc, start, base, mask, expr, Some(ret))
+                .ok_or("original entry point is not readable")?,
             None => ep,
         };
-        let mut restores = read_restore_blocks(uc, &st, ci, start, resolved_oep, restore, Some(ret), &scratches)?;
+        let mut restores = read_restore_blocks(
+            uc,
+            &st,
+            ci,
+            start,
+            resolved_oep,
+            restore,
+            Some(ret),
+            &scratches,
+        )?;
         if *diff_host {
             let diffs = restored_by_virus(uc, &st, baseline, region, *max_restore_bytes)?;
             restores.extend(diffs);
@@ -434,7 +487,9 @@ fn restored_by_virus(
             .map_err(|_| "host section is not readable after emulation".to_string())?;
         let mut i = 0;
         while i < now.len() {
-            if now[i] == baseline[lo + i] || (st.base + (lo + i) as u64 >= region.0 && st.base + ((lo + i) as u64) < region.1) {
+            if now[i] == baseline[lo + i]
+                || (st.base + (lo + i) as u64 >= region.0 && st.base + ((lo + i) as u64) < region.1)
+            {
                 i += 1;
                 continue;
             }
@@ -453,7 +508,9 @@ fn restored_by_virus(
             }
             total += (end - start) as u64;
             if total > limit {
-                return Err(format!("the virus changed more than {limit} bytes of host code"));
+                return Err(format!(
+                    "the virus changed more than {limit} bytes of host code"
+                ));
             }
             out.push((st.base + (lo + start) as u64, now[start..end].to_vec()));
             i = end;
@@ -474,7 +531,9 @@ fn arch_ok(f: ArchFilter, machine: u16) -> bool {
 pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
     let mut sample = Sample::from_bytes(raw).ok()?;
     let machine = sample.pe_header.machine;
-    let candidates: Vec<usize> = (0..rules.len()).filter(|&i| arch_ok(rules[i].rule.arch, machine)).collect();
+    let candidates: Vec<usize> = (0..rules.len())
+        .filter(|&i| arch_ok(rules[i].rule.arch, machine))
+        .collect();
     if candidates.is_empty() || !matches!(machine, 0x14c | 0x8664) {
         return None;
     }
@@ -486,7 +545,9 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
     let base = sample.base_addr;
     let vms = crate::unpacker::engine::page_align(sample.virtualmemorysize);
     let ep = base + sample.opt_header.address_of_entry_point as u64;
-    let headers = (sample.opt_header.size_of_headers as usize).min(raw.len()).min(vms as usize);
+    let headers = (sample.opt_header.size_of_headers as usize)
+        .min(raw.len())
+        .min(vms as usize);
     let l = pe::layout(raw).ok()?;
     let secs = pe::sections(raw, &l);
     let max_blocks = candidates
@@ -508,7 +569,11 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
         base,
         image_end: base + vms,
         secs,
-        mask: if machine == 0x14c { 0xFFFF_FFFF } else { u64::MAX },
+        mask: if machine == 0x14c {
+            0xFFFF_FFFF
+        } else {
+            u64::MAX
+        },
         blocks: 0,
         max_blocks,
         hit: None,
@@ -520,7 +585,10 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
         // The loader maps the headers too; a virus may read them (MZ / PE walk).
         let _ = uc.mem_write(base, &raw[..headers]);
         let st = Rc::clone(&state);
-        uc.add_block_hook(1, 0, move |uc, addr, _size| on_block(uc, &mut st.borrow_mut(), addr)).ok()?;
+        uc.add_block_hook(1, 0, move |uc, addr, _size| {
+            on_block(uc, &mut st.borrow_mut(), addr)
+        })
+        .ok()?;
         uc.mem_read_as_vec(base, vms as usize).ok()?
     };
 
@@ -542,7 +610,9 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
             let mut seek = false;
             match &st.rules[ci].rule.recover {
                 Recover::None => {
-                    hit.fail = Some("the definition recognises this virus but has no repair routine".into());
+                    hit.fail = Some(
+                        "the definition recognises this virus but has no repair routine".into(),
+                    );
                     st.done = true;
                 }
                 Recover::Stored { .. } => {
@@ -585,7 +655,9 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
         if let Some(f) = &hit.fail {
             return Err(f.clone());
         }
-        let oep = hit.oep.ok_or("the virus did not return to the host within the emulation limit")?;
+        let oep = hit
+            .oep
+            .ok_or("the virus did not return to the host within the emulation limit")?;
         let restores = match &rule.rule.recover {
             Recover::EmulateToHost { max_restore_bytes } => {
                 restored_by_virus(uc, &st, &baseline, hit.region, *max_restore_bytes)?
@@ -596,13 +668,23 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
         for c in &rule.rule.cleanup {
             cleanup.push(match c {
                 Cleanup::TruncateAt { at } => PlannedCleanup::TruncateVa(
-                    eval_addr(uc, hit.start, base, st.mask, at, hit.call_ret).ok_or("cut address is not readable")?,
+                    eval_addr(uc, hit.start, base, st.mask, at, hit.call_ret)
+                        .ok_or("cut address is not readable")?,
                 ),
                 Cleanup::RemoveVirusSection => PlannedCleanup::RemoveSectionOf(hit.start),
                 Cleanup::ZeroBody => PlannedCleanup::ZeroRange(hit.region.0, hit.region.1),
             });
         }
-        Ok(Plan { image_base: base, oep, restores, cleanup })
+        Ok(Plan {
+            image_base: base,
+            oep,
+            restores,
+            cleanup,
+        })
     })();
-    Some(Detected { rule: hit.rule, virus_start: hit.start, plan })
+    Some(Detected {
+        rule: hit.rule,
+        virus_start: hit.start,
+        plan,
+    })
 }

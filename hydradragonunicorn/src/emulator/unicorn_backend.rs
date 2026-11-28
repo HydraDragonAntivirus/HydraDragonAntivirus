@@ -26,10 +26,8 @@ use crate::error::{AvError, AvResult};
 use crate::filetype::Pe32File;
 use std::collections::HashMap;
 use unicorn_engine::{
-    unicorn_const::{
-        uc_error, Arch, HookType as UcHookType, Mode, Prot, SECOND_SCALE,
-    },
     RegisterX86, UcHookId, Unicorn,
+    unicorn_const::{Arch, HookType as UcHookType, Mode, Prot, SECOND_SCALE, uc_error},
 };
 
 // ---------------------------------------------------------------------------
@@ -67,8 +65,9 @@ pub struct UnicornEmulator {
 impl UnicornEmulator {
     /// Create a new x86-32 emulator instance.
     pub fn new() -> AvResult<Self> {
-        let uc = Unicorn::new(Arch::X86, Mode::MODE_32)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("uc_open: {:?}", e) })?;
+        let uc = Unicorn::new(Arch::X86, Mode::MODE_32).map_err(|e| AvError::EmulatorInternal {
+            reason: format!("uc_open: {:?}", e),
+        })?;
         Ok(Self {
             uc,
             observers: Vec::new(),
@@ -92,17 +91,25 @@ impl UnicornEmulator {
             // unicorn-engine 2.x removed the MAP_OVERLAP variant; any error
             // on an already-mapped region manifests as UC_ERR_MAP.
             Err(uc_error::MAP) => Ok(()), // overlap / already mapped — acceptable
-            Err(e) => Err(AvError::EmulatorInternal { reason: format!("mem_map: {:?}", e) }),
+            Err(e) => Err(AvError::EmulatorInternal {
+                reason: format!("mem_map: {:?}", e),
+            }),
         }
     }
 
     fn setup_stack(&mut self, stack_addr: u64, stack_size: u64) -> AvResult<()> {
         self.map_region(stack_addr, stack_size, Prot::READ | Prot::WRITE)?;
         let esp = stack_addr + stack_size / 2;
-        self.uc.reg_write(RegisterX86::ESP as i32, esp)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("reg_write ESP: {:?}", e) })?;
-        self.uc.reg_write(RegisterX86::EBP as i32, esp)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("reg_write EBP: {:?}", e) })?;
+        self.uc
+            .reg_write(RegisterX86::ESP as i32, esp)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("reg_write ESP: {:?}", e),
+            })?;
+        self.uc
+            .reg_write(RegisterX86::EBP as i32, esp)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("reg_write EBP: {:?}", e),
+            })?;
         Ok(())
     }
 
@@ -147,13 +154,17 @@ impl Emulator for UnicornEmulator {
     fn read_register(&self, reg: u32) -> AvResult<u64> {
         self.uc
             .reg_read(reg as i32)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("reg_read {reg}: {:?}", e) })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("reg_read {reg}: {:?}", e),
+            })
     }
 
     fn write_register(&mut self, reg: u32, value: u64) -> AvResult<()> {
         self.uc
             .reg_write(reg as i32, value)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("reg_write {reg}: {:?}", e) })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("reg_write {reg}: {:?}", e),
+            })
     }
 
     // ------------------------------------------------------------------
@@ -163,13 +174,17 @@ impl Emulator for UnicornEmulator {
     fn read_memory(&self, addr: u64, size: usize) -> AvResult<Vec<u8>> {
         self.uc
             .mem_read_as_vec(addr, size)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("mem_read @{addr:#x}: {:?}", e) })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("mem_read @{addr:#x}: {:?}", e),
+            })
     }
 
     fn write_memory(&mut self, addr: u64, data: &[u8]) -> AvResult<()> {
         self.uc
             .mem_write(addr, data)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("mem_write @{addr:#x}: {:?}", e) })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("mem_write @{addr:#x}: {:?}", e),
+            })
     }
 
     // ------------------------------------------------------------------
@@ -177,9 +192,9 @@ impl Emulator for UnicornEmulator {
     // ------------------------------------------------------------------
 
     fn stop(&mut self) -> AvResult<()> {
-        self.uc
-            .emu_stop()
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("emu_stop: {:?}", e) })
+        self.uc.emu_stop().map_err(|e| AvError::EmulatorInternal {
+            reason: format!("emu_stop: {:?}", e),
+        })
     }
 
     // ------------------------------------------------------------------
@@ -197,10 +212,17 @@ impl Emulator for UnicornEmulator {
     ) -> AvResult<()> {
         let code_size = page_align(code.len() as u64);
         self.map_region(mapped_addr, code_size, Prot::ALL)?;
-        self.uc.mem_write(mapped_addr, code)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("write code: {:?}", e) })?;
+        self.uc
+            .mem_write(mapped_addr, code)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write code: {:?}", e),
+            })?;
 
-        let eff_stack = if stack_reserve > 0 { stack_reserve as u64 } else { STACK_SIZE };
+        let eff_stack = if stack_reserve > 0 {
+            stack_reserve as u64
+        } else {
+            STACK_SIZE
+        };
         self.setup_stack(STACK_ADDR, eff_stack)?;
 
         self.notify_starting()?;
@@ -218,7 +240,9 @@ impl Emulator for UnicornEmulator {
         match result {
             Ok(_) => Ok(()),
             Err(uc_error::OK) => Ok(()),
-            Err(e) => Err(AvError::EmulatorInternal { reason: format!("emu_start: {:?}", e) }),
+            Err(e) => Err(AvError::EmulatorInternal {
+                reason: format!("emu_start: {:?}", e),
+            }),
         }
     }
 
@@ -238,8 +262,11 @@ impl Emulator for UnicornEmulator {
         let image_size = page_align(raw.len() as u64);
 
         self.map_region(image_base, image_size, Prot::ALL)?;
-        self.uc.mem_write(image_base, raw)
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("write PE: {:?}", e) })?;
+        self.uc
+            .mem_write(image_base, raw)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write PE: {:?}", e),
+            })?;
 
         let start_addr = match origin {
             EmulateOrigin::FromImageBase => image_base + rva_offset as u64,
@@ -262,7 +289,9 @@ impl Emulator for UnicornEmulator {
         match result {
             Ok(_) => Ok(()),
             Err(uc_error::OK) => Ok(()),
-            Err(e) => Err(AvError::EmulatorInternal { reason: format!("emu_start PE: {:?}", e) }),
+            Err(e) => Err(AvError::EmulatorInternal {
+                reason: format!("emu_start PE: {:?}", e),
+            }),
         }
     }
 
@@ -288,11 +317,14 @@ impl Emulator for UnicornEmulator {
     fn add_code_hook(&mut self, mut hook: CodeHookFn) -> AvResult<HookHandle> {
         let handle = self.alloc_handle();
 
-        let uc_hook: UcHookId = self.uc
+        let uc_hook: UcHookId = self
+            .uc
             .add_code_hook(0, u64::MAX, move |_uc, addr, size| {
                 hook(addr, size);
             })
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("add_code_hook: {:?}", e) })?;
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("add_code_hook: {:?}", e),
+            })?;
 
         self.uc_hooks.insert(handle.0, uc_hook);
         Ok(handle)
@@ -302,17 +334,20 @@ impl Emulator for UnicornEmulator {
         let handle = self.alloc_handle();
 
         let uc_type = match hook_type {
-            HookType::Code           => return Err(AvError::InvalidArgument),
-            HookType::MemReadInvalid  => UcHookType::MEM_READ_UNMAPPED,
+            HookType::Code => return Err(AvError::InvalidArgument),
+            HookType::MemReadInvalid => UcHookType::MEM_READ_UNMAPPED,
             HookType::MemWriteInvalid => UcHookType::MEM_WRITE_UNMAPPED,
-            HookType::MemInvalid      => UcHookType::MEM_READ_UNMAPPED | UcHookType::MEM_WRITE_UNMAPPED,
+            HookType::MemInvalid => UcHookType::MEM_READ_UNMAPPED | UcHookType::MEM_WRITE_UNMAPPED,
         };
 
-        let uc_hook: UcHookId = self.uc
+        let uc_hook: UcHookId = self
+            .uc
             .add_mem_hook(uc_type, 0, u64::MAX, move |_uc, _mt, addr, size, value| {
                 hook(addr, size, value)
             })
-            .map_err(|e| AvError::EmulatorInternal { reason: format!("add_mem_hook: {:?}", e) })?;
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("add_mem_hook: {:?}", e),
+            })?;
 
         self.uc_hooks.insert(handle.0, uc_hook);
         Ok(handle)
@@ -322,7 +357,9 @@ impl Emulator for UnicornEmulator {
         if let Some(uc_hook) = self.uc_hooks.remove(&handle.0) {
             self.uc
                 .remove_hook(uc_hook)
-                .map_err(|e| AvError::EmulatorInternal { reason: format!("remove_hook: {:?}", e) })?;
+                .map_err(|e| AvError::EmulatorInternal {
+                    reason: format!("remove_hook: {:?}", e),
+                })?;
         }
         Ok(())
     }
@@ -357,7 +394,8 @@ mod tests {
     fn read_write_register() {
         let mut emu = UnicornEmulator::new().unwrap();
         emu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
-        emu.write_register(RegisterX86::EAX as u32, 0xDEAD_BEEF).unwrap();
+        emu.write_register(RegisterX86::EAX as u32, 0xDEAD_BEEF)
+            .unwrap();
         let val = emu.read_register(RegisterX86::EAX as u32).unwrap();
         assert_eq!(val, 0xDEAD_BEEF);
     }

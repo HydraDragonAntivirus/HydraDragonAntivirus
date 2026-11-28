@@ -41,7 +41,10 @@ const LEVELS: &[&[&str]] = &[
 impl Expr {
     pub fn parse(s: &str) -> Result<Expr, String> {
         let tokens = tokenize(s)?;
-        let mut p = Parser { tokens: &tokens, i: 0 };
+        let mut p = Parser {
+            tokens: &tokens,
+            i: 0,
+        };
         let e = p.binary(0)?;
         if p.i != tokens.len() {
             return Err(format!("unexpected `{}` in `{s}`", tokens[p.i]));
@@ -52,10 +55,18 @@ impl Expr {
     pub fn eval(&self, env: &dyn Env) -> Result<i128, String> {
         Ok(match self {
             Expr::Num(n) => *n,
-            Expr::Var(v) => env.var(v).ok_or_else(|| format!("variable `{v}` is not set"))?,
-            Expr::Len(b) => env.buf_len(b).ok_or_else(|| format!("buffer `{b}` is not set"))? as i128,
+            Expr::Var(v) => env
+                .var(v)
+                .ok_or_else(|| format!("variable `{v}` is not set"))?,
+            Expr::Len(b) => {
+                env.buf_len(b)
+                    .ok_or_else(|| format!("buffer `{b}` is not set"))? as i128
+            }
             Expr::Call(f, args) => {
-                let args = args.iter().map(|a| a.eval(env)).collect::<Result<Vec<_>, _>>()?;
+                let args = args
+                    .iter()
+                    .map(|a| a.eval(env))
+                    .collect::<Result<Vec<_>, _>>()?;
                 env.call(f, &args)?
             }
             Expr::Unary(op, e) => {
@@ -75,7 +86,12 @@ impl Expr {
                     _ => {}
                 }
                 let b = b.eval(env)?;
-                let shift = || u32::try_from(b).ok().filter(|&s| s < 127).ok_or_else(|| format!("bad shift {b}"));
+                let shift = || {
+                    u32::try_from(b)
+                        .ok()
+                        .filter(|&s| s < 127)
+                        .ok_or_else(|| format!("bad shift {b}"))
+                };
                 match *op {
                     "||" | "&&" => (b != 0) as i128,
                     "|" => a | b,
@@ -170,7 +186,10 @@ impl Parser<'_> {
             return self.unary();
         }
         let mut left = self.binary(level + 1)?;
-        while let Some(op) = self.peek().and_then(|t| LEVELS[level].iter().find(|o| **o == t)) {
+        while let Some(op) = self
+            .peek()
+            .and_then(|t| LEVELS[level].iter().find(|o| **o == t))
+        {
             self.i += 1;
             let right = self.binary(level + 1)?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));

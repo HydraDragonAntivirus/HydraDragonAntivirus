@@ -31,7 +31,12 @@ pub enum Codec {
 
 /// Decompresses `data`. `size`: the exact output size when the format does not
 /// store it (truncates the output there); `max`: the most it may produce.
-pub fn decompress(codec: Codec, data: &[u8], size: Option<usize>, max: usize) -> Result<Vec<u8>, String> {
+pub fn decompress(
+    codec: Codec,
+    data: &[u8],
+    size: Option<usize>,
+    max: usize,
+) -> Result<Vec<u8>, String> {
     let limit = size.map_or(max, |s| s.min(max));
     let out = match codec {
         Codec::Deflate => read_limited(flate2::read::DeflateDecoder::new(data), limit)?,
@@ -39,17 +44,34 @@ pub fn decompress(codec: Codec, data: &[u8], size: Option<usize>, max: usize) ->
         Codec::Gzip => read_limited(flate2::read::GzDecoder::new(data), limit)?,
         Codec::Bzip2 => read_limited(bzip2::read::BzDecoder::new(data), limit)?,
         Codec::Lzma => nsis_codec(nsis::decompress::CompressionMethod::Lzma, data, size, limit)?,
-        Codec::NsisBzip2 => nsis_codec(nsis::decompress::CompressionMethod::Bzip2, data, size, limit)?,
+        Codec::NsisBzip2 => nsis_codec(
+            nsis::decompress::CompressionMethod::Bzip2,
+            data,
+            size,
+            limit,
+        )?,
         Codec::LzmaAlone => {
             let props = data.get(..5).ok_or("lzma_alone: header too short")?;
-            let stored = u64::from_le_bytes(data.get(5..13).ok_or("lzma_alone: header too short")?.try_into().unwrap_or([0; 8]));
+            let stored = u64::from_le_bytes(
+                data.get(5..13)
+                    .ok_or("lzma_alone: header too short")?
+                    .try_into()
+                    .unwrap_or([0; 8]),
+            );
             let mut raw = props.to_vec();
             raw.extend_from_slice(&data[13..]);
             let known = (stored != u64::MAX).then(|| usize::try_from(stored).unwrap_or(usize::MAX));
             if known.is_some_and(|k| k > max) {
-                return Err(format!("lzma_alone: {stored} bytes is over the limit {max}"));
+                return Err(format!(
+                    "lzma_alone: {stored} bytes is over the limit {max}"
+                ));
             }
-            nsis_codec(nsis::decompress::CompressionMethod::Lzma, &raw, size.or(known), limit)?
+            nsis_codec(
+                nsis::decompress::CompressionMethod::Lzma,
+                &raw,
+                size.or(known),
+                limit,
+            )?
         }
         Codec::Aplib => aplib(data, limit)?,
         Codec::Lznt1 => lznt1(data, limit)?,
@@ -62,20 +84,29 @@ pub fn decompress(codec: Codec, data: &[u8], size: Option<usize>, max: usize) ->
 
 fn read_limited(r: impl Read, limit: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    r.take(limit as u64 + 1).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    r.take(limit as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
     if out.len() > limit {
         out.truncate(limit);
     }
     Ok(out)
 }
 
-fn nsis_codec(method: nsis::decompress::CompressionMethod, data: &[u8], size: Option<usize>, limit: usize) -> Result<Vec<u8>, String> {
-    use nsis::decompress::{decompress_block, DecodeLimit};
+fn nsis_codec(
+    method: nsis::decompress::CompressionMethod,
+    data: &[u8],
+    size: Option<usize>,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    use nsis::decompress::{DecodeLimit, decompress_block};
     let bound = match size {
         Some(s) => DecodeLimit::Exact(s.min(limit)),
         None => DecodeLimit::Truncate(limit),
     };
-    decompress_block(data, method, bound).map(|d| d.data).map_err(|e| e.to_string())
+    decompress_block(data, method, bound)
+        .map(|d| d.data)
+        .map_err(|e| e.to_string())
 }
 
 /// aPLib depacker (the reference `aP_depack`), bounded by `limit`.
@@ -131,7 +162,12 @@ pub fn aplib(src: &[u8], limit: usize) -> Result<Vec<u8>, String> {
         }
         Ok(())
     }
-    let mut b = Bits { src, i: 0, tag: 0, left: 0 };
+    let mut b = Bits {
+        src,
+        i: 0,
+        tag: 0,
+        left: 0,
+    };
     let mut dst = vec![b.byte()?];
     let (mut r0, mut lwm) = (0usize, false);
     loop {
@@ -219,9 +255,13 @@ pub fn lznt1(src: &[u8], limit: usize) -> Result<Vec<u8>, String> {
                         j += 1;
                         continue;
                     }
-                    let token = u16::from_le_bytes([chunk[j], *chunk.get(j + 1).ok_or("lznt1: token past the end")?]) as usize;
+                    let token = u16::from_le_bytes([
+                        chunk[j],
+                        *chunk.get(j + 1).ok_or("lznt1: token past the end")?,
+                    ]) as usize;
                     j += 2;
-                    let (mut pos, mut len_mask, mut shift) = (out.len() - start - 1, 0x0FFFusize, 12u32);
+                    let (mut pos, mut len_mask, mut shift) =
+                        (out.len() - start - 1, 0x0FFFusize, 12u32);
                     while pos >= 0x10 {
                         pos >>= 1;
                         len_mask >>= 1;
@@ -313,7 +353,10 @@ mod tests {
         z.write_all(&text).unwrap();
         let z = z.finish().unwrap();
         assert_eq!(decompress(Codec::Zlib, &z, None, 1 << 20).unwrap(), text);
-        assert_eq!(decompress(Codec::Deflate, &z[2..], None, 1 << 20).unwrap(), text);
+        assert_eq!(
+            decompress(Codec::Deflate, &z[2..], None, 1 << 20).unwrap(),
+            text
+        );
         // The limit truncates instead of growing past it.
         assert_eq!(decompress(Codec::Zlib, &z, None, 10).unwrap(), &text[..10]);
         assert!(decompress(Codec::Zlib, b"not zlib", None, 1 << 20).is_err());
@@ -346,7 +389,10 @@ mod tests {
     #[test]
     fn rc4_and_base64_known_values() {
         // RFC 6229-style vector: key "Key", plaintext "Plaintext".
-        assert_eq!(rc4(b"Key", b"Plaintext").unwrap(), [0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]);
+        assert_eq!(
+            rc4(b"Key", b"Plaintext").unwrap(),
+            [0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]
+        );
         assert_eq!(base64(b"aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
         assert_eq!(base64(b"YQ").unwrap(), b"a");
         assert!(base64(b"a").is_err());

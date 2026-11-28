@@ -279,7 +279,10 @@ impl HexByte {
     pub const ANY: Self = Self { value: 0, mask: 0 };
 
     pub const fn exact(b: u8) -> Self {
-        Self { value: b, mask: 0xFF }
+        Self {
+            value: b,
+            mask: 0xFF,
+        }
     }
 
     pub fn matches(self, b: u8) -> bool {
@@ -361,7 +364,8 @@ impl DisinfectRules {
 
     /// Parse and validate a YAML definition file.
     pub fn from_yaml_str(yaml: &str) -> Result<Self, String> {
-        let file: RuleFile = yaml_serde::from_str(yaml).map_err(|e| format!("invalid YAML: {e}"))?;
+        let file: RuleFile =
+            yaml_serde::from_str(yaml).map_err(|e| format!("invalid YAML: {e}"))?;
         let mut rules = Vec::with_capacity(file.viruses.len());
         for r in file.viruses {
             rules.push(compile(r)?);
@@ -384,7 +388,8 @@ impl DisinfectRules {
     /// Add definitions; one with an existing name replaces it.
     pub fn extend(&mut self, other: DisinfectRules) {
         for r in other.rules {
-            self.rules.retain(|x| !x.rule.name.eq_ignore_ascii_case(&r.rule.name));
+            self.rules
+                .retain(|x| !x.rule.name.eq_ignore_ascii_case(&r.rule.name));
             self.rules.push(r);
         }
     }
@@ -392,7 +397,12 @@ impl DisinfectRules {
     /// Only the definition(s) with this name.
     pub fn only(&self, name: &str) -> DisinfectRules {
         DisinfectRules {
-            rules: self.rules.iter().filter(|r| r.rule.name.eq_ignore_ascii_case(name)).cloned().collect(),
+            rules: self
+                .rules
+                .iter()
+                .filter(|r| r.rule.name.eq_ignore_ascii_case(name))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -409,12 +419,19 @@ pub fn parse_hex_pattern(s: &str) -> Result<Vec<HexByte>, String> {
         return Err(format!("odd number of hex digits in {s:?}"));
     }
     let nibble = |c: char| -> Option<(u8, u8)> {
-        if c == '?' { Some((0, 0)) } else { c.to_digit(16).map(|d| (d as u8, 0xF)) }
+        if c == '?' {
+            Some((0, 0))
+        } else {
+            c.to_digit(16).map(|d| (d as u8, 0xF))
+        }
     };
     compact
         .chunks(2)
         .map(|p| match (nibble(p[0]), nibble(p[1])) {
-            (Some((hv, hm)), Some((lv, lm))) => Ok(HexByte { value: hv << 4 | lv, mask: hm << 4 | lm }),
+            (Some((hv, hm)), Some((lv, lm))) => Ok(HexByte {
+                value: hv << 4 | lv,
+                mask: hm << 4 | lm,
+            }),
             _ => Err(format!("bad hex byte {}{} in {s:?}", p[0], p[1])),
         })
         .collect()
@@ -438,7 +455,9 @@ fn check_value(what: &str, v: &ValueExpr) -> Result<(), String> {
 fn check_addr(what: &str, a: &AddrExpr, allow_return: bool) -> Result<(), String> {
     check_size(what, a.size)?;
     if !allow_return && matches!(a.mode, AddrMode::ReturnVa | AddrMode::ReturnRva) {
-        return Err(format!("{what}: `return_va` / `return_rva` is only valid after `call_function`"));
+        return Err(format!(
+            "{what}: `return_va` / `return_rva` is only valid after `call_function`"
+        ));
     }
     Ok(())
 }
@@ -460,13 +479,20 @@ fn compile_restore_blocks(
         }
         if let Some(idx) = r.scratch_index {
             let Some(args) = call_args else {
-                return Err(err(format!("restore[{i}].scratch_index is only valid in `call_function`")));
+                return Err(err(format!(
+                    "restore[{i}].scratch_index is only valid in `call_function`"
+                )));
             };
             let Some(cap) = args.get(idx).and_then(|a| a.scratch) else {
-                return Err(err(format!("restore[{i}].scratch_index={idx} does not refer to a `scratch` argument")));
+                return Err(err(format!(
+                    "restore[{i}].scratch_index={idx} does not refer to a `scratch` argument"
+                )));
             };
             if r.data_offset >= cap {
-                return Err(err(format!("restore[{i}].data_offset 0x{:x} is outside scratch[{idx}] ({cap} bytes)", r.data_offset)));
+                return Err(err(format!(
+                    "restore[{i}].data_offset 0x{:x} is outside scratch[{idx}] ({cap} bytes)",
+                    r.data_offset
+                )));
             }
         }
         if r.max_size == 0 || r.max_size > 0x10_0000 {
@@ -474,7 +500,11 @@ fn compile_restore_blocks(
         }
         let key = match &r.xor_key {
             Some(k) => {
-                let k: Option<Vec<u8>> = parse_hex_pattern(k).map_err(err)?.into_iter().map(HexByte::fixed).collect();
+                let k: Option<Vec<u8>> = parse_hex_pattern(k)
+                    .map_err(err)?
+                    .into_iter()
+                    .map(HexByte::fixed)
+                    .collect();
                 match k {
                     Some(k) if !k.is_empty() => Some(k),
                     _ => return Err(err(format!("restore[{i}].xor_key must be plain hex bytes"))),
@@ -494,7 +524,9 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
     }
     let err = |m: String| format!("{name}: {m}");
     if rule.signatures.is_empty() {
-        return Err(err("no signatures: a virus is only disinfected when it is recognised".into()));
+        return Err(err(
+            "no signatures: a virus is only disinfected when it is recognised".into(),
+        ));
     }
     let mut sigs = Vec::new();
     let mut span = 0usize;
@@ -513,11 +545,16 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
         }
         concrete += bytes.iter().filter(|b| b.fixed().is_some()).count();
         span = span.max(s.offset as usize + bytes.len());
-        sigs.push(CompiledSig { offset: s.offset, bytes });
+        sigs.push(CompiledSig {
+            offset: s.offset,
+            bytes,
+        });
     }
     // A short signature would "recognise" ordinary code and cut a clean program.
     if concrete < 16 {
-        return Err(err(format!("signatures have {concrete} fixed bytes, at least 16 are required")));
+        return Err(err(format!(
+            "signatures have {concrete} fixed bytes, at least 16 are required"
+        )));
     }
     if span > 0x10000 {
         return Err(err("signature span over 64 KiB".into()));
@@ -529,7 +566,9 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
         Recover::None => {}
         Recover::Stored { oep, restore } => {
             if oep.is_none() && restore.is_empty() {
-                return Err(err("recover.stored needs `oep` or at least one `restore` block".into()));
+                return Err(err(
+                    "recover.stored needs `oep` or at least one `restore` block".into(),
+                ));
             }
             if let Some(o) = oep {
                 check_addr("recover.oep", o, false).map_err(&err)?;
@@ -556,9 +595,13 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
                 return Err(err("call_function supports at most 8 arguments".into()));
             }
             for (i, a) in args.iter().enumerate() {
-                let kinds = usize::from(a.addr.is_some()) + usize::from(a.value.is_some()) + usize::from(a.scratch.is_some());
+                let kinds = usize::from(a.addr.is_some())
+                    + usize::from(a.value.is_some())
+                    + usize::from(a.scratch.is_some());
                 if kinds != 1 {
-                    return Err(err(format!("args[{i}]: give exactly one of `addr`, `value` or `scratch`")));
+                    return Err(err(format!(
+                        "args[{i}]: give exactly one of `addr`, `value` or `scratch`"
+                    )));
                 }
                 if let Some(ad) = &a.addr {
                     check_addr(&format!("args[{i}].addr"), ad, false).map_err(&err)?;
@@ -582,7 +625,9 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
                 return Err(err("max_restore_bytes over 1 MiB".into()));
             }
             if oep.is_none() && restore.is_empty() && !*diff_host {
-                return Err(err("call_function needs `oep`, `restore`, or `diff_host: true`".into()));
+                return Err(err(
+                    "call_function needs `oep`, `restore`, or `diff_host: true`".into(),
+                ));
             }
             if let Some(o) = oep {
                 check_addr("recover.oep", o, true).map_err(&err)?;
@@ -591,14 +636,22 @@ fn compile(rule: VirusRule) -> Result<CompiledRule, String> {
         }
     }
     if !matches!(rule.recover, Recover::None) && rule.cleanup.is_empty() {
-        return Err(err("a repair needs at least one cleanup action to remove the virus".into()));
+        return Err(err(
+            "a repair needs at least one cleanup action to remove the virus".into(),
+        ));
     }
     for c in &rule.cleanup {
         if let Cleanup::TruncateAt { at } = c {
             check_addr("cleanup.truncate_at", at, is_call_fn).map_err(&err)?;
         }
     }
-    Ok(CompiledRule { rule, sigs, sig_span: span, anchor, xor_keys })
+    Ok(CompiledRule {
+        rule,
+        sigs,
+        sig_span: span,
+        anchor,
+        xor_keys,
+    })
 }
 
 #[cfg(test)]
@@ -613,10 +666,27 @@ mod tests {
 
     #[test]
     fn hex_pattern() {
-        assert_eq!(parse_hex_pattern("E8 ?? 5d").unwrap(), vec![HexByte::exact(0xE8), HexByte::ANY, HexByte::exact(0x5D)]);
+        assert_eq!(
+            parse_hex_pattern("E8 ?? 5d").unwrap(),
+            vec![HexByte::exact(0xE8), HexByte::ANY, HexByte::exact(0x5D)]
+        );
         let n = parse_hex_pattern("7? ?d").unwrap();
-        assert_eq!(n, vec![HexByte { value: 0x70, mask: 0xF0 }, HexByte { value: 0x0D, mask: 0x0F }]);
-        assert!(n[0].matches(0x7D) && !n[0].matches(0x8D) && n[1].matches(0xFD) && !n[1].matches(0xFE));
+        assert_eq!(
+            n,
+            vec![
+                HexByte {
+                    value: 0x70,
+                    mask: 0xF0
+                },
+                HexByte {
+                    value: 0x0D,
+                    mask: 0x0F
+                }
+            ]
+        );
+        assert!(
+            n[0].matches(0x7D) && !n[0].matches(0x8D) && n[1].matches(0xFD) && !n[1].matches(0xFE)
+        );
         assert!(parse_hex_pattern("E8 0").is_err());
         assert!(parse_hex_pattern("ZZ").is_err());
     }
@@ -629,7 +699,11 @@ viruses:
     signatures: [{hex: "E8 00 00 00 00"}]
     recover: {method: none}
 "#;
-        assert!(DisinfectRules::from_yaml_str(y).unwrap_err().contains("at least 16"));
+        assert!(
+            DisinfectRules::from_yaml_str(y)
+                .unwrap_err()
+                .contains("at least 16")
+        );
     }
 
     #[test]
@@ -640,7 +714,11 @@ viruses:
     signatures: [{hex: "00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"}]
     recover: {method: emulate_to_host}
 "#;
-        assert!(DisinfectRules::from_yaml_str(y).unwrap_err().contains("cleanup"));
+        assert!(
+            DisinfectRules::from_yaml_str(y)
+                .unwrap_err()
+                .contains("cleanup")
+        );
     }
 
     #[test]
@@ -654,7 +732,11 @@ viruses:
       oep: {mode: return_va}
     cleanup: [{action: remove_virus_section}]
 "#;
-        assert!(DisinfectRules::from_yaml_str(bad_return).unwrap_err().contains("call_function"));
+        assert!(
+            DisinfectRules::from_yaml_str(bad_return)
+                .unwrap_err()
+                .contains("call_function")
+        );
 
         let bad_scratch = r#"
 viruses:
@@ -668,7 +750,11 @@ viruses:
         - {scratch_index: 0, size: {value: 4}}
     cleanup: [{action: remove_virus_section}]
 "#;
-        assert!(DisinfectRules::from_yaml_str(bad_scratch).unwrap_err().contains("scratch"));
+        assert!(
+            DisinfectRules::from_yaml_str(bad_scratch)
+                .unwrap_err()
+                .contains("scratch")
+        );
 
         let empty_call = r#"
 viruses:
@@ -679,6 +765,10 @@ viruses:
       func: {mode: virus_offset, add: 0x10}
     cleanup: [{action: remove_virus_section}]
 "#;
-        assert!(DisinfectRules::from_yaml_str(empty_call).unwrap_err().contains("diff_host"));
+        assert!(
+            DisinfectRules::from_yaml_str(empty_call)
+                .unwrap_err()
+                .contains("diff_host")
+        );
     }
 }
