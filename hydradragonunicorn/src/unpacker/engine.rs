@@ -1,14 +1,14 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
-use std::cell::RefCell;
 use std::time::Instant;
 
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 use unicorn_engine::unicorn_const::{
-    uc_error, Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE,
+    Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
 use unicorn_engine::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -103,7 +103,10 @@ pub enum EmuEnd {
 impl EmuEnd {
     /// The program ran as far as it wanted to (as opposed to the emulator failing it).
     pub fn is_clean(self) -> bool {
-        matches!(self, EmuEnd::Finished | EmuEnd::Exited | EmuEnd::EntryReturned)
+        matches!(
+            self,
+            EmuEnd::Finished | EmuEnd::Exited | EmuEnd::EntryReturned
+        )
     }
 }
 
@@ -124,7 +127,10 @@ pub enum StopHit {
 impl StopHit {
     pub fn address(&self) -> u64 {
         match self {
-            StopHit::WriteExecute(a) | StopHit::Pattern(a) | StopHit::Api(_, a) | StopHit::Section(_, a) => *a,
+            StopHit::WriteExecute(a)
+            | StopHit::Pattern(a)
+            | StopHit::Api(_, a)
+            | StopHit::Section(_, a) => *a,
         }
     }
 }
@@ -255,7 +261,9 @@ impl Sample {
                     unpacked
                 }
                 Err(e) => {
-                    log::warn!("VMProtect LZMA unpack failed for {path}, emulating the packed file: {e}");
+                    log::warn!(
+                        "VMProtect LZMA unpack failed for {path}, emulating the packed file: {e}"
+                    );
                     raw
                 }
             }
@@ -500,7 +508,12 @@ struct Seh64Handler {
 }
 
 #[derive(Clone, Copy)]
-struct RuntimeFunction64 { begin: u32, end: u32, unwind: u32, entry: u64 }
+struct RuntimeFunction64 {
+    begin: u32,
+    end: u32,
+    unwind: u32,
+    entry: u64,
+}
 
 pub(crate) const SEH64_RETURN_ADDR: u64 = HOOK_ADDR + 0x0f1000;
 
@@ -509,29 +522,61 @@ fn write_u64(uc: &mut Unicorn<'static, ()>, addr: u64, value: u64) -> bool {
 }
 
 fn read_u32(uc: &Unicorn<'static, ()>, addr: u64) -> Option<u32> {
-    Some(u32::from_le_bytes(uc.mem_read_as_vec(addr, 4).ok()?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        uc.mem_read_as_vec(addr, 4).ok()?.try_into().ok()?,
+    ))
 }
 
 /// Locate a language handler for the faulting instruction in the PE x64
 /// RUNTIME_FUNCTION/.pdata table. Handles UNW_FLAG_EHANDLER and UHANDLER.
-fn x64_runtime_function(uc: &Unicorn<'static, ()>, base: u64, image_size: u64, rva: u32, size: u32, ip: u64) -> Option<RuntimeFunction64> {
-    if rva == 0 || size < 12 || rva as u64 >= image_size || size as u64 > image_size - rva as u64 { return None; }
-    let count = (size / 12).min(((image_size - rva as u64) / 12) as u32).min(1_000_000);
+fn x64_runtime_function(
+    uc: &Unicorn<'static, ()>,
+    base: u64,
+    image_size: u64,
+    rva: u32,
+    size: u32,
+    ip: u64,
+) -> Option<RuntimeFunction64> {
+    if rva == 0 || size < 12 || rva as u64 >= image_size || size as u64 > image_size - rva as u64 {
+        return None;
+    }
+    let count = (size / 12)
+        .min(((image_size - rva as u64) / 12) as u32)
+        .min(1_000_000);
     for i in 0..count {
         let entry = base.checked_add(rva as u64 + i as u64 * 12)?;
         let begin = read_u32(uc, entry)?;
         let end = read_u32(uc, entry + 4)?;
         let unwind = read_u32(uc, entry + 8)?;
-        if begin >= end || end as u64 > image_size || (unwind & !3) as u64 >= image_size { continue; }
-        if ip < base + begin as u64 || ip >= base + end as u64 { continue; }
-        return Some(RuntimeFunction64 { begin, end, unwind, entry });
+        if begin >= end || end as u64 > image_size || (unwind & !3) as u64 >= image_size {
+            continue;
+        }
+        if ip < base + begin as u64 || ip >= base + end as u64 {
+            continue;
+        }
+        return Some(RuntimeFunction64 {
+            begin,
+            end,
+            unwind,
+            entry,
+        });
     }
     None
 }
 
 fn context_reg_offset(reg: u8) -> Option<usize> {
-    match reg { 0 => Some(0x78), 1 => Some(0x80), 2 => Some(0x88), 3 => Some(0x90), 4 => Some(0x98),
-        5 => Some(0xa0), 6 => Some(0xa8), 7 => Some(0xb0), 8..=15 => Some(0xb8 + (reg as usize - 8) * 8), _ => None }
+    match reg {
+        0 => Some(0x78),
+        1 => Some(0x80),
+        2 => Some(0x88),
+        3 => Some(0x90),
+        4 => Some(0x98),
+        5 => Some(0xa0),
+        6 => Some(0xa8),
+        7 => Some(0xb0),
+        8..=15 => Some(0xb8 + (reg as usize - 8) * 8),
+        _ => None,
+    }
 }
 
 fn context_read(c: &[u8], reg: u8) -> Option<u64> {
@@ -541,40 +586,71 @@ fn context_read(c: &[u8], reg: u8) -> Option<u64> {
 
 fn context_write(c: &mut [u8], reg: u8, value: u64) -> Option<()> {
     let off = context_reg_offset(reg)?;
-    c.get_mut(off..off + 8)?.copy_from_slice(&value.to_le_bytes());
+    c.get_mut(off..off + 8)?
+        .copy_from_slice(&value.to_le_bytes());
     Some(())
 }
 
 fn stack_read_u64(uc: &Unicorn<'static, ()>, address: u64) -> Option<u64> {
-    if address < STACK_ADDR || address.checked_add(8)? > STACK_ADDR + STACK_SIZE { return None; }
-    Some(u64::from_le_bytes(uc.mem_read_as_vec(address, 8).ok()?.try_into().ok()?))
+    if address < STACK_ADDR || address.checked_add(8)? > STACK_ADDR + STACK_SIZE {
+        return None;
+    }
+    Some(u64::from_le_bytes(
+        uc.mem_read_as_vec(address, 8).ok()?.try_into().ok()?,
+    ))
 }
 
 /// Apply one Windows x64 UNWIND_INFO to a CONTEXT and return the caller's
 /// control PC and stack pointer. Also collects a language handler at this frame.
 fn x64_unwind_one(
-    uc: &Unicorn<'static, ()>, base: u64, image_size: u64, rf: RuntimeFunction64,
-    control_pc: u64, context: &mut [u8], chain_depth: u8,
+    uc: &Unicorn<'static, ()>,
+    base: u64,
+    image_size: u64,
+    rf: RuntimeFunction64,
+    control_pc: u64,
+    context: &mut [u8],
+    chain_depth: u8,
 ) -> Option<(u64, u64, Option<Seh64Handler>)> {
     let info = base.checked_add((rf.unwind & !3) as u64)?;
     let header = uc.mem_read_as_vec(info, 4).ok()?;
     let version = header[0] & 7;
     let flags = header[0] >> 3;
     let unwind_rva = (rf.unwind & !3) as u64;
-    if !(1..=2).contains(&version) || flags & !7 != 0 || flags == 3 || flags & 4 != 0 && flags & 3 != 0 { return None; }
+    if !(1..=2).contains(&version)
+        || flags & !7 != 0
+        || flags == 3
+        || flags & 4 != 0 && flags & 3 != 0
+    {
+        return None;
+    }
     let prolog_size = header[1] as u64;
     let count_codes = header[2] as usize;
-    if count_codes > 128 { return None; }
+    if count_codes > 128 {
+        return None;
+    }
     let trailer_rva = unwind_rva.checked_add(4 + (((count_codes + 1) & !1) * 2) as u64)?;
-    let trailer_size = if flags & 3 != 0 { 4 } else if flags & 4 != 0 { 12 } else { 0 };
-    if trailer_rva.checked_add(trailer_size)? > image_size { return None; }
+    let trailer_size = if flags & 3 != 0 {
+        4
+    } else if flags & 4 != 0 {
+        12
+    } else {
+        0
+    };
+    if trailer_rva.checked_add(trailer_size)? > image_size {
+        return None;
+    }
     let frame_reg = header[3] & 0x0f;
     let frame_off = (header[3] >> 4) as u64 * 16;
     let code_addr = info.checked_add(4)?;
     let mut slots = Vec::with_capacity(count_codes);
     for i in 0..count_codes {
         let bytes = uc.mem_read_as_vec(code_addr + (i * 2) as u64, 2).ok()?;
-        slots.push((bytes[0], bytes[1] & 0x0f, bytes[1] >> 4, u16::from_le_bytes([bytes[0], bytes[1]])));
+        slots.push((
+            bytes[0],
+            bytes[1] & 0x0f,
+            bytes[1] >> 4,
+            u16::from_le_bytes([bytes[0], bytes[1]]),
+        ));
     }
     let code_offset = control_pc.saturating_sub(base + rf.begin as u64);
     let in_prolog = code_offset < prolog_size;
@@ -584,50 +660,93 @@ fn x64_unwind_one(
     while i < count_codes {
         let (offset, op, opinfo, _) = slots[i];
         i += 1;
-        let extra_slots = match op { 1 if opinfo == 0 => 1, 1 if opinfo == 1 => 2,
-            4 | 8 => 1, 5 | 9 => 2, _ => 0 };
-        if i + extra_slots > count_codes { return None; }
-        if in_prolog && offset as u64 > code_offset { i += extra_slots; continue; }
+        let extra_slots = match op {
+            1 if opinfo == 0 => 1,
+            1 if opinfo == 1 => 2,
+            4 | 8 => 1,
+            5 | 9 => 2,
+            _ => 0,
+        };
+        if i + extra_slots > count_codes {
+            return None;
+        }
+        if in_prolog && offset as u64 > code_offset {
+            i += extra_slots;
+            continue;
+        }
         match op {
-            0 => { // UWOP_PUSH_NONVOL
+            0 => {
+                // UWOP_PUSH_NONVOL
                 let value = stack_read_u64(uc, rsp)?;
                 context_write(context, opinfo, value)?;
                 rsp = rsp.checked_add(8)?;
             }
-            1 => { // UWOP_ALLOC_LARGE
+            1 => {
+                // UWOP_ALLOC_LARGE
                 let alloc = match opinfo {
                     0 => (slots.get(i)?.3 as u64) * 8,
-                    1 => { let lo = slots.get(i)?.3 as u32; let hi = slots.get(i+1)?.3 as u32; (lo | hi << 16) as u64 }
+                    1 => {
+                        let lo = slots.get(i)?.3 as u32;
+                        let hi = slots.get(i + 1)?.3 as u32;
+                        (lo | hi << 16) as u64
+                    }
                     _ => return None,
                 };
                 rsp = rsp.checked_add(alloc)?;
             }
             2 => rsp = rsp.checked_add(opinfo as u64 * 8 + 8)?, // UWOP_ALLOC_SMALL
-            3 => { // UWOP_SET_FPREG
-                if frame_reg == 0 || opinfo != 0 { return None; }
+            3 => {
+                // UWOP_SET_FPREG
+                if frame_reg == 0 || opinfo != 0 {
+                    return None;
+                }
                 rsp = context_read(context, frame_reg)?.checked_sub(frame_off)?;
             }
-            4 | 5 => { // UWOP_SAVE_NONVOL(_FAR)
-                let off = if op == 4 { slots.get(i)?.3 as u64 * 8 }
-                    else { let lo = slots.get(i)?.3 as u32; let hi = slots.get(i+1)?.3 as u32; (lo | hi << 16) as u64 };
+            4 | 5 => {
+                // UWOP_SAVE_NONVOL(_FAR)
+                let off = if op == 4 {
+                    slots.get(i)?.3 as u64 * 8
+                } else {
+                    let lo = slots.get(i)?.3 as u32;
+                    let hi = slots.get(i + 1)?.3 as u32;
+                    (lo | hi << 16) as u64
+                };
                 context_write(context, opinfo, stack_read_u64(uc, rsp.checked_add(off)?)?)?;
             }
-            6 => { // Version 2 epilog marker.
-                if version != 2 { return None; }
+            6 => {
+                // Version 2 epilog marker.
+                if version != 2 {
+                    return None;
+                }
             }
             7 => return None, // Reserved opcode.
-            8 | 9 => { // UWOP_SAVE_XMM128(_FAR)
-                let offset = if op == 8 { slots.get(i)?.3 as u64 * 16 }
-                    else { let lo = slots.get(i)?.3 as u32; let hi = slots.get(i+1)?.3 as u32; (lo | hi << 16) as u64 };
-                if !(6..=15).contains(&opinfo) { return None; }
+            8 | 9 => {
+                // UWOP_SAVE_XMM128(_FAR)
+                let offset = if op == 8 {
+                    slots.get(i)?.3 as u64 * 16
+                } else {
+                    let lo = slots.get(i)?.3 as u32;
+                    let hi = slots.get(i + 1)?.3 as u32;
+                    (lo | hi << 16) as u64
+                };
+                if !(6..=15).contains(&opinfo) {
+                    return None;
+                }
                 let address = rsp.checked_add(offset)?;
-                if address < STACK_ADDR || address.checked_add(16)? > STACK_ADDR + STACK_SIZE { return None; }
+                if address < STACK_ADDR || address.checked_add(16)? > STACK_ADDR + STACK_SIZE {
+                    return None;
+                }
                 let xmm = uc.mem_read_as_vec(address, 16).ok()?;
                 let xmm_offset = 0x1a0 + (opinfo as usize - 6) * 16;
-                context.get_mut(xmm_offset..xmm_offset + 16)?.copy_from_slice(&xmm);
+                context
+                    .get_mut(xmm_offset..xmm_offset + 16)?
+                    .copy_from_slice(&xmm);
             }
-            10 => { // UWOP_PUSH_MACHFRAME
-                if opinfo > 1 { return None; }
+            10 => {
+                // UWOP_PUSH_MACHFRAME
+                if opinfo > 1 {
+                    return None;
+                }
                 let has_error = opinfo == 1;
                 let rip_offset = if has_error { 8 } else { 0 };
                 let cs_offset = rip_offset + 8;
@@ -651,28 +770,66 @@ fn x64_unwind_one(
             _ => return None,
         }
         i += extra_slots;
-        if i > count_codes { return None; }
+        if i > count_codes {
+            return None;
+        }
     }
-    let establisher = if frame_reg != 0 { context_read(context, frame_reg)?.checked_sub(frame_off)? } else { rsp };
+    let establisher = if frame_reg != 0 {
+        context_read(context, frame_reg)?.checked_sub(frame_off)?
+    } else {
+        rsp
+    };
     let handler = if flags & 3 != 0 {
         let aligned_slots = (count_codes + 1) & !1;
         let handler_slot = code_addr.checked_add((aligned_slots * 2) as u64)?;
         let handler_rva = read_u32(uc, handler_slot)?;
         let handler_addr = base.checked_add(handler_rva as u64)?;
-        if handler_rva == 0 || handler_addr >= base.saturating_add(image_size) { return None; }
-        Some(Seh64Handler { address: handler_addr, table: true, context: context.to_vec(), control_pc,
-            establisher_frame: establisher, function_entry: rf.entry, handler_data: handler_slot + 4 })
-    } else { None };
-    if flags & 4 != 0 { // UNW_FLAG_CHAININFO; nested RUNTIME_FUNCTION follows aligned codes.
-        if chain_depth >= 8 { return None; }
+        if handler_rva == 0 || handler_addr >= base.saturating_add(image_size) {
+            return None;
+        }
+        Some(Seh64Handler {
+            address: handler_addr,
+            table: true,
+            context: context.to_vec(),
+            control_pc,
+            establisher_frame: establisher,
+            function_entry: rf.entry,
+            handler_data: handler_slot + 4,
+        })
+    } else {
+        None
+    };
+    if flags & 4 != 0 {
+        // UNW_FLAG_CHAININFO; nested RUNTIME_FUNCTION follows aligned codes.
+        if chain_depth >= 8 {
+            return None;
+        }
         let chain_addr = code_addr.checked_add((((count_codes + 1) & !1) * 2) as u64)?;
         let chained_begin = read_u32(uc, chain_addr)?;
         let chained_end = read_u32(uc, chain_addr + 4)?;
         let chained_unwind = read_u32(uc, chain_addr + 8)?;
-        if chained_begin >= chained_end || chained_end as u64 > image_size || (chained_unwind & !3) as u64 >= image_size { return None; }
-        let chained = RuntimeFunction64 { begin: chained_begin, end: chained_end, unwind: chained_unwind, entry: chain_addr };
+        if chained_begin >= chained_end
+            || chained_end as u64 > image_size
+            || (chained_unwind & !3) as u64 >= image_size
+        {
+            return None;
+        }
+        let chained = RuntimeFunction64 {
+            begin: chained_begin,
+            end: chained_end,
+            unwind: chained_unwind,
+            entry: chain_addr,
+        };
         let chained_pc = base + chained.end as u64;
-        let (caller_pc, caller_rsp, chained_handler) = x64_unwind_one(uc, base, image_size, chained, chained_pc, context, chain_depth + 1)?;
+        let (caller_pc, caller_rsp, chained_handler) = x64_unwind_one(
+            uc,
+            base,
+            image_size,
+            chained,
+            chained_pc,
+            context,
+            chain_depth + 1,
+        )?;
         return Some((caller_pc, caller_rsp, handler.or(chained_handler)));
     }
     if let Some((machine_pc, machine_rsp)) = machine_frame {
@@ -687,20 +844,44 @@ fn x64_unwind_one(
 
 fn x64_unwind_register(reg: Register) -> Option<u8> {
     Some(match reg {
-        Register::RAX => 0, Register::RCX => 1, Register::RDX => 2, Register::RBX => 3,
-        Register::RSP => 4, Register::RBP => 5, Register::RSI => 6, Register::RDI => 7,
-        Register::R8 => 8, Register::R9 => 9, Register::R10 => 10, Register::R11 => 11,
-        Register::R12 => 12, Register::R13 => 13, Register::R14 => 14, Register::R15 => 15,
+        Register::RAX => 0,
+        Register::RCX => 1,
+        Register::RDX => 2,
+        Register::RBX => 3,
+        Register::RSP => 4,
+        Register::RBP => 5,
+        Register::RSI => 6,
+        Register::RDI => 7,
+        Register::R8 => 8,
+        Register::R9 => 9,
+        Register::R10 => 10,
+        Register::R11 => 11,
+        Register::R12 => 12,
+        Register::R13 => 13,
+        Register::R14 => 14,
+        Register::R15 => 15,
         _ => return None,
     })
 }
 
 fn x64_unwind_iced_register(reg: u8) -> Option<Register> {
     Some(match reg {
-        0 => Register::RAX, 1 => Register::RCX, 2 => Register::RDX, 3 => Register::RBX,
-        4 => Register::RSP, 5 => Register::RBP, 6 => Register::RSI, 7 => Register::RDI,
-        8 => Register::R8, 9 => Register::R9, 10 => Register::R10, 11 => Register::R11,
-        12 => Register::R12, 13 => Register::R13, 14 => Register::R14, 15 => Register::R15,
+        0 => Register::RAX,
+        1 => Register::RCX,
+        2 => Register::RDX,
+        3 => Register::RBX,
+        4 => Register::RSP,
+        5 => Register::RBP,
+        6 => Register::RSI,
+        7 => Register::RDI,
+        8 => Register::R8,
+        9 => Register::R9,
+        10 => Register::R10,
+        11 => Register::R11,
+        12 => Register::R12,
+        13 => Register::R13,
+        14 => Register::R14,
+        15 => Register::R15,
         _ => return None,
     })
 }
@@ -713,22 +894,31 @@ fn x64_iced_memory_address(ins: &iced_x86::Instruction, context: &[u8]) -> Optio
     };
     let index = match ins.memory_index() {
         Register::None => 0,
-        reg => context_read(context, x64_unwind_register(reg)?)?.checked_mul(ins.memory_index_scale() as u64)?,
+        reg => context_read(context, x64_unwind_register(reg)?)?
+            .checked_mul(ins.memory_index_scale() as u64)?,
     };
     let displacement = ins.memory_displacement64() as i64;
     let address = base.checked_add(index)?;
-    if displacement < 0 { address.checked_sub(displacement.unsigned_abs()) }
-    else { address.checked_add(displacement as u64) }
+    if displacement < 0 {
+        address.checked_sub(displacement.unsigned_abs())
+    } else {
+        address.checked_add(displacement as u64)
+    }
 }
 
 /// If RIP is in an x64 epilog, execute its remaining stack/register effects on
 /// the saved CONTEXT. Returns the next caller PC and RSP; `None` means the code
 /// at RIP is not a recognized Windows epilog and normal UNWIND_INFO applies.
 fn x64_unwind_epilog(
-    uc: &Unicorn<'static, ()>, base: u64, rf: RuntimeFunction64, context: &mut [u8],
+    uc: &Unicorn<'static, ()>,
+    base: u64,
+    rf: RuntimeFunction64,
+    context: &mut [u8],
 ) -> Option<(u64, u64)> {
     let control_pc = u64::from_le_bytes(context[0xf8..0x100].try_into().ok()?);
-    if control_pc < base + rf.begin as u64 || control_pc >= base + rf.end as u64 { return None; }
+    if control_pc < base + rf.begin as u64 || control_pc >= base + rf.end as u64 {
+        return None;
+    }
     let info = base.checked_add((rf.unwind & !3) as u64)?;
     let frame_reg = uc.mem_read_as_vec(info + 3, 1).ok()?[0] & 0x0f;
     let max_len = (base + rf.end as u64 - control_pc).min(96) as usize;
@@ -740,35 +930,59 @@ fn x64_unwind_epilog(
     let mut recognized = false;
 
     for _ in 0..24 {
-        if !decoder.can_decode() { return None; }
+        if !decoder.can_decode() {
+            return None;
+        }
         let ins = decoder.decode();
-        if ins.is_invalid() { return None; }
+        if ins.is_invalid() {
+            return None;
+        }
         match ins.mnemonic() {
-            Mnemonic::Add if ins.op0_register() == Register::RSP
-                && matches!(ins.op1_kind(), OpKind::Immediate8to64 | OpKind::Immediate32to64) && !adjusted_rsp && !popped => {
+            Mnemonic::Add
+                if ins.op0_register() == Register::RSP
+                    && matches!(
+                        ins.op1_kind(),
+                        OpKind::Immediate8to64 | OpKind::Immediate32to64
+                    )
+                    && !adjusted_rsp
+                    && !popped =>
+            {
                 let amount = match ins.op1_kind() {
                     OpKind::Immediate8to64 => ins.immediate8to64() as i64,
                     _ => ins.immediate32to64(),
                 };
-                if amount < 0 { return None; }
+                if amount < 0 {
+                    return None;
+                }
                 rsp = rsp.checked_add(amount as u64)?;
                 adjusted_rsp = true;
                 recognized = true;
             }
-            Mnemonic::Lea if frame_reg != 0 && ins.op0_register() == Register::RSP && !adjusted_rsp && !popped
-                && ins.memory_base() == x64_unwind_iced_register(frame_reg)?
-                && ins.memory_index() == Register::None && ins.memory_index_scale() == 1 => {
+            Mnemonic::Lea
+                if frame_reg != 0
+                    && ins.op0_register() == Register::RSP
+                    && !adjusted_rsp
+                    && !popped
+                    && ins.memory_base() == x64_unwind_iced_register(frame_reg)?
+                    && ins.memory_index() == Register::None
+                    && ins.memory_index_scale() == 1 =>
+            {
                 let base_value = context_read(context, frame_reg)?;
                 let displacement = ins.memory_displacement64() as i64;
-                let value = if displacement < 0 { base_value.checked_sub(displacement.unsigned_abs())? }
-                    else { base_value.checked_add(displacement as u64)? };
+                let value = if displacement < 0 {
+                    base_value.checked_sub(displacement.unsigned_abs())?
+                } else {
+                    base_value.checked_add(displacement as u64)?
+                };
                 rsp = value;
                 adjusted_rsp = true;
                 recognized = true;
             }
             Mnemonic::Pop => {
                 let reg = x64_unwind_register(ins.op0_register())?;
-                if !matches!(reg, 3 | 5 | 6 | 7 | 12..=15) { return None; }
+                if !matches!(reg, 3 | 5 | 6 | 7 | 12..=15) {
+                    return None;
+                }
                 let value = stack_read_u64(uc, rsp)?;
                 context_write(context, reg, value)?;
                 rsp = rsp.checked_add(8)?;
@@ -777,27 +991,43 @@ fn x64_unwind_epilog(
             }
             Mnemonic::Ret => {
                 let target = stack_read_u64(uc, rsp)?;
-                let cleanup = if ins.op_count() == 1 && ins.op0_kind() == OpKind::Immediate16 { ins.immediate16() as u64 } else { 0 };
+                let cleanup = if ins.op_count() == 1 && ins.op0_kind() == OpKind::Immediate16 {
+                    ins.immediate16() as u64
+                } else {
+                    0
+                };
                 rsp = rsp.checked_add(8)?.checked_add(cleanup)?;
                 context[0xf8..0x100].copy_from_slice(&target.to_le_bytes());
                 context[0x98..0xa0].copy_from_slice(&rsp.to_le_bytes());
                 return Some((target, rsp));
             }
-            _ if matches!(ins.flow_control(), FlowControl::UnconditionalBranch | FlowControl::IndirectBranch) => {
+            _ if matches!(
+                ins.flow_control(),
+                FlowControl::UnconditionalBranch | FlowControl::IndirectBranch
+            ) =>
+            {
                 context[0x98..0xa0].copy_from_slice(&rsp.to_le_bytes());
                 let target = match ins.flow_control() {
                     FlowControl::UnconditionalBranch => ins.near_branch_target(),
-                    FlowControl::IndirectBranch if recognized && ins.op0_kind() == OpKind::Register => {
+                    FlowControl::IndirectBranch
+                        if recognized && ins.op0_kind() == OpKind::Register =>
+                    {
                         context_read(context, x64_unwind_register(ins.op0_register())?)?
                     }
-                    FlowControl::IndirectBranch if recognized && ins.op0_kind() == OpKind::Memory => {
+                    FlowControl::IndirectBranch
+                        if recognized && ins.op0_kind() == OpKind::Memory =>
+                    {
                         let address = x64_iced_memory_address(&ins, context)?;
                         u64::from_le_bytes(uc.mem_read_as_vec(address, 8).ok()?.try_into().ok()?)
                     }
                     _ => return None,
                 };
-                if !recognized && ins.flow_control() != FlowControl::UnconditionalBranch { return None; }
-                if target >= base + rf.begin as u64 && target < base + rf.end as u64 { return None; }
+                if !recognized && ins.flow_control() != FlowControl::UnconditionalBranch {
+                    return None;
+                }
+                if target >= base + rf.begin as u64 && target < base + rf.end as u64 {
+                    return None;
+                }
                 context[0xf8..0x100].copy_from_slice(&target.to_le_bytes());
                 context[0x98..0xa0].copy_from_slice(&rsp.to_le_bytes());
                 return Some((target, rsp));
@@ -808,35 +1038,64 @@ fn x64_unwind_epilog(
     None
 }
 
-fn x64_unwind_chain(uc: &Unicorn<'static, ()>, base: u64, image_size: u64, rva: u32, size: u32, initial: &[u8]) -> Vec<Seh64Handler> {
+fn x64_unwind_chain(
+    uc: &Unicorn<'static, ()>,
+    base: u64,
+    image_size: u64,
+    rva: u32,
+    size: u32,
+    initial: &[u8],
+) -> Vec<Seh64Handler> {
     let mut handlers = Vec::new();
     let mut context = initial.to_vec();
     let mut control_pc = u64::from_le_bytes(context[0xf8..0x100].try_into().unwrap_or([0; 8]));
     let mut rsp = u64::from_le_bytes(context[0x98..0xa0].try_into().unwrap_or([0; 8]));
     let mut seen = HashSet::new();
     for _ in 0..64 {
-        if control_pc == 0 || rsp < STACK_ADDR || rsp.checked_add(8).map_or(true, |x| x > STACK_ADDR + STACK_SIZE) { break; }
-        if !seen.insert((control_pc, rsp)) { break; }
+        if control_pc == 0
+            || rsp < STACK_ADDR
+            || rsp
+                .checked_add(8)
+                .map_or(true, |x| x > STACK_ADDR + STACK_SIZE)
+        {
+            break;
+        }
+        if !seen.insert((control_pc, rsp)) {
+            break;
+        }
         if let Some(rf) = x64_runtime_function(uc, base, image_size, rva, size, control_pc) {
             if let Some((pc, new_rsp)) = x64_unwind_epilog(uc, base, rf, &mut context) {
-                control_pc = pc; rsp = new_rsp;
+                control_pc = pc;
+                rsp = new_rsp;
                 continue;
             }
             match x64_unwind_one(uc, base, image_size, rf, control_pc, &mut context, 0) {
                 Some((pc, new_rsp, handler)) => {
-                    if let Some(h) = handler { handlers.push(h); }
-                    if new_rsp < rsp { break; }
-                    control_pc = pc; rsp = new_rsp;
+                    if let Some(h) = handler {
+                        handlers.push(h);
+                    }
+                    if new_rsp < rsp {
+                        break;
+                    }
+                    control_pc = pc;
+                    rsp = new_rsp;
                 }
                 None => break,
             }
         } else {
-            let Some(pc) = stack_read_u64(uc, rsp) else { break; };
-            let Some(new_rsp) = rsp.checked_add(8) else { break; };
-            if new_rsp <= rsp { break; }
+            let Some(pc) = stack_read_u64(uc, rsp) else {
+                break;
+            };
+            let Some(new_rsp) = rsp.checked_add(8) else {
+                break;
+            };
+            if new_rsp <= rsp {
+                break;
+            }
             context[0xf8..0x100].copy_from_slice(&pc.to_le_bytes());
             context[0x98..0xa0].copy_from_slice(&new_rsp.to_le_bytes());
-            control_pc = pc; rsp = new_rsp;
+            control_pc = pc;
+            rsp = new_rsp;
         }
     }
     handlers
@@ -844,28 +1103,68 @@ fn x64_unwind_chain(uc: &Unicorn<'static, ()>, base: u64, image_size: u64, rva: 
 
 fn x64_context(uc: &Unicorn<'static, ()>) -> Option<Vec<u8>> {
     let mut c = vec![0u8; 0x4d0];
-    let put = |buf: &mut [u8], off: usize, val: u64| { buf[off..off+8].copy_from_slice(&val.to_le_bytes()); };
+    let put = |buf: &mut [u8], off: usize, val: u64| {
+        buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
+    };
     c[0x30..0x34].copy_from_slice(&0x0010_000bu32.to_le_bytes());
-    for (off, reg) in [(0x78,RegisterX86::RAX),(0x80,RegisterX86::RCX),(0x88,RegisterX86::RDX),(0x90,RegisterX86::RBX),
-        (0x98,RegisterX86::RSP),(0xa0,RegisterX86::RBP),(0xa8,RegisterX86::RSI),(0xb0,RegisterX86::RDI),
-        (0xb8,RegisterX86::R8),(0xc0,RegisterX86::R9),(0xc8,RegisterX86::R10),(0xd0,RegisterX86::R11),
-        (0xd8,RegisterX86::R12),(0xe0,RegisterX86::R13),(0xe8,RegisterX86::R14),(0xf0,RegisterX86::R15),
-        (0xf8,RegisterX86::RIP)] { put(&mut c, off, uc.reg_read(reg as i32).ok()?); }
+    for (off, reg) in [
+        (0x78, RegisterX86::RAX),
+        (0x80, RegisterX86::RCX),
+        (0x88, RegisterX86::RDX),
+        (0x90, RegisterX86::RBX),
+        (0x98, RegisterX86::RSP),
+        (0xa0, RegisterX86::RBP),
+        (0xa8, RegisterX86::RSI),
+        (0xb0, RegisterX86::RDI),
+        (0xb8, RegisterX86::R8),
+        (0xc0, RegisterX86::R9),
+        (0xc8, RegisterX86::R10),
+        (0xd0, RegisterX86::R11),
+        (0xd8, RegisterX86::R12),
+        (0xe0, RegisterX86::R13),
+        (0xe8, RegisterX86::R14),
+        (0xf0, RegisterX86::R15),
+        (0xf8, RegisterX86::RIP),
+    ] {
+        put(&mut c, off, uc.reg_read(reg as i32).ok()?);
+    }
     let flags = uc.reg_read(RegisterX86::EFLAGS as i32).ok()? as u32;
     c[0x44..0x48].copy_from_slice(&flags.to_le_bytes());
     Some(c)
 }
 
 fn restore_x64_context(uc: &mut Unicorn<'static, ()>, c: &[u8]) -> Option<u64> {
-    for (off, reg) in [(0x78,RegisterX86::RAX),(0x80,RegisterX86::RCX),(0x88,RegisterX86::RDX),(0x90,RegisterX86::RBX),
-        (0x98,RegisterX86::RSP),(0xa0,RegisterX86::RBP),(0xa8,RegisterX86::RSI),(0xb0,RegisterX86::RDI),
-        (0xb8,RegisterX86::R8),(0xc0,RegisterX86::R9),(0xc8,RegisterX86::R10),(0xd0,RegisterX86::R11),
-        (0xd8,RegisterX86::R12),(0xe0,RegisterX86::R13),(0xe8,RegisterX86::R14),(0xf0,RegisterX86::R15),
-        (0xf8,RegisterX86::RIP)] {
-        uc.reg_write(reg as i32, u64::from_le_bytes(c[off..off+8].try_into().ok()?)).ok()?;
+    for (off, reg) in [
+        (0x78, RegisterX86::RAX),
+        (0x80, RegisterX86::RCX),
+        (0x88, RegisterX86::RDX),
+        (0x90, RegisterX86::RBX),
+        (0x98, RegisterX86::RSP),
+        (0xa0, RegisterX86::RBP),
+        (0xa8, RegisterX86::RSI),
+        (0xb0, RegisterX86::RDI),
+        (0xb8, RegisterX86::R8),
+        (0xc0, RegisterX86::R9),
+        (0xc8, RegisterX86::R10),
+        (0xd0, RegisterX86::R11),
+        (0xd8, RegisterX86::R12),
+        (0xe0, RegisterX86::R13),
+        (0xe8, RegisterX86::R14),
+        (0xf0, RegisterX86::R15),
+        (0xf8, RegisterX86::RIP),
+    ] {
+        uc.reg_write(
+            reg as i32,
+            u64::from_le_bytes(c[off..off + 8].try_into().ok()?),
+        )
+        .ok()?;
     }
     let ip = u64::from_le_bytes(c[0xf8..0x100].try_into().ok()?);
-    uc.reg_write(RegisterX86::EFLAGS as i32, u32::from_le_bytes(c[0x44..0x48].try_into().ok()?) as u64).ok()?;
+    uc.reg_write(
+        RegisterX86::EFLAGS as i32,
+        u32::from_le_bytes(c[0x44..0x48].try_into().ok()?) as u64,
+    )
+    .ok()?;
     Some(ip)
 }
 
@@ -873,44 +1172,76 @@ fn setup_x64_handler(uc: &mut Unicorn<'static, ()>, active: &Seh64Dispatch) -> O
     let handler = active.handlers.get(active.next_handler)?;
     uc.mem_write(active.context_ptr, &handler.context).ok()?;
     let mut disp = [0u8; 0x50];
-    for (off, value) in [(0x00, handler.control_pc), (0x08, active.image_base),
-        (0x10, handler.function_entry), (0x18, handler.establisher_frame),
-        (0x28, active.context_ptr), (0x30, handler.address), (0x38, handler.handler_data)] {
-        disp[off..off+8].copy_from_slice(&value.to_le_bytes());
+    for (off, value) in [
+        (0x00, handler.control_pc),
+        (0x08, active.image_base),
+        (0x10, handler.function_entry),
+        (0x18, handler.establisher_frame),
+        (0x28, active.context_ptr),
+        (0x30, handler.address),
+        (0x38, handler.handler_data),
+    ] {
+        disp[off..off + 8].copy_from_slice(&value.to_le_bytes());
     }
     uc.mem_write(active.dispatcher_context, &disp).ok()?;
     let call_rsp = (active.prior_rsp.checked_sub(0x80)? & !0xf) - 8;
     write_u64(uc, call_rsp, SEH64_RETURN_ADDR).then_some(())?;
     if handler.table {
-        uc.reg_write(RegisterX86::RCX as i32, active.exception_record).ok()?;
-        uc.reg_write(RegisterX86::RDX as i32, handler.establisher_frame).ok()?;
-        uc.reg_write(RegisterX86::R8 as i32, active.context_ptr).ok()?;
-        uc.reg_write(RegisterX86::R9 as i32, active.dispatcher_context).ok()?;
+        uc.reg_write(RegisterX86::RCX as i32, active.exception_record)
+            .ok()?;
+        uc.reg_write(RegisterX86::RDX as i32, handler.establisher_frame)
+            .ok()?;
+        uc.reg_write(RegisterX86::R8 as i32, active.context_ptr)
+            .ok()?;
+        uc.reg_write(RegisterX86::R9 as i32, active.dispatcher_context)
+            .ok()?;
     } else {
-        uc.reg_write(RegisterX86::RCX as i32, active.exception_pointers).ok()?;
+        uc.reg_write(RegisterX86::RCX as i32, active.exception_pointers)
+            .ok()?;
     }
     uc.reg_write(RegisterX86::RSP as i32, call_rsp).ok()?;
-    uc.reg_write(RegisterX86::RIP as i32, handler.address).ok()?;
+    uc.reg_write(RegisterX86::RIP as i32, handler.address)
+        .ok()?;
     Some(handler.address)
 }
 
-fn begin_x64_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>, fault: SehFault) -> Option<u64> {
+fn begin_x64_seh(
+    uc: &mut Unicorn<'static, ()>,
+    shared: &Rc<RefCell<HookState>>,
+    fault: SehFault,
+) -> Option<u64> {
     let (base, image_size, rva, size, veh_handlers) = {
         let mut s = shared.borrow_mut();
-        if !s.is_64 || s.seh_count >= 128 { return None; }
+        if !s.is_64 || s.seh_count >= 128 {
+            return None;
+        }
         s.seh_count += 1;
-        (s.image_base, s.image_size, s.exception_rva, s.exception_size,
-         s.veh_handlers.iter().map(|(_, h)| *h).collect::<Vec<_>>())
+        (
+            s.image_base,
+            s.image_size,
+            s.exception_rva,
+            s.exception_size,
+            s.veh_handlers.iter().map(|(_, h)| *h).collect::<Vec<_>>(),
+        )
     };
     let ip = fault.instruction;
     let ctx = x64_context(uc)?;
-    let mut handlers: Vec<Seh64Handler> = veh_handlers.into_iter().map(|address| Seh64Handler {
-        address, table: false, context: ctx.clone(), control_pc: ip,
-        establisher_frame: u64::from_le_bytes(ctx[0x98..0xa0].try_into().unwrap_or([0; 8])),
-        function_entry: 0, handler_data: 0,
-    }).collect();
+    let mut handlers: Vec<Seh64Handler> = veh_handlers
+        .into_iter()
+        .map(|address| Seh64Handler {
+            address,
+            table: false,
+            context: ctx.clone(),
+            control_pc: ip,
+            establisher_frame: u64::from_le_bytes(ctx[0x98..0xa0].try_into().unwrap_or([0; 8])),
+            function_entry: 0,
+            handler_data: 0,
+        })
+        .collect();
     handlers.extend(x64_unwind_chain(uc, base, image_size, rva, size, &ctx));
-    if handlers.is_empty() { return None; }
+    if handlers.is_empty() {
+        return None;
+    }
     let rsp = uc.reg_read(RegisterX86::RSP as i32).ok()?;
     let reserve = 0x800u64;
     let record = (rsp.checked_sub(reserve)? & !0xf) + 0x100;
@@ -922,13 +1253,24 @@ fn begin_x64_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>,
     er[0x10..0x18].copy_from_slice(&fault.instruction.to_le_bytes());
     let n = if fault.code == 0xc0000005 { 2u32 } else { 0 };
     er[0x18..0x1c].copy_from_slice(&n.to_le_bytes());
-    if n == 2 { er[0x20..0x28].copy_from_slice(&(fault.access as u64).to_le_bytes()); er[0x28..0x30].copy_from_slice(&fault.address.to_le_bytes()); }
+    if n == 2 {
+        er[0x20..0x28].copy_from_slice(&(fault.access as u64).to_le_bytes());
+        er[0x28..0x30].copy_from_slice(&fault.address.to_le_bytes());
+    }
     uc.mem_write(record, &er).ok()?;
     uc.mem_write(ctx_ptr, &ctx).ok()?;
     uc.mem_write(ptrs, &record.to_le_bytes()).ok()?;
-    uc.mem_write(ptrs+8, &ctx_ptr.to_le_bytes()).ok()?;
-    let active = Seh64Dispatch { context_ptr: ctx_ptr, exception_record: record, exception_pointers: ptrs,
-        dispatcher_context: dispatcher, prior_rsp: rsp, image_base: base, handlers, next_handler: 0 };
+    uc.mem_write(ptrs + 8, &ctx_ptr.to_le_bytes()).ok()?;
+    let active = Seh64Dispatch {
+        context_ptr: ctx_ptr,
+        exception_record: record,
+        exception_pointers: ptrs,
+        dispatcher_context: dispatcher,
+        prior_rsp: rsp,
+        image_base: base,
+        handlers,
+        next_handler: 0,
+    };
     let handler = setup_x64_handler(uc, &active)?;
     shared.borrow_mut().seh64_active = Some(active);
     Some(handler)
@@ -937,14 +1279,19 @@ fn begin_x64_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>,
 fn finish_x64_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let mut active = shared.borrow_mut().seh64_active.take()?;
     let ret = uc.reg_read(RegisterX86::RAX as i32).ok()? as u32;
-    let is_table = active.handlers.get(active.next_handler).is_some_and(|h| h.table);
+    let is_table = active
+        .handlers
+        .get(active.next_handler)
+        .is_some_and(|h| h.table);
     let continue_exec = if is_table { ret == 0 } else { ret == u32::MAX };
     let continue_search = if is_table { ret == 1 } else { ret == 0 };
     if continue_exec {
         let context = uc.mem_read_as_vec(active.context_ptr, 0x4d0).ok()?;
         return restore_x64_context(uc, &context);
     }
-    if !continue_search { return None; }
+    if !continue_search {
+        return None;
+    }
     active.next_handler += 1;
     let _ = active.handlers.get(active.next_handler)?;
     let next = setup_x64_handler(uc, &active)?;
@@ -1016,7 +1363,11 @@ fn restore_x86_seh_context(uc: &mut Unicorn<'static, ()>, ctx: &[u8]) -> Option<
         (0xc0, RegisterX86::EFLAGS),
         (0xc4, RegisterX86::ESP),
     ] {
-        uc.reg_write(reg as i32, u32::from_le_bytes(ctx[off..off + 4].try_into().ok()?) as u64).ok()?;
+        uc.reg_write(
+            reg as i32,
+            u32::from_le_bytes(ctx[off..off + 4].try_into().ok()?) as u64,
+        )
+        .ok()?;
     }
     let ip = u32::from_le_bytes(ctx[0xb8..0xbc].try_into().ok()?);
     uc.reg_write(RegisterX86::EIP as i32, ip as u64).ok()?;
@@ -1033,27 +1384,61 @@ fn begin_x86_seh(
         let vehs = state
             .veh_handlers
             .iter()
-            .filter_map(|(_, h)| u32::try_from(*h).ok().filter(|&a| valid_seh_handler(state.image_base, state.image_size, a)))
+            .filter_map(|(_, h)| {
+                u32::try_from(*h)
+                    .ok()
+                    .filter(|&a| valid_seh_handler(state.image_base, state.image_size, a))
+            })
             .collect::<Vec<_>>();
-        (state.is_64, state.seh_count, state.image_base, state.image_size, vehs)
+        (
+            state.is_64,
+            state.seh_count,
+            state.image_base,
+            state.image_size,
+            vehs,
+        )
     };
-    if is_64 || seh_count >= 128 { return None; }
+    if is_64 || seh_count >= 128 {
+        return None;
+    }
     shared.borrow_mut().seh_count = seh_count + 1;
     let head = u32::from_le_bytes(uc.mem_read_as_vec(TEB_ADDR, 4).ok()?.try_into().ok()?);
-    if veh_handlers.is_empty() && (head == u32::MAX || head == 0) { return None; }
+    if veh_handlers.is_empty() && (head == u32::MAX || head == 0) {
+        return None;
+    }
     let esp = uc.reg_read(RegisterX86::ESP as i32).ok()? as u32;
     let mut context = vec![0u8; 0x2cc];
-    let put = |buf: &mut [u8], off: usize, value: u32| { buf[off..off + 4].copy_from_slice(&value.to_le_bytes()); };
+    let put = |buf: &mut [u8], off: usize, value: u32| {
+        buf[off..off + 4].copy_from_slice(&value.to_le_bytes());
+    };
     put(&mut context, 0x00, 0x0001_0007); // CONTEXT_FULL | CONTEXT_i386
-    for (off, reg) in [(0x9c, RegisterX86::EDI),(0xa0,RegisterX86::ESI),(0xa4,RegisterX86::EBX),
-        (0xa8,RegisterX86::EDX),(0xac,RegisterX86::ECX),(0xb0,RegisterX86::EAX),
-        (0xb4,RegisterX86::EBP),(0xb8,RegisterX86::EIP),(0xc0,RegisterX86::EFLAGS),
-        (0xc4,RegisterX86::ESP)] {
+    for (off, reg) in [
+        (0x9c, RegisterX86::EDI),
+        (0xa0, RegisterX86::ESI),
+        (0xa4, RegisterX86::EBX),
+        (0xa8, RegisterX86::EDX),
+        (0xac, RegisterX86::ECX),
+        (0xb0, RegisterX86::EAX),
+        (0xb4, RegisterX86::EBP),
+        (0xb8, RegisterX86::EIP),
+        (0xc0, RegisterX86::EFLAGS),
+        (0xc4, RegisterX86::ESP),
+    ] {
         put(&mut context, off, uc.reg_read(reg as i32).ok()? as u32);
     }
-    for (off, reg) in [(0x8c,RegisterX86::GS),(0x90,RegisterX86::FS),(0x94,RegisterX86::ES),
-        (0x98,RegisterX86::DS),(0xbc,RegisterX86::CS),(0xc8,RegisterX86::SS)] {
-        put(&mut context, off, uc.reg_read(reg as i32).unwrap_or(0) as u32);
+    for (off, reg) in [
+        (0x8c, RegisterX86::GS),
+        (0x90, RegisterX86::FS),
+        (0x94, RegisterX86::ES),
+        (0x98, RegisterX86::DS),
+        (0xbc, RegisterX86::CS),
+        (0xc8, RegisterX86::SS),
+    ] {
+        put(
+            &mut context,
+            off,
+            uc.reg_read(reg as i32).unwrap_or(0) as u32,
+        );
     }
     let record = esp.checked_sub(0x500)?;
     let ctx_ptr = record.checked_add(0x80)?;
@@ -1096,7 +1481,9 @@ fn begin_x86_seh(
         return Some(handler as u64);
     }
 
-    let (handler, next, sp) = dispatch_next_x86_seh_frame(uc, image_base, image_size, head, record, ctx_ptr, disp_ptr, record)?;
+    let (handler, next, sp) = dispatch_next_x86_seh_frame(
+        uc, image_base, image_size, head, record, ctx_ptr, disp_ptr, record,
+    )?;
     shared.borrow_mut().seh_active = Some(SehDispatch {
         context,
         exception_record: record,
@@ -1114,9 +1501,16 @@ fn begin_x86_seh(
 fn finish_x86_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let (mut active, seh_count, image_base, image_size) = {
         let mut state = shared.borrow_mut();
-        (state.seh_active.take()?, state.seh_count, state.image_base, state.image_size)
+        (
+            state.seh_active.take()?,
+            state.seh_count,
+            state.image_base,
+            state.image_size,
+        )
     };
-    active.context = uc.mem_read_as_vec(active.context_record as u64, 0x2cc).ok()?;
+    active.context = uc
+        .mem_read_as_vec(active.context_record as u64, 0x2cc)
+        .ok()?;
     let eax = uc.reg_read(RegisterX86::EAX as i32).ok()? as u32;
 
     // Active x86 VEH pass before FS:[0] frame handlers
@@ -1129,14 +1523,17 @@ fn finish_x86_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>
         }
         active.veh_index += 1;
         if let Some(&next_veh) = active.veh_handlers.get(active.veh_index) {
-            if seh_count >= 128 { return None; }
+            if seh_count >= 128 {
+                return None;
+            }
             let mut sp = active.exception_record;
             for value in [active.exception_pointers, SEH_RETURN_ADDR as u32] {
                 sp = sp.checked_sub(4)?;
                 uc.mem_write(sp as u64, &value.to_le_bytes()).ok()?;
             }
             uc.reg_write(RegisterX86::ESP as i32, sp as u64).ok()?;
-            uc.reg_write(RegisterX86::EIP as i32, next_veh as u64).ok()?;
+            uc.reg_write(RegisterX86::EIP as i32, next_veh as u64)
+                .ok()?;
             let mut state = shared.borrow_mut();
             state.seh_count = seh_count + 1;
             state.seh_active = Some(active);
@@ -1146,26 +1543,48 @@ fn finish_x86_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>
             return None;
         }
         let (handler, next, sp) = dispatch_next_x86_seh_frame(
-            uc, image_base, image_size, active.next, active.exception_record,
-            active.context_record, active.dispatcher_context, active.exception_record,
+            uc,
+            image_base,
+            image_size,
+            active.next,
+            active.exception_record,
+            active.context_record,
+            active.dispatcher_context,
+            active.exception_record,
         )?;
         let mut state = shared.borrow_mut();
         state.seh_count = seh_count + 1;
-        state.seh_active = Some(SehDispatch { next, initial_esp: sp, ..active });
+        state.seh_active = Some(SehDispatch {
+            next,
+            initial_esp: sp,
+            ..active
+        });
         return Some(handler as u64);
     }
 
     match eax {
         0 => restore_x86_seh_context(uc, &active.context),
         1 => {
-            if active.next == u32::MAX || seh_count >= 128 { return None; }
+            if active.next == u32::MAX || seh_count >= 128 {
+                return None;
+            }
             let (handler, next, sp) = dispatch_next_x86_seh_frame(
-                uc, image_base, image_size, active.next, active.exception_record,
-                active.context_record, active.dispatcher_context, active.initial_esp,
+                uc,
+                image_base,
+                image_size,
+                active.next,
+                active.exception_record,
+                active.context_record,
+                active.dispatcher_context,
+                active.initial_esp,
             )?;
             let mut state = shared.borrow_mut();
             state.seh_count = seh_count + 1;
-            state.seh_active = Some(SehDispatch { next, initial_esp: sp, ..active });
+            state.seh_active = Some(SehDispatch {
+                next,
+                initial_esp: sp,
+                ..active
+            });
             Some(handler as u64)
         }
         _ => None,
@@ -1260,8 +1679,12 @@ impl UnpackerEngine {
         let unpacker = sample.unpacker.clone();
         let image_base = sample.base_addr;
         let image_size = sample.virtualmemorysize;
-        let (exception_rva, exception_size) = sample.opt_header.data_directory.get(3)
-            .map(|d| (d.virtual_address, d.size)).unwrap_or((0, 0));
+        let (exception_rva, exception_size) = sample
+            .opt_header
+            .data_directory
+            .get(3)
+            .map(|d| (d.virtual_address, d.size))
+            .unwrap_or((0, 0));
         let trace_mode = unpacker.trace_mode;
         let is_64 = PeArch::from_pe(sample.pe_header.machine, sample.opt_header.magic).is_64();
         let dllname_to_functionlist = sample.dllname_to_functionlist.clone();
@@ -1379,7 +1802,11 @@ impl UnpackerEngine {
     /// (a guessed return); false = a spec exists but only its constant return is used.
     /// This is the demand list for extending `apicalls::handle_api_call`.
     pub fn unimplemented_apis(&self) -> std::collections::BTreeMap<String, (u64, bool)> {
-        self.hook_state.borrow().api_state.unimplemented_apis.clone()
+        self.hook_state
+            .borrow()
+            .api_state
+            .unimplemented_apis
+            .clone()
     }
 
     /// Object names the run passed to `NtOpenFile` / `NtOpenSection`, in call order.
@@ -1472,10 +1899,8 @@ impl UnpackerEngine {
                         if cookie_va.saturating_add(16) <= img_end {
                             if let Some(comp) = read_u64_mem(uc, cookie_va + 8) {
                                 if comp == 0 || comp == !DEFAULT_COOKIE_64 {
-                                    let _ = uc.mem_write(
-                                        cookie_va + 8,
-                                        &(!INIT_COOKIE_64).to_le_bytes(),
-                                    );
+                                    let _ = uc
+                                        .mem_write(cookie_va + 8, &(!INIT_COOKIE_64).to_le_bytes());
                                 }
                             }
                         }
@@ -1499,10 +1924,8 @@ impl UnpackerEngine {
                         if cookie_va.saturating_add(8) <= img_end {
                             if let Some(comp) = read_u32_mem(uc, cookie_va + 4) {
                                 if comp == 0 || comp == !DEFAULT_COOKIE_32 {
-                                    let _ = uc.mem_write(
-                                        cookie_va + 4,
-                                        &(!INIT_COOKIE_32).to_le_bytes(),
-                                    );
+                                    let _ = uc
+                                        .mem_write(cookie_va + 4, &(!INIT_COOKIE_32).to_le_bytes());
                                 }
                             }
                         }
@@ -1619,7 +2042,8 @@ impl UnpackerEngine {
             PeArch::X64 => Unicorn::new(Arch::X86, Mode::MODE_64),
             PeArch::Arm32 => Unicorn::new(Arch::ARM, Mode::THUMB),
             PeArch::Arm64 => Unicorn::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
-        }.map_err(|e| UnpackerError::EmulatorError(format!("uc_open: {:?}", e)))?;
+        }
+        .map_err(|e| UnpackerError::EmulatorError(format!("uc_open: {:?}", e)))?;
 
         let pe_data = self.sample.raw_bytes.clone();
         let image_base = self.sample.base_addr;
@@ -1629,7 +2053,12 @@ impl UnpackerEngine {
         uc.mem_map(image_base, virtual_size, Prot::ALL)
             .map_err(|e| UnpackerError::EmulatorError(format!("mem_map PE: {:?}", e)))?;
 
-        let mmap_image = get_memory_mapped_image(&pe_data, &self.sample.sections, virtual_size, self.sample.opt_header.size_of_headers);
+        let mmap_image = get_memory_mapped_image(
+            &pe_data,
+            &self.sample.sections,
+            virtual_size,
+            self.sample.opt_header.size_of_headers,
+        );
         uc.mem_write(image_base, &mmap_image)
             .map_err(|e| UnpackerError::EmulatorError(format!("mem_write PE: {:?}", e)))?;
 
@@ -1677,7 +2106,13 @@ impl UnpackerEngine {
         // SizeOfZeroFill zeros; *AddressOfIndex = 0. `thread_local` variables read
         // gs:[0x58][_tls_index]; without it they read through a null pointer.
         if matches!(arch, PeArch::X86 | PeArch::X64) {
-            if let Some(tls) = self.sample.opt_header.data_directory.get(9).filter(|d| d.virtual_address != 0) {
+            if let Some(tls) = self
+                .sample
+                .opt_header
+                .data_directory
+                .get(9)
+                .filter(|d| d.virtual_address != 0)
+            {
                 let w = if is_64 { 8usize } else { 4 };
                 let rd = |uc: &Unicorn<'static, ()>, at: u64, n: usize| -> u64 {
                     let mut b = [0u8; 8];
@@ -1685,12 +2120,19 @@ impl UnpackerEngine {
                     u64::from_le_bytes(b)
                 };
                 let dir = image_base + tls.virtual_address as u64;
-                let (start, end, index_at) = (rd(&uc, dir, w), rd(&uc, dir + w as u64, w), rd(&uc, dir + 2 * w as u64, w));
+                let (start, end, index_at) = (
+                    rd(&uc, dir, w),
+                    rd(&uc, dir + w as u64, w),
+                    rd(&uc, dir + 2 * w as u64, w),
+                );
                 let zero_fill = rd(&uc, dir + 4 * w as u64, 4);
                 let template_len = end.saturating_sub(start).min(16 << 20);
                 let block_len = template_len + zero_fill.min(16 << 20);
                 let region = page_align(0x10 + block_len.max(1));
-                if uc.mem_map(TLS_ADDR, region, Prot::READ | Prot::WRITE).is_ok() {
+                if uc
+                    .mem_map(TLS_ADDR, region, Prot::READ | Prot::WRITE)
+                    .is_ok()
+                {
                     let block = TLS_ADDR + 0x10;
                     let _ = uc.mem_write(TLS_ADDR, &block.to_le_bytes()[..w]);
                     if let Ok(template) = uc.mem_read_as_vec(start, template_len as usize) {
@@ -1746,7 +2188,12 @@ impl UnpackerEngine {
             let mut gdt = [0u8; 32];
             gdt[8..16].copy_from_slice(&x86_segment_descriptor(0, 0x000f_ffff, 0xfa, 0xc0));
             gdt[16..24].copy_from_slice(&x86_segment_descriptor(0, 0x000f_ffff, 0x92, 0xc0));
-            gdt[24..32].copy_from_slice(&x86_segment_descriptor(TEB_ADDR as u32, 0x0fff, 0x92, 0x40));
+            gdt[24..32].copy_from_slice(&x86_segment_descriptor(
+                TEB_ADDR as u32,
+                0x0fff,
+                0x92,
+                0x40,
+            ));
             uc.mem_write(GDT_ADDR, &gdt)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write GDT: {:?}", e)))?;
             let gdtr = unicorn_engine::unicorn_const::uc_x86_mmr {
@@ -1765,10 +2212,18 @@ impl UnpackerEngine {
                 .map_err(|e| UnpackerError::EmulatorError(format!("set GDTR: {:?}", e)))?;
             let cr0 = uc.reg_read(RegisterX86::CR0 as i32).unwrap_or(0);
             uc.reg_write(RegisterX86::CR0 as i32, cr0 | 1)
-                .map_err(|e| UnpackerError::EmulatorError(format!("enable protected mode: {:?}", e)))?;
-            for reg in [RegisterX86::SS, RegisterX86::DS, RegisterX86::ES, RegisterX86::GS] {
-                uc.reg_write(reg as i32, 0x10)
-                    .map_err(|e| UnpackerError::EmulatorError(format!("set data selector: {:?}", e)))?;
+                .map_err(|e| {
+                    UnpackerError::EmulatorError(format!("enable protected mode: {:?}", e))
+                })?;
+            for reg in [
+                RegisterX86::SS,
+                RegisterX86::DS,
+                RegisterX86::ES,
+                RegisterX86::GS,
+            ] {
+                uc.reg_write(reg as i32, 0x10).map_err(|e| {
+                    UnpackerError::EmulatorError(format!("set data selector: {:?}", e))
+                })?;
             }
             uc.reg_write(RegisterX86::FS as i32, 0x18)
                 .map_err(|e| UnpackerError::EmulatorError(format!("set FS selector: {:?}", e)))?;
@@ -1784,10 +2239,16 @@ impl UnpackerEngine {
         // and code reads the Windows version from here instead of calling an API.
         if uc.mem_map(0x7FFE_0000, 0x1000, Prot::READ).is_ok() {
             let mut shared = vec![0u8; 0x1000];
+            shared[0x008..0x010].copy_from_slice(&100_000_000u64.to_le_bytes()); // InterruptTime
+            shared[0x014..0x01C].copy_from_slice(&134_000_000_000_000_000u64.to_le_bytes()); // SystemTime
             shared[0x260..0x264].copy_from_slice(&19045u32.to_le_bytes()); // NtBuildNumber
             shared[0x26C..0x270].copy_from_slice(&10u32.to_le_bytes()); // NtMajorVersion
+            shared[0x320..0x328].copy_from_slice(&100_000u64.to_le_bytes()); // TickCountQuad
             // NtSystemRoot (WCHAR[260] at +0x30)
-            let root: Vec<u8> = r"C:\Windows".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let root: Vec<u8> = r"C:\Windows"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
             shared[0x30..0x30 + root.len()].copy_from_slice(&root);
             let _ = uc.mem_write(0x7FFE_0000, &shared);
         }
@@ -1825,14 +2286,38 @@ impl UnpackerEngine {
         }
 
         // --- Set up LDR entries: the image first, then ntdll, kernel32, KernelBase ---
-        let ldr_entries_base = if is_64 { LDR_ADDR + 0x58 } else { LDR_ADDR + 0x30 };
-        let mut modules = vec![("sample.exe".to_string(), image_base, self.sample.virtualmemorysize as u32)];
+        let ldr_entries_base = if is_64 {
+            LDR_ADDR + 0x58
+        } else {
+            LDR_ADDR + 0x30
+        };
+        let mut modules = vec![(
+            "sample.exe".to_string(),
+            image_base,
+            self.sample.virtualmemorysize as u32,
+        )];
         for want in ["ntdll.dll", "kernel32.dll", "kernelbase.dll"] {
-            modules.extend(dll_bases.iter().filter(|(n, _, _)| n.eq_ignore_ascii_case(want)).cloned());
+            modules.extend(
+                dll_bases
+                    .iter()
+                    .filter(|(n, _, _)| n.eq_ignore_ascii_case(want))
+                    .cloned(),
+            );
         }
-        let rest: Vec<_> = dll_bases.iter().filter(|(n, _, _)| !modules.iter().any(|(m, _, _)| m.eq_ignore_ascii_case(n))).cloned().collect();
+        let rest: Vec<_> = dll_bases
+            .iter()
+            .filter(|(n, _, _)| !modules.iter().any(|(m, _, _)| m.eq_ignore_ascii_case(n)))
+            .cloned()
+            .collect();
         modules.extend(rest);
-        setup_ldr_entries(&mut uc, LDR_ADDR, ldr_entries_base, GDT_ADDR, &modules, is_64)?;
+        setup_ldr_entries(
+            &mut uc,
+            LDR_ADDR,
+            ldr_entries_base,
+            GDT_ADDR,
+            &modules,
+            is_64,
+        )?;
 
         // --- Initialize registers ---
         let esp_val = STACK_START;
@@ -1843,8 +2328,9 @@ impl UnpackerEngine {
             _ => None,
         };
         if let Some(ret) = entry_return {
-            uc.mem_write(esp_val, &ret)
-                .map_err(|e| UnpackerError::EmulatorError(format!("write entry return address: {:?}", e)))?;
+            uc.mem_write(esp_val, &ret).map_err(|e| {
+                UnpackerError::EmulatorError(format!("write entry return address: {:?}", e))
+            })?;
         }
         match arch {
             PeArch::X86 => {
@@ -1907,13 +2393,21 @@ impl UnpackerEngine {
             }
         }
 
-        self.init_kernel_driver_env(&mut uc, arch, image_base, virtual_size as u64, start_addr, esp_val);
+        self.init_kernel_driver_env(
+            &mut uc,
+            arch,
+            image_base,
+            virtual_size as u64,
+            start_addr,
+            esp_val,
+        );
 
         // --- Store imported function info & patch IAT with hook addresses ---
         self.parse_and_patch_imports(&mut uc, image_base)?;
         if is_64 {
             self.redirect_dll_exports(&mut uc, &dll_dir, &dll_bases);
         }
+        self.bind_dll_imports(&mut uc, &dll_dir, &dll_bases);
         {
             let mut hs = self.hook_state.borrow_mut();
             hs.dllname_to_functionlist = self.sample.dllname_to_functionlist.clone();
@@ -1931,7 +2425,11 @@ impl UnpackerEngine {
         let hook_state4 = Rc::clone(&self.hook_state);
         let (api_lo, image_lo, image_hi) = {
             let hs = self.hook_state.borrow();
-            (hs.hook_addr, hs.image_base, hs.image_base.saturating_add(hs.image_size.max(1)) - 1)
+            (
+                hs.hook_addr,
+                hs.image_base,
+                hs.image_base.saturating_add(hs.image_size.max(1)) - 1,
+            )
         };
         // API hook: a code hook over the patched-IAT stub region only. A code hook over
         // all memory ran this closure for every emulated instruction, most of the cost
@@ -2338,36 +2836,113 @@ impl UnpackerEngine {
 
         self.hook_ids.push(code_hook);
 
-        // CPUID / RDTSC: CPU-level environment fingerprinting a VMProtect-style anti-tamper
-        // uses directly, not through any API. We hand `rdtsc` a monotonic fake timestamp with
-        // a small, realistic per-read delta: Unicorn's own TSC jumps implausibly (or not at
-        // all) between two reads, which a timing check reads as "being emulated/stepped" and
-        // bails. The callback writes EDX:EAX and advances RIP past the 2-byte `rdtsc` (0F 31)
-        // so Unicorn does not then overwrite the value with its own.
+        // CPUID / RDTSC(P): provide stable, non-hypervisor CPU information and a
+        // monotonic fake timestamp. Skip each instruction after writing results so
+        // Unicorn cannot overwrite the emulated values.
         {
+            let is_64 = self.is_64();
             let hs_cpuid = Rc::clone(&self.hook_state);
-            if let Ok(h) = uc.add_insn_sys_hook(X86Insn::CPUID, 1, 0, move |_uc| {
-                hs_cpuid.borrow_mut().api_state.cpuid_count += 1;
+            if let Ok(h) = uc.add_insn_sys_hook(X86Insn::CPUID, 1, 0, move |uc| {
+                let (leaf, subleaf) = (
+                    uc.reg_read(RegisterX86::EAX as i32).unwrap_or(0) as u32,
+                    uc.reg_read(RegisterX86::ECX as i32).unwrap_or(0) as u32,
+                );
+                let (eax, ebx, ecx, edx) = match leaf {
+                    0 => (
+                        7u32,
+                        u32::from_le_bytes(*b"Genu"),
+                        u32::from_le_bytes(*b"ntel"),
+                        u32::from_le_bytes(*b"ineI"),
+                    ),
+                    1 => (
+                        0x0009_06EAu32,
+                        0,
+                        (1 << 0) | (1 << 9) | (1 << 19) | (1 << 20) | (1 << 23),
+                        (1 << 0)
+                            | (1 << 4)
+                            | (1 << 5)
+                            | (1 << 8)
+                            | (1 << 9)
+                            | (1 << 15)
+                            | (1 << 23)
+                            | (1 << 24)
+                            | (1 << 25)
+                            | (1 << 26),
+                    ),
+                    7 if subleaf == 0 => (0, 0, 0, 0),
+                    0x8000_0000 => (0x8000_0008u32, 0, 0, 0),
+                    0x8000_0001 => (0, 0, 0, (1 << 11) | (1 << 20) | (1 << 29)),
+                    0x8000_0008 => (0x0000_3028, 0, 0, 0),
+                    _ => (0, 0, 0, 0),
+                };
+                {
+                    let mut g = hs_cpuid.borrow_mut();
+                    g.api_state.cpuid_count = g.api_state.cpuid_count.wrapping_add(1);
+                }
+                let _ = uc.reg_write(RegisterX86::EAX as i32, eax as u64);
+                let _ = uc.reg_write(RegisterX86::EBX as i32, ebx as u64);
+                let _ = uc.reg_write(RegisterX86::ECX as i32, ecx as u64);
+                let _ = uc.reg_write(RegisterX86::EDX as i32, edx as u64);
+                let ip_reg = if is_64 {
+                    RegisterX86::RIP
+                } else {
+                    RegisterX86::EIP
+                };
+                if let Ok(ip) = uc.reg_read(ip_reg as i32) {
+                    let _ = uc.reg_write(ip_reg as i32, ip + 2);
+                }
             }) {
                 self.hook_ids.push(h);
             }
             let hs_rdtsc = Rc::clone(&self.hook_state);
             if let Ok(h) = uc.add_insn_sys_hook(X86Insn::RDTSC, 1, 0, move |uc| {
-                let tsc = {
+                let (tsc, is_64) = {
                     let mut g = hs_rdtsc.borrow_mut();
-                    g.api_state.rdtsc_count += 1;
-                    // ~1500 cycles per read: a short code span between two reads stays well
-                    // under any "too slow" threshold, and is never the 0 delta of a stuck TSC.
+                    g.api_state.rdtsc_count = g.api_state.rdtsc_count.wrapping_add(1);
                     g.api_state.fake_tsc = g.api_state.fake_tsc.wrapping_add(1500);
-                    g.api_state.fake_tsc
+                    (g.api_state.fake_tsc, g.is_64)
                 };
-                let _ = uc.reg_write(RegisterX86::RAX as i32, tsc & 0xFFFF_FFFF);
-                let _ = uc.reg_write(RegisterX86::RDX as i32, tsc >> 32);
-                // Unicorn runs its own `rdtsc` after this hook and would overwrite EDX:EAX, so
-                // step over the 2-byte `rdtsc` (0F 31) to keep our value. Confirmed necessary:
-                // without this skip the VMProtect timing check still sees Unicorn's TSC and bails.
-                if let Ok(rip) = uc.reg_read(RegisterX86::RIP as i32) {
-                    let _ = uc.reg_write(RegisterX86::RIP as i32, rip + 2);
+                let (lo, hi, ip_reg) = if is_64 {
+                    (RegisterX86::RAX, RegisterX86::RDX, RegisterX86::RIP)
+                } else {
+                    (RegisterX86::EAX, RegisterX86::EDX, RegisterX86::EIP)
+                };
+                let _ = uc.reg_write(lo as i32, tsc & 0xFFFF_FFFF);
+                let _ = uc.reg_write(hi as i32, tsc >> 32);
+                if let Ok(ip) = uc.reg_read(ip_reg as i32) {
+                    let _ = uc.reg_write(ip_reg as i32, ip + 2);
+                }
+            }) {
+                self.hook_ids.push(h);
+            }
+            let hs_rdtscp = Rc::clone(&self.hook_state);
+            if let Ok(h) = uc.add_insn_sys_hook(X86Insn::RDTSCP, 1, 0, move |uc| {
+                let (tsc, is_64) = {
+                    let mut g = hs_rdtscp.borrow_mut();
+                    g.api_state.rdtsc_count = g.api_state.rdtsc_count.wrapping_add(1);
+                    g.api_state.fake_tsc = g.api_state.fake_tsc.wrapping_add(1500);
+                    (g.api_state.fake_tsc, g.is_64)
+                };
+                let (lo, hi, aux, ip_reg) = if is_64 {
+                    (
+                        RegisterX86::RAX,
+                        RegisterX86::RDX,
+                        RegisterX86::RCX,
+                        RegisterX86::RIP,
+                    )
+                } else {
+                    (
+                        RegisterX86::EAX,
+                        RegisterX86::EDX,
+                        RegisterX86::ECX,
+                        RegisterX86::EIP,
+                    )
+                };
+                let _ = uc.reg_write(lo as i32, tsc & 0xFFFF_FFFF);
+                let _ = uc.reg_write(hi as i32, tsc >> 32);
+                let _ = uc.reg_write(aux as i32, 0);
+                if let Ok(ip) = uc.reg_read(ip_reg as i32) {
+                    let _ = uc.reg_write(ip_reg as i32, ip + 3);
                 }
             }) {
                 self.hook_ids.push(h);
@@ -2379,7 +2954,8 @@ impl UnpackerEngine {
         // a page this run wrote is unpacked / self-modifying code.
         let block_hook = uc
             .add_block_hook(1, 0, move |uc, addr, size| {
-                if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR {
+                if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR
+                {
                     let _ = uc.emu_stop();
                     return;
                 }
@@ -2389,7 +2965,8 @@ impl UnpackerEngine {
                     let end = addr + (size as u64).max(1);
                     st.blocks_seen = st.blocks_seen.wrapping_add(1);
                     st.total_blocks = st.total_blocks.wrapping_add(1);
-                    let out_of_time = st.blocks_seen & 255 == 0 && st.deadline.is_some_and(|d| Instant::now() >= d);
+                    let out_of_time = st.blocks_seen & 255 == 0
+                        && st.deadline.is_some_and(|d| Instant::now() >= d);
                     let (n, indirect) = match st.block_insns.get(&(addr, size)) {
                         Some(&entry) => entry,
                         None => {
@@ -2403,7 +2980,11 @@ impl UnpackerEngine {
                     }
                     let out_of_budget = st.insn_budget > 0 && st.insn_count >= st.insn_budget;
                     st.insn_count += n as u64;
-                    if out_of_time || out_of_budget || addr >= st.unpacker.endaddr || st.breakpoints.iter().any(|&b| b >= addr && b < end) {
+                    if out_of_time
+                        || out_of_budget
+                        || addr >= st.unpacker.endaddr
+                        || st.breakpoints.iter().any(|&b| b >= addr && b < end)
+                    {
                         true
                     } else if addr >= st.hook_addr && addr < st.hook_addr + 0x100000 {
                         false // API stubs: the code hook handles them
@@ -2415,13 +2996,15 @@ impl UnpackerEngine {
                         let wx_page = if st.written_pages.is_empty() {
                             None
                         } else {
-                            ((addr >> 12)..=((end - 1) >> 12)).find(|p| st.written_pages.contains(p))
+                            ((addr >> 12)..=((end - 1) >> 12))
+                                .find(|p| st.written_pages.contains(p))
                         };
                         if let Some(page) = wx_page {
                             if st.wx_hit.is_none() {
                                 st.wx_hit = Some(addr.max(page << 12));
                             }
-                            let in_image = addr >= st.image_base && addr < st.image_base.saturating_add(st.image_size);
+                            let in_image = addr >= st.image_base
+                                && addr < st.image_base.saturating_add(st.image_size);
                             if !in_image && st.wx_alloc_hit.is_none() {
                                 st.wx_alloc_hit = Some(addr.max(page << 12));
                             }
@@ -2438,7 +3021,10 @@ impl UnpackerEngine {
                             st.stops
                                 .patterns
                                 .iter()
-                                .any(|p| head.len() >= p.len() && p.iter().zip(&head).all(|(b, h)| b.matches(*h)))
+                                .any(|p| {
+                                    head.len() >= p.len()
+                                        && p.iter().zip(&head).all(|(b, h)| b.matches(*h))
+                                })
                                 .then_some(StopHit::Pattern(addr))
                         } else {
                             None
@@ -2450,8 +3036,17 @@ impl UnpackerEngine {
                             log::warn!("Write-execute at {:#x}", addr);
                             true
                         } else if st.unpacker.section_hopping_control
-                            && !idx.is_some_and(|i| st.unpacker.allowed_sections.iter().any(|n| *n == st.sample_sections[i].name))
-                            && !st.unpacker.allowed_addr_ranges.iter().any(|&(lo, hi)| addr >= lo && addr < hi)
+                            && !idx.is_some_and(|i| {
+                                st.unpacker
+                                    .allowed_sections
+                                    .iter()
+                                    .any(|n| *n == st.sample_sections[i].name)
+                            })
+                            && !st
+                                .unpacker
+                                .allowed_addr_ranges
+                                .iter()
+                                .any(|&(lo, hi)| addr >= lo && addr < hi)
                         {
                             log::warn!("Section hopping detected at {:#x}, stopping", addr);
                             true
@@ -2513,15 +3108,22 @@ impl UnpackerEngine {
         // payload into allocated memory and jumps there is a write-execute too.
         let hook_state_alloc = Rc::clone(&self.hook_state);
         let alloc_write_hook = uc
-            .add_mem_hook(UcHookType::MEM_WRITE, apicalls::ALLOC_BASE, apicalls::ALLOC_END - 1, move |_uc, _mem_type, addr, size, _value| {
-                let mut st = hook_state_alloc.borrow_mut();
-                for page in addr >> 12..=(addr + (size as u64).max(1) - 1) >> 12 {
-                    st.written_pages.insert(page);
-                }
-                st.last_code_write = st.insn_count.max(1);
-                true
-            })
-            .map_err(|e| UnpackerError::EmulatorError(format!("add_mem_hook (allocations): {:?}", e)))?;
+            .add_mem_hook(
+                UcHookType::MEM_WRITE,
+                apicalls::ALLOC_BASE,
+                apicalls::ALLOC_END - 1,
+                move |_uc, _mem_type, addr, size, _value| {
+                    let mut st = hook_state_alloc.borrow_mut();
+                    for page in addr >> 12..=(addr + (size as u64).max(1) - 1) >> 12 {
+                        st.written_pages.insert(page);
+                    }
+                    st.last_code_write = st.insn_count.max(1);
+                    true
+                },
+            )
+            .map_err(|e| {
+                UnpackerError::EmulatorError(format!("add_mem_hook (allocations): {:?}", e))
+            })?;
         self.hook_ids.push(alloc_write_hook);
 
         // Invalid memory hook
@@ -2554,14 +3156,32 @@ impl UnpackerEngine {
                                 MemType::FETCH_UNMAPPED | MemType::FETCH_PROT => 8,
                                 _ => 0,
                             };
-                            let instruction = if st.is_64 { uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0) } else { uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0) };
-                            st.seh_fault = Some(SehFault { code: 0xc0000005, address: addr, access, instruction });
-                            st.last_fault = Some(MemFault { address: addr, instruction, access });
+                            let instruction = if st.is_64 {
+                                uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0)
+                            } else {
+                                uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0)
+                            };
+                            st.seh_fault = Some(SehFault {
+                                code: 0xc0000005,
+                                address: addr,
+                                access,
+                                instruction,
+                            });
+                            st.last_fault = Some(MemFault {
+                                address: addr,
+                                instruction,
+                                access,
+                            });
                         }
                     }
                     let eip = uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0);
                     let esp = uc.reg_read(RegisterX86::ESP as i32).unwrap_or(0);
-                    log::error!("Invalid memory access at {:#x} (EIP={:#x}, ESP={:#x})", addr, eip, esp);
+                    log::error!(
+                        "Invalid memory access at {:#x} (EIP={:#x}, ESP={:#x})",
+                        addr,
+                        eip,
+                        esp
+                    );
                     false
                 },
             )
@@ -2571,35 +3191,41 @@ impl UnpackerEngine {
 
         {
             let intr_state = Rc::clone(&self.hook_state);
-            let intr_hook = uc.add_intr_hook(move |uc, interrupt| {
-                let (code, subtract_one, clear_tf) = match interrupt {
-                    0 => (0xC000_0094u32, false, false), // EXCEPTION_INT_DIVIDE_BY_ZERO
-                    1 => (0x8000_0004u32, false, true),  // EXCEPTION_SINGLE_STEP
-                    3 => (0x8000_0003u32, true, false),  // EXCEPTION_BREAKPOINT
-                    4 => (0xC000_0095u32, false, false), // EXCEPTION_INT_OVERFLOW
-                    6 => (0xC000_001Du32, false, false), // EXCEPTION_ILLEGAL_INSTRUCTION
-                    13 => (0xC000_0096u32, false, false), // EXCEPTION_PRIVILEGED_INSTRUCTION
-                    _ => return,
-                };
-                if clear_tf {
-                    if let Ok(eflags) = uc.reg_read(RegisterX86::EFLAGS as i32) {
-                        let _ = uc.reg_write(RegisterX86::EFLAGS as i32, eflags & !0x100);
-                    }
-                }
-                if let Ok(mut st) = intr_state.try_borrow_mut() {
-                    let mut ip = if st.is_64 {
-                        uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0)
-                    } else {
-                        uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0)
+            let intr_hook = uc
+                .add_intr_hook(move |uc, interrupt| {
+                    let (code, subtract_one, clear_tf) = match interrupt {
+                        0 => (0xC000_0094u32, false, false), // EXCEPTION_INT_DIVIDE_BY_ZERO
+                        1 => (0x8000_0004u32, false, true),  // EXCEPTION_SINGLE_STEP
+                        3 => (0x8000_0003u32, true, false),  // EXCEPTION_BREAKPOINT
+                        4 => (0xC000_0095u32, false, false), // EXCEPTION_INT_OVERFLOW
+                        6 => (0xC000_001Du32, false, false), // EXCEPTION_ILLEGAL_INSTRUCTION
+                        13 => (0xC000_0096u32, false, false), // EXCEPTION_PRIVILEGED_INSTRUCTION
+                        _ => return,
                     };
-                    if subtract_one {
-                        ip = ip.saturating_sub(1);
+                    if clear_tf {
+                        if let Ok(eflags) = uc.reg_read(RegisterX86::EFLAGS as i32) {
+                            let _ = uc.reg_write(RegisterX86::EFLAGS as i32, eflags & !0x100);
+                        }
                     }
-                    st.seh_fault = Some(SehFault { code, address: ip, access: 0, instruction: ip });
-                }
-                let _ = uc.emu_stop();
-            })
-            .map_err(|e| UnpackerError::EmulatorError(format!("add_intr_hook: {:?}", e)))?;
+                    if let Ok(mut st) = intr_state.try_borrow_mut() {
+                        let mut ip = if st.is_64 {
+                            uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0)
+                        } else {
+                            uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0)
+                        };
+                        if subtract_one {
+                            ip = ip.saturating_sub(1);
+                        }
+                        st.seh_fault = Some(SehFault {
+                            code,
+                            address: ip,
+                            access: 0,
+                            instruction: ip,
+                        });
+                    }
+                    let _ = uc.emu_stop();
+                })
+                .map_err(|e| UnpackerError::EmulatorError(format!("add_intr_hook: {:?}", e)))?;
             self.hook_ids.push(intr_hook);
 
             // Direct and indirect syscalls (a `syscall` in the sample, or the one in an
@@ -2610,22 +3236,45 @@ impl UnpackerEngine {
                 let sys_state = Rc::clone(&self.hook_state);
                 let sys_hook = uc
                     .add_insn_sys_hook(X86Insn::SYSCALL, 1, 0, move |uc| {
-                        let Ok(mut st) = sys_state.try_borrow_mut() else { return };
-                        let reg = |uc: &Unicorn<'_, ()>, r: RegisterX86| uc.reg_read(r as i32).unwrap_or(0);
+                        let Ok(mut st) = sys_state.try_borrow_mut() else {
+                            return;
+                        };
+                        let reg = |uc: &Unicorn<'_, ()>, r: RegisterX86| {
+                            uc.reg_read(r as i32).unwrap_or(0)
+                        };
                         let ssn = reg(uc, RegisterX86::RAX) as u32;
                         let rsp = reg(uc, RegisterX86::RSP);
-                        let mut args = vec![reg(uc, RegisterX86::R10), reg(uc, RegisterX86::RDX), reg(uc, RegisterX86::R8), reg(uc, RegisterX86::R9)];
+                        let mut args = vec![
+                            reg(uc, RegisterX86::R10),
+                            reg(uc, RegisterX86::RDX),
+                            reg(uc, RegisterX86::R8),
+                            reg(uc, RegisterX86::R9),
+                        ];
                         for i in 0..8u64 {
                             let mut b = [0u8; 8];
-                            let v = if uc.mem_read(rsp + 0x28 + i * 8, &mut b).is_ok() { u64::from_le_bytes(b) } else { 0 };
+                            let v = if uc.mem_read(rsp + 0x28 + i * 8, &mut b).is_ok() {
+                                u64::from_le_bytes(b)
+                            } else {
+                                0
+                            };
                             args.push(v);
                         }
-                        let name = st.syscall_names.get(&ssn).cloned().unwrap_or_else(|| format!("syscall_{ssn:#x}"));
+                        let name = st
+                            .syscall_names
+                            .get(&ssn)
+                            .cloned()
+                            .unwrap_or_else(|| format!("syscall_{ssn:#x}"));
                         let st = &mut *st;
                         let ret = if name.starts_with("syscall_") {
                             0xC000_0002 // STATUS_NOT_IMPLEMENTED
                         } else {
-                            apicalls::handle_api_call(uc, &name, &args, &mut st.api_state, &mut st.dllname_to_functionlist)
+                            apicalls::handle_api_call(
+                                uc,
+                                &name,
+                                &args,
+                                &mut st.api_state,
+                                &mut st.dllname_to_functionlist,
+                            )
                         };
                         if st.behavior_trace.calls.len() < 100_000 {
                             st.behavior_trace.calls.push(ApiCall {
@@ -2636,19 +3285,33 @@ impl UnpackerEngine {
                         }
                         let _ = uc.reg_write(RegisterX86::RAX as i32, ret);
                     })
-                    .map_err(|e| UnpackerError::EmulatorError(format!("add_insn_sys_hook: {:?}", e)))?;
+                    .map_err(|e| {
+                        UnpackerError::EmulatorError(format!("add_insn_sys_hook: {:?}", e))
+                    })?;
                 self.hook_ids.push(sys_hook);
             }
 
             let invalid_state = Rc::clone(&self.hook_state);
-            let invalid_instruction_hook = uc.add_insn_invalid_hook(move |uc| {
-                if let Ok(mut st) = invalid_state.try_borrow_mut() {
-                    let ip = if st.is_64 { uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0) } else { uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0) };
-                    st.seh_fault = Some(SehFault { code: 0xc000001d, address: 0, access: 0, instruction: ip });
-                }
-                false
-            })
-            .map_err(|e| UnpackerError::EmulatorError(format!("add_insn_invalid_hook: {:?}", e)))?;
+            let invalid_instruction_hook = uc
+                .add_insn_invalid_hook(move |uc| {
+                    if let Ok(mut st) = invalid_state.try_borrow_mut() {
+                        let ip = if st.is_64 {
+                            uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0)
+                        } else {
+                            uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0)
+                        };
+                        st.seh_fault = Some(SehFault {
+                            code: 0xc000001d,
+                            address: 0,
+                            access: 0,
+                            instruction: ip,
+                        });
+                    }
+                    false
+                })
+                .map_err(|e| {
+                    UnpackerError::EmulatorError(format!("add_insn_invalid_hook: {:?}", e))
+                })?;
             self.hook_ids.push(invalid_instruction_hook);
         }
 
@@ -2732,7 +3395,9 @@ impl UnpackerEngine {
             .ok_or_else(|| UnpackerError::EmulatorError("engine not initialized".into()))?;
         let aligned_size = page_align(self.sample.virtualmemorysize) as usize;
         if aligned_size == 0 {
-            return Err(UnpackerError::InvalidPeFile("empty virtual image size".into()));
+            return Err(UnpackerError::InvalidPeFile(
+                "empty virtual image size".into(),
+            ));
         }
         let mut snapshot = vec![0_u8; aligned_size];
         let mut offset = 0usize;
@@ -2781,7 +3446,12 @@ impl UnpackerEngine {
         self.hook_state.borrow_mut().unpacker.endaddr = end;
     }
 
-    pub(crate) fn swap_run_limits(&mut self, endaddr: u64, write_exec: bool, sec_hop: bool) -> (u64, bool, bool) {
+    pub(crate) fn swap_run_limits(
+        &mut self,
+        endaddr: u64,
+        write_exec: bool,
+        sec_hop: bool,
+    ) -> (u64, bool, bool) {
         let mut hs = self.hook_state.borrow_mut();
         let prev = (
             hs.unpacker.endaddr,
@@ -2809,12 +3479,23 @@ impl UnpackerEngine {
         let (sections, outside) = (indices(&stops.sections), indices(&stops.outside));
         hs.stop_sections = sections;
         hs.stop_outside = outside;
-        hs.stops = Stops { apis: stops.apis.iter().map(|a| apicalls::normalize_api_name(a)).collect(), ..stops };
+        hs.stops = Stops {
+            apis: stops
+                .apis
+                .iter()
+                .map(|a| apicalls::normalize_api_name(a))
+                .collect(),
+            ..stops
+        };
     }
 
     /// The instruction pointer (x86 / x64).
     pub fn ip(&self) -> Option<u64> {
-        let reg = if self.hook_state.borrow().is_64 { RegisterX86::RIP } else { RegisterX86::EIP };
+        let reg = if self.hook_state.borrow().is_64 {
+            RegisterX86::RIP
+        } else {
+            RegisterX86::EIP
+        };
         self.uc.as_ref()?.reg_read(reg as i32).ok()
     }
 
@@ -2822,11 +3503,17 @@ impl UnpackerEngine {
     /// call ran): x86 stdcall / cdecl from the stack above the return address,
     /// x64 from RCX, RDX, R8, R9 and the stack. Unreadable ones are 0.
     pub fn api_args(&self, n: usize) -> Vec<u64> {
-        let Some(uc) = self.uc.as_ref() else { return vec![0; n] };
+        let Some(uc) = self.uc.as_ref() else {
+            return vec![0; n];
+        };
         let is_64 = self.hook_state.borrow().is_64;
         let stack = |addr: u64, size: usize| -> u64 {
             let mut b = [0u8; 8];
-            if uc.mem_read(addr, &mut b[..size]).is_ok() { u64::from_le_bytes(b) } else { 0 }
+            if uc.mem_read(addr, &mut b[..size]).is_ok() {
+                u64::from_le_bytes(b)
+            } else {
+                0
+            }
         };
         (0..n)
             .map(|i| {
@@ -2836,10 +3523,18 @@ impl UnpackerEngine {
                         1 => uc.reg_read(RegisterX86::RDX as i32).unwrap_or(0),
                         2 => uc.reg_read(RegisterX86::R8 as i32).unwrap_or(0),
                         3 => uc.reg_read(RegisterX86::R9 as i32).unwrap_or(0),
-                        _ => stack(uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0) + 0x28 + (i as u64 - 4) * 8, 8),
+                        _ => stack(
+                            uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0)
+                                + 0x28
+                                + (i as u64 - 4) * 8,
+                            8,
+                        ),
                     }
                 } else {
-                    stack(uc.reg_read(RegisterX86::ESP as i32).unwrap_or(0) + 4 * (i as u64 + 1), 4)
+                    stack(
+                        uc.reg_read(RegisterX86::ESP as i32).unwrap_or(0) + 4 * (i as u64 + 1),
+                        4,
+                    )
                 }
             })
             .collect()
@@ -2855,8 +3550,14 @@ impl UnpackerEngine {
     }
 
     pub fn set_ip(&mut self, ip: u64) -> bool {
-        let reg = if self.hook_state.borrow().is_64 { RegisterX86::RIP } else { RegisterX86::EIP };
-        self.uc.as_mut().is_some_and(|uc| uc.reg_write(reg as i32, ip).is_ok())
+        let reg = if self.hook_state.borrow().is_64 {
+            RegisterX86::RIP
+        } else {
+            RegisterX86::EIP
+        };
+        self.uc
+            .as_mut()
+            .is_some_and(|uc| uc.reg_write(reg as i32, ip).is_ok())
     }
 
     /// Calls the function at `va` with `args` and emulates until it returns: x64 in
@@ -2864,21 +3565,43 @@ impl UnpackerEngine {
     /// frame is built below the current stack pointer, with the entry point's return
     /// address, so the return ends the run (`EmuEnd::EntryReturned`). Returns RAX / EAX,
     /// or why the function did not return.
-    pub fn call_function(&mut self, va: u64, args: &[u64], timeout_us: u64, count: usize) -> Result<u64, String> {
+    pub fn call_function(
+        &mut self,
+        va: u64,
+        args: &[u64],
+        timeout_us: u64,
+        count: usize,
+    ) -> Result<u64, String> {
         let is_64 = self.is_64();
         let uc = self.uc.as_mut().ok_or("engine not initialized")?;
-        let (sp_reg, ax) = if is_64 { (RegisterX86::RSP, RegisterX86::RAX) } else { (RegisterX86::ESP, RegisterX86::EAX) };
+        let (sp_reg, ax) = if is_64 {
+            (RegisterX86::RSP, RegisterX86::RAX)
+        } else {
+            (RegisterX86::ESP, RegisterX86::EAX)
+        };
         let sp = uc.reg_read(sp_reg as i32).map_err(|e| format!("{e:?}"))?;
         // Room for the frames the function builds above ours, aligned as at a call.
         let base = (sp.saturating_sub(0x1000)) & !0xF;
         let word = if is_64 { 8 } else { 4 };
-        let put = |uc: &mut Unicorn<'static, ()>, at: u64, v: u64| uc.mem_write(at, &v.to_le_bytes()[..word as usize]).map_err(|e| format!("{e:?}"));
+        let put = |uc: &mut Unicorn<'static, ()>, at: u64, v: u64| {
+            uc.mem_write(at, &v.to_le_bytes()[..word as usize])
+                .map_err(|e| format!("{e:?}"))
+        };
         if is_64 {
             for (i, &a) in args.iter().enumerate().skip(4) {
                 put(uc, base + 0x20 + (i as u64 - 4) * 8, a)?;
             }
-            for (i, reg) in [RegisterX86::RCX, RegisterX86::RDX, RegisterX86::R8, RegisterX86::R9].into_iter().enumerate() {
-                uc.reg_write(reg as i32, args.get(i).copied().unwrap_or(0)).map_err(|e| format!("{e:?}"))?;
+            for (i, reg) in [
+                RegisterX86::RCX,
+                RegisterX86::RDX,
+                RegisterX86::R8,
+                RegisterX86::R9,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                uc.reg_write(reg as i32, args.get(i).copied().unwrap_or(0))
+                    .map_err(|e| format!("{e:?}"))?;
             }
         } else {
             for (i, &a) in args.iter().enumerate() {
@@ -2887,7 +3610,8 @@ impl UnpackerEngine {
         }
         let entry_sp = base - word;
         put(uc, entry_sp, ENTRY_RETURN_ADDR)?;
-        uc.reg_write(sp_reg as i32, entry_sp).map_err(|e| format!("{e:?}"))?;
+        uc.reg_write(sp_reg as i32, entry_sp)
+            .map_err(|e| format!("{e:?}"))?;
         let run = self.emu_from(va, timeout_us, count);
         if self.end != EmuEnd::EntryReturned {
             let at = self.ip().unwrap_or(0);
@@ -2932,7 +3656,8 @@ impl UnpackerEngine {
             // scheduler tick (~15 ms), so every run cost at least 15-30 ms and every
             // SEH re-run as much again (a 2 KB DLL with 32 exceptions took a second).
             // The limit is checked in the block hook instead, for the whole run.
-            hs.deadline = (timeout_us > 0).then(|| Instant::now() + std::time::Duration::from_micros(timeout_us));
+            hs.deadline = (timeout_us > 0)
+                .then(|| Instant::now() + std::time::Duration::from_micros(timeout_us));
             hs.blocks_seen = 0;
             // The instruction budget, for the whole run like the time limit.
             hs.insn_budget = count as u64;
@@ -2949,24 +3674,48 @@ impl UnpackerEngine {
         let mut first = true;
         loop {
             // An SEH re-run starts only while the run's time is not used up.
-            if !std::mem::take(&mut first) && self.hook_state.borrow().deadline.is_some_and(|d| Instant::now() >= d) {
+            if !std::mem::take(&mut first)
+                && self
+                    .hook_state
+                    .borrow()
+                    .deadline
+                    .is_some_and(|d| Instant::now() >= d)
+            {
                 break;
             }
             result = uc.emu_start(run_from, end_addr, 0, 0);
             let x64 = self.hook_state.borrow().is_64;
-            let sentinel = if x64 { uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0) == SEH64_RETURN_ADDR } else { uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0) == SEH_RETURN_ADDR };
+            let sentinel = if x64 {
+                uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0) == SEH64_RETURN_ADDR
+            } else {
+                uc.reg_read(RegisterX86::EIP as i32).unwrap_or(0) == SEH_RETURN_ADDR
+            };
             if sentinel {
-                let next = if x64 { finish_x64_seh(uc, &self.hook_state) } else { finish_x86_seh(uc, &self.hook_state) };
+                let next = if x64 {
+                    finish_x64_seh(uc, &self.hook_state)
+                } else {
+                    finish_x86_seh(uc, &self.hook_state)
+                };
                 match next {
-                    Some(next_ip) => { run_from = next_ip; continue; }
+                    Some(next_ip) => {
+                        run_from = next_ip;
+                        continue;
+                    }
                     None => break,
                 }
             }
             let fault = self.hook_state.borrow_mut().seh_fault.take();
             if let Some(fault) = fault {
-                let next = if x64 { begin_x64_seh(uc, &self.hook_state, fault) } else { begin_x86_seh(uc, &self.hook_state, fault) };
+                let next = if x64 {
+                    begin_x64_seh(uc, &self.hook_state, fault)
+                } else {
+                    begin_x86_seh(uc, &self.hook_state, fault)
+                };
                 match next {
-                    Some(handler) => { run_from = handler; continue; }
+                    Some(handler) => {
+                        run_from = handler;
+                        continue;
+                    }
                     None => break,
                 }
             }
@@ -3002,7 +3751,13 @@ impl UnpackerEngine {
             self.wx_alloc_hit = hs.wx_alloc_hit;
             self.last_fault = hs.last_fault;
             let x64 = hs.is_64;
-            let pc = uc.reg_read(if x64 { RegisterX86::RIP } else { RegisterX86::EIP } as i32).unwrap_or(0);
+            let pc = uc
+                .reg_read(if x64 {
+                    RegisterX86::RIP
+                } else {
+                    RegisterX86::EIP
+                } as i32)
+                .unwrap_or(0);
             self.stop_api = hs.stop_api.clone();
             self.stop_hit = hs.stop_hit.clone();
             self.end = if !matches!(result, Ok(_) | Err(uc_error::OK)) {
@@ -3038,7 +3793,12 @@ impl UnpackerEngine {
     /// starts with a jump to an API stub instead (`mov rax, stub; jmp rax`), so the call
     /// is answered like an imported one. ntdll's syscall stubs stay as they are: code
     /// reads their first bytes for the syscall number, and their `syscall` is hooked.
-    fn redirect_dll_exports(&mut self, uc: &mut Unicorn<'static, ()>, dll_dir: &Path, dlls: &[(String, u64, u32)]) {
+    fn redirect_dll_exports(
+        &mut self,
+        uc: &mut Unicorn<'static, ()>,
+        dll_dir: &Path,
+        dlls: &[(String, u64, u32)],
+    ) {
         let mut hook_addr = self.hook_addr;
         for (name, base, _) in dlls {
             for (rva, func) in dll_code_exports(&dll_dir.join(name)).iter() {
@@ -3054,7 +3814,11 @@ impl UnpackerEngine {
                 jump.extend_from_slice(&hook_addr.to_le_bytes());
                 jump.extend_from_slice(&[0xFF, 0xE0]);
                 if uc.mem_write(at, &jump).is_ok() {
-                    self.sample.dllname_to_functionlist.entry(name.to_ascii_lowercase()).or_default().push((func.clone(), hook_addr));
+                    self.sample
+                        .dllname_to_functionlist
+                        .entry(name.to_ascii_lowercase())
+                        .or_default()
+                        .push((func.clone(), hook_addr));
                     hook_addr += 8;
                 }
             }
@@ -3062,7 +3826,178 @@ impl UnpackerEngine {
         self.hook_addr = hook_addr;
     }
 
-    fn parse_and_patch_imports(&mut self, uc: &mut Unicorn<'static, ()>, image_base: u64) -> UnpackerResult<()> {
+    /// Binds each mapped system DLL's own import table inside the emulated
+    /// address space.
+    ///
+    /// The system DLLs are mapped from their on-disk image, whose IAT still
+    /// holds RVAs of hint/name entries. Any call such a DLL makes through its
+    /// own imports (KernelBase calling into ntdll, ntdll's Rtl* helpers calling
+    /// each other, ...) jumps to a wild address and faults, which is where
+    /// trace devirtualization kept stopping after a few dozen instructions
+    /// (the trace's exit IP inside a DLL). Each import slot is resolved against
+    /// the other mapped DLLs' code exports — whose entries carry the hook-stub
+    /// redirect or a hooked `syscall` — and the resolved address is written
+    /// into the importing DLL's IAT. Imports with no mapped code target
+    /// (forwarders, data exports, ordinals) get a fresh API-hook slot so the
+    /// hook answers them by name instead of the run dying on an unmapped call.
+    fn bind_dll_imports(
+        &mut self,
+        uc: &mut Unicorn<'static, ()>,
+        dll_dir: &Path,
+        dlls: &[(String, u64, u32)],
+    ) {
+        let is_64 = self.is_64();
+        let thunk = if is_64 { 8usize } else { 4usize };
+        let addr_bytes = |v: u64| -> Vec<u8> {
+            if is_64 {
+                v.to_le_bytes().to_vec()
+            } else {
+                (v as u32).to_le_bytes().to_vec()
+            }
+        };
+
+        let mut by_name: HashMap<String, u64> = HashMap::new();
+        for (name, base, _) in dlls {
+            by_name.insert(name.to_ascii_lowercase(), *base);
+        }
+        // Per target DLL: exported code function -> RVA (cached on disk read).
+        let mut export_maps: HashMap<String, HashMap<String, u32>> = HashMap::new();
+        for (name, _, _) in dlls {
+            let mut m: HashMap<String, u32> = HashMap::new();
+            for (rva, func) in dll_code_exports(&dll_dir.join(name)).iter() {
+                m.insert(func.clone(), *rva);
+            }
+            export_maps.insert(name.to_ascii_lowercase(), m);
+        }
+
+        let mut hook_addr = self.hook_addr;
+        let hook_end = HOOK_ADDR + 0x100000;
+        for (name, base, size) in dlls {
+            let dll_path = dll_dir.join(name);
+            let Ok(dll) = mapped_dll(dll_path.to_string_lossy().as_ref()) else {
+                continue;
+            };
+            let mmap = &dll.3;
+            let Ok((_dos, _pe, opt, _secs)) = parse_pe_bytes(mmap) else {
+                continue;
+            };
+            let Some(imp) = opt
+                .data_directory
+                .get(1)
+                .filter(|d| d.virtual_address != 0 && d.size != 0)
+            else {
+                continue;
+            };
+
+            let mut desc_off = imp.virtual_address as usize;
+            loop {
+                if desc_off + 20 > mmap.len() {
+                    break;
+                }
+                let orig_first =
+                    u32::from_le_bytes(mmap[desc_off..desc_off + 4].try_into().unwrap_or([0; 4]));
+                let name_rva = u32::from_le_bytes(
+                    mmap[desc_off + 12..desc_off + 16]
+                        .try_into()
+                        .unwrap_or([0; 4]),
+                );
+                let first_thunk = u32::from_le_bytes(
+                    mmap[desc_off + 16..desc_off + 20]
+                        .try_into()
+                        .unwrap_or([0; 4]),
+                );
+                if orig_first == 0 && first_thunk == 0 && name_rva == 0 {
+                    break;
+                }
+                desc_off += 20;
+                if first_thunk as u64 >= *size as u64 {
+                    continue;
+                }
+                let target_dll = pe_img_cstring(mmap, name_rva as usize, 0)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let int_base = if orig_first != 0 {
+                    orig_first
+                } else {
+                    first_thunk
+                } as usize;
+                let mut idx = 0usize;
+                loop {
+                    let int_off = int_base + idx * thunk;
+                    let iat_off = first_thunk as usize + idx * thunk;
+                    if int_off + thunk > mmap.len() || iat_off + thunk > mmap.len() {
+                        break;
+                    }
+                    let (is_ord, ordinal, hint_rva) = if is_64 {
+                        let v = u64::from_le_bytes(
+                            mmap[int_off..int_off + 8].try_into().unwrap_or([0; 8]),
+                        );
+                        if v == 0 {
+                            break;
+                        }
+                        (
+                            (v & 0x8000_0000_0000_0000) != 0,
+                            (v & 0xFFFF) as u32,
+                            (v & 0x7FFF_FFFF_FFFF_FFFF) as u32,
+                        )
+                    } else {
+                        let v = u32::from_le_bytes(
+                            mmap[int_off..int_off + 4].try_into().unwrap_or([0; 4]),
+                        );
+                        if v == 0 {
+                            break;
+                        }
+                        ((v & 0x8000_0000) != 0, v & 0xFFFF, v & 0x7FFF_FFFF)
+                    };
+                    idx += 1;
+
+                    if target_dll.is_empty() {
+                        continue;
+                    }
+                    let target_base = by_name.get(&target_dll).copied();
+                    let slot = base + iat_off as u64;
+                    let func_name = if is_ord {
+                        format!("Ordinal{ordinal}")
+                    } else {
+                        match pe_img_cstring(mmap, hint_rva as usize, 2) {
+                            Some(s) => s,
+                            None => continue,
+                        }
+                    };
+                    let resolved = target_base.and_then(|target_base| {
+                        export_maps
+                            .get(&target_dll)
+                            .and_then(|m| m.get(&func_name))
+                            .map(|rva| target_base + *rva as u64)
+                    });
+                    let value = match resolved {
+                        Some(v) => v,
+                        None => {
+                            if hook_addr + 8 > hook_end {
+                                continue;
+                            }
+                            let slot_hook = hook_addr;
+                            hook_addr += 8;
+                            self.sample
+                                .dllname_to_functionlist
+                                .entry(target_dll.clone())
+                                .or_default()
+                                .push((func_name, slot_hook));
+                            slot_hook
+                        }
+                    };
+                    let _ = uc.mem_write(slot, &addr_bytes(value));
+                }
+            }
+        }
+        self.hook_addr = hook_addr;
+    }
+
+    fn parse_and_patch_imports(
+        &mut self,
+        uc: &mut Unicorn<'static, ()>,
+        image_base: u64,
+    ) -> UnpackerResult<()> {
         let raw = &self.sample.raw_bytes;
         let opt = &self.sample.opt_header;
         let sections = &self.sample.sections;
@@ -3077,7 +4012,9 @@ impl UnpackerEngine {
 
         let rva_to_off = |rva: u32| -> Option<usize> {
             for s in sections {
-                if rva >= s.virtual_address && rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data) {
+                if rva >= s.virtual_address
+                    && rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
+                {
                     return Some((rva - s.virtual_address + s.pointer_to_raw_data) as usize);
                 }
             }
@@ -3085,7 +4022,9 @@ impl UnpackerEngine {
         };
 
         let read_cstring = |off: usize| -> Option<String> {
-            if off >= raw.len() { return None; }
+            if off >= raw.len() {
+                return None;
+            }
             let mut end = off;
             while end < raw.len() && raw[end] != 0 && end - off < 256 {
                 end += 1;
@@ -3105,11 +4044,16 @@ impl UnpackerEngine {
         let thunk_size: u32 = if is_64 { 8 } else { 4 };
 
         while desc_off + 20 <= raw.len() {
-            let orig_first_thunk = u32::from_le_bytes(raw[desc_off..desc_off + 4].try_into().unwrap());
-            let time_date_stamp = u32::from_le_bytes(raw[desc_off + 4..desc_off + 8].try_into().unwrap());
-            let forwarder_chain = u32::from_le_bytes(raw[desc_off + 8..desc_off + 12].try_into().unwrap());
-            let name_rva = u32::from_le_bytes(raw[desc_off + 12..desc_off + 16].try_into().unwrap());
-            let first_thunk = u32::from_le_bytes(raw[desc_off + 16..desc_off + 20].try_into().unwrap());
+            let orig_first_thunk =
+                u32::from_le_bytes(raw[desc_off..desc_off + 4].try_into().unwrap());
+            let time_date_stamp =
+                u32::from_le_bytes(raw[desc_off + 4..desc_off + 8].try_into().unwrap());
+            let forwarder_chain =
+                u32::from_le_bytes(raw[desc_off + 8..desc_off + 12].try_into().unwrap());
+            let name_rva =
+                u32::from_le_bytes(raw[desc_off + 12..desc_off + 16].try_into().unwrap());
+            let first_thunk =
+                u32::from_le_bytes(raw[desc_off + 16..desc_off + 20].try_into().unwrap());
 
             if orig_first_thunk == 0 && first_thunk == 0 && name_rva == 0 {
                 break;
@@ -3121,7 +4065,11 @@ impl UnpackerEngine {
                 String::new()
             };
 
-            let thunk_rva_base = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
+            let thunk_rva_base = if orig_first_thunk != 0 {
+                orig_first_thunk
+            } else {
+                first_thunk
+            };
             let mut thunk_idx = 0;
 
             loop {
@@ -3136,12 +4084,16 @@ impl UnpackerEngine {
 
                 let (is_ordinal, ordinal_val, hint_name_rva) = if is_64 {
                     let val = u64::from_le_bytes(raw[t_off..t_off + 8].try_into().unwrap());
-                    if val == 0 { break; }
+                    if val == 0 {
+                        break;
+                    }
                     let ord = (val & 0x8000000000000000) != 0;
                     (ord, (val & 0xFFFF) as u32, (val & 0x7FFFFFFF) as u32)
                 } else {
                     let val = u32::from_le_bytes(raw[t_off..t_off + 4].try_into().unwrap());
-                    if val == 0 { break; }
+                    if val == 0 {
+                        break;
+                    }
                     let ord = (val & 0x80000000) != 0;
                     (ord, val & 0xFFFF, val & 0x7FFFFFFF)
                 };
@@ -3150,7 +4102,8 @@ impl UnpackerEngine {
                     format!("Ordinal{}", ordinal_val)
                 } else if let Some(ibn_off) = rva_to_off(hint_name_rva) {
                     if ibn_off + 2 < raw.len() {
-                        read_cstring(ibn_off + 2).unwrap_or_else(|| format!("Ordinal{}", ordinal_val))
+                        read_cstring(ibn_off + 2)
+                            .unwrap_or_else(|| format!("Ordinal{}", ordinal_val))
                     } else {
                         format!("Ordinal{}", ordinal_val)
                     }
@@ -3162,7 +4115,7 @@ impl UnpackerEngine {
                     dllname_to_functionlist
                         .entry(dll_name.clone())
                         .or_default()
-                            .push((func_name.clone(), hook_addr));
+                        .push((func_name.clone(), hook_addr));
 
                     import_descriptors
                         .entry(dll_name.clone())
@@ -3181,7 +4134,8 @@ impl UnpackerEngine {
                     all_imports.push(format!("{}.{}", dll_name, func_name));
 
                     // Patch IAT in Unicorn memory
-                    let iat_addr = image_base + (first_thunk.wrapping_add(thunk_idx * thunk_size)) as u64;
+                    let iat_addr =
+                        image_base + (first_thunk.wrapping_add(thunk_idx * thunk_size)) as u64;
                     if is_64 {
                         let hook_bytes = hook_addr.to_le_bytes();
                         let _ = uc.mem_write(iat_addr, &hook_bytes);
@@ -3203,17 +4157,30 @@ impl UnpackerEngine {
         // through LoadLibrary / GetProcAddress at start): still hint / name RVAs in the
         // file. Bound to stubs like the real ones, so code that runs without that start
         // (a single called function, an entry stub that skipped it) reaches the APIs.
-        let real_iat: HashSet<u64> = dllname_to_functionlist.values().flatten().map(|(_, a)| *a).collect();
+        let real_iat: HashSet<u64> = dllname_to_functionlist
+            .values()
+            .flatten()
+            .map(|(_, a)| *a)
+            .collect();
         let _ = real_iat;
-        for (slot_rva, name) in hidden_iat_slots(raw, sections, opt.size_of_image, thunk_size, &rva_to_off) {
+        for (slot_rva, name) in
+            hidden_iat_slots(raw, sections, opt.size_of_image, thunk_size, &rva_to_off)
+        {
             let iat_addr = image_base + slot_rva as u64;
             let mut cur = [0u8; 8];
             // Real import slots are patched already (no longer an RVA in memory).
-            if uc.mem_read(iat_addr, &mut cur[..thunk_size as usize]).is_err() || u64::from_le_bytes(cur) >= opt.size_of_image as u64 {
+            if uc
+                .mem_read(iat_addr, &mut cur[..thunk_size as usize])
+                .is_err()
+                || u64::from_le_bytes(cur) >= opt.size_of_image as u64
+            {
                 continue;
             }
             let dll = "msvcrt.dll".to_string();
-            dllname_to_functionlist.entry(dll.clone()).or_default().push((name.clone(), hook_addr));
+            dllname_to_functionlist
+                .entry(dll.clone())
+                .or_default()
+                .push((name.clone(), hook_addr));
             all_imports.push(format!("{dll}.{name}"));
             let bytes = hook_addr.to_le_bytes();
             let _ = uc.mem_write(iat_addr, &bytes[..thunk_size as usize]);
@@ -3233,7 +4200,13 @@ impl UnpackerEngine {
             .uc
             .as_ref()
             .ok_or_else(|| UnpackerError::EmulatorError("engine not initialized".into()))?;
-        crate::unpacker::imagedump::dump_image(uc, self.sample.base_addr, self.sample.virtualmemorysize, &self.dump_context(), file_path)
+        crate::unpacker::imagedump::dump_image(
+            uc,
+            self.sample.base_addr,
+            self.sample.virtualmemorysize,
+            &self.dump_context(),
+            file_path,
+        )
     }
 
     /// Dump the emulated PE image to a byte vector (no file I/O).
@@ -3242,7 +4215,12 @@ impl UnpackerEngine {
             .uc
             .as_ref()
             .ok_or_else(|| UnpackerError::EmulatorError("engine not initialized".into()))?;
-        crate::unpacker::imagedump::dump_image_to_bytes(uc, self.sample.base_addr, self.sample.virtualmemorysize, &self.dump_context())
+        crate::unpacker::imagedump::dump_image_to_bytes(
+            uc,
+            self.sample.base_addr,
+            self.sample.virtualmemorysize,
+            &self.dump_context(),
+        )
     }
 
     /// The run wrote into an executable section of the image (UPX0, a packer's
@@ -3269,7 +4247,8 @@ impl UnpackerEngine {
             .iter()
             .filter(|&&p| {
                 let a = p << 12;
-                (apicalls::ALLOC_BASE..apicalls::ALLOC_END).contains(&a) || code.iter().any(|&(lo, hi)| a + PAGE_SIZE > lo && a < hi)
+                (apicalls::ALLOC_BASE..apicalls::ALLOC_END).contains(&a)
+                    || code.iter().any(|&(lo, hi)| a + PAGE_SIZE > lo && a < hi)
             })
             .count()
     }
@@ -3278,7 +4257,8 @@ impl UnpackerEngine {
     /// its last quarter: whatever writes code was still at it when the run ended.
     fn writing_code_at_end(&self) -> bool {
         let hs = self.hook_state.borrow();
-        hs.last_code_write > 0 && hs.insn_count.saturating_sub(hs.last_code_write) <= hs.insn_count / 4
+        hs.last_code_write > 0
+            && hs.insn_count.saturating_sub(hs.last_code_write) <= hs.insn_count / 4
     }
 
     fn alloc_pages_written(&self) -> usize {
@@ -3309,7 +4289,9 @@ impl UnpackerEngine {
         let mut ran = false;
         while left > 0 {
             let Some(ip) = self.ip() else { break };
-            let time = deadline.saturating_duration_since(Instant::now()).as_micros() as u64;
+            let time = deadline
+                .saturating_duration_since(Instant::now())
+                .as_micros() as u64;
             if time == 0 {
                 break;
             }
@@ -3322,7 +4304,10 @@ impl UnpackerEngine {
             let now_calls = self.behavior_trace.calls.len();
             let code_progressed = now > pages && self.writing_code_at_end();
             let vm_progressed = now_alloc > alloc_pages || now_calls > calls_seen;
-            if self.wx_hit.is_some() || self.end != EmuEnd::Finished || !(code_progressed || vm_progressed) {
+            if self.wx_hit.is_some()
+                || self.end != EmuEnd::Finished
+                || !(code_progressed || vm_progressed)
+            {
                 break;
             }
             pages = now;
@@ -3385,7 +4370,9 @@ impl UnpackerEngine {
             if total_read >= MAX_HARVEST_TOTAL || hi <= lo {
                 break;
             }
-            let len = (hi - lo).min(MAX_HARVEST_REGION).min((MAX_HARVEST_TOTAL - total_read) as u64) as usize;
+            let len = (hi - lo)
+                .min(MAX_HARVEST_REGION)
+                .min((MAX_HARVEST_TOTAL - total_read) as u64) as usize;
             if len < 64 {
                 continue;
             }
@@ -3407,12 +4394,18 @@ impl UnpackerEngine {
                         let dumped = self
                             .uc
                             .as_ref()
-                            .and_then(|u| crate::unpacker::imagedump::dump_image_to_bytes(u, pe_base, img_size, &ctx).ok())
+                            .and_then(|u| {
+                                crate::unpacker::imagedump::dump_image_to_bytes(
+                                    u, pe_base, img_size, &ctx,
+                                )
+                                .ok()
+                            })
                             .filter(|d| !d.is_empty());
                         if let Some(ip) = saved_ip {
                             self.set_ip(ip);
                         }
-                        let pe_bytes = dumped.unwrap_or_else(|| buf[off..off + img_size as usize].to_vec());
+                        let pe_bytes =
+                            dumped.unwrap_or_else(|| buf[off..off + img_size as usize].to_vec());
                         payloads.push(HarvestedPayload {
                             base: pe_base,
                             size: pe_bytes.len(),
@@ -3505,22 +4498,44 @@ impl UnpackerEngine {
     /// the image: entry point = `addr` when it lies in that PE, else its own.
     pub fn region_payload(&mut self, addr: u64) -> Option<AllocPayload> {
         let uc = self.uc.as_ref()?;
-        let region = uc.mem_regions().ok()?.into_iter().find(|r| addr >= r.begin && addr <= r.end)?;
+        let region = uc
+            .mem_regions()
+            .ok()?
+            .into_iter()
+            .find(|r| addr >= r.begin && addr <= r.end)?;
         let len = (region.end - region.begin + 1).min(MAX_REGION_DUMP);
         let memory = uc.mem_read_as_vec(region.begin, len as usize).ok()?;
         let pe_base = (0..memory.len())
             .step_by(PAGE_SIZE as usize)
-            .find_map(|off| mapped_pe_size(&memory[off..]).map(|(size, ep)| (region.begin + off as u64, size, ep)));
+            .find_map(|off| {
+                mapped_pe_size(&memory[off..])
+                    .map(|(size, ep)| (region.begin + off as u64, size, ep))
+            });
         let pe = pe_base.and_then(|(base, size, ep)| {
-            let entry = if addr >= base && addr < base + size { addr } else { base + ep as u64 };
+            let entry = if addr >= base && addr < base + size {
+                addr
+            } else {
+                base + ep as u64
+            };
             let saved = self.ip()?;
             self.set_ip(entry);
             let ctx = self.dump_context();
-            let dumped = crate::unpacker::imagedump::dump_image_to_bytes(self.uc.as_ref()?, base, size, &ctx).ok();
+            let dumped = crate::unpacker::imagedump::dump_image_to_bytes(
+                self.uc.as_ref()?,
+                base,
+                size,
+                &ctx,
+            )
+            .ok();
             self.set_ip(saved);
             dumped.filter(|d| !d.is_empty())
         });
-        Some(AllocPayload { base: region.begin, entry: addr, memory, pe })
+        Some(AllocPayload {
+            base: region.begin,
+            entry: addr,
+            memory,
+            pe,
+        })
     }
 
     fn dump_context(&self) -> crate::unpacker::imagedump::DumpContext {
@@ -3531,9 +4546,16 @@ impl UnpackerEngine {
         let dump_imports = if self.sample.original_imports.is_empty() {
             self.sample.dllname_to_functionlist.clone()
         } else {
-            self.sample.original_imports.iter().map(|id| {
-                (id.dll_name.clone(), id.imports.iter().map(|name| (name.clone(), 0)).collect())
-            }).collect()
+            self.sample
+                .original_imports
+                .iter()
+                .map(|id| {
+                    (
+                        id.dll_name.clone(),
+                        id.imports.iter().map(|name| (name.clone(), 0)).collect(),
+                    )
+                })
+                .collect()
         };
         crate::unpacker::imagedump::DumpContext {
             virtualmemorysize: self.sample.virtualmemorysize,
@@ -3541,8 +4563,11 @@ impl UnpackerEngine {
             ntp: HashMap::new(),
             dllname_to_functionlist: dump_imports,
             allocated_chunks: self.sample.allocated_chunks.clone(),
-            original_imports: self.sample.original_imports.iter().map(|id| {
-                crate::unpacker::imagedump::ImportDescriptor {
+            original_imports: self
+                .sample
+                .original_imports
+                .iter()
+                .map(|id| crate::unpacker::imagedump::ImportDescriptor {
                     characteristics: id.characteristics,
                     time_date_stamp: id.time_date_stamp,
                     forwarder_chain: id.forwarder_chain,
@@ -3550,10 +4575,13 @@ impl UnpackerEngine {
                     first_thunk: id.first_thunk,
                     dll_name: id.dll_name.clone(),
                     imports: id.imports.clone(),
-                }
-            }).collect(),
-            sections: self.sample.sections.iter().map(|s| {
-                crate::unpacker::imagedump::Section {
+                })
+                .collect(),
+            sections: self
+                .sample
+                .sections
+                .iter()
+                .map(|s| crate::unpacker::imagedump::Section {
                     name: s.name.clone(),
                     virtual_size: s.virtual_size,
                     virtual_address: s.virtual_address,
@@ -3564,8 +4592,8 @@ impl UnpackerEngine {
                     number_of_relocations: 0,
                     number_of_linenumbers: 0,
                     characteristics: s.characteristics,
-                }
-            }).collect(),
+                })
+                .collect(),
         }
     }
 }
@@ -3601,7 +4629,10 @@ const MAX_REGION_DUMP: u64 = 64 << 20;
 /// SizeOfImage (page aligned, within `mem`) and entry point RVA.
 fn mapped_pe_size(mem: &[u8]) -> Option<(u64, u32)> {
     let rd16 = |o: usize| mem.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let rd32 = |o: usize| mem.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let rd32 = |o: usize| {
+        mem.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     if mem.get(..2)? != b"MZ" {
         return None;
     }
@@ -3620,7 +4651,10 @@ fn mapped_pe_size(mem: &[u8]) -> Option<(u64, u32)> {
 
 fn raw_pe_end(mem: &[u8]) -> Option<usize> {
     let rd16 = |o: usize| mem.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
-    let rd32 = |o: usize| mem.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let rd32 = |o: usize| {
+        mem.get(o..o + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     if mem.get(..2)? != b"MZ" {
         return None;
     }
@@ -3705,7 +4739,11 @@ pub(crate) fn collect_strings_from_bytes(
     while j + 1 < buf.len() {
         if (0x20..=0x7E).contains(&buf[j]) && buf[j + 1] == 0 {
             let mut chars = String::new();
-            while j + 1 < buf.len() && (0x20..=0x7E).contains(&buf[j]) && buf[j + 1] == 0 && chars.len() < 512 {
+            while j + 1 < buf.len()
+                && (0x20..=0x7E).contains(&buf[j])
+                && buf[j + 1] == 0
+                && chars.len() < 512
+            {
                 chars.push(buf[j] as char);
                 j += 2;
             }
@@ -3817,7 +4855,12 @@ pub fn read_cstring(uc: &Unicorn<'_, ()>, addr: u64) -> String {
 /// image base, then every section at its RVA. Without the headers the image cannot be
 /// dumped (`dump_bytes` parses them from emulated memory), and code that reads its own
 /// headers (packers do) sees zeros.
-pub(crate) fn get_memory_mapped_image(data: &[u8], sections: &[Section], virtual_size: u64, size_of_headers: u32) -> Vec<u8> {
+pub(crate) fn get_memory_mapped_image(
+    data: &[u8],
+    sections: &[Section],
+    virtual_size: u64,
+    size_of_headers: u32,
+) -> Vec<u8> {
     let mut image = vec![0u8; virtual_size as usize];
     let headers = (size_of_headers as usize).min(data.len()).min(image.len());
     image[..headers].copy_from_slice(&data[..headers]);
@@ -3853,21 +4896,38 @@ pub fn system_dll_dir_for(is_64: bool) -> std::path::PathBuf {
         // The bitness must match: a DLL of the other one is refused when it is mapped.
         std::fs::read(&k).ok().and_then(|b| {
             let e = u32::from_le_bytes(b.get(0x3c..0x40)?.try_into().ok()?) as usize;
-            Some(u16::from_le_bytes(b.get(e + 24..e + 26)?.try_into().ok()?) == if is_64 { 0x20b } else { 0x10b })
+            Some(
+                u16::from_le_bytes(b.get(e + 24..e + 26)?.try_into().ok()?)
+                    == if is_64 { 0x20b } else { 0x10b },
+            )
         }) == Some(true)
     };
-    let (env, folder) = if is_64 { ("HYDRADRAGON_DLLS64", "DLLs64") } else { ("HYDRADRAGON_DLLS", "DLLs") };
+    let (env, folder) = if is_64 {
+        ("HYDRADRAGON_DLLS64", "DLLs64")
+    } else {
+        ("HYDRADRAGON_DLLS", "DLLs")
+    };
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     candidates.extend(std::env::var_os(env).map(std::path::PathBuf::from));
     if !is_64 {
         candidates.extend(std::env::var_os("HYDRADRAGON_DLLS").map(std::path::PathBuf::from));
     }
-    candidates.extend(std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(folder))));
+    candidates.extend(
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.join(folder))),
+    );
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder));
-    let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    let windows = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\Windows".into());
     candidates.push(windows.join(if is_64 { "System32" } else { "SysWOW64" }));
     candidates.push(windows.join("System32"));
-    candidates.iter().find(|d| has_dlls(d)).cloned().unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))
+    candidates
+        .iter()
+        .find(|d| has_dlls(d))
+        .cloned()
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))
 }
 
 /// Maps a system DLL at its image base. A DLL of the other bitness (an x86 kernel32 for
@@ -3890,7 +4950,13 @@ fn load_dll_into_emu(
     // 64-bit system DLLs all prefer 0x180000000 (ASLR places them apart): when the
     // preferred base is taken, the DLL goes where Windows puts system DLLs, without
     // relocating it (its code is RIP-relative; exports and stubs are read by RVA).
-    let candidates = std::iter::once(image_base).chain((1..16u64).map(|i| if is_64 { 0x7FF8_0000_0000 + i * 0x1000_0000 } else { 0x7000_0000 + i * 0x0100_0000 }));
+    let candidates = std::iter::once(image_base).chain((1..16u64).map(|i| {
+        if is_64 {
+            0x7FF8_0000_0000 + i * 0x1000_0000
+        } else {
+            0x7000_0000 + i * 0x0100_0000
+        }
+    }));
     let mut mapped = None;
     for base in candidates {
         if uc.mem_map(base, virtual_size, Prot::ALL).is_ok() {
@@ -3898,7 +4964,9 @@ fn load_dll_into_emu(
             break;
         }
     }
-    let image_base = mapped.ok_or_else(|| UnpackerError::EmulatorError(format!("mem_map DLL {dll_path}: no free base")))?;
+    let image_base = mapped.ok_or_else(|| {
+        UnpackerError::EmulatorError(format!("mem_map DLL {dll_path}: no free base"))
+    })?;
 
     uc.mem_write(image_base, mmap)
         .map_err(|e| UnpackerError::EmulatorError(format!("mem_write DLL: {:?}", e)))?;
@@ -3912,7 +4980,8 @@ fn load_dll_into_emu(
 type MappedDll = std::sync::Arc<(bool, u64, u64, Vec<u8>)>;
 
 fn mapped_dll(dll_path: &str) -> UnpackerResult<MappedDll> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, MappedDll>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, MappedDll>>> =
+        std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(d) = cache.lock().unwrap().get(dll_path) {
         return Ok(d.clone());
@@ -3921,8 +4990,16 @@ fn mapped_dll(dll_path: &str) -> UnpackerResult<MappedDll> {
     let (_, _, opt_header, sections) = parse_pe_bytes(&data)?;
     let virtual_size = get_virtual_memory_size(&sections);
     let mmap = get_memory_mapped_image(&data, &sections, virtual_size, opt_header.size_of_headers);
-    let d: MappedDll = std::sync::Arc::new((opt_header.magic == 0x20b, opt_header.image_base as u64, virtual_size, mmap));
-    cache.lock().unwrap().insert(dll_path.to_string(), d.clone());
+    let d: MappedDll = std::sync::Arc::new((
+        opt_header.magic == 0x20b,
+        opt_header.image_base as u64,
+        virtual_size,
+        mmap,
+    ));
+    cache
+        .lock()
+        .unwrap()
+        .insert(dll_path.to_string(), d.clone());
     Ok(d)
 }
 
@@ -3952,8 +5029,13 @@ fn hidden_iat_slots(
     let mut out = Vec::new();
     let step = thunk_size as usize;
     for sec in sections {
-        let (start, len) = (sec.pointer_to_raw_data as usize, sec.size_of_raw_data as usize);
-        let Some(data) = raw.get(start..start + len.min(raw.len().saturating_sub(start))) else { continue };
+        let (start, len) = (
+            sec.pointer_to_raw_data as usize,
+            sec.size_of_raw_data as usize,
+        );
+        let Some(data) = raw.get(start..start + len.min(raw.len().saturating_sub(start))) else {
+            continue;
+        };
         let mut run: Vec<(u32, String)> = Vec::new();
         let mut flush = |run: &mut Vec<(u32, String)>| {
             if run.len() >= 2 {
@@ -3977,7 +5059,9 @@ fn hidden_iat_slots(
 /// (RVA, name) of a DLL's named exports that are code (in an executable section, not
 /// forwarders), read once per process.
 fn dll_code_exports(path: &Path) -> std::sync::Arc<Vec<(u32, String)>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<std::path::PathBuf, std::sync::Arc<Vec<(u32, String)>>>>> = std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<std::path::PathBuf, std::sync::Arc<Vec<(u32, String)>>>>,
+    > = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(v) = cache.lock().unwrap().get(path) {
         return v.clone();
@@ -3985,7 +5069,13 @@ fn dll_code_exports(path: &Path) -> std::sync::Arc<Vec<(u32, String)>> {
     let mut out = Vec::new();
     if let Ok(bytes) = std::fs::read(path) {
         if let Ok(pe) = pefile_rs::PE::parse(&bytes) {
-            let exec = |rva: u32| pe.sections.iter().any(|s| s.virtual_address <= rva && rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data) && s.characteristics & 0x2000_0000 != 0);
+            let exec = |rva: u32| {
+                pe.sections.iter().any(|s| {
+                    s.virtual_address <= rva
+                        && rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
+                        && s.characteristics & 0x2000_0000 != 0
+                })
+            };
             for e in pe.exports.iter() {
                 for sym in &e.symbols {
                     if let (Some(n), None) = (&sym.name, &sym.forwarder) {
@@ -4005,21 +5095,45 @@ fn dll_code_exports(path: &Path) -> std::sync::Arc<Vec<(u32, String)>> {
     v
 }
 
+/// NUL-terminated string inside a memory-mapped PE image at `rva`, after `skip`
+/// leading bytes (a hint/name entry's 2-byte hint, for example).
+fn pe_img_cstring(img: &[u8], rva: usize, skip: usize) -> Option<String> {
+    let start = rva.checked_add(skip)?;
+    let rest = img.get(start..)?;
+    let len = rest.iter().position(|&b| b == 0)?;
+    if len == 0 || len > 256 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&rest[..len]).into_owned())
+}
+
 /// Syscall number -> `Nt` name for one ntdll: its `Zw` exports sorted by address
 /// (the stubs are laid out in number order). The same way samples that avoid the stub
 /// bytes find the numbers, so both agree with the ntdll the emulator runs.
 fn syscall_table(ntdll: &Path) -> HashMap<u32, String> {
-    let Ok(bytes) = std::fs::read(ntdll) else { return HashMap::new() };
-    let Ok(pe) = pefile_rs::PE::parse(&bytes) else { return HashMap::new() };
+    let Ok(bytes) = std::fs::read(ntdll) else {
+        return HashMap::new();
+    };
+    let Ok(pe) = pefile_rs::PE::parse(&bytes) else {
+        return HashMap::new();
+    };
     let mut zw: Vec<(u32, String)> = pe
         .exports
         .iter()
         .flat_map(|e| e.symbols.iter())
-        .filter_map(|s| s.name.as_ref().filter(|n| n.starts_with("Zw")).map(|n| (s.address, format!("Nt{}", &n[2..]))))
+        .filter_map(|s| {
+            s.name
+                .as_ref()
+                .filter(|n| n.starts_with("Zw"))
+                .map(|n| (s.address, format!("Nt{}", &n[2..])))
+        })
         .collect();
     zw.sort();
     zw.dedup_by_key(|(a, _)| *a);
-    zw.into_iter().enumerate().map(|(i, (_, n))| (i as u32, n)).collect()
+    zw.into_iter()
+        .enumerate()
+        .map(|(i, (_, n))| (i as u32, n))
+        .collect()
 }
 
 fn setup_ldr_entries(
@@ -4036,20 +5150,32 @@ fn setup_ldr_entries(
     // The image is first in load and memory order and not in initialization order.
     // Every entry has its FullDllName and BaseDllName, for walkers that look modules
     // up by (hashed) name.
-    let (ptr, entry_size) = if is_64 { (8u64, 0x80u64) } else { (4u64, LDR_ENTRY_SIZE) };
-    let heads = if is_64 { [0x10u64, 0x20, 0x30] } else { [0x0Cu64, 0x14, 0x1C] };
+    let (ptr, entry_size) = if is_64 {
+        (8u64, 0x80u64)
+    } else {
+        (4u64, LDR_ENTRY_SIZE)
+    };
+    let heads = if is_64 {
+        [0x10u64, 0x20, 0x30]
+    } else {
+        [0x0Cu64, 0x14, 0x1C]
+    };
     let link_off = [0u64, 2 * ptr, 4 * ptr];
     let n = modules.len() as u64;
     let entry = |i: u64| base + i * entry_size;
     let mut names_at = entry(n);
     let write = |uc: &mut Unicorn<'static, ()>, at: u64, v: u64| -> UnpackerResult<()> {
         let b = v.to_le_bytes();
-        uc.mem_write(at, &b[..ptr as usize]).map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {e:?}")))
+        uc.mem_write(at, &b[..ptr as usize])
+            .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {e:?}")))
     };
     for (list, (&head_off, &off)) in heads.iter().zip(&link_off).enumerate() {
         let head = ldr + head_off;
         // Initialization order leaves the image (entry 0) out.
-        let members: Vec<u64> = (0..n).filter(|&i| list != 2 || i != 0).map(|i| entry(i) + off).collect();
+        let members: Vec<u64> = (0..n)
+            .filter(|&i| list != 2 || i != 0)
+            .map(|i| entry(i) + off)
+            .collect();
         if members.is_empty() {
             write(uc, head, head)?;
             write(uc, head + ptr, head)?;
@@ -4066,14 +5192,25 @@ fn setup_ldr_entries(
     }
     for (i, (name, dll_base, size)) in modules.iter().enumerate() {
         let e = entry(i as u64);
-        let full = if i == 0 { format!("C:\\Users\\user\\Desktop\\{name}") } else { format!("C:\\Windows\\System32\\{name}") };
-        let wide = |s: &str| s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let full = if i == 0 {
+            format!("C:\\Users\\user\\Desktop\\{name}")
+        } else {
+            format!("C:\\Windows\\System32\\{name}")
+        };
+        let wide = |s: &str| {
+            s.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
         let (full_w, base_w) = (wide(&full), wide(name));
         let (full_at, base_at) = (names_at, names_at + full_w.len() as u64);
         let fits = base_at + base_w.len() as u64 <= region_end;
         if fits {
-            uc.mem_write(full_at, &full_w).map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR name: {e:?}")))?;
-            uc.mem_write(base_at, &base_w).map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR name: {e:?}")))?;
+            uc.mem_write(full_at, &full_w)
+                .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR name: {e:?}")))?;
+            uc.mem_write(base_at, &base_w)
+                .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR name: {e:?}")))?;
             names_at = (base_at + base_w.len() as u64 + 7) & !7;
         }
         // UNICODE_STRING: Length, MaximumLength (bytes, without / with the NUL), Buffer.
@@ -4089,11 +5226,25 @@ fn setup_ldr_entries(
             }
             v
         };
-        let (full_s, base_s) = if fits { (unicode(full_w.len(), full_at), unicode(base_w.len(), base_at)) } else { (unicode(2, 0), unicode(2, 0)) };
+        let (full_s, base_s) = if fits {
+            (
+                unicode(full_w.len(), full_at),
+                unicode(base_w.len(), base_at),
+            )
+        } else {
+            (unicode(2, 0), unicode(2, 0))
+        };
         // DllBase, EntryPoint (0), SizeOfImage, FullDllName, BaseDllName, Flags.
-        let (dll, size_off, full_off, base_off, flags_off) = if is_64 { (0x30, 0x40, 0x48, 0x58, 0x68) } else { (0x18, 0x20, 0x24, 0x2C, 0x34) };
+        let (dll, size_off, full_off, base_off, flags_off) = if is_64 {
+            (0x30, 0x40, 0x48, 0x58, 0x68)
+        } else {
+            (0x18, 0x20, 0x24, 0x2C, 0x34)
+        };
         write(uc, e + dll, *dll_base)?;
-        let put = |uc: &mut Unicorn<'static, ()>, at: u64, b: &[u8]| uc.mem_write(at, b).map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR entry: {e:?}")));
+        let put = |uc: &mut Unicorn<'static, ()>, at: u64, b: &[u8]| {
+            uc.mem_write(at, b)
+                .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR entry: {e:?}")))
+        };
         put(uc, e + size_off, &size.to_le_bytes())?;
         put(uc, e + full_off, &full_s)?;
         put(uc, e + base_off, &base_s)?;
@@ -4110,7 +5261,12 @@ fn analyze_block_insns(uc: &Unicorn<'_, ()>, addr: u64, size: u32, is_64: bool) 
     if size == 0 || uc.mem_read(addr, &mut buf).is_err() {
         return ((size / 4).max(1), false);
     }
-    let mut dec = iced_x86::Decoder::with_ip(if is_64 { 64 } else { 32 }, &buf, addr, iced_x86::DecoderOptions::NONE);
+    let mut dec = iced_x86::Decoder::with_ip(
+        if is_64 { 64 } else { 32 },
+        &buf,
+        addr,
+        iced_x86::DecoderOptions::NONE,
+    );
     let mut n = 0u32;
     let mut ends_indirect = false;
     while dec.can_decode() {
@@ -4132,24 +5288,30 @@ fn section_index(sections: &[Section], image_base: u64, addr: u64) -> Option<usi
     })
 }
 
-
 /// Parse PE headers from an in-memory byte slice (no disk I/O, zero external dependencies).
 pub fn parse_pe_bytes(
     data: &[u8],
 ) -> UnpackerResult<(DosHeader, PeHeader, OptionalHeader, Vec<Section>)> {
     if data.len() < 0x40 || &data[0..2] != b"MZ" {
-        return Err(UnpackerError::InvalidPeFile("Not a PE file (missing MZ)".into()));
+        return Err(UnpackerError::InvalidPeFile(
+            "Not a PE file (missing MZ)".into(),
+        ));
     }
     let e_lfanew = u32::from_le_bytes(data[0x3C..0x40].try_into().unwrap_or([0; 4])) as usize;
     if e_lfanew + 24 > data.len() || &data[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        return Err(UnpackerError::InvalidPeFile("Not a PE file (missing PE header)".into()));
+        return Err(UnpackerError::InvalidPeFile(
+            "Not a PE file (missing PE header)".into(),
+        ));
     }
 
     let coff_offset = e_lfanew + 4;
     let machine = u16::from_le_bytes(data[coff_offset..coff_offset + 2].try_into().unwrap());
-    let number_of_sections = u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
-    let size_of_optional_header = u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap()) as usize;
-    let characteristics = u16::from_le_bytes(data[coff_offset + 18..coff_offset + 20].try_into().unwrap());
+    let number_of_sections =
+        u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
+    let size_of_optional_header =
+        u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap()) as usize;
+    let characteristics =
+        u16::from_le_bytes(data[coff_offset + 18..coff_offset + 20].try_into().unwrap());
 
     let dos_header = DosHeader {
         e_magic: u16::from_le_bytes(data[0..2].try_into().unwrap()),
@@ -4165,18 +5327,25 @@ pub fn parse_pe_bytes(
 
     let opt_offset = coff_offset + 20;
     if opt_offset + 2 > data.len() {
-        return Err(UnpackerError::InvalidPeFile("missing optional header".into()));
+        return Err(UnpackerError::InvalidPeFile(
+            "missing optional header".into(),
+        ));
     }
 
     let magic = u16::from_le_bytes(data[opt_offset..opt_offset + 2].try_into().unwrap());
     if magic != 0x10b && magic != 0x20b {
-        return Err(UnpackerError::InvalidPeFile(format!("unknown magic 0x{:x}", magic)));
+        return Err(UnpackerError::InvalidPeFile(format!(
+            "unknown magic 0x{:x}",
+            magic
+        )));
     }
     let is_pe64 = magic == 0x20b;
 
     let address_of_entry_point = if opt_offset + 20 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 16..opt_offset + 20].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let image_base: u64 = if is_pe64 {
         if opt_offset + 32 <= data.len() {
@@ -4194,35 +5363,50 @@ pub fn parse_pe_bytes(
 
     let section_alignment = if opt_offset + 36 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 32..opt_offset + 36].try_into().unwrap())
-    } else { 0x1000 };
+    } else {
+        0x1000
+    };
 
     let file_alignment = if opt_offset + 40 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 36..opt_offset + 40].try_into().unwrap())
-    } else { 0x200 };
+    } else {
+        0x200
+    };
 
     let size_of_image = if opt_offset + 60 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 56..opt_offset + 60].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let size_of_headers = if opt_offset + 64 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 60..opt_offset + 64].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let check_sum = if opt_offset + 68 <= data.len() {
         u32::from_le_bytes(data[opt_offset + 64..opt_offset + 68].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let subsystem = if opt_offset + 70 <= data.len() {
         u16::from_le_bytes(data[opt_offset + 68..opt_offset + 70].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let dll_characteristics = if opt_offset + 72 <= data.len() {
         u16::from_le_bytes(data[opt_offset + 70..opt_offset + 72].try_into().unwrap())
-    } else { 0 };
+    } else {
+        0
+    };
 
     let (num_rva, dd_start) = if is_pe64 {
         let n = if opt_offset + 112 <= data.len() {
-            u32::from_le_bytes(data[opt_offset + 108..opt_offset + 112].try_into().unwrap()) as usize
+            u32::from_le_bytes(data[opt_offset + 108..opt_offset + 112].try_into().unwrap())
+                as usize
         } else {
             0
         };
@@ -4240,9 +5424,13 @@ pub fn parse_pe_bytes(
     for i in 0..num_rva.min(16) {
         let entry_off = dd_start + i * 8;
         if entry_off + 8 <= data.len() {
-            let virtual_address = u32::from_le_bytes(data[entry_off..entry_off + 4].try_into().unwrap());
+            let virtual_address =
+                u32::from_le_bytes(data[entry_off..entry_off + 4].try_into().unwrap());
             let size = u32::from_le_bytes(data[entry_off + 4..entry_off + 8].try_into().unwrap());
-            data_directories.push(DataDirectory { virtual_address, size });
+            data_directories.push(DataDirectory {
+                virtual_address,
+                size,
+            });
         }
     }
 
@@ -4266,11 +5454,14 @@ pub fn parse_pe_bytes(
         let off = sec_start + i * 40;
         if off + 40 <= data.len() {
             let name_raw = &data[off..off + 8];
-            let name = String::from_utf8_lossy(name_raw).trim_end_matches('\0').to_string();
+            let name = String::from_utf8_lossy(name_raw)
+                .trim_end_matches('\0')
+                .to_string();
             let virtual_size = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
             let virtual_address = u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
             let size_of_raw_data = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
-            let pointer_to_raw_data = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
+            let pointer_to_raw_data =
+                u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
             let characteristics = u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
 
             sections.push(Section {
@@ -4295,7 +5486,13 @@ mod x64_unwind_tests {
         uc.mem_write(address, &value.to_le_bytes()).unwrap();
     }
 
-    fn runtime_function(uc: &mut Unicorn<'static, ()>, table: u64, begin: u32, end: u32, unwind: u32) {
+    fn runtime_function(
+        uc: &mut Unicorn<'static, ()>,
+        table: u64,
+        begin: u32,
+        end: u32,
+        unwind: u32,
+    ) {
         put32(uc, table, begin);
         put32(uc, table + 4, end);
         put32(uc, table + 8, unwind);
@@ -4312,7 +5509,8 @@ mod x64_unwind_tests {
         runtime_function(&mut uc, pdata, 0x200, 0x300, 0x1000);
         runtime_function(&mut uc, pdata + 12, 0x400, 0x500, 0x1100);
         // Child: an 8-byte allocation followed by an EHANDLER record.
-        uc.mem_write(base + 0x1000, &[9, 4, 1, 0, 4, 2, 0, 0]).unwrap();
+        uc.mem_write(base + 0x1000, &[9, 4, 1, 0, 4, 2, 0, 0])
+            .unwrap();
         put32(&mut uc, base + 0x1008, 0x600);
         // Caller: no unwind slots, but it also has an EHANDLER.
         uc.mem_write(base + 0x1100, &[9, 0, 0, 0]).unwrap();
@@ -4340,8 +5538,14 @@ mod x64_unwind_tests {
         uc.mem_map(base, 0x10000, Prot::ALL).unwrap();
         uc.mem_map(STACK_ADDR, STACK_SIZE, Prot::ALL).unwrap();
         // Version 1 UNWIND_INFO, with stack allocation and saved RBP in the prolog.
-        uc.mem_write(base + 0x1000, &[1, 12, 2, 0, 4, 0x32, 1, 0x50]).unwrap();
-        let rf = RuntimeFunction64 { begin: 0x200, end: 0x300, unwind: 0x1000, entry: base + 0x5000 };
+        uc.mem_write(base + 0x1000, &[1, 12, 2, 0, 4, 0x32, 1, 0x50])
+            .unwrap();
+        let rf = RuntimeFunction64 {
+            begin: 0x200,
+            end: 0x300,
+            unwind: 0x1000,
+            entry: base + 0x5000,
+        };
         let epilog = [0x48, 0x83, 0xc4, 0x20, 0x5d, 0xc3]; // add rsp,32; pop rbp; ret
         uc.mem_write(base + 0x250, &epilog).unwrap();
         let rsp = STACK_ADDR + 0x1000;
@@ -4354,8 +5558,14 @@ mod x64_unwind_tests {
         let (caller, caller_rsp) = x64_unwind_epilog(&uc, base, rf, &mut context).unwrap();
         assert_eq!(caller, base + 0x410);
         assert_eq!(caller_rsp, rsp + 0x30);
-        assert_eq!(u64::from_le_bytes(context[0xa0..0xa8].try_into().unwrap()), 0x12345678);
-        assert_eq!(u64::from_le_bytes(context[0x98..0xa0].try_into().unwrap()), caller_rsp);
+        assert_eq!(
+            u64::from_le_bytes(context[0xa0..0xa8].try_into().unwrap()),
+            0x12345678
+        );
+        assert_eq!(
+            u64::from_le_bytes(context[0x98..0xa0].try_into().unwrap()),
+            caller_rsp
+        );
     }
 
     pub(super) fn make_tiny_x64_pe(code: &[u8], ep_rva: u32) -> Vec<u8> {
@@ -4403,14 +5613,15 @@ mod x64_unwind_tests {
         //   always return 0 (EXCEPTION_CONTINUE_EXECUTION inside finish_x64_seh)
         let mut code = vec![0x90u8; 0x200];
         let ep_stub: &[u8] = &[
-            0x9C,                         // pushfq
+            0x9C, // pushfq
             0x48, 0x81, 0x0C, 0x24, 0x00, 0x01, 0x00, 0x00, // or qword ptr [rsp], 0x100 (TF)
-            0x9D,                         // popfq -> triggers single-step (#DB / INT 1)
-            0x90,                         // nop (runs after INT 1 VEH resumes)
-            0x31, 0xC0,                   // xor eax, eax
-            0xF7, 0xF0,                   // div eax -> triggers #DE / INT 0 (2 bytes)
-            0x48, 0xC7, 0xC0, 0xFE, 0xCA, 0x00, 0x00, // mov rax, 0xCAFE (0x... only signed i32 -> use 0x1337)
-            0xC3,                         // ret
+            0x9D, // popfq -> triggers single-step (#DB / INT 1)
+            0x90, // nop (runs after INT 1 VEH resumes)
+            0x31, 0xC0, // xor eax, eax
+            0xF7, 0xF0, // div eax -> triggers #DE / INT 0 (2 bytes)
+            0x48, 0xC7, 0xC0, 0xFE, 0xCA, 0x00,
+            0x00, // mov rax, 0xCAFE (0x... only signed i32 -> use 0x1337)
+            0xC3, // ret
         ];
         code[..ep_stub.len()].copy_from_slice(ep_stub);
         // Patch 0xCAFE -> 0x00001337 (sign-extended safely)
@@ -4427,15 +5638,15 @@ mod x64_unwind_tests {
         //   mov eax, -1             ; EXCEPTION_CONTINUE_EXECUTION
         //   ret
         let veh: &[u8] = &[
-            0x48, 0x8B, 0x11,             // mov rdx, [rcx]
-            0x44, 0x8B, 0x02,             // mov r8d, [rdx]
+            0x48, 0x8B, 0x11, // mov rdx, [rcx]
+            0x44, 0x8B, 0x02, // mov r8d, [rdx]
             0x41, 0x81, 0xF8, 0x94, 0x00, 0x00, 0xC0, // cmp r8d, 0xC0000094
-            0x75, 0x0C,                   // jne +12 -> done
-            0x48, 0x8B, 0x41, 0x08,       // mov rax, [rcx+8]
+            0x75, 0x0C, // jne +12 -> done
+            0x48, 0x8B, 0x41, 0x08, // mov rax, [rcx+8]
             0x48, 0x83, 0x80, 0xF8, 0x00, 0x00, 0x00, 0x02, // add qword ptr [rax+0xf8], 2
             // done:
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF, // mov eax, -1
-            0xC3,                         // ret
+            0xC3, // ret
         ];
         code[0x80..0x80 + veh.len()].copy_from_slice(veh);
 
@@ -4444,10 +5655,19 @@ mod x64_unwind_tests {
         let mut eng = UnpackerEngine::new(sample, "mem");
         eng.init_uc().unwrap();
         let handler_va = eng.sample.base_addr + 0x1080;
-        eng.hook_state.borrow_mut().veh_handlers.push((1, handler_va));
-        let ret = eng.call_function(eng.sample.base_addr + 0x1000, &[], 5_000_000, 5_000).unwrap();
+        eng.hook_state
+            .borrow_mut()
+            .veh_handlers
+            .push((1, handler_va));
+        let ret = eng
+            .call_function(eng.sample.base_addr + 0x1000, &[], 5_000_000, 5_000)
+            .unwrap();
         assert_eq!(ret, 0x1337);
-        assert!(eng.seh_dispatches() >= 2, "expected both INT 1 and INT 0 dispatches, got {}", eng.seh_dispatches());
+        assert!(
+            eng.seh_dispatches() >= 2,
+            "expected both INT 1 and INT 0 dispatches, got {}",
+            eng.seh_dispatches()
+        );
     }
 
     #[test]
@@ -4466,14 +5686,26 @@ mod x64_unwind_tests {
             let uc = eng.unicorn_mut().unwrap();
             uc.mem_map(alloc_addr, 0x4000, Prot::ALL).unwrap();
             uc.mem_write(alloc_addr, &inner_pe).unwrap();
-            uc.mem_write(alloc_addr + 0x2800, b"https://c2.example.invalid/stage2.bin\0").unwrap();
+            uc.mem_write(
+                alloc_addr + 0x2800,
+                b"https://c2.example.invalid/stage2.bin\0",
+            )
+            .unwrap();
         }
 
         let payloads = eng.harvest_written_payloads();
-        assert!(payloads.iter().any(|p| p.is_pe && p.base == alloc_addr && p.size >= 0x1000));
+        assert!(
+            payloads
+                .iter()
+                .any(|p| p.is_pe && p.base == alloc_addr && p.size >= 0x1000)
+        );
 
         let strings = eng.extract_written_strings();
-        assert!(strings.iter().any(|s| s.contains("https://c2.example.invalid/stage2.bin")));
+        assert!(
+            strings
+                .iter()
+                .any(|s| s.contains("https://c2.example.invalid/stage2.bin"))
+        );
     }
 
     #[test]
@@ -4481,19 +5713,20 @@ mod x64_unwind_tests {
         let mut sec0 = vec![0x90u8; 0x400];
         let stub: &[u8] = &[
             0x4C, 0x8B, 0x05, 0xF9, 0x01, 0x00, 0x00, // mov r8, [rip+0x1f9] -> [0x1200]
-            0x4D, 0x85, 0xC0,                         // test r8, r8
-            0x74, 0x1C,                               // jz fail (0x1028)
-            0x49, 0xB9, 0x32, 0xA2, 0xDF, 0x2D, 0x99, 0x2B, 0x00, 0x00, // mov r9, 0x2b992ddfa232
-            0x4D, 0x39, 0xC8,                         // cmp r8, r9
-            0x74, 0x0D,                               // je fail (0x1028)
-            0x0F, 0xB7, 0x01,                         // movzx eax, word ptr [rcx] (DRIVER_OBJECT.Type)
-            0x0F, 0xB7, 0x0A,                         // movzx ecx, word ptr [rdx] (RegistryPath.Length)
-            0xC1, 0xE0, 0x10,                         // shl eax, 16
-            0x09, 0xC8,                               // or eax, ecx
-            0xC3,                                     // ret
-            0x90,                                     // nop
-            0xCD, 0x29,                               // int 29h (fail)
-            0xC3,                                     // ret
+            0x4D, 0x85, 0xC0, // test r8, r8
+            0x74, 0x1C, // jz fail (0x1028)
+            0x49, 0xB9, 0x32, 0xA2, 0xDF, 0x2D, 0x99, 0x2B, 0x00,
+            0x00, // mov r9, 0x2b992ddfa232
+            0x4D, 0x39, 0xC8, // cmp r8, r9
+            0x74, 0x0D, // je fail (0x1028)
+            0x0F, 0xB7, 0x01, // movzx eax, word ptr [rcx] (DRIVER_OBJECT.Type)
+            0x0F, 0xB7, 0x0A, // movzx ecx, word ptr [rdx] (RegistryPath.Length)
+            0xC1, 0xE0, 0x10, // shl eax, 16
+            0x09, 0xC8, // or eax, ecx
+            0xC3, // ret
+            0x90, // nop
+            0xCD, 0x29, // int 29h (fail)
+            0xC3, // ret
         ];
         sec0[..stub.len()].copy_from_slice(stub);
 
@@ -4524,6 +5757,9 @@ mod x64_unwind_tests {
         let drv_type = (rax >> 16) as u16;
         let reg_len = (rax & 0xFFFF) as u16;
         assert_eq!(drv_type, 4);
-        assert!(reg_len >= 20, "expected valid RegistryPath length, got {reg_len}");
+        assert!(
+            reg_len >= 20,
+            "expected valid RegistryPath length, got {reg_len}"
+        );
     }
 }
