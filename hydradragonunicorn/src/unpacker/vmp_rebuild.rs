@@ -22,7 +22,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use iced_x86::code_asm::registers::{gpr32, gpr64};
-use iced_x86::code_asm::{dword_ptr, qword_ptr, word_ptr, CodeAssembler};
+use iced_x86::code_asm::{CodeAssembler, dword_ptr, qword_ptr, word_ptr};
 use iced_x86::{
     BlockEncoderOptions, Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register,
 };
@@ -30,7 +30,7 @@ use serde::Serialize;
 use unicorn_engine::unicorn_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
 use unicorn_engine::{RegisterX86, Unicorn};
 
-use crate::unpacker::engine::{parse_pe_bytes, OptionalHeader, Section};
+use crate::unpacker::engine::{OptionalHeader, Section, parse_pe_bytes};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 use crate::unpacker::imagedump;
 
@@ -93,7 +93,8 @@ struct LoaderDataPlan {
 
 #[inline]
 fn rd_u16(b: &[u8], off: usize) -> Option<u16> {
-    b.get(off..off + 2).map(|s| u16::from_le_bytes([s[0], s[1]]))
+    b.get(off..off + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
 
 #[inline]
@@ -104,7 +105,8 @@ fn rd_u32(b: &[u8], off: usize) -> Option<u32> {
 
 #[inline]
 fn rd_u64(b: &[u8], off: usize) -> Option<u64> {
-    b.get(off..off + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap()))
+    b.get(off..off + 8)
+        .map(|s| u64::from_le_bytes(s.try_into().unwrap()))
 }
 
 fn rva_to_raw(sections: &[Section], size_of_headers: u32, rva: u32, len: usize) -> Option<usize> {
@@ -173,7 +175,12 @@ fn extract_original_iat(
     if imp_dir.virtual_address == 0 {
         return records;
     }
-    let Some(mut desc_off) = rva_to_raw(sections, opt.size_of_headers, imp_dir.virtual_address, pe.len()) else {
+    let Some(mut desc_off) = rva_to_raw(
+        sections,
+        opt.size_of_headers,
+        imp_dir.virtual_address,
+        pe.len(),
+    ) else {
         return records;
     };
     let ptr_size: u32 = if is_pe64 { 8 } else { 4 };
@@ -199,7 +206,8 @@ fn extract_original_iat(
             continue;
         };
         let lookup_rva = if oft != 0 { oft } else { ft };
-        let Some(mut lookup_raw) = rva_to_raw(sections, opt.size_of_headers, lookup_rva, pe.len()) else {
+        let Some(mut lookup_raw) = rva_to_raw(sections, opt.size_of_headers, lookup_rva, pe.len())
+        else {
             continue;
         };
 
@@ -250,7 +258,9 @@ fn extract_original_iat(
 
 #[inline]
 fn vmp_key_byte(key32: u32, idx: usize) -> u8 {
-    key32.rotate_left((idx & 31) as u32).wrapping_add(idx as u32) as u8
+    key32
+        .rotate_left((idx & 31) as u32)
+        .wrapping_add(idx as u32) as u8
 }
 
 fn decrypt_vmp_cstr(data: &[u8], off: usize, key32: u32, max_len: usize) -> Option<String> {
@@ -374,7 +384,8 @@ fn parse_import_info_table_v4_12(
                 saw_zero = true;
                 break;
             }
-            let (Some(slot_rva), Some(slot_key)) = (rd_u32(pe, cur + 4), rd_u32(pe, cur + 8)) else {
+            let (Some(slot_rva), Some(slot_key)) = (rd_u32(pe, cur + 4), rd_u32(pe, cur + 8))
+            else {
                 block_valid = false;
                 break;
             };
@@ -590,7 +601,11 @@ fn find_vmp_import_tables(
                 if decrypt_vmp_cstr(l_bytes, off, k, 20).is_some_and(|s| {
                     matches!(
                         s.to_ascii_lowercase().as_str(),
-                        "kernel32.dll" | "ntdll.dll" | "user32.dll" | "kernelbase.dll" | "advapi32.dll"
+                        "kernel32.dll"
+                            | "ntdll.dll"
+                            | "user32.dll"
+                            | "kernelbase.dll"
+                            | "advapi32.dll"
                     )
                 }) {
                     verified_keys.entry(k).or_default().push(rva);
@@ -660,7 +675,10 @@ fn collect_all_tables_for_key(
     let mut covered_ranges: Vec<(usize, usize)> = Vec::new();
     for off in 0..=l_bytes.len().saturating_sub(20) {
         let abs_raw = l_start + off;
-        if covered_ranges.iter().any(|&(s, e)| abs_raw >= s && abs_raw < e) {
+        if covered_ranges
+            .iter()
+            .any(|&(s, e)| abs_raw >= s && abs_raw < e)
+        {
             continue;
         }
         let p16 = u16::from_le_bytes([l_bytes[off], l_bytes[off + 1]]) as usize;
@@ -671,7 +689,9 @@ fn collect_all_tables_for_key(
         if !dll_rvas.contains(&val) {
             continue;
         }
-        if let Some((recs, end_raw)) = parse_import_info_table(pe, opt, sections, abs_raw, key32, is_pe64) {
+        if let Some((recs, end_raw)) =
+            parse_import_info_table(pe, opt, sections, abs_raw, key32, is_pe64)
+        {
             covered_ranges.push((abs_raw, end_raw));
             all_records.extend(recs);
         }
@@ -684,13 +704,11 @@ fn collect_all_tables_for_key(
 /// (`sub rsp, imm8; call rel32; add rsp, imm8; jmp rel32`), then falls back to byte scan.
 pub fn find_oep_rva(pe: &[u8]) -> Option<u32> {
     let (_dos, _pe, opt, sections) = parse_pe_bytes(pe).ok()?;
-    let text_sec = sections
-        .iter()
-        .find(|s| {
-            s.size_of_raw_data > 0
-                && s.pointer_to_raw_data > 0
-                && (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
-        })?;
+    let text_sec = sections.iter().find(|s| {
+        s.size_of_raw_data > 0
+            && s.pointer_to_raw_data > 0
+            && (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
+    })?;
     let t_start = text_sec.virtual_address;
     let t_end = t_start.saturating_add(text_sec.virtual_size.max(text_sec.size_of_raw_data));
 
@@ -705,7 +723,13 @@ pub fn find_oep_rva(pe: &[u8]) -> Option<u32> {
         if b[0] != 0x48 || b[1] != 0x83 || b[2] != 0xEC || !(0x20..=0x48).contains(&b[3]) {
             return false;
         }
-        if b[4] != 0xE8 || b[9] != 0x48 || b[10] != 0x83 || b[11] != 0xC4 || b[12] != b[3] || b[13] != 0xE9 {
+        if b[4] != 0xE8
+            || b[9] != 0x48
+            || b[10] != 0x83
+            || b[11] != 0xC4
+            || b[12] != b[3]
+            || b[13] != 0xE9
+        {
             return false;
         }
         let Some(b2) = pe.get(raw..raw + 18) else {
@@ -724,7 +748,12 @@ pub fn find_oep_rva(pe: &[u8]) -> Option<u32> {
     // 1. Prioritize exact `RUNTIME_FUNCTION.BeginAddress` entries in `.text` (and prefer imm8 == 0x28).
     if let Some(exc) = opt.data_directory.get(IMAGE_DIRECTORY_ENTRY_EXCEPTION) {
         if exc.virtual_address != 0 && exc.size >= 12 {
-            if let Some(eoff) = rva_to_raw(&sections, opt.size_of_headers, exc.virtual_address, pe.len()) {
+            if let Some(eoff) = rva_to_raw(
+                &sections,
+                opt.size_of_headers,
+                exc.virtual_address,
+                pe.len(),
+            ) {
                 let cnt = (exc.size as usize / 12).min(pe.len().saturating_sub(eoff) / 12);
                 let mut fallback_rf = None;
                 for i in 0..cnt {
@@ -732,7 +761,9 @@ pub fn find_oep_rva(pe: &[u8]) -> Option<u32> {
                         break;
                     };
                     if begin >= t_start && begin < t_end && check_crt_stub_at(begin) {
-                        if let Some(raw) = rva_to_raw(&sections, opt.size_of_headers, begin, pe.len()) {
+                        if let Some(raw) =
+                            rva_to_raw(&sections, opt.size_of_headers, begin, pe.len())
+                        {
                             if pe.get(raw + 3) == Some(&0x28) {
                                 return Some(begin);
                             }
@@ -753,7 +784,10 @@ pub fn find_oep_rva(pe: &[u8]) -> Option<u32> {
     let raw_base = text_sec.pointer_to_raw_data as usize;
     let raw_len = (text_sec.size_of_raw_data as usize).min(pe.len().saturating_sub(raw_base));
     for off in 0..raw_len.saturating_sub(18) {
-        if pe[raw_base + off] == 0x48 && pe[raw_base + off + 1] == 0x83 && pe[raw_base + off + 2] == 0xEC {
+        if pe[raw_base + off] == 0x48
+            && pe[raw_base + off + 1] == 0x83
+            && pe[raw_base + off + 2] == 0xEC
+        {
             let rva = text_sec.virtual_address + off as u32;
             if check_crt_stub_at(rva) {
                 return Some(rva);
@@ -778,7 +812,8 @@ fn find_vmp_runtime_candidates(
     if exc.virtual_address == 0 || exc.size < 12 {
         return cands;
     }
-    let Some(eoff) = rva_to_raw(sections, opt.size_of_headers, exc.virtual_address, pe.len()) else {
+    let Some(eoff) = rva_to_raw(sections, opt.size_of_headers, exc.virtual_address, pe.len())
+    else {
         return cands;
     };
     let cnt = (exc.size as usize / 12).min(pe.len().saturating_sub(eoff) / 12);
@@ -815,7 +850,8 @@ fn find_vmp_runtime_candidates(
         if (sec.characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 {
             continue;
         }
-        if Some(sec.virtual_address) == first_exec_va || Some(sec.virtual_address) == loader_sec_va {
+        if Some(sec.virtual_address) == first_exec_va || Some(sec.virtual_address) == loader_sec_va
+        {
             continue;
         }
         let fn_len = (e - b) as usize;
@@ -832,7 +868,9 @@ fn find_vmp_runtime_candidates(
         let has_cmp_edx_2 = bytes.windows(3).any(|w| w == [0x83, 0xFA, 0x02]);
         let call_count = bytes.iter().filter(|&&x| x == 0xE8).count();
         if has_cmp_edx_1 && call_count >= 2 {
-            let adj_wrapper = (idx + 1 < rfs.len() && rfs[idx + 1].0 == e && (rfs[idx + 1].1 - rfs[idx + 1].0) <= 0x100)
+            let adj_wrapper = (idx + 1 < rfs.len()
+                && rfs[idx + 1].0 == e
+                && (rfs[idx + 1].1 - rfs[idx + 1].0) <= 0x100)
                 .then_some(rfs[idx + 1].0);
             if has_cmp_edx_2 {
                 if let Some(w) = adj_wrapper {
@@ -891,14 +929,24 @@ fn iced_reg_to_unicorn(r: Register) -> Option<RegisterX86> {
 fn is_imm_one(ins: &iced_x86::Instruction, op_idx: u32) -> bool {
     matches!(
         ins.op_kind(op_idx),
-        OpKind::Immediate8 | OpKind::Immediate8to16 | OpKind::Immediate8to32 | OpKind::Immediate8to64 | OpKind::Immediate32 | OpKind::Immediate32to64
+        OpKind::Immediate8
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate32
+            | OpKind::Immediate32to64
     ) && ins.immediate(op_idx) == 1
 }
 
 fn is_imm_minus_one(ins: &iced_x86::Instruction, op_idx: u32) -> bool {
     matches!(
         ins.op_kind(op_idx),
-        OpKind::Immediate8 | OpKind::Immediate8to16 | OpKind::Immediate8to32 | OpKind::Immediate8to64 | OpKind::Immediate32 | OpKind::Immediate32to64
+        OpKind::Immediate8
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate32
+            | OpKind::Immediate32to64
     ) && (ins.immediate(op_idx) as i64) == -1
 }
 
@@ -924,7 +972,11 @@ fn decode_crc_window(
         match ins.flow_control() {
             FlowControl::UnconditionalBranch => {
                 let tgt = ins.near_branch_target();
-                if tgt > ins.ip() && tgt >= base_va && (tgt - base_va) < bytes.len() as u64 && branch_follows < 6 {
+                if tgt > ins.ip()
+                    && tgt >= base_va
+                    && (tgt - base_va) < bytes.len() as u64
+                    && branch_follows < 6
+                {
                     pos = (tgt - base_va) as usize;
                     if dec.set_position(pos).is_err() {
                         break;
@@ -997,20 +1049,33 @@ fn analyze_crc32_loop_at(bytes: &[u8], base_va: u64, dec_start: usize) -> Option
             {
                 if matches!(
                     ins.op1_kind(),
-                    OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate32 | OpKind::Immediate32to64
+                    OpKind::Immediate8
+                        | OpKind::Immediate8to32
+                        | OpKind::Immediate32
+                        | OpKind::Immediate32to64
                 ) {
                     crc_xor_imm = ins.immediate32();
                 }
             }
             Mnemonic::Inc if ins.op0_kind() == OpKind::Register => {
                 let r = ins.op0_register().full_register();
-                if r != Register::RSP && r != idx_iced && Some(r) != tbl_iced && Some(r) != crc_iced && ptr_iced.is_none() {
+                if r != Register::RSP
+                    && r != idx_iced
+                    && Some(r) != tbl_iced
+                    && Some(r) != crc_iced
+                    && ptr_iced.is_none()
+                {
                     ptr_iced = Some(r);
                 }
             }
             Mnemonic::Add if ins.op0_kind() == OpKind::Register && is_imm_one(ins, 1) => {
                 let r = ins.op0_register().full_register();
-                if r != Register::RSP && r != idx_iced && Some(r) != tbl_iced && Some(r) != crc_iced && ptr_iced.is_none() {
+                if r != Register::RSP
+                    && r != idx_iced
+                    && Some(r) != tbl_iced
+                    && Some(r) != crc_iced
+                    && ptr_iced.is_none()
+                {
                     ptr_iced = Some(r);
                 }
             }
@@ -1068,8 +1133,10 @@ fn analyze_crc32_loop_at(bytes: &[u8], base_va: u64, dec_start: usize) -> Option
         ins.mnemonic() == Mnemonic::Xor
             && ins.op0_kind() == OpKind::Register
             && ins.op1_kind() == OpKind::Register
-            && ((ins.op0_register().full_register() == crc && ins.op1_register().full_register() == idx_iced)
-                || (ins.op0_register().full_register() == idx_iced && ins.op1_register().full_register() == crc))
+            && ((ins.op0_register().full_register() == crc
+                && ins.op1_register().full_register() == idx_iced)
+                || (ins.op0_register().full_register() == idx_iced
+                    && ins.op1_register().full_register() == crc))
     });
     if !has_xor_crc_idx {
         return None;
@@ -1085,7 +1152,8 @@ fn analyze_crc32_loop_at(bytes: &[u8], base_va: u64, dec_start: usize) -> Option
             }
             if ptr_iced.is_none() && ins.op0_kind() == OpKind::Register {
                 let r = ins.op0_register().full_register();
-                if (ins.mnemonic() == Mnemonic::Inc || (ins.mnemonic() == Mnemonic::Add && is_imm_one(ins, 1)))
+                if (ins.mnemonic() == Mnemonic::Inc
+                    || (ins.mnemonic() == Mnemonic::Add && is_imm_one(ins, 1)))
                     && r != Register::RSP
                     && r != idx_iced
                     && r != tbl
@@ -1325,7 +1393,8 @@ fn parse_and_map_system_dll(
                     by_ord.insert(ord, va);
                     if let Some(nm) = ord_to_name.get(&idx) {
                         by_name.insert(nm.clone(), va);
-                        if frva + 8 <= img.len() && img[frva..frva + 4] == [0x4C, 0x8B, 0xD1, 0xB8] {
+                        if frva + 8 <= img.len() && img[frva..frva + 4] == [0x4C, 0x8B, 0xD1, 0xB8]
+                        {
                             if let Some(ssn) = rd_u32(&img, frva + 4) {
                                 ssns.insert(ssn, nm.clone());
                             }
@@ -1545,11 +1614,15 @@ fn resolve_loader_export(
                 }
                 if let Some(fwd) = dll.forwarders_by_name.get(nm).cloned() {
                     if let Some((f_dll, f_sym)) = fwd.split_once('.') {
-                        let target_dll = map_api_set_to_dll(&format!("{}.dll", f_dll.to_ascii_lowercase())).to_string();
+                        let target_dll =
+                            map_api_set_to_dll(&format!("{}.dll", f_dll.to_ascii_lowercase()))
+                                .to_string();
                         if !st.loaded_dlls.contains_key(&target_dll) {
                             let slot_base = 0x7FF6_0000_0000u64 - st.next_dll_slot * 0x0200_0000;
                             st.next_dll_slot += 1;
-                            if let Some((ld, _)) = parse_and_map_system_dll(uc, &sys32.join(&target_dll), slot_base) {
+                            if let Some((ld, _)) =
+                                parse_and_map_system_dll(uc, &sys32.join(&target_dll), slot_base)
+                            {
                                 st.loaded_dlls.insert(target_dll.clone(), ld);
                             }
                         }
@@ -1570,7 +1643,9 @@ fn resolve_loader_export(
                 }
                 if let Some(fwd) = dll.forwarders_by_ord.get(&ord).cloned() {
                     if let Some((f_dll, f_sym)) = fwd.split_once('.') {
-                        let target_dll = map_api_set_to_dll(&format!("{}.dll", f_dll.to_ascii_lowercase())).to_string();
+                        let target_dll =
+                            map_api_set_to_dll(&format!("{}.dll", f_dll.to_ascii_lowercase()))
+                                .to_string();
                         cur_dk = target_dll;
                         if let Some(ord_str) = f_sym.strip_prefix('#') {
                             cur_ord = ord_str.parse::<u16>().ok();
@@ -1714,8 +1789,10 @@ fn install_lzma_hook(
                     let mut arg7_buf = [0u8; 8];
                     if uc.mem_read(rsp + 0x38, &mut arg7_buf).is_ok() {
                         let arg7_out_proc = u64::from_le_bytes(arg7_buf);
-                        if arg7_out_proc >= 0x10000 && uc.mem_read(arg7_out_proc, &mut tmp8).is_ok() {
-                            let _ = uc.mem_write(arg7_out_proc, &(out_bytes.len() as u64).to_le_bytes());
+                        if arg7_out_proc >= 0x10000 && uc.mem_read(arg7_out_proc, &mut tmp8).is_ok()
+                        {
+                            let _ = uc
+                                .mem_write(arg7_out_proc, &(out_bytes.len() as u64).to_le_bytes());
                         }
                     }
                 }
@@ -1744,7 +1821,8 @@ fn parse_runtime_functions(
     if exc.virtual_address == 0 || exc.size < 12 {
         return Vec::new();
     }
-    let Some(eoff) = rva_to_raw(sections, opt.size_of_headers, exc.virtual_address, pe.len()) else {
+    let Some(eoff) = rva_to_raw(sections, opt.size_of_headers, exc.virtual_address, pe.len())
+    else {
         return Vec::new();
     };
     let cnt = (exc.size as usize / 12).min(pe.len().saturating_sub(eoff) / 12);
@@ -1800,7 +1878,8 @@ fn find_static_lzma_candidates(
             .map(|s| {
                 vec![(
                     s.virtual_address,
-                    s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)),
+                    s.virtual_address
+                        .saturating_add(s.virtual_size.max(s.size_of_raw_data)),
                 )]
             })
             .unwrap_or_default()
@@ -1811,7 +1890,8 @@ fn find_static_lzma_candidates(
             .map(|s| {
                 (
                     s.virtual_address,
-                    s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)),
+                    s.virtual_address
+                        .saturating_add(s.virtual_size.max(s.size_of_raw_data)),
                 )
             })
             .collect()
@@ -1823,14 +1903,22 @@ fn find_static_lzma_candidates(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for (idx, &(begin, end, _)) in rfs.iter().enumerate() {
-        if !allowed_ranges.iter().any(|&(sb, se)| begin >= sb && begin < se) {
+        if !allowed_ranges
+            .iter()
+            .any(|&(sb, se)| begin >= sb && begin < se)
+        {
             continue;
         }
         let span = end.saturating_sub(begin);
         if !(0x200..=0x10000).contains(&span) {
             continue;
         }
-        let Some(raw) = rva_to_raw(packed_secs, packed_opt.size_of_headers, begin, packed_pe.len()) else {
+        let Some(raw) = rva_to_raw(
+            packed_secs,
+            packed_opt.size_of_headers,
+            begin,
+            packed_pe.len(),
+        ) else {
             continue;
         };
         let raw_end = raw.saturating_add(span as usize).min(packed_pe.len());
@@ -1894,8 +1982,11 @@ fn run_packed_loader_capture(
 
     let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64)
         .map_err(|e| CaptureErr::Fatal(format!("Unicorn init failed: {e:?}")))?;
-    uc.mem_map(img_base, map_size, Prot::ALL)
-        .map_err(|e| CaptureErr::Fatal(format!("mem_map(img_base={img_base:#x}, {map_size:#x}) failed: {e:?}")))?;
+    uc.mem_map(img_base, map_size, Prot::ALL).map_err(|e| {
+        CaptureErr::Fatal(format!(
+            "mem_map(img_base={img_base:#x}, {map_size:#x}) failed: {e:?}"
+        ))
+    })?;
 
     // Populate initial packed image as OS loader maps it.
     let mut init_img = vec![0u8; map_size as usize];
@@ -1920,11 +2011,23 @@ fn run_packed_loader_capture(
     // Choose low fixed addresses when ImageBase allows it, otherwise place above image.
     let low_free = img_base >= 0x4000_0000;
     let sys_base = if low_free { 0x0002_0000u64 } else { img_end };
-    let stack_base = if low_free { 0x0010_0000u64 } else { img_end + 0x0010_0000 };
+    let stack_base = if low_free {
+        0x0010_0000u64
+    } else {
+        img_end + 0x0010_0000
+    };
     let stack_size = 0x0020_0000u64;
     let heap_size = 0x0800_0000u64;
-    let file_map_base = if low_free { 0x2000_0000u64 } else { img_end + 0x1000_0000 };
-    let ntdll_map_base = if low_free { 0x2800_0000u64 } else { img_end + 0x2000_0000 };
+    let file_map_base = if low_free {
+        0x2000_0000u64
+    } else {
+        img_end + 0x1000_0000
+    };
+    let ntdll_map_base = if low_free {
+        0x2800_0000u64
+    } else {
+        img_end + 0x2000_0000
+    };
 
     uc.mem_map(sys_base, 0x3_0000, Prot::ALL)
         .map_err(|e| format!("mem_map(sys_base) failed: {e:?}"))?;
@@ -1976,7 +2079,10 @@ fn run_packed_loader_capture(
     let _ = uc.mem_write(peb_addr + 0x11C, &0u32.to_le_bytes());
     let _ = uc.mem_write(peb_addr + 0x120, &os_build.to_le_bytes());
 
-    let mut img_path_w: Vec<u8> = "C:\\sample.exe\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut img_path_w: Vec<u8> = "C:\\sample.exe\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
     let _ = uc.mem_write(param_addr + 0x200, &img_path_w);
     let len_b = (img_path_w.len() - 2) as u16;
     let max_b = img_path_w.len() as u16;
@@ -1986,18 +2092,49 @@ fn run_packed_loader_capture(
     let _ = &mut img_path_w;
 
     let ldr_entries = [
-        (sys_base + 0x1_3000, img_base, map_size as u32, "C:\\sample.exe", "sample.exe"),
-        (sys_base + 0x1_3200, NTDLL_BASE, nt_size as u32, "C:\\Windows\\System32\\ntdll.dll", "ntdll.dll"),
-        (sys_base + 0x1_3400, K32_BASE, k32_size as u32, "C:\\Windows\\System32\\KERNEL32.DLL", "KERNEL32.DLL"),
-        (sys_base + 0x1_3600, KBASE_BASE, kb_size as u32, "C:\\Windows\\System32\\KERNELBASE.dll", "KERNELBASE.dll"),
+        (
+            sys_base + 0x1_3000,
+            img_base,
+            map_size as u32,
+            "C:\\sample.exe",
+            "sample.exe",
+        ),
+        (
+            sys_base + 0x1_3200,
+            NTDLL_BASE,
+            nt_size as u32,
+            "C:\\Windows\\System32\\ntdll.dll",
+            "ntdll.dll",
+        ),
+        (
+            sys_base + 0x1_3400,
+            K32_BASE,
+            k32_size as u32,
+            "C:\\Windows\\System32\\KERNEL32.DLL",
+            "KERNEL32.DLL",
+        ),
+        (
+            sys_base + 0x1_3600,
+            KBASE_BASE,
+            kb_size as u32,
+            "C:\\Windows\\System32\\KERNELBASE.dll",
+            "KERNELBASE.dll",
+        ),
     ];
     for (list_idx, head_off) in [0x10u64, 0x20, 0x30].into_iter().enumerate() {
         let head = ldr_addr + head_off;
-        let nodes: Vec<u64> = ldr_entries.iter().map(|e| e.0 + (list_idx as u64) * 0x10).collect();
+        let nodes: Vec<u64> = ldr_entries
+            .iter()
+            .map(|e| e.0 + (list_idx as u64) * 0x10)
+            .collect();
         let _ = uc.mem_write(head, &nodes[0].to_le_bytes());
         let _ = uc.mem_write(head + 8, &nodes[nodes.len() - 1].to_le_bytes());
         for (idx, &node) in nodes.iter().enumerate() {
-            let fl = if idx + 1 < nodes.len() { nodes[idx + 1] } else { head };
+            let fl = if idx + 1 < nodes.len() {
+                nodes[idx + 1]
+            } else {
+                head
+            };
             let bl = if idx > 0 { nodes[idx - 1] } else { head };
             let _ = uc.mem_write(node, &fl.to_le_bytes());
             let _ = uc.mem_write(node + 8, &bl.to_le_bytes());
@@ -2006,8 +2143,16 @@ fn run_packed_loader_capture(
     for &(ea, base, sz, full, base_n) in &ldr_entries {
         let _ = uc.mem_write(ea + 0x30, &base.to_le_bytes());
         let _ = uc.mem_write(ea + 0x40, &sz.to_le_bytes());
-        let fw: Vec<u8> = full.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
-        let bw: Vec<u8> = base_n.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        let fw: Vec<u8> = full
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let bw: Vec<u8> = base_n
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let _ = uc.mem_write(ea + 0x100, &fw);
         let _ = uc.mem_write(ea + 0x180, &bw);
         let _ = uc.mem_write(ea + 0x48, &((fw.len() - 2) as u16).to_le_bytes());
@@ -2132,7 +2277,12 @@ fn run_packed_loader_capture(
     let stream_map: Rc<HashMap<u64, (u64, Vec<u8>)>> = Rc::new(
         streams
             .iter()
-            .map(|s| (img_base + s.src_rva as u64, (img_base + s.dst_rva as u64, s.bytes.clone())))
+            .map(|s| {
+                (
+                    img_base + s.src_rva as u64,
+                    (img_base + s.dst_rva as u64, s.bytes.clone()),
+                )
+            })
             .collect(),
     );
 
@@ -2153,9 +2303,17 @@ fn run_packed_loader_capture(
 
         // Find loader section bounds in image
         let lsec_range = loader_sec_va.and_then(|lva| {
-            packed_secs.iter().find(|s| s.virtual_address == lva).map(|s| {
-                (img_base + s.virtual_address as u64, img_base + s.virtual_address as u64 + s.virtual_size.max(s.size_of_raw_data) as u64)
-            })
+            packed_secs
+                .iter()
+                .find(|s| s.virtual_address == lva)
+                .map(|s| {
+                    (
+                        img_base + s.virtual_address as u64,
+                        img_base
+                            + s.virtual_address as u64
+                            + s.virtual_size.max(s.size_of_raw_data) as u64,
+                    )
+                })
         });
 
         for (&src_va, (_dst_va, out_bytes)) in stream_map.iter() {
@@ -2164,99 +2322,107 @@ fn run_packed_loader_capture(
             let rfs_i = Rc::clone(&packed_rfs);
             let crc_i = Rc::clone(&crc_heads);
             let out_len = out_bytes.len();
-            let _ = uc.add_mem_hook(UcHookType::MEM_READ, src_va, src_va, move |uc, _t, _a, _s, _v| {
-                if st_i.borrow().lzma_entry_va.is_some() {
-                    return true;
-                }
-                let rip = uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0);
-                // Ignore sequential CRC reads inside loader
-                if crc_i.iter().any(|&h| rip >= h && rip < h + 256) {
-                    return true;
-                }
-                let rip_rva = rip.saturating_sub(img_base) as u32;
-                let rf_idx_hit = rfs_i
-                    .iter()
-                    .position(|&(b, e, _)| rip_rva >= b && rip_rva < e && (e - b) <= 0x8000);
-
-                let mut candidates: Vec<u64> = Vec::new();
-                let mut rf_hit_b: Option<u32> = None;
-                if let Some(idx) = rf_idx_hit {
-                    let (b, _e, _) = rfs_i[idx];
-                    rf_hit_b = Some(b);
-                    let mut back_rvas = Vec::new();
-                    let mut cur_idx = idx;
-                    let mut cur_b = b;
-                    for _ in 0..4 {
-                        if cur_idx == 0 {
-                            break;
-                        }
-                        let (pb, pe, _) = rfs_i[cur_idx - 1];
-                        if pe == cur_b && (pe - pb) <= 0x2000 {
-                            back_rvas.push(pb);
-                            cur_idx -= 1;
-                            cur_b = pb;
-                        } else {
-                            break;
-                        }
+            let _ = uc.add_mem_hook(
+                UcHookType::MEM_READ,
+                src_va,
+                src_va,
+                move |uc, _t, _a, _s, _v| {
+                    if st_i.borrow().lzma_entry_va.is_some() {
+                        return true;
                     }
-                    for rva in back_rvas.into_iter().rev().chain(std::iter::once(b)) {
-                        candidates.push(img_base + rva as u64);
+                    let rip = uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0);
+                    // Ignore sequential CRC reads inside loader
+                    if crc_i.iter().any(|&h| rip >= h && rip < h + 256) {
+                        return true;
                     }
-                }
+                    let rip_rva = rip.saturating_sub(img_base) as u32;
+                    let rf_idx_hit = rfs_i
+                        .iter()
+                        .position(|&(b, e, _)| rip_rva >= b && rip_rva < e && (e - b) <= 0x8000);
 
-                // Also include up to 4 unique parent RFs on stack inside loader_sec (`<= 0x600`, e.g. wrapper around LzmaDecode).
-                let rsp = uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0);
-                let mut stack_buf = [0u8; 0x200];
-                if uc.mem_read(rsp, &mut stack_buf).is_ok() {
-                    let mut stack_cands = 0usize;
-                    for ch in stack_buf.chunks_exact(8) {
-                        if stack_cands >= 4 {
-                            break;
-                        }
-                        let q = u64::from_le_bytes(ch.try_into().unwrap());
-                        if let Some((ls, le)) = lsec_range {
-                            if q < ls || q >= le {
-                                continue;
+                    let mut candidates: Vec<u64> = Vec::new();
+                    let mut rf_hit_b: Option<u32> = None;
+                    if let Some(idx) = rf_idx_hit {
+                        let (b, _e, _) = rfs_i[idx];
+                        rf_hit_b = Some(b);
+                        let mut back_rvas = Vec::new();
+                        let mut cur_idx = idx;
+                        let mut cur_b = b;
+                        for _ in 0..4 {
+                            if cur_idx == 0 {
+                                break;
+                            }
+                            let (pb, pe, _) = rfs_i[cur_idx - 1];
+                            if pe == cur_b && (pe - pb) <= 0x2000 {
+                                back_rvas.push(pb);
+                                cur_idx -= 1;
+                                cur_b = pb;
+                            } else {
+                                break;
                             }
                         }
-                        if q < img_base {
-                            continue;
+                        for rva in back_rvas.into_iter().rev().chain(std::iter::once(b)) {
+                            candidates.push(img_base + rva as u64);
                         }
-                        let qrva = (q - img_base) as u32;
-                        if let Some(&(b, _e, _)) = rfs_i.iter().find(|&&(b, e, _)| qrva > b && qrva <= e && (e - b) <= 0x600) {
-                            if Some(b) != rf_hit_b {
-                                let cand_va = img_base + b as u64;
-                                if !candidates.contains(&cand_va) {
-                                    candidates.push(cand_va);
-                                    stack_cands += 1;
+                    }
+
+                    // Also include up to 4 unique parent RFs on stack inside loader_sec (`<= 0x600`, e.g. wrapper around LzmaDecode).
+                    let rsp = uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0);
+                    let mut stack_buf = [0u8; 0x200];
+                    if uc.mem_read(rsp, &mut stack_buf).is_ok() {
+                        let mut stack_cands = 0usize;
+                        for ch in stack_buf.chunks_exact(8) {
+                            if stack_cands >= 4 {
+                                break;
+                            }
+                            let q = u64::from_le_bytes(ch.try_into().unwrap());
+                            if let Some((ls, le)) = lsec_range {
+                                if q < ls || q >= le {
+                                    continue;
+                                }
+                            }
+                            if q < img_base {
+                                continue;
+                            }
+                            let qrva = (q - img_base) as u32;
+                            if let Some(&(b, _e, _)) = rfs_i
+                                .iter()
+                                .find(|&&(b, e, _)| qrva > b && qrva <= e && (e - b) <= 0x600)
+                            {
+                                if Some(b) != rf_hit_b {
+                                    let cand_va = img_base + b as u64;
+                                    if !candidates.contains(&cand_va) {
+                                        candidates.push(cand_va);
+                                        stack_cands += 1;
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                let new_vas: Vec<u64> = {
-                    let mut st = st_i.borrow_mut();
-                    candidates
-                        .into_iter()
-                        .filter(|&va| st.lzma_hooked_vas.insert(va))
-                        .collect()
-                };
-                if !new_vas.is_empty() {
-                    for va in &new_vas {
-                        install_lzma_hook(uc, *va, Rc::clone(&smap_i), Rc::clone(&st_i));
-                        let _ = uc.ctl_remove_cache(*va, va.saturating_add(16));
+                    let new_vas: Vec<u64> = {
+                        let mut st = st_i.borrow_mut();
+                        candidates
+                            .into_iter()
+                            .filter(|&va| st.lzma_hooked_vas.insert(va))
+                            .collect()
+                    };
+                    if !new_vas.is_empty() {
+                        for va in &new_vas {
+                            install_lzma_hook(uc, *va, Rc::clone(&smap_i), Rc::clone(&st_i));
+                            let _ = uc.ctl_remove_cache(*va, va.saturating_add(16));
+                        }
                     }
-                }
-                if out_len >= 1_000_000 {
-                    let mut st = st_i.borrow_mut();
-                    if st.lzma_entry_va.is_none() && !st.lzma_hooked_vas.is_empty() {
-                        st.lzma_abort_for_retry = true;
-                        let _ = uc.emu_stop();
+                    if out_len >= 1_000_000 {
+                        let mut st = st_i.borrow_mut();
+                        if st.lzma_entry_va.is_none() && !st.lzma_hooked_vas.is_empty() {
+                            st.lzma_abort_for_retry = true;
+                            let _ = uc.emu_stop();
+                        }
                     }
-                }
-                true
-            });
+                    true
+                },
+            );
         }
     }
 
@@ -2395,7 +2561,9 @@ fn run_packed_loader_capture(
                 }
                 0x1e => {
                     let mut tmp = [0u8; 4];
-                    if ret_len_p != 0 && (ret_len_p < 0x1_0000 || uc.mem_read(ret_len_p, &mut tmp).is_err()) {
+                    if ret_len_p != 0
+                        && (ret_len_p < 0x1_0000 || uc.mem_read(ret_len_p, &mut tmp).is_err())
+                    {
                         ret = 0xC000_0005;
                     } else if (a3 & 3) != 0 {
                         ret = 0x8000_0002;
@@ -2464,7 +2632,10 @@ fn run_packed_loader_capture(
                     ret = 0xC000_0004;
                 } else {
                     let mut buf = vec![0u8; (a4 as usize).min(0x1000)];
-                    let type_w: Vec<u8> = "DebugObject".encode_utf16().flat_map(u16::to_le_bytes).collect();
+                    let type_w: Vec<u8> = "DebugObject"
+                        .encode_utf16()
+                        .flat_map(u16::to_le_bytes)
+                        .collect();
                     let tlen = type_w.len() as u16;
                     let tmax = (type_w.len() + 2) as u16;
                     buf[0..2].copy_from_slice(&tlen.to_le_bytes());
@@ -2510,7 +2681,7 @@ fn run_packed_loader_capture(
             mbi[16..20].copy_from_slice(&0x40u32.to_le_bytes());
             mbi[24..32].copy_from_slice(&map_size.to_le_bytes());
             mbi[32..36].copy_from_slice(&0x1000u32.to_le_bytes()); // MEM_COMMIT
-            mbi[36..40].copy_from_slice(&0x40u32.to_le_bytes());   // PAGE_EXECUTE_READWRITE
+            mbi[36..40].copy_from_slice(&0x40u32.to_le_bytes()); // PAGE_EXECUTE_READWRITE
             mbi[40..44].copy_from_slice(&0x0100_0000u32.to_le_bytes()); // MEM_IMAGE
             let _ = uc.mem_write(a4, &mbi);
         } else if fn_name.contains("RaiseHardError") || fn_name.contains("TerminateProcess") {
@@ -2537,7 +2708,9 @@ fn run_packed_loader_capture(
             let _ = uc.reg_write(RegisterX86::EFLAGS as i32, eflags & !0x100);
             if rip >= img_base {
                 let rip_rva = (rip - img_base) as u32;
-                if let Some(target_rva) = lookup_seh_target(&packed_pe_seh, &packed_opt_seh, &packed_secs_seh, rip_rva) {
+                if let Some(target_rva) =
+                    lookup_seh_target(&packed_pe_seh, &packed_opt_seh, &packed_secs_seh, rip_rva)
+                {
                     let _ = uc.reg_write(RegisterX86::RIP as i32, img_base + target_rva as u64);
                     return;
                 }
@@ -2572,7 +2745,9 @@ fn run_packed_loader_capture(
     // Abort cleanly on unmapped memory fault
     let st_unm = Rc::clone(&state);
     let _ = uc.add_mem_hook(
-        UcHookType::MEM_READ_UNMAPPED | UcHookType::MEM_WRITE_UNMAPPED | UcHookType::MEM_FETCH_UNMAPPED,
+        UcHookType::MEM_READ_UNMAPPED
+            | UcHookType::MEM_WRITE_UNMAPPED
+            | UcHookType::MEM_FETCH_UNMAPPED,
         1,
         0,
         move |uc, t, addr, sz, _v| {
@@ -2580,7 +2755,9 @@ fn run_packed_loader_capture(
             let mut s = st_unm.borrow_mut();
             s.aborted = true;
             if s.abort_reason.is_none() {
-                s.abort_reason = Some(format!("unmapped mem ({t:?}) addr={addr:#x} sz={sz} at rip={rip:#x}"));
+                s.abort_reason = Some(format!(
+                    "unmapped mem ({t:?}) addr={addr:#x} sz={sz} at rip={rip:#x}"
+                ));
             }
             false
         },
@@ -2635,7 +2812,10 @@ fn run_packed_loader_capture(
         // Prefer candidate with richest non-zero LoaderData content (`>= 0x100` bytes / most non-zero dwords).
         let mut scan_secs: Vec<&Section> = packed_secs
             .iter()
-            .filter(|sec| Some(sec.virtual_address) != loader_sec_va && sec.virtual_size.max(sec.size_of_raw_data) >= 8)
+            .filter(|sec| {
+                Some(sec.virtual_address) != loader_sec_va
+                    && sec.virtual_size.max(sec.size_of_raw_data) >= 8
+            })
             .collect();
         scan_secs.sort_by_key(|sec| ((sec.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) as u8);
 
@@ -2647,17 +2827,19 @@ fn run_packed_loader_capture(
             let mut chunk = vec![0u8; 0x10_0000usize.min(va_len)];
             while off + 8 <= va_len {
                 let to_read = (va_len - off).min(chunk.len());
-                if uc.mem_read(img_base + (va_start + off) as u64, &mut chunk[..to_read]).is_ok() {
+                if uc
+                    .mem_read(img_base + (va_start + off) as u64, &mut chunk[..to_read])
+                    .is_ok()
+                {
                     for qoff in (0..=to_read.saturating_sub(8)).step_by(8) {
                         let q = u64::from_le_bytes(chunk[qoff..qoff + 8].try_into().unwrap());
                         if let Some(&sz) = alloc_map.get(&q) {
                             let mut probe = vec![0u8; sz];
                             if uc.mem_read(q, &mut probe).is_ok() {
-                                let nz_dwords = probe
-                                    .chunks_exact(4)
-                                    .filter(|c| *c != [0, 0, 0, 0])
-                                    .count();
-                                let score = nz_dwords * 1000 + sz + usize::from(sz >= 0x100) * 10000;
+                                let nz_dwords =
+                                    probe.chunks_exact(4).filter(|c| *c != [0, 0, 0, 0]).count();
+                                let score =
+                                    nz_dwords * 1000 + sz + usize::from(sz >= 0x100) * 10000;
                                 if score > best_score {
                                     best_score = score;
                                     ld_ptr = q;
@@ -2709,7 +2891,9 @@ fn capture_loader_data_via_packed_loader(
     if pe_hdr.machine != 0x8664 && packed_opt.magic != 0x20B {
         return None;
     }
-    let streams = vmpunpacker::unpack_streams(packed_pe).ok().unwrap_or_default();
+    let streams = vmpunpacker::unpack_streams(packed_pe)
+        .ok()
+        .unwrap_or_default();
     let img_base = packed_opt.image_base;
     let map_size = ((packed_opt.size_of_image as u64 + 0xFFF) & !0xFFF).max(0x2000);
     let img_end = (img_base + map_size + 0xFF_FFFF) & !0xFF_FFFF;
@@ -2725,7 +2909,10 @@ fn capture_loader_data_via_packed_loader(
             let r = lsec.pointer_to_raw_data as usize;
             let len = (lsec.size_of_raw_data as usize).min(packed_pe.len().saturating_sub(r));
             if len > 0 {
-                find_crc32_loops(&packed_pe[r..r + len], img_base + lsec.virtual_address as u64)
+                find_crc32_loops(
+                    &packed_pe[r..r + len],
+                    img_base + lsec.virtual_address as u64,
+                )
             } else {
                 Vec::new()
             }
@@ -2920,100 +3107,111 @@ fn probe_vmp35_single(
     stub_base: u64,
     stub_size: u64,
 ) -> Option<LoaderDataPlan> {
-    let run_probe = |ld_ptr: u64, os_build: u16, seed_bytes: &[u8]| -> (bool, Vec<(usize, u32)>, u64) {
-        let Ok(mut uc) = Unicorn::new(Arch::X86, Mode::MODE_64) else {
-            return (false, Vec::new(), 0);
-        };
-        if uc.mem_map(img_base, map_size, Prot::ALL).is_err() {
-            return (false, Vec::new(), 0);
-        }
-        let copy_len = pe.len().min(map_size as usize);
-        let _ = uc.mem_write(img_base, &pe[..copy_len]);
-        for s in sections {
-            if s.pointer_to_raw_data > 0 && s.size_of_raw_data > 0 {
-                let r = s.pointer_to_raw_data as usize;
-                let sz = (s.size_of_raw_data as usize).min(pe.len().saturating_sub(r));
-                let dst = img_base + s.virtual_address as u64;
-                if r != s.virtual_address as usize && (s.virtual_address as usize + sz) <= map_size as usize {
-                    let _ = uc.mem_write(dst, &pe[r..r + sz]);
+    let run_probe =
+        |ld_ptr: u64, os_build: u16, seed_bytes: &[u8]| -> (bool, Vec<(usize, u32)>, u64) {
+            let Ok(mut uc) = Unicorn::new(Arch::X86, Mode::MODE_64) else {
+                return (false, Vec::new(), 0);
+            };
+            if uc.mem_map(img_base, map_size, Prot::ALL).is_err() {
+                return (false, Vec::new(), 0);
+            }
+            let copy_len = pe.len().min(map_size as usize);
+            let _ = uc.mem_write(img_base, &pe[..copy_len]);
+            for s in sections {
+                if s.pointer_to_raw_data > 0 && s.size_of_raw_data > 0 {
+                    let r = s.pointer_to_raw_data as usize;
+                    let sz = (s.size_of_raw_data as usize).min(pe.len().saturating_sub(r));
+                    let dst = img_base + s.virtual_address as u64;
+                    if r != s.virtual_address as usize
+                        && (s.virtual_address as usize + sz) <= map_size as usize
+                    {
+                        let _ = uc.mem_write(dst, &pe[r..r + sz]);
+                    }
                 }
             }
-        }
-        let _ = uc.mem_map(stub_base, stub_size, Prot::ALL);
-        let stubs_mem = vec![0xC3u8; stub_size as usize];
-        let _ = uc.mem_write(stub_base, &stubs_mem);
-        for (i, fx) in fixups.iter().enumerate() {
-            let api_va = stub_base + ((i * 8) as u64 % (stub_size - 8));
-            let _ = uc.mem_write(img_base + fx.iat_slot_rva as u64, &api_va.to_le_bytes());
-            let encoded = api_va.wrapping_sub(fx.key_i32 as i64 as u64);
-            let _ = uc.mem_write(img_base + fx.dst_slot_rva as u64, &encoded.to_le_bytes());
-        }
+            let _ = uc.mem_map(stub_base, stub_size, Prot::ALL);
+            let stubs_mem = vec![0xC3u8; stub_size as usize];
+            let _ = uc.mem_write(stub_base, &stubs_mem);
+            for (i, fx) in fixups.iter().enumerate() {
+                let api_va = stub_base + ((i * 8) as u64 % (stub_size - 8));
+                let _ = uc.mem_write(img_base + fx.iat_slot_rva as u64, &api_va.to_le_bytes());
+                let encoded = api_va.wrapping_sub(fx.key_i32 as i64 as u64);
+                let _ = uc.mem_write(img_base + fx.dst_slot_rva as u64, &encoded.to_le_bytes());
+            }
 
-        let _ = uc.mem_map(stack_base, stack_size, Prot::ALL);
-        let _ = uc.mem_map(teb_addr & !0xFFF, 0x4000, Prot::ALL);
-        let _ = uc.mem_map(heap_base, heap_size, Prot::ALL);
-        let _ = uc.mem_map(stop_addr, 0x1000, Prot::ALL);
-        let _ = uc.mem_write(stop_addr, &[0x90]);
+            let _ = uc.mem_map(stack_base, stack_size, Prot::ALL);
+            let _ = uc.mem_map(teb_addr & !0xFFF, 0x4000, Prot::ALL);
+            let _ = uc.mem_map(heap_base, heap_size, Prot::ALL);
+            let _ = uc.mem_map(stop_addr, 0x1000, Prot::ALL);
+            let _ = uc.mem_write(stop_addr, &[0x90]);
 
-        let _ = uc.mem_write(teb_addr + 0x08, &(stack_base + stack_size).to_le_bytes());
-        let _ = uc.mem_write(teb_addr + 0x10, &stack_base.to_le_bytes());
-        let _ = uc.mem_write(teb_addr + 0x30, &teb_addr.to_le_bytes());
-        let _ = uc.mem_write(teb_addr + 0x60, &peb_addr.to_le_bytes());
-        let _ = uc.mem_write(peb_addr + 0x10, &img_base.to_le_bytes());
-        let _ = uc.mem_write(peb_addr + 0x30, &heap_base.to_le_bytes());
-        let _ = uc.mem_write(peb_addr + 0x118, &10u32.to_le_bytes());
-        let _ = uc.mem_write(peb_addr + 0x11C, &0u32.to_le_bytes());
-        let _ = uc.mem_write(peb_addr + 0x120, &os_build.to_le_bytes());
-        let _ = uc.reg_write(RegisterX86::GS_BASE as i32, teb_addr);
+            let _ = uc.mem_write(teb_addr + 0x08, &(stack_base + stack_size).to_le_bytes());
+            let _ = uc.mem_write(teb_addr + 0x10, &stack_base.to_le_bytes());
+            let _ = uc.mem_write(teb_addr + 0x30, &teb_addr.to_le_bytes());
+            let _ = uc.mem_write(teb_addr + 0x60, &peb_addr.to_le_bytes());
+            let _ = uc.mem_write(peb_addr + 0x10, &img_base.to_le_bytes());
+            let _ = uc.mem_write(peb_addr + 0x30, &heap_base.to_le_bytes());
+            let _ = uc.mem_write(peb_addr + 0x118, &10u32.to_le_bytes());
+            let _ = uc.mem_write(peb_addr + 0x11C, &0u32.to_le_bytes());
+            let _ = uc.mem_write(peb_addr + 0x120, &os_build.to_le_bytes());
+            let _ = uc.reg_write(RegisterX86::GS_BASE as i32, teb_addr);
 
-        let _ = uc.mem_write(ld_ptr, seed_bytes);
+            let _ = uc.mem_write(ld_ptr, seed_bytes);
 
-        let rsp = stack_base + stack_size - 0x1000;
-        let _ = uc.mem_write(rsp, &stop_addr.to_le_bytes());
-        let _ = uc.reg_write(RegisterX86::RSP as i32, rsp);
-        let _ = uc.reg_write(RegisterX86::RCX as i32, img_base);
-        let _ = uc.reg_write(RegisterX86::RDX as i32, 1);
-        let _ = uc.reg_write(RegisterX86::R8 as i32, ld_ptr);
+            let rsp = stack_base + stack_size - 0x1000;
+            let _ = uc.mem_write(rsp, &stop_addr.to_le_bytes());
+            let _ = uc.reg_write(RegisterX86::RSP as i32, rsp);
+            let _ = uc.reg_write(RegisterX86::RCX as i32, img_base);
+            let _ = uc.reg_write(RegisterX86::RDX as i32, 1);
+            let _ = uc.reg_write(RegisterX86::R8 as i32, ld_ptr);
 
-        let reads = Rc::new(RefCell::new(Vec::<(usize, u32)>::new()));
-        let faulted = Rc::new(RefCell::new(false));
-        let heap_cur = Rc::new(RefCell::new(heap_base + 0x10000));
+            let reads = Rc::new(RefCell::new(Vec::<(usize, u32)>::new()));
+            let faulted = Rc::new(RefCell::new(false));
+            let heap_cur = Rc::new(RefCell::new(heap_base + 0x10000));
 
-        let reads_c = Rc::clone(&reads);
-        let _ = uc.add_mem_hook(
-            UcHookType::MEM_READ,
-            ld_ptr,
-            ld_ptr + seed_bytes.len() as u64 - 1,
-            move |_uc, _t, addr, _size, _v| {
-                let off = (addr - ld_ptr) as usize;
-                reads_c.borrow_mut().push((off, 0));
-                true
-            },
-        );
-        let fault_c = Rc::clone(&faulted);
-        let _ = uc.add_mem_hook(
-            UcHookType::MEM_READ_UNMAPPED | UcHookType::MEM_WRITE_UNMAPPED | UcHookType::MEM_FETCH_UNMAPPED,
-            1,
-            0,
-            move |_uc, _t, _a, _s, _v| {
-                *fault_c.borrow_mut() = true;
-                false
-            },
-        );
-        let hc_c = Rc::clone(&heap_cur);
-        let _ = uc.add_code_hook(stub_base, stub_base + stub_size - 1, move |uc, _addr, _sz| {
-            let mut cur = hc_c.borrow_mut();
-            let ret = *cur;
-            *cur += 0x1000;
-            let _ = uc.reg_write(RegisterX86::RAX as i32, ret.max(1));
-        });
+            let reads_c = Rc::clone(&reads);
+            let _ = uc.add_mem_hook(
+                UcHookType::MEM_READ,
+                ld_ptr,
+                ld_ptr + seed_bytes.len() as u64 - 1,
+                move |_uc, _t, addr, _size, _v| {
+                    let off = (addr - ld_ptr) as usize;
+                    reads_c.borrow_mut().push((off, 0));
+                    true
+                },
+            );
+            let fault_c = Rc::clone(&faulted);
+            let _ = uc.add_mem_hook(
+                UcHookType::MEM_READ_UNMAPPED
+                    | UcHookType::MEM_WRITE_UNMAPPED
+                    | UcHookType::MEM_FETCH_UNMAPPED,
+                1,
+                0,
+                move |_uc, _t, _a, _s, _v| {
+                    *fault_c.borrow_mut() = true;
+                    false
+                },
+            );
+            let hc_c = Rc::clone(&heap_cur);
+            let _ = uc.add_code_hook(
+                stub_base,
+                stub_base + stub_size - 1,
+                move |uc, _addr, _sz| {
+                    let mut cur = hc_c.borrow_mut();
+                    let ret = *cur;
+                    *cur += 0x1000;
+                    let _ = uc.reg_write(RegisterX86::RAX as i32, ret.max(1));
+                },
+            );
 
-        let ok = uc.emu_start(img_base + rt_rva as u64, stop_addr, 2_000_000, 100_000).is_ok()
-            && !*faulted.borrow();
-        let rax = uc.reg_read(RegisterX86::RAX as i32).unwrap_or(0);
-        let r = reads.borrow().clone();
-        (ok, r, rax)
-    };
+            let ok = uc
+                .emu_start(img_base + rt_rva as u64, stop_addr, 2_000_000, 100_000)
+                .is_ok()
+                && !*faulted.borrow();
+            let rax = uc.reg_read(RegisterX86::RAX as i32).unwrap_or(0);
+            let r = reads.borrow().clone();
+            (ok, r, rax)
+        };
 
     let template = vec![0u8; 0x200];
     let (ok, reads, rax) = run_probe(heap_base + 0x2000, 26100, &template);
@@ -3059,7 +3257,12 @@ fn emit_vmpinit_section(
                 (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
                     && (s.characteristics & IMAGE_SCN_MEM_WRITE) != 0
             })
-            .map(|s| (s.virtual_address, s.virtual_size.max(s.size_of_raw_data).max(1)))
+            .map(|s| {
+                (
+                    s.virtual_address,
+                    s.virtual_size.max(s.size_of_raw_data).max(1),
+                )
+            })
             .collect()
     };
 
@@ -3097,12 +3300,17 @@ fn emit_vmpinit_section(
     {
         use gpr32::*;
         use gpr64::*;
-        a.push(rbx).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.push(rsi).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.push(rdi).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.sub(rsp, 0x20).map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.push(rbx)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.push(rsi)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.push(rdi)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.sub(rsp, 0x20)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
 
-        a.mov(r11, image_base).map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.mov(r11, image_base)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
 
         // 1. Resolve encrypted/keyed import slots from rebuilt `.import` IAT.
         if !fixups.is_empty() {
@@ -3125,8 +3333,10 @@ fn emit_vmpinit_section(
                 .map_err(|e| UnpackerError::General(e.to_string()))?;
             a.mov(qword_ptr(r11 + rdx), rax)
                 .map_err(|e| UnpackerError::General(e.to_string()))?;
-            a.add(rsi, 12).map_err(|e| UnpackerError::General(e.to_string()))?;
-            a.dec(ecx).map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.add(rsi, 12)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.dec(ecx)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
             a.jnz(lbl_fixup_loop)
                 .map_err(|e| UnpackerError::General(e.to_string()))?;
         }
@@ -3147,7 +3357,8 @@ fn emit_vmpinit_section(
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
             if key != 0 {
-                a.sub(rcx, key).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.sub(rcx, key)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
             a.mov(qword_ptr(r11 + dst_rva as i64), rcx)
                 .map_err(|e| UnpackerError::General(e.to_string()))?;
@@ -3159,18 +3370,25 @@ fn emit_vmpinit_section(
 
         if let Some(plan) = ld_plan {
             if !plan.env_xor_patches.is_empty() {
-                a.mov(eax, 1).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.cpuid().map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.and(ebx, 0x00FF_FFFF).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.add(eax, ebx).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(eax, 1)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.cpuid()
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.and(ebx, 0x00FF_FFFF)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.add(eax, ebx)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
                 // mov rdx, qword ptr gs:[0x60]  -> 65 48 8B 14 25 60 00 00 00
                 a.db(&[0x65, 0x48, 0x8B, 0x14, 0x25, 0x60, 0x00, 0x00, 0x00])
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.movzx(edx, word_ptr(rdx + 0x120))
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.shl(edx, 7).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.add(eax, edx).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.xor(eax, edi).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.shl(edx, 7)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.add(eax, edx)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.xor(eax, edi)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
 
                 for patch in &plan.env_xor_patches {
                     a.mov(ecx, patch.base_const)
@@ -3190,19 +3408,24 @@ fn emit_vmpinit_section(
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
             for &(off, rel) in &plan.ld_rel_qwords {
-                a.mov(rcx, rel).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.add(rcx, rdi).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(rcx, rel)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.add(rcx, rdi)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(qword_ptr(rdi + off as i32), rcx)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
             for &(off, rel) in &plan.image_rel_qwords {
-                a.mov(rcx, rel).map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.add(rcx, r11).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(rcx, rel)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.add(rcx, r11)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(qword_ptr(rdi + off as i32), rcx)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
             if let Some(g_rva) = plan.g_loader_data_rva {
-                a.mov(eax, g_rva).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(eax, g_rva)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(qword_ptr(r11 + rax), rdi)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
@@ -3210,18 +3433,26 @@ fn emit_vmpinit_section(
 
         // 3. Call VMProtectRuntime(ImageBase, DLL_PROCESS_ATTACH=1, lpvReserved).
         if let Some(rt_rva) = runtime_entry_rva {
-            a.mov(rcx, r11).map_err(|e| UnpackerError::General(e.to_string()))?;
-            a.mov(edx, 1).map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.mov(rcx, r11)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.mov(edx, 1)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
             if ld_plan.is_some_and(|p| p.pass_in_r8) {
-                a.mov(r8, rdi).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(r8, rdi)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
             } else {
-                a.xor(r8d, r8d).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.xor(r8d, r8d)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
-            a.mov(eax, rt_rva).map_err(|e| UnpackerError::General(e.to_string()))?;
-            a.add(rax, r11).map_err(|e| UnpackerError::General(e.to_string()))?;
-            a.call(rax).map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.mov(eax, rt_rva)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.add(rax, r11)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.call(rax)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
             // Reload R11 = ImageBase in case runtime clobbered volatile R11.
-            a.mov(r11, image_base).map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.mov(r11, image_base)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
         }
 
         // 3b. Relock executable+writable code sections to PAGE_EXECUTE_READ before handing
@@ -3232,7 +3463,8 @@ fn emit_vmpinit_section(
         if let Some(vp) = vp_slot_rva {
             const PAGE_EXECUTE_READ: u32 = 0x20;
             for (va, size) in &relock_spans {
-                a.mov(r11, image_base).map_err(|e| UnpackerError::General(e.to_string()))?;
+                a.mov(r11, image_base)
+                    .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(rcx, image_base + *va as u64)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(rdx, *size as u64)
@@ -3244,17 +3476,25 @@ fn emit_vmpinit_section(
                 a.call(qword_ptr(r11 + vp as i64))
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
             }
-            a.mov(r11, image_base).map_err(|e| UnpackerError::General(e.to_string()))?;
+            a.mov(r11, image_base)
+                .map_err(|e| UnpackerError::General(e.to_string()))?;
         }
 
         // 4. Restore callee-saved registers & exact stack alignment, then tail-jump to OEP.
-        a.add(rsp, 0x20).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.pop(rdi).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.pop(rsi).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.pop(rbx).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.mov(eax, oep_rva).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.add(rax, r11).map_err(|e| UnpackerError::General(e.to_string()))?;
-        a.jmp(rax).map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.add(rsp, 0x20)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.pop(rdi)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.pop(rsi)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.pop(rbx)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.mov(eax, oep_rva)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.add(rax, r11)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.jmp(rax)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
 
         // 5. Data tables appended after tail-jump.
         a.set_label(&mut lbl_fixup_table)
@@ -3267,7 +3507,8 @@ fn emit_vmpinit_section(
         }
         // Keep trailing zero bytes so the fixup table never shares an address with the stubs.
         table_bytes.resize(table_bytes.len() + 16, 0);
-        a.db(&table_bytes).map_err(|e| UnpackerError::General(e.to_string()))?;
+        a.db(&table_bytes)
+            .map_err(|e| UnpackerError::General(e.to_string()))?;
 
         // No-op detection stubs (reached only by the repointed slots above).
         a.set_label(&mut lbl_stub_invalid)
@@ -3327,8 +3568,8 @@ pub fn rebuild_vmp_pe(
     }
 
     let mut warnings = Vec::new();
-    let (_pdos, _pph, packed_opt, packed_secs) =
-        parse_pe_bytes(packed_pe_bytes).unwrap_or_else(|_| (_dos, pe_hdr.clone(), opt.clone(), sections.clone()));
+    let (_pdos, _pph, packed_opt, packed_secs) = parse_pe_bytes(packed_pe_bytes)
+        .unwrap_or_else(|_| (_dos, pe_hdr.clone(), opt.clone(), sections.clone()));
     let loader_sec = find_loader_section(&sections, packed_opt.address_of_entry_point)
         .or_else(|| find_loader_section(&packed_secs, packed_opt.address_of_entry_point));
     let loader_sec_va = loader_sec.as_ref().map(|s| s.virtual_address);
@@ -3336,7 +3577,9 @@ pub fn rebuild_vmp_pe(
     // 1. Discover OEP before modifying PE structure.
     let oep_rva = oep_override.or_else(|| find_oep_rva(pe_bytes));
     let Some(oep_rva) = oep_rva else {
-        warnings.push("Could not locate OEP in primary code section; skipping runnable PE rebuild".into());
+        warnings.push(
+            "Could not locate OEP in primary code section; skipping runnable PE rebuild".into(),
+        );
         return Ok(VmpRebuildReport {
             rebuilt: false,
             oep_rva: None,
@@ -3400,9 +3643,13 @@ pub fn rebuild_vmp_pe(
         // Ensure VirtualProtect is importable so `.vmpinit` can strip the WRITE bit from the
         // rebuilt code sections at runtime. `rebuild_import_section_with_map` merges this into
         // an existing kernel32 entry case-insensitively and dedups, so adding it is harmless.
-        imports_arg.push(("kernel32.dll".to_string(), vec!["VirtualProtect".to_string()]));
+        imports_arg.push((
+            "kernel32.dll".to_string(),
+            vec!["VirtualProtect".to_string()],
+        ));
 
-        let (imp_rva, slot_map) = imagedump::rebuild_import_section_with_map(pe_bytes, &imports_arg)?;
+        let (imp_rva, slot_map) =
+            imagedump::rebuild_import_section_with_map(pe_bytes, &imports_arg)?;
         import_section_rva = Some(imp_rva);
         vp_slot_rva = slot_map
             .get(&("kernel32.dll".to_string(), "VirtualProtect".to_string()))
@@ -3426,11 +3673,16 @@ pub fn rebuild_vmp_pe(
     // 4. Discover VMProtectRuntime & capture/probe LoaderData recipe.
     let (_d2, _p2, opt2, secs2) = parse_pe_bytes(pe_bytes)?;
     let rt_cands = find_vmp_runtime_candidates(pe_bytes, &opt2, &secs2, loader_sec_va);
-    let (runtime_entry_rva, ld_plan) =
-        capture_loader_data_via_packed_loader(packed_pe_bytes, &rt_cands, oep_rva, loader_sec_va, &mut warnings)
-            .map(|(rt, plan)| (rt, Some(plan)))
-            .or_else(|| probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva)))
-            .unwrap_or((rt_cands.first().copied(), None));
+    let (runtime_entry_rva, ld_plan) = capture_loader_data_via_packed_loader(
+        packed_pe_bytes,
+        &rt_cands,
+        oep_rva,
+        loader_sec_va,
+        &mut warnings,
+    )
+    .map(|(rt, plan)| (rt, Some(plan)))
+    .or_else(|| probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva)))
+    .unwrap_or((rt_cands.first().copied(), None));
 
     let g_ld_rva = ld_plan.as_ref().and_then(|p| p.g_loader_data_rva);
     if let Some(g_rva) = g_ld_rva {
@@ -3520,10 +3772,10 @@ mod tests {
 
         // .text @ 0x1000: OEP CRT stub: sub rsp, 0x28; call 0x1020; add rsp, 0x28; jmp 0x1030
         pe[0x1000..0x1018].copy_from_slice(&[
-            0x48, 0x83, 0xEC, 0x28,             // sub rsp, 0x28
-            0xE8, 0x17, 0x00, 0x00, 0x00,       // call 0x1020 (0x1009 + 0x17)
-            0x48, 0x83, 0xC4, 0x28,             // add rsp, 0x28
-            0xE9, 0x1E, 0x00, 0x00, 0x00,       // jmp 0x1030 (0x1012 + 0x1E)
+            0x48, 0x83, 0xEC, 0x28, // sub rsp, 0x28
+            0xE8, 0x17, 0x00, 0x00, 0x00, // call 0x1020 (0x1009 + 0x17)
+            0x48, 0x83, 0xC4, 0x28, // add rsp, 0x28
+            0xE9, 0x1E, 0x00, 0x00, 0x00, // jmp 0x1030 (0x1012 + 0x1E)
             0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
         ]);
         pe[0x1020] = 0xC3; // __security_init_cookie stub: ret
@@ -3551,10 +3803,14 @@ mod tests {
         let pos_key: u32 = 0x0010_0000;
         let entries: &[u32] = &[
             0x3100,
-            0x3120, 0x2100, pos_key,
+            0x3120,
+            0x2100,
+            pos_key,
             0,
             0x3100,
-            0x3140, 0x2108, neg_key,
+            0x3140,
+            0x2108,
+            neg_key,
             0,
             0xDEAD_BEEF,
         ];
@@ -3597,15 +3853,18 @@ mod tests {
         let ft = rd_u32(&pe, imp_rva as usize + 16).unwrap() as usize;
         let fake_getproc: u64 = 0x7FF8_1234_5678;
         let fake_exit: u64 = 0x7FF8_9ABC_DEF0;
-        uc.mem_write(base + ft as u64, &fake_getproc.to_le_bytes()).unwrap();
-        uc.mem_write(base + ft as u64 + 8, &fake_exit.to_le_bytes()).unwrap();
+        uc.mem_write(base + ft as u64, &fake_getproc.to_le_bytes())
+            .unwrap();
+        uc.mem_write(base + ft as u64 + 8, &fake_exit.to_le_bytes())
+            .unwrap();
         // The rebuilder injects kernel32!VirtualProtect (appended after GetProcAddress &
         // ExitProcess, so slot ft+16) for the Code-75 relock. Resolve it to a no-op stub so
         // the `.vmpinit` relock calls return instead of faulting on an unresolved IAT slot.
         let vp_stub: u64 = 0x0006_0000;
         uc.mem_map(vp_stub, 0x1000, Prot::ALL).unwrap();
         uc.mem_write(vp_stub, &[0x31, 0xC0, 0xC3]).unwrap(); // xor eax, eax ; ret
-        uc.mem_write(base + ft as u64 + 16, &vp_stub.to_le_bytes()).unwrap();
+        uc.mem_write(base + ft as u64 + 16, &vp_stub.to_le_bytes())
+            .unwrap();
 
         let stack_base = 0x0020_0000u64;
         let stack_sz = 0x0010_0000u64;
@@ -3617,8 +3876,13 @@ mod tests {
         uc.mem_write(rsp_init, &stop_addr.to_le_bytes()).unwrap();
         uc.reg_write(RegisterX86::RSP as i32, rsp_init).unwrap();
 
-        uc.emu_start(base + opt.address_of_entry_point as u64, stop_addr, 1_000_000, 10_000)
-            .unwrap();
+        uc.emu_start(
+            base + opt.address_of_entry_point as u64,
+            stop_addr,
+            1_000_000,
+            10_000,
+        )
+        .unwrap();
 
         assert_eq!(uc.reg_read(RegisterX86::RAX as i32).unwrap(), 0x77);
         assert_eq!(uc.reg_read(RegisterX86::RSP as i32).unwrap(), rsp_init + 8);
@@ -3651,18 +3915,10 @@ mod tests {
         //   75 d4                jnz loop_head (-0x2C from next insn at +0x3C => +0x10)
         let mut code = vec![0x90u8; 0x60];
         let loop_bytes: &[u8] = &[
-            0x44, 0x0F, 0xB6, 0x06,
-            0xE8, 0x00, 0x00, 0x00, 0x00,
-            0x45, 0x33, 0xC1,
-            0xE9, 0x00, 0x00, 0x00, 0x00,
-            0x41, 0x81, 0xE0, 0xFF, 0x00, 0x00, 0x00,
-            0x47, 0x8B, 0x04, 0x83,
-            0x41, 0xC1, 0xE9, 0x08,
-            0x45, 0x33, 0xC8,
-            0x41, 0x81, 0xF1, 0x20, 0x2C, 0x27, 0x37,
-            0x48, 0xFF, 0xC6,
-            0x48, 0xFF, 0xC9,
-            0x75, 0xCE,
+            0x44, 0x0F, 0xB6, 0x06, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x45, 0x33, 0xC1, 0xE9, 0x00,
+            0x00, 0x00, 0x00, 0x41, 0x81, 0xE0, 0xFF, 0x00, 0x00, 0x00, 0x47, 0x8B, 0x04, 0x83,
+            0x41, 0xC1, 0xE9, 0x08, 0x45, 0x33, 0xC8, 0x41, 0x81, 0xF1, 0x20, 0x2C, 0x27, 0x37,
+            0x48, 0xFF, 0xC6, 0x48, 0xFF, 0xC9, 0x75, 0xCE,
         ];
         code[0x10..0x10 + loop_bytes.len()].copy_from_slice(loop_bytes);
         let base_va = 0x1_4300_0000u64;
@@ -3761,9 +4017,17 @@ mod tests {
             image_rel_qwords: Vec::new(),
         };
 
-        let init_rva =
-            emit_vmpinit_section(&mut pe, image_base, &[], Some(0x1040), Some(&plan), 0x1000, &[], None)
-                .unwrap();
+        let init_rva = emit_vmpinit_section(
+            &mut pe,
+            image_base,
+            &[],
+            Some(0x1040),
+            Some(&plan),
+            0x1000,
+            &[],
+            None,
+        )
+        .unwrap();
         // `.vmpdata` (LoaderData) lands at 0x3000, pushing `.vmpinit` to 0x4000.
         assert_eq!(init_rva, 0x4000);
 
@@ -3781,15 +4045,18 @@ mod tests {
         uc.mem_map(teb_addr, 0x4000, Prot::ALL).unwrap();
         uc.mem_map(stop_addr, 0x1000, Prot::ALL).unwrap();
         uc.mem_write(stop_addr, &[0x90]).unwrap();
-        uc.mem_write(teb_addr + 0x60, &peb_addr.to_le_bytes()).unwrap();
-        uc.mem_write(peb_addr + 0x120, &19045u16.to_le_bytes()).unwrap();
+        uc.mem_write(teb_addr + 0x60, &peb_addr.to_le_bytes())
+            .unwrap();
+        uc.mem_write(peb_addr + 0x120, &19045u16.to_le_bytes())
+            .unwrap();
         uc.reg_write(RegisterX86::GS_BASE as i32, teb_addr).unwrap();
 
         let rsp_init = stack_base + 0x10_0000 - 0x1000;
         uc.mem_write(rsp_init, &stop_addr.to_le_bytes()).unwrap();
         uc.reg_write(RegisterX86::RSP as i32, rsp_init).unwrap();
 
-        uc.emu_start(image_base + init_rva as u64, stop_addr, 1_000_000, 10_000).unwrap();
+        uc.emu_start(image_base + init_rva as u64, stop_addr, 1_000_000, 10_000)
+            .unwrap();
 
         assert_eq!(uc.reg_read(RegisterX86::RAX as i32).unwrap(), 0x77);
         assert_eq!(uc.reg_read(RegisterX86::RSP as i32).unwrap(), rsp_init + 8);

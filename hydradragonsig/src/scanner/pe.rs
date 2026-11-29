@@ -5,26 +5,66 @@ use std::collections::HashSet;
 /// Function names counted by `suspicious_import_count` (compared without regard to case).
 pub const SUSPICIOUS_APIS: &[&str] = &[
     // Process injection / memory of other processes
-    "VirtualAllocEx", "VirtualProtectEx", "WriteProcessMemory", "ReadProcessMemory",
-    "CreateRemoteThread", "CreateRemoteThreadEx", "NtCreateThreadEx", "RtlCreateUserThread",
-    "QueueUserAPC", "NtQueueApcThread", "SetThreadContext", "GetThreadContext",
-    "NtUnmapViewOfSection", "ZwUnmapViewOfSection", "NtMapViewOfSection", "NtWriteVirtualMemory",
-    "NtAllocateVirtualMemory", "OpenProcess", "SuspendThread", "ResumeThread",
+    "VirtualAllocEx",
+    "VirtualProtectEx",
+    "WriteProcessMemory",
+    "ReadProcessMemory",
+    "CreateRemoteThread",
+    "CreateRemoteThreadEx",
+    "NtCreateThreadEx",
+    "RtlCreateUserThread",
+    "QueueUserAPC",
+    "NtQueueApcThread",
+    "SetThreadContext",
+    "GetThreadContext",
+    "NtUnmapViewOfSection",
+    "ZwUnmapViewOfSection",
+    "NtMapViewOfSection",
+    "NtWriteVirtualMemory",
+    "NtAllocateVirtualMemory",
+    "OpenProcess",
+    "SuspendThread",
+    "ResumeThread",
     // Hooks and input capture
-    "SetWindowsHookExA", "SetWindowsHookExW", "GetAsyncKeyState", "GetKeyboardState",
-    "RegisterRawInputDevices", "GetClipboardData",
+    "SetWindowsHookExA",
+    "SetWindowsHookExW",
+    "GetAsyncKeyState",
+    "GetKeyboardState",
+    "RegisterRawInputDevices",
+    "GetClipboardData",
     // Credentials, tokens, privileges
-    "AdjustTokenPrivileges", "LookupPrivilegeValueA", "LookupPrivilegeValueW", "OpenProcessToken",
-    "DuplicateTokenEx", "ImpersonateLoggedOnUser", "CredEnumerateA", "CredEnumerateW",
-    "CryptUnprotectData", "LsaRetrievePrivateData", "MiniDumpWriteDump",
+    "AdjustTokenPrivileges",
+    "LookupPrivilegeValueA",
+    "LookupPrivilegeValueW",
+    "OpenProcessToken",
+    "DuplicateTokenEx",
+    "ImpersonateLoggedOnUser",
+    "CredEnumerateA",
+    "CredEnumerateW",
+    "CryptUnprotectData",
+    "LsaRetrievePrivateData",
+    "MiniDumpWriteDump",
     // Anti-analysis
-    "IsDebuggerPresent", "CheckRemoteDebuggerPresent", "NtQueryInformationProcess",
-    "NtSetInformationThread", "OutputDebugStringA",
+    "IsDebuggerPresent",
+    "CheckRemoteDebuggerPresent",
+    "NtQueryInformationProcess",
+    "NtSetInformationThread",
+    "OutputDebugStringA",
     // Services, drivers and persistence
-    "CreateServiceA", "CreateServiceW", "StartServiceA", "StartServiceW", "NtLoadDriver", "ZwLoadDriver",
+    "CreateServiceA",
+    "CreateServiceW",
+    "StartServiceA",
+    "StartServiceW",
+    "NtLoadDriver",
+    "ZwLoadDriver",
     // Download and execute
-    "URLDownloadToFileA", "URLDownloadToFileW", "WinExec", "ShellExecuteA", "ShellExecuteW",
-    "InternetOpenUrlA", "InternetOpenUrlW",
+    "URLDownloadToFileA",
+    "URLDownloadToFileW",
+    "WinExec",
+    "ShellExecuteA",
+    "ShellExecuteW",
+    "InternetOpenUrlA",
+    "InternetOpenUrlW",
 ];
 
 /// Mandiant / pefile import hash: MD5 of the comma-joined `dll.function` pairs in import
@@ -43,7 +83,9 @@ pub fn imphash<'a>(imports: impl IntoIterator<Item = (&'a str, &'a str)>) -> Opt
         let func = match func.strip_prefix("ord") {
             Some(n) if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) => {
                 let ord: u32 = n.parse().unwrap_or(0);
-                ordinal_name(&base, ord).map(str::to_string).unwrap_or_else(|| format!("ord{ord}"))
+                ordinal_name(&base, ord)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("ord{ord}"))
             }
             _ => func.to_ascii_lowercase(),
         };
@@ -84,9 +126,10 @@ pub fn scan_pe(bytes: &[u8]) -> Option<PeInfo> {
     let mut imports: Vec<String> = Vec::new();
     for dir in &pe.imports {
         for sym in &dir.entries {
-            let name = sym.name.clone().unwrap_or_else(|| {
-                sym.ordinal.map(|o| format!("ord{o}")).unwrap_or_default()
-            });
+            let name = sym
+                .name
+                .clone()
+                .unwrap_or_else(|| sym.ordinal.map(|o| format!("ord{o}")).unwrap_or_default());
             if name.is_empty() {
                 continue;
             }
@@ -107,7 +150,9 @@ pub fn scan_pe(bytes: &[u8]) -> Option<PeInfo> {
         .iter()
         .filter(|imp| {
             let func = imp.rsplit_once('!').map(|(_, f)| f).unwrap_or(imp);
-            SUSPICIOUS_APIS.iter().any(|api| func.eq_ignore_ascii_case(api))
+            SUSPICIOUS_APIS
+                .iter()
+                .any(|api| func.eq_ignore_ascii_case(api))
         })
         .cloned()
         .collect::<HashSet<_>>()
@@ -166,7 +211,11 @@ pub fn scan_pe(bytes: &[u8]) -> Option<PeInfo> {
     let imphash = imphash(imports.iter().filter_map(|s| s.split_once('!')));
 
     Some(PeInfo {
-        arch: if pe.is_64bit { "x64".into() } else { "x86".into() },
+        arch: if pe.is_64bit {
+            "x64".into()
+        } else {
+            "x86".into()
+        },
         is_64: pe.is_64bit,
         entry: pe.optional_header.address_of_entry_point as u64,
         image_base: pe.optional_header.image_base,
@@ -196,7 +245,11 @@ mod tests {
     fn imphash_matches_pefile() {
         // md5("kernel32.exitprocess,ws2_32.connect,user32.messageboxa"): extension cut,
         // lower case, ws2_32 ordinal 4 named like pefile does.
-        let got = imphash([("KERNEL32.dll", "ExitProcess"), ("WS2_32.dll", "ord4"), ("user32.DLL", "MessageBoxA")]);
+        let got = imphash([
+            ("KERNEL32.dll", "ExitProcess"),
+            ("WS2_32.dll", "ord4"),
+            ("user32.DLL", "MessageBoxA"),
+        ]);
         assert_eq!(got.as_deref(), Some("680797a9ccfa0d4adffde6422712a36a"));
     }
 

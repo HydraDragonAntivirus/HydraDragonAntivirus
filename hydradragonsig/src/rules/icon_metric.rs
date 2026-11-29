@@ -114,7 +114,13 @@ fn lab(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let mut x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 95.047;
     let mut y = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 100.000;
     let mut z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 108.883;
-    let f = |t: f64| if t > 0.008856 { t.powf(1.0 / 3.0) } else { 7.787 * t + 16.0 / 116.0 };
+    let f = |t: f64| {
+        if t > 0.008856 {
+            t.powf(1.0 / 3.0)
+        } else {
+            7.787 * t + 16.0 / 116.0
+        }
+    };
     x = f(x);
     y = f(y);
     z = f(z);
@@ -159,8 +165,6 @@ fn getmetrics(side: u32, imagedata: &mut [u32]) -> Metrics {
 
     for y in 0..=side - ksize {
         for x in 0..=side - ksize {
-            
-            
             let (colsum, lightsum) = if x == 0 && y == 0 {
                 let mut cs = 0;
                 let mut ls = 0;
@@ -283,12 +287,14 @@ fn getmetrics(side: u32, imagedata: &mut [u32]) -> Metrics {
     let mut imax = 0u32;
     for y in 1..side - 1 {
         for x in 1..side - 1 {
-            let gx = sobel[(y - 1) * side + (x - 1)] + sobel[y * side + (x - 1)] * 2.0
+            let gx = sobel[(y - 1) * side + (x - 1)]
+                + sobel[y * side + (x - 1)] * 2.0
                 + sobel[(y + 1) * side + (x - 1)]
                 - sobel[(y - 1) * side + (x + 1)]
                 - sobel[y * side + (x + 1)] * 2.0
                 - sobel[(y + 1) * side + (x + 1)];
-            let gy = sobel[(y - 1) * side + (x - 1)] + sobel[(y - 1) * side + x] * 2.0
+            let gy = sobel[(y - 1) * side + (x - 1)]
+                + sobel[(y - 1) * side + x] * 2.0
                 + sobel[(y - 1) * side + (x + 1)]
                 - sobel[(y + 1) * side + (x - 1)]
                 - sobel[(y + 1) * side + x] * 2.0
@@ -358,7 +364,6 @@ fn getmetrics(side: u32, imagedata: &mut [u32]) -> Metrics {
     // Edge area sums, slid over the blurred edge map.
     for y in 0..=side - ksize {
         for x in 0..=side - 1 - ksize {
-            
             let sum = if x == 0 && y == 0 {
                 let mut s = 0;
                 for yk in 0..ksize {
@@ -556,25 +561,101 @@ pub fn confident_match(width: u32, enginesize: usize, m: &Metrics, ic: &IconMetr
     let mut positivematch = 64 + 4 * (2 - enginesize as u32);
     if m.ccount == 0 && ic.ccount == 0 {
         edge = matchbwpoint(
-            width, &m.edge_x, &m.edge_y, &m.edge_avg, &m.color_x, &m.color_y, &m.color_avg,
-            &ic.edge_x, &ic.edge_y, &ic.edge_avg, &ic.color_x, &ic.color_y, &ic.color_avg,
+            width,
+            &m.edge_x,
+            &m.edge_y,
+            &m.edge_avg,
+            &m.color_x,
+            &m.color_y,
+            &m.color_avg,
+            &ic.edge_x,
+            &ic.edge_y,
+            &ic.edge_avg,
+            &ic.color_x,
+            &ic.color_y,
+            &ic.color_avg,
         );
         noedge = matchbwpoint(
-            width, &m.noedge_x, &m.noedge_y, &m.noedge_avg, &m.gray_x, &m.gray_y, &m.gray_avg,
-            &ic.noedge_x, &ic.noedge_y, &ic.noedge_avg, &ic.gray_x, &ic.gray_y, &ic.gray_avg,
+            width,
+            &m.noedge_x,
+            &m.noedge_y,
+            &m.noedge_avg,
+            &m.gray_x,
+            &m.gray_y,
+            &m.gray_avg,
+            &ic.noedge_x,
+            &ic.noedge_y,
+            &ic.noedge_avg,
+            &ic.gray_x,
+            &ic.gray_y,
+            &ic.gray_avg,
         );
         bwmatch = true;
     } else {
-        edge = matchpoint(width, &m.edge_x, &m.edge_y, &m.edge_avg, &ic.edge_x, &ic.edge_y, &ic.edge_avg, 255);
-        noedge = matchpoint(width, &m.noedge_x, &m.noedge_y, &m.noedge_avg, &ic.noedge_x, &ic.noedge_y, &ic.noedge_avg, 255);
+        edge = matchpoint(
+            width,
+            &m.edge_x,
+            &m.edge_y,
+            &m.edge_avg,
+            &ic.edge_x,
+            &ic.edge_y,
+            &ic.edge_avg,
+            255,
+        );
+        noedge = matchpoint(
+            width,
+            &m.noedge_x,
+            &m.noedge_y,
+            &m.noedge_avg,
+            &ic.noedge_x,
+            &ic.noedge_y,
+            &ic.noedge_avg,
+            255,
+        );
         if m.ccount != 0 && ic.ccount != 0 {
-            color = matchpoint(width, &m.color_x, &m.color_y, &m.color_avg, &ic.color_x, &ic.color_y, &ic.color_avg, 4072);
-            gray = matchpoint(width, &m.gray_x, &m.gray_y, &m.gray_avg, &ic.gray_x, &ic.gray_y, &ic.gray_avg, 4072);
+            color = matchpoint(
+                width,
+                &m.color_x,
+                &m.color_y,
+                &m.color_avg,
+                &ic.color_x,
+                &ic.color_y,
+                &ic.color_avg,
+                4072,
+            );
+            gray = matchpoint(
+                width,
+                &m.gray_x,
+                &m.gray_y,
+                &m.gray_avg,
+                &ic.gray_x,
+                &ic.gray_y,
+                &ic.gray_avg,
+                4072,
+            );
         }
         bwmatch = false;
     }
-    let bright = matchpoint(width, &m.bright_x, &m.bright_y, &m.bright_avg, &ic.bright_x, &ic.bright_y, &ic.bright_avg, 255);
-    let dark = matchpoint(width, &m.dark_x, &m.dark_y, &m.dark_avg, &ic.dark_x, &ic.dark_y, &ic.dark_avg, 255);
+    let bright = matchpoint(
+        width,
+        &m.bright_x,
+        &m.bright_y,
+        &m.bright_avg,
+        &ic.bright_x,
+        &ic.bright_y,
+        &ic.bright_avg,
+        255,
+    );
+    let dark = matchpoint(
+        width,
+        &m.dark_x,
+        &m.dark_y,
+        &m.dark_avg,
+        &ic.dark_x,
+        &ic.dark_y,
+        &ic.dark_avg,
+        255,
+    );
 
     let spread = |a: u32, b: u32| -> u32 {
         let d = (a as i32 - b as i32).unsigned_abs() * 10;
@@ -904,9 +985,7 @@ mod tests {
         // PE_ICON_2 when one in TEST_ICON_GROUP_2 does. That is exactly how
         // ClamAV resolves an IconGroup constraint, so express the assertion the
         // same way instead of looking for the .ldb name in .idb output.
-        for (group_index, ldb_name) in
-            [(0usize, "PE_ICON_1"), (1, "PE_ICON_2")]
-        {
+        for (group_index, ldb_name) in [(0usize, "PE_ICON_1"), (1, "PE_ICON_2")] {
             let in_group = |name: &str| {
                 sigs.iter()
                     .find(|s| s.name == name)
@@ -931,7 +1010,10 @@ mod tests {
         };
         let pe = pefile_rs::PE::parse(&bytes).expect("test.exe must parse");
         let icons = extract_icons(&pe);
-        let sigs: Vec<IconMetric> = lines.iter().filter_map(|l| parse_idb_line(l).ok()).collect();
+        let sigs: Vec<IconMetric> = lines
+            .iter()
+            .filter_map(|l| parse_idb_line(l).ok())
+            .collect();
 
         // The 32x32 icon and the 64x64 icon both land in the 32px bucket.
         let metrics_for = |side: u32| {
@@ -965,7 +1047,8 @@ mod tests {
             "the 64x64 icon must match IDB_64x64x32, got {from_64:?}"
         );
         assert!(
-            !from_32.iter().any(|n| n.contains("64x64")) && !from_64.iter().any(|n| n.contains("32x32")),
+            !from_32.iter().any(|n| n.contains("64x64"))
+                && !from_64.iter().any(|n| n.contains("32x32")),
             "the two 32px-bucket icons must not match each other's signature \
              (32px icon -> {from_32:?}, 64px icon -> {from_64:?})"
         );
@@ -975,7 +1058,9 @@ mod tests {
     /// confidence at or above the pass threshold.
     #[test]
     fn a_signature_matches_its_own_icon_at_the_threshold() {
-        let Some(bytes) = clamav_test_exe() else { return };
+        let Some(bytes) = clamav_test_exe() else {
+            return;
+        };
         let pe = pefile_rs::PE::parse(&bytes).expect("test.exe must parse");
         let Some(icon) = extract_icons(&pe).into_iter().next() else {
             return;

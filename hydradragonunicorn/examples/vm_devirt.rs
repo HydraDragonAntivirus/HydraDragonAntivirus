@@ -8,9 +8,11 @@ use std::env;
 use std::fs;
 use std::process;
 
-use hydradragonunicorn::unpacker::engine::{entrypoint, parse_pe_bytes, Sample, UnpackerEngine, ENTRY_RETURN_ADDR};
-use hydradragonunicorn::unpacker::vm::{detect_vm_sections, DevirtConfig, SectionVmKind};
-use hydradragonunicorn::unpacker::vm_devirt::{devirtualize_pe_bytes, BinaryDevirtConfig};
+use hydradragonunicorn::unpacker::engine::{
+    ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint, parse_pe_bytes,
+};
+use hydradragonunicorn::unpacker::vm::{DevirtConfig, SectionVmKind, detect_vm_sections};
+use hydradragonunicorn::unpacker::vm_devirt::{BinaryDevirtConfig, devirtualize_pe_bytes};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 fn parse_hex_u64(s: &str) -> Result<u64, String> {
@@ -61,7 +63,10 @@ fn run_binary_devirt(
     };
     println!(
         "Limits: max_blocks_per_entry={} max_total_insns_per_entry={} max_code_growth_percent={} min_vm_insns_replaced={}",
-        dcfg.max_blocks_per_entry, dcfg.max_total_insns_per_entry, dcfg.max_code_growth_percent, dcfg.min_vm_insns_replaced
+        dcfg.max_blocks_per_entry,
+        dcfg.max_total_insns_per_entry,
+        dcfg.max_code_growth_percent,
+        dcfg.min_vm_insns_replaced
     );
     let (devirt_pe, rep) = match devirtualize_pe_bytes(pe_bytes, dcfg) {
         Ok(r) => r,
@@ -173,13 +178,20 @@ fn run_binary_devirt(
                 );
                 if let Some(sec) = secs.iter().find(|s| {
                     site.stub_rva >= s.virtual_address
-                        && site.stub_rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
+                        && site.stub_rva
+                            < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
                 }) {
-                    let raw_off = (sec.pointer_to_raw_data + (site.stub_rva - sec.virtual_address)) as usize;
+                    let raw_off =
+                        (sec.pointer_to_raw_data + (site.stub_rva - sec.virtual_address)) as usize;
                     let end = (raw_off + 96).min(devirt_pe.len());
                     if raw_off < end {
                         let va = opt.image_base + site.stub_rva as u64;
-                        let mut dec = Decoder::with_ip(bitness, &devirt_pe[raw_off..end], va, DecoderOptions::NONE);
+                        let mut dec = Decoder::with_ip(
+                            bitness,
+                            &devirt_pe[raw_off..end],
+                            va,
+                            DecoderOptions::NONE,
+                        );
                         for _ in 0..15 {
                             if !dec.can_decode() {
                                 break;
@@ -193,8 +205,10 @@ fn run_binary_devirt(
                             println!("    {:#014x}: {text}", ins.ip());
                             if matches!(
                                 ins.flow_control(),
-                                iced_x86::FlowControl::Return | iced_x86::FlowControl::UnconditionalBranch
-                            ) && !text.starts_with("jmp 0x") {
+                                iced_x86::FlowControl::Return
+                                    | iced_x86::FlowControl::UnconditionalBranch
+                            ) && !text.starts_with("jmp 0x")
+                            {
                                 break;
                             }
                         }
@@ -257,7 +271,11 @@ fn main() {
             }
             "--oep" => {
                 i += 1;
-                let Some(val) = args.get(i).and_then(|v| parse_hex_u64(v).ok()).and_then(|v| u32::try_from(v).ok()) else {
+                let Some(val) = args
+                    .get(i)
+                    .and_then(|v| parse_hex_u64(v).ok())
+                    .and_then(|v| u32::try_from(v).ok())
+                else {
                     eprintln!("--oep requires a 32-bit hex RVA");
                     print_usage(prog);
                     process::exit(2);
@@ -333,7 +351,11 @@ fn main() {
                 prof.has_mutated
             );
             for s in &prof.executable_sections {
-                let name = if s.name.is_empty() { "<unnamed>" } else { s.name.as_str() };
+                let name = if s.name.is_empty() {
+                    "<unnamed>"
+                } else {
+                    s.name.as_str()
+                };
                 println!(
                     "  {name:10} VA={:#010x} size={:9} ent={:.3} cf={:5} ind={:4} ({:.1}%) ctx_save={:3} score={:.2} [{}]",
                     s.virtual_address,
@@ -381,7 +403,10 @@ fn main() {
             if let Some(uc) = eng.unicorn_mut() {
                 if let Ok(rsp) = uc.reg_read(unicorn_engine::RegisterX86::RSP as i32) {
                     let ret_slot = rsp.saturating_sub(if is_64 { 8 } else { 4 });
-                    let _ = uc.mem_write(ret_slot, &ENTRY_RETURN_ADDR.to_le_bytes()[..if is_64 { 8 } else { 4 }]);
+                    let _ = uc.mem_write(
+                        ret_slot,
+                        &ENTRY_RETURN_ADDR.to_le_bytes()[..if is_64 { 8 } else { 4 }],
+                    );
                     let _ = uc.reg_write(unicorn_engine::RegisterX86::RSP as i32, ret_slot);
                 }
             }
@@ -416,7 +441,10 @@ fn main() {
                     }
                 }
                 if !rep.mem_writes.is_empty() {
-                    println!("Non-stack coalesced memory writes ({}):", rep.mem_writes.len());
+                    println!(
+                        "Non-stack coalesced memory writes ({}):",
+                        rep.mem_writes.len()
+                    );
                     for w in rep.mem_writes.iter().take(16) {
                         println!(
                             "  addr={:#x} len={} is_pe={} preview=[{}] strings={:?}",
@@ -432,7 +460,10 @@ fn main() {
                 }
                 println!("\nSimplified trace (first 60 ops):");
                 for op in rep.simplified_ops.iter().take(60) {
-                    println!("  [{:05}] {:#014x} [{:?}] {}", op.index, op.ip, op.kind, op.text);
+                    println!(
+                        "  [{:05}] {:#014x} [{:?}] {}",
+                        op.index, op.ip, op.kind, op.text
+                    );
                 }
                 if let Some(out_path) = dump_path.as_deref() {
                     println!("\n=== Image Dump: {out_path} ===");

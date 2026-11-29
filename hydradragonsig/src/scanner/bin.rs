@@ -29,22 +29,38 @@ impl<'a> Reader<'a> {
 
     pub fn u16(&self, off: u64) -> Option<u16> {
         let a = self.array::<2>(off)?;
-        Some(if self.little { u16::from_le_bytes(a) } else { u16::from_be_bytes(a) })
+        Some(if self.little {
+            u16::from_le_bytes(a)
+        } else {
+            u16::from_be_bytes(a)
+        })
     }
 
     pub fn u32(&self, off: u64) -> Option<u32> {
         let a = self.array::<4>(off)?;
-        Some(if self.little { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) })
+        Some(if self.little {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        })
     }
 
     pub fn u64(&self, off: u64) -> Option<u64> {
         let a = self.array::<8>(off)?;
-        Some(if self.little { u64::from_le_bytes(a) } else { u64::from_be_bytes(a) })
+        Some(if self.little {
+            u64::from_le_bytes(a)
+        } else {
+            u64::from_be_bytes(a)
+        })
     }
 
     /// `u32` or `u64` by `wide`, widened to u64.
     pub fn word(&self, off: u64, wide: bool) -> Option<u64> {
-        if wide { self.u64(off) } else { self.u32(off).map(u64::from) }
+        if wide {
+            self.u64(off)
+        } else {
+            self.u32(off).map(u64::from)
+        }
     }
 
     /// NUL-terminated string at `off`, at most `max` bytes (lossy UTF-8).
@@ -65,9 +81,17 @@ pub fn fixed_name(raw: &[u8]) -> String {
 
 /// `name` against a flag word: `flags_all` names must all be set, `flags_none`
 /// names must all be clear. `lookup` maps a name to its bit(s); unknown names fail.
-pub fn flags_hold(flags: u64, all: &[String], none: &[String], lookup: fn(&str) -> Option<u64>) -> bool {
-    all.iter().all(|f| lookup(f).is_some_and(|bit| flags & bit == bit))
-        && none.iter().all(|f| lookup(f).is_some_and(|bit| flags & bit == 0))
+pub fn flags_hold(
+    flags: u64,
+    all: &[String],
+    none: &[String],
+    lookup: fn(&str) -> Option<u64>,
+) -> bool {
+    all.iter()
+        .all(|f| lookup(f).is_some_and(|bit| flags & bit == bit))
+        && none
+            .iter()
+            .all(|f| lookup(f).is_some_and(|bit| flags & bit == 0))
 }
 
 #[cfg(test)]

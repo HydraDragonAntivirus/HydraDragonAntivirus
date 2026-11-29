@@ -149,7 +149,12 @@ impl StringClassifier for NoStringModel {
     fn classify(&self, mut strings: Vec<String>) -> StringVerdictCounts {
         strings.sort_unstable();
         strings.dedup();
-        StringVerdictCounts { malicious: 0, benign: 0, unknown: strings.len(), total_unique: strings.len() }
+        StringVerdictCounts {
+            malicious: 0,
+            benign: 0,
+            unknown: strings.len(),
+            total_unique: strings.len(),
+        }
     }
 }
 
@@ -168,15 +173,21 @@ pub(crate) struct ZipEntryMeta {
 }
 
 fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(off..off.checked_add(2)?)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        b.get(off..off.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        b.get(off..off.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn read_i32_le(b: &[u8], off: usize) -> Option<i32> {
-    Some(i32::from_le_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?))
+    Some(i32::from_le_bytes(
+        b.get(off..off.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// Entries of the last EOCD candidate that validates (whole-file backwards
@@ -187,7 +198,8 @@ pub(crate) fn parse_central_dir(data: &[u8]) -> Option<Vec<ZipEntryMeta>> {
     }
     let mut i = data.len() - 4;
     loop {
-        if data[i..i + 4] == *b"PK\x05\x06" && i + 22 <= data.len()
+        if data[i..i + 4] == *b"PK\x05\x06"
+            && i + 22 <= data.len()
             && let Some(entries) = parse_central_dir_at(data, i)
         {
             return Some(entries);
@@ -207,7 +219,15 @@ fn parse_entries_at(data: &[u8], cd_offset: usize, limit: usize) -> Vec<ZipEntry
         if off + 46 > data.len() || read_u32_le(data, off) != Some(0x0201_4b50) {
             break;
         }
-        let (Some(method), Some(comp_size), Some(uncomp_size), Some(fname_len), Some(extra_len), Some(comment_len), Some(local_offset)) = (
+        let (
+            Some(method),
+            Some(comp_size),
+            Some(uncomp_size),
+            Some(fname_len),
+            Some(extra_len),
+            Some(comment_len),
+            Some(local_offset),
+        ) = (
             read_u16_le(data, off + 10),
             read_u32_le(data, off + 20),
             read_u32_le(data, off + 24),
@@ -215,7 +235,8 @@ fn parse_entries_at(data: &[u8], cd_offset: usize, limit: usize) -> Vec<ZipEntry
             read_u16_le(data, off + 30).map(usize::from),
             read_u16_le(data, off + 32).map(usize::from),
             read_u32_le(data, off + 42),
-        ) else {
+        )
+        else {
             break;
         };
         let name_off = off + 46;
@@ -280,7 +301,9 @@ fn local_data_offset(data: &[u8], local_off: u32) -> Option<usize> {
     if fname_len > 4096 {
         return None;
     }
-    off.checked_add(30)?.checked_add(fname_len)?.checked_add(extra_len)
+    off.checked_add(30)?
+        .checked_add(fname_len)?
+        .checked_add(extra_len)
 }
 
 fn compressed_slice<'a>(data: &'a [u8], entry: &ZipEntryMeta) -> Option<&'a [u8]> {
@@ -297,7 +320,10 @@ fn inflate(compressed: &[u8], limit: u64, hint: usize) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(hint.clamp(512, 1 << 20));
-    flate2::read::DeflateDecoder::new(compressed).take(limit).read_to_end(&mut out).ok()?;
+    flate2::read::DeflateDecoder::new(compressed)
+        .take(limit)
+        .read_to_end(&mut out)
+        .ok()?;
     (!out.is_empty()).then_some(out)
 }
 
@@ -306,9 +332,11 @@ pub(crate) fn read_entry_data(data: &[u8], entry: &ZipEntryMeta) -> Option<Vec<u
     let compressed = compressed_slice(data, entry)?;
     match entry.method {
         0 => (compressed.len() <= MAX_ENTRY_SCAN).then(|| compressed.to_vec()),
-        8 if compressed.len() <= MAX_ENTRY_SCAN * 4 => {
-            inflate(compressed, MAX_ENTRY_SCAN as u64, entry.uncomp_size as usize)
-        }
+        8 if compressed.len() <= MAX_ENTRY_SCAN * 4 => inflate(
+            compressed,
+            MAX_ENTRY_SCAN as u64,
+            entry.uncomp_size as usize,
+        ),
         _ => None,
     }
 }
@@ -363,10 +391,22 @@ pub fn parse_elf_strings_and_symbols(buf: &[u8], out: &mut Vec<String>) -> Optio
                 if !(4..=256).contains(&len) {
                     continue;
                 }
-                let Ok(text) = std::str::from_utf8(&buf[s..i]) else { continue };
+                let Ok(text) = std::str::from_utf8(&buf[s..i]) else {
+                    continue;
+                };
                 if text.starts_with("Java_") || text.contains("JNI_OnLoad") {
                     facts.exported_jni += 1;
-                } else if matches!(text, "dlopen" | "dlsym" | "system" | "execve" | "ptrace" | "fork" | "socket" | "connect") {
+                } else if matches!(
+                    text,
+                    "dlopen"
+                        | "dlsym"
+                        | "system"
+                        | "execve"
+                        | "ptrace"
+                        | "fork"
+                        | "socket"
+                        | "connect"
+                ) {
                     facts.imported += 1;
                     facts.suspicious += 1;
                 }
@@ -410,14 +450,20 @@ fn parse_axml_string_pool(b: &[u8], chunk_start: usize, chunk_size: usize) -> Op
     let offsets_off = chunk_start + header_size;
     for i in 0..string_count {
         let rel = read_u32_le(b, offsets_off + i * 4)? as usize;
-        let str_off = chunk_start.saturating_add(strings_start).saturating_add(rel);
+        let str_off = chunk_start
+            .saturating_add(strings_start)
+            .saturating_add(rel);
         if str_off >= chunk_start + chunk_size || str_off >= b.len() {
             strings.push(String::new());
             continue;
         }
         let s = if is_utf8 {
             // utf16 length (1-2 bytes), then utf8 byte length (1-2 bytes).
-            let len_off = if b[str_off] & 0x80 != 0 { str_off + 2 } else { str_off + 1 };
+            let len_off = if b[str_off] & 0x80 != 0 {
+                str_off + 2
+            } else {
+                str_off + 1
+            };
             let Some(&b0) = b.get(len_off) else {
                 strings.push(String::new());
                 continue;
@@ -454,9 +500,11 @@ fn walk_axml(buf: &[u8], mut on_chunk: impl FnMut(u16, usize, usize, usize) -> O
         if off + 8 > buf.len() {
             break;
         }
-        let (Some(chunk_type), Some(header_size), Some(chunk_size)) =
-            (read_u16_le(buf, off), read_u16_le(buf, off + 2).map(usize::from), read_u32_le(buf, off + 4).map(|v| v as usize))
-        else {
+        let (Some(chunk_type), Some(header_size), Some(chunk_size)) = (
+            read_u16_le(buf, off),
+            read_u16_le(buf, off + 2).map(usize::from),
+            read_u32_le(buf, off + 4).map(|v| v as usize),
+        ) else {
             break;
         };
         if chunk_size < header_size || header_size < 8 || off + chunk_size > buf.len() {
@@ -466,7 +514,11 @@ fn walk_axml(buf: &[u8], mut on_chunk: impl FnMut(u16, usize, usize, usize) -> O
             break;
         }
         // The XML document chunk wraps every other chunk: step into it.
-        off += if chunk_type == RES_XML_TYPE { header_size } else { chunk_size };
+        off += if chunk_type == RES_XML_TYPE {
+            header_size
+        } else {
+            chunk_size
+        };
     }
 }
 
@@ -506,7 +558,11 @@ fn analyze_manifest(buf: &[u8]) -> Option<ManifestCounts> {
                 seen_any_element = true;
                 let ns_name_off = off + 16;
                 let name_idx = read_i32_le(buf, ns_name_off + 4)?;
-                let elem_name = usize::try_from(name_idx).ok().and_then(|i| pool.get(i)).map(String::as_str).unwrap_or("");
+                let elem_name = usize::try_from(name_idx)
+                    .ok()
+                    .and_then(|i| pool.get(i))
+                    .map(String::as_str)
+                    .unwrap_or("");
                 let attr_start_off = ns_name_off + 8;
                 if attr_start_off + 8 > buf.len() {
                     return None;
@@ -521,7 +577,9 @@ fn analyze_manifest(buf: &[u8]) -> Option<ManifestCounts> {
                     "activity" | "activity-alias" => feats.activities += 1,
                     "service" => feats.services += 1,
                     "receiver" => feats.receivers += 1,
-                    "uses-permission" | "uses-permission-sdk-23" | "permission" => feats.total_permissions += 1,
+                    "uses-permission" | "uses-permission-sdk-23" | "permission" => {
+                        feats.total_permissions += 1
+                    }
                     _ => {}
                 }
                 if elem_name == "uses-sdk" {
@@ -533,7 +591,11 @@ fn analyze_manifest(buf: &[u8]) -> Option<ManifestCounts> {
                         }
                         let attr_name_idx = read_i32_le(buf, a_off + 4)?;
                         let data = read_u32_le(buf, a_off + 16)?;
-                        let res_id = usize::try_from(attr_name_idx).ok().and_then(|i| resource_map.get(i)).copied().unwrap_or(0);
+                        let res_id = usize::try_from(attr_name_idx)
+                            .ok()
+                            .and_then(|i| resource_map.get(i))
+                            .copied()
+                            .unwrap_or(0);
                         if res_id == ATTR_MIN_SDK_VERSION {
                             feats.min_sdk = data;
                         } else if res_id == ATTR_TARGET_SDK_VERSION {
@@ -566,7 +628,11 @@ fn shannon_entropy(hist: &[u64; 256], total: u64) -> f32 {
 
 #[inline]
 fn ln1p(x: f32) -> f32 {
-    if x.is_nan() || x <= 0.0 { 0.0 } else { (x + 1.0).ln() }
+    if x.is_nan() || x <= 0.0 {
+        0.0
+    } else {
+        (x + 1.0).ln()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -620,7 +686,9 @@ fn harvest_manifest_text(buf: &[u8]) -> String {
     const OUT_CAP: usize = 256 * 1024;
     let mut out = String::new();
     let flush = |run: &mut Vec<u8>, out: &mut String| {
-        if (4..=256).contains(&run.len()) && let Ok(s) = std::str::from_utf8(run) {
+        if (4..=256).contains(&run.len())
+            && let Ok(s) = std::str::from_utf8(run)
+        {
             out.push(' ');
             out.push_str(s);
         }
@@ -659,7 +727,10 @@ fn harvest_manifest_text(buf: &[u8]) -> String {
 }
 
 fn count_dangerous_perms(text_low: &str) -> (u32, bool) {
-    let n = DANGEROUS_PERMS.iter().filter(|p| text_low.contains(*p)).count() as u32;
+    let n = DANGEROUS_PERMS
+        .iter()
+        .filter(|p| text_low.contains(*p))
+        .count() as u32;
     let trio = text_low.contains("android.permission.send_sms")
         && text_low.contains("android.permission.read_sms")
         && text_low.contains("android.permission.receive_sms");
@@ -667,7 +738,10 @@ fn count_dangerous_perms(text_low: &str) -> (u32, bool) {
 }
 
 fn profile_apk(apk: &[u8], entries: &[ZipEntryMeta]) -> Option<ApkProfile> {
-    let mut p = ApkProfile { entry_count: entries.len() as u32, ..ApkProfile::default() };
+    let mut p = ApkProfile {
+        entry_count: entries.len() as u32,
+        ..ApkProfile::default()
+    };
     let mut manifest_entry: Option<&ZipEntryMeta> = None;
     let mut dex_entries: Vec<&ZipEntryMeta> = Vec::new();
     for e in entries {
@@ -711,7 +785,8 @@ fn profile_apk(apk: &[u8], entries: &[ZipEntryMeta]) -> Option<ApkProfile> {
         buf.truncate(PROFILE_MANIFEST_CAP);
         spent += buf.len();
         note(&buf);
-        let (dangerous, trio) = count_dangerous_perms(&harvest_manifest_text(&buf).to_ascii_lowercase());
+        let (dangerous, trio) =
+            count_dangerous_perms(&harvest_manifest_text(&buf).to_ascii_lowercase());
         p.dangerous_perm_count = dangerous;
         p.sms_trio = trio;
         if let Some(m) = analyze_manifest(&buf) {
@@ -800,7 +875,10 @@ fn deep_pass(apk: &[u8], entries: &[ZipEntryMeta]) -> DeepFacts {
         if l.starts_with("assets/") {
             f.assets_count += 1;
             f.assets_size += e.uncomp_size as u64;
-            if [".dex", ".jar", ".so", ".dat", ".bin"].iter().any(|ext| l.ends_with(ext)) {
+            if [".dex", ".jar", ".so", ".dat", ".bin"]
+                .iter()
+                .any(|ext| l.ends_with(ext))
+            {
                 f.hidden_payload_assets = true;
             }
         }
@@ -816,7 +894,9 @@ fn deep_pass(apk: &[u8], entries: &[ZipEntryMeta]) -> DeepFacts {
         if !(is_dex || is_so || is_manifest) || spent >= MAX_TOTAL_SCAN {
             continue;
         }
-        let Some(data) = read_entry_data(apk, e) else { continue };
+        let Some(data) = read_entry_data(apk, e) else {
+            continue;
+        };
         spent += data.len();
         if is_dex {
             if let Some(strs) = parse_dex_string_table(&data) {
@@ -857,7 +937,9 @@ fn deep_pass(apk: &[u8], entries: &[ZipEntryMeta]) -> DeepFacts {
 /// True for an APK by content: a ZIP whose root holds `AndroidManifest.xml`
 /// together with code (`*.dex` or `lib/*.so`).
 pub fn looks_like_apk(data: &[u8]) -> bool {
-    let Some(entries) = parse_central_dir(data) else { return false };
+    let Some(entries) = parse_central_dir(data) else {
+        return false;
+    };
     let (mut manifest, mut code) = (false, false);
     for e in &entries {
         let l = e.name.to_ascii_lowercase();
@@ -874,11 +956,22 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
 
 /// The 58-feature vector, features 52..57 from `classifier`. `None` when `apk`
 /// is not a ZIP with a manifest or DEX code.
-pub fn apk_tree_features_with(apk: &[u8], classifier: &dyn StringClassifier) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
+pub fn apk_tree_features_with(
+    apk: &[u8],
+    classifier: &dyn StringClassifier,
+) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
     let entries = parse_central_dir(apk)?;
     let p = profile_apk(apk, &entries)?;
-    let ratio = if p.uncomp_total > 0 { (p.comp_total as f32 / p.uncomp_total as f32).clamp(0.0, 1.0) } else { 0.0 };
-    let avg_entry = if p.entry_count > 0 { p.uncomp_total as f32 / p.entry_count as f32 } else { 0.0 };
+    let ratio = if p.uncomp_total > 0 {
+        (p.comp_total as f32 / p.uncomp_total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let avg_entry = if p.entry_count > 0 {
+        p.uncomp_total as f32 / p.entry_count as f32
+    } else {
+        0.0
+    };
 
     let mut d = deep_pass(apk, &entries);
     let strings = std::mem::take(&mut d.strings);
@@ -972,7 +1065,8 @@ pub(crate) mod tests {
         {
             let mut w = zip::ZipWriter::new(&mut out);
             for (name, data) in files {
-                let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated);
                 w.start_file(*name, opts).unwrap();
                 w.write_all(data).unwrap();
             }
@@ -993,13 +1087,21 @@ pub(crate) mod tests {
     }
 
     fn feature(v: &[f32; APK_TREE_FEATURE_COUNT], name: &str) -> f32 {
-        v[APK_TREE_FEATURE_NAMES.iter().position(|n| *n == name).unwrap()]
+        v[APK_TREE_FEATURE_NAMES
+            .iter()
+            .position(|n| *n == name)
+            .unwrap()]
     }
 
     #[test]
     fn feature_vector_from_synthetic_apk() {
         let dex = super::super::dex::tests::build_dex(
-            &["Ldalvik/system/DexClassLoader;", "Ljavax/crypto/Cipher;", "loadClass", "getInstance"],
+            &[
+                "Ldalvik/system/DexClassLoader;",
+                "Ljavax/crypto/Cipher;",
+                "loadClass",
+                "getInstance",
+            ],
             &[0, 1],
             &[0],
             &[(0, 2), (1, 3)],
@@ -1009,7 +1111,10 @@ pub(crate) mod tests {
             ("AndroidManifest.xml", manifest),
             ("classes.dex", &dex),
             ("classes2.dex", &dex),
-            ("lib/arm64-v8a/libjiagu.so", &elf_arm64(&["Java_com_x_Init", "dlopen", "ptrace"])),
+            (
+                "lib/arm64-v8a/libjiagu.so",
+                &elf_arm64(&["Java_com_x_Init", "dlopen", "ptrace"]),
+            ),
             ("assets/payload.bin", b"\x00\x01\x02"),
         ]);
         assert!(looks_like_apk(&apk));
@@ -1025,7 +1130,11 @@ pub(crate) mod tests {
         assert_eq!(feature(&v, "so_exported_jni_count"), 2f32.ln());
         assert_eq!(feature(&v, "so_suspicious_imports_count"), 3f32.ln());
         assert_eq!(feature(&v, "perm_boot_completed"), 1.0);
-        assert_eq!(feature(&v, "api_dynamic_dex_loading"), 3f32.ln(), "one hit per dex, two dex files");
+        assert_eq!(
+            feature(&v, "api_dynamic_dex_loading"),
+            3f32.ln(),
+            "one hit per dex, two dex files"
+        );
         assert_eq!(feature(&v, "api_crypto_cipher_calls"), 3f32.ln());
         assert_eq!(feature(&v, "has_hidden_payload_in_assets"), 1.0);
         assert_eq!(feature(&v, "is_protector_packed"), 1.0);
@@ -1041,7 +1150,12 @@ pub(crate) mod tests {
         fn classify(&self, mut strings: Vec<String>) -> StringVerdictCounts {
             strings.sort_unstable();
             strings.dedup();
-            StringVerdictCounts { malicious: strings.len(), benign: 0, unknown: 0, total_unique: strings.len() }
+            StringVerdictCounts {
+                malicious: strings.len(),
+                benign: 0,
+                unknown: 0,
+                total_unique: strings.len(),
+            }
         }
     }
 
@@ -1054,7 +1168,10 @@ pub(crate) mod tests {
     #[test]
     fn plugged_string_classifier_drives_string_features() {
         let v = apk_tree_features_with(
-            &zip_of(&[("AndroidManifest.xml", b"\x03\x00\x08\x00"), ("lib/x86/libfoo.so", &elf_arm64(&["Java_a_b"]))]),
+            &zip_of(&[
+                ("AndroidManifest.xml", b"\x03\x00\x08\x00"),
+                ("lib/x86/libfoo.so", &elf_arm64(&["Java_a_b"])),
+            ]),
             &EverythingMalicious,
         )
         .unwrap();
@@ -1064,7 +1181,10 @@ pub(crate) mod tests {
 
     #[test]
     fn truncated_apk_never_panics() {
-        let apk = zip_of(&[("AndroidManifest.xml", b"\x03\x00\x08\x00"), ("classes.dex", b"dex\n035\0")]);
+        let apk = zip_of(&[
+            ("AndroidManifest.xml", b"\x03\x00\x08\x00"),
+            ("classes.dex", b"dex\n035\0"),
+        ]);
         for cut in 0..apk.len() {
             let _ = apk_tree_features(&apk[..cut]);
         }

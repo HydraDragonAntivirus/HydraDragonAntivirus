@@ -13,7 +13,11 @@ fn load(file: &str) -> RuleSet {
         .join("hydradragonsig_rules")
         .join(file);
     let rs = RuleSet::from_yaml_file(&path).unwrap_or_else(|e| panic!("{file} loads: {e:#}"));
-    assert!(rs.warnings().is_empty(), "{file} warnings: {:?}", rs.warnings());
+    assert!(
+        rs.warnings().is_empty(),
+        "{file} warnings: {:?}",
+        rs.warnings()
+    );
     rs
 }
 
@@ -26,7 +30,11 @@ fn file_pum_rules_are_scoped_to_their_file() {
     let rs = load("file_pum_rules.yaml");
     assert!(!rs.rules().is_empty());
     for rule in rs.rules() {
-        assert!(rule.required_path.is_some(), "{} must set file_path", rule.id);
+        assert!(
+            rule.required_path.is_some(),
+            "{} must set file_path",
+            rule.id
+        );
     }
 }
 
@@ -34,11 +42,20 @@ fn file_pum_rules_are_scoped_to_their_file() {
 /// under its client path. The uploaded bytes are judged, not this machine's
 /// hosts file, and the same bytes under any other path never match.
 fn hosts_hits(rs: &RuleSet, path: &str, content: &str) -> Vec<String> {
-    let mut report = ScanReport { path: PathBuf::from(path), ..ScanReport::default() };
+    let mut report = ScanReport {
+        path: PathBuf::from(path),
+        ..ScanReport::default()
+    };
     rs.evaluate_into(
         &mut report,
         content.as_bytes(),
-        RuleEvalOptions { profile_rules: false, parallel_rules: false, stop_on_detection: false, min_string_len: 0, decode_strings: false },
+        RuleEvalOptions {
+            profile_rules: false,
+            parallel_rules: false,
+            stop_on_detection: false,
+            min_string_len: 0,
+            decode_strings: false,
+        },
     );
     report.findings.iter().map(|f| f.rule_id.clone()).collect()
 }
@@ -57,13 +74,23 @@ fn hosts_file_upload_is_judged_by_its_bytes() {
 
 fn hits(rs: &RuleSet, key: &str, value: &str, data: &str) -> Vec<String> {
     let mut report = ScanReport {
-        registry_event: Some(RegistryEvent { key: key.into(), value: value.into(), data: data.into() }),
+        registry_event: Some(RegistryEvent {
+            key: key.into(),
+            value: value.into(),
+            data: data.into(),
+        }),
         ..ScanReport::default()
     };
     rs.evaluate_into(
         &mut report,
         &[],
-        RuleEvalOptions { profile_rules: false, parallel_rules: false, stop_on_detection: false, min_string_len: 0, decode_strings: false },
+        RuleEvalOptions {
+            profile_rules: false,
+            parallel_rules: false,
+            stop_on_detection: false,
+            min_string_len: 0,
+            decode_strings: false,
+        },
     );
     let mut ids: Vec<String> = report.findings.iter().map(|f| f.rule_id.clone()).collect();
     ids.sort();
@@ -100,13 +127,46 @@ fn protections_switched_off() {
 fn hijacked_system_values() {
     let rs = rules();
     let winlogon = "\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
-    assert_eq!(hits(&rs, winlogon, "Shell", "explorer.exe, evil.exe"), vec!["PUM_0056"]);
+    assert_eq!(
+        hits(&rs, winlogon, "Shell", "explorer.exe, evil.exe"),
+        vec!["PUM_0056"]
+    );
     assert!(hits(&rs, winlogon, "Shell", "explorer.exe").is_empty());
-    assert_eq!(hits(&rs, winlogon, "Userinit", "C:\\Windows\\system32\\userinit.exe,C:\\evil.exe"), vec!["PUM_0059"]);
-    assert!(hits(&rs, winlogon, "Userinit", "C:\\Windows\\system32\\userinit.exe,").is_empty());
+    assert_eq!(
+        hits(
+            &rs,
+            winlogon,
+            "Userinit",
+            "C:\\Windows\\system32\\userinit.exe,C:\\evil.exe"
+        ),
+        vec!["PUM_0059"]
+    );
+    assert!(
+        hits(
+            &rs,
+            winlogon,
+            "Userinit",
+            "C:\\Windows\\system32\\userinit.exe,"
+        )
+        .is_empty()
+    );
     let ifeo = "\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe";
-    assert_eq!(hits(&rs, ifeo, "Debugger", "C:\\evil.exe"), vec!["PUM_0054"]);
+    assert_eq!(
+        hits(&rs, ifeo, "Debugger", "C:\\evil.exe"),
+        vec!["PUM_0054"]
+    );
     let tcpip = "\\REGISTRY\\MACHINE\\SYSTEM\\ControlSet001\\Services\\Tcpip\\Parameters";
-    assert_eq!(hits(&rs, tcpip, "DataBasePath", "C:\\Users\\Public\\etc"), vec!["PUM_0057"]);
-    assert!(hits(&rs, tcpip, "DataBasePath", "%SystemRoot%\\System32\\drivers\\etc").is_empty());
+    assert_eq!(
+        hits(&rs, tcpip, "DataBasePath", "C:\\Users\\Public\\etc"),
+        vec!["PUM_0057"]
+    );
+    assert!(
+        hits(
+            &rs,
+            tcpip,
+            "DataBasePath",
+            "%SystemRoot%\\System32\\drivers\\etc"
+        )
+        .is_empty()
+    );
 }

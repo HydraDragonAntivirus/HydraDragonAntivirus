@@ -492,7 +492,9 @@ pub fn get_ordinal_spec(api_name: &str, dll_name: Option<&str>) -> Option<&'stat
     let dll = dll_name?.to_ascii_lowercase();
     let dll = dll.trim_end_matches(".dll");
     let ordinal = normalize_api_name(api_name);
-    let ordinal = ordinal.trim_start_matches("ordinal").trim_start_matches('_');
+    let ordinal = ordinal
+        .trim_start_matches("ordinal")
+        .trim_start_matches('_');
     match (dll, ordinal) {
         ("comctl32", "17") => get_api_spec("initcommoncontrols"),
         ("shell32", "680") => get_api_spec("isuseranadmin"),
@@ -775,21 +777,30 @@ pub fn probe_string_arg(uc: &Unicorn<'_, ()>, val: u64, is_wide_hint: bool) -> O
 
     if is_wide_hint {
         if let Some(s) = read_wide_string(uc, val, 512) {
-            if s.len() >= 3 && s.chars().all(|c| !c.is_control() || c == '\r' || c == '\n' || c == '\t') {
+            if s.len() >= 3
+                && s.chars()
+                    .all(|c| !c.is_control() || c == '\r' || c == '\n' || c == '\t')
+            {
                 return Some(s);
             }
         }
     }
 
     if let Some(s) = read_ansi_string(uc, val, 512) {
-        if s.len() >= 3 && s.chars().all(|c| c.is_ascii_graphic() || c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+        if s.len() >= 3
+            && s.chars()
+                .all(|c| c.is_ascii_graphic() || c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        {
             return Some(s);
         }
     }
 
     if !is_wide_hint {
         if let Some(s) = read_wide_string(uc, val, 512) {
-            if s.len() >= 3 && s.chars().all(|c| !c.is_control() || c == '\r' || c == '\n' || c == '\t') {
+            if s.len() >= 3
+                && s.chars()
+                    .all(|c| !c.is_control() || c == '\r' || c == '\n' || c == '\t')
+            {
                 return Some(s);
             }
         }
@@ -1031,12 +1042,19 @@ fn ansi_z(s: &str) -> Vec<u8> {
 }
 
 fn wide_z(s: &str) -> Vec<u8> {
-    s.encode_utf16().chain(std::iter::once(0)).flat_map(|c| c.to_le_bytes()).collect()
+    s.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(|c| c.to_le_bytes())
+        .collect()
 }
 
 /// A pointer-sized little-endian value (4 or 8 bytes).
 fn ptr_bytes(v: u64, is_64: bool) -> Vec<u8> {
-    if is_64 { v.to_le_bytes().to_vec() } else { (v as u32).to_le_bytes().to_vec() }
+    if is_64 {
+        v.to_le_bytes().to_vec()
+    } else {
+        (v as u32).to_le_bytes().to_vec()
+    }
 }
 
 /// GetWindowsDirectory / GetSystemDirectory: the text when it fits in `cap` characters
@@ -1063,9 +1081,23 @@ const FAKE_MODULE_END: u64 = 0x7800_0000;
 /// so GetModuleHandle finds it and GetProcAddress knows which DLL a function is
 /// from. A slot a real DLL already occupies is skipped. 0 when none is left.
 fn fake_module(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
-    let file = name.rsplit(['\\', '/']).next().unwrap_or(name).trim().to_ascii_lowercase();
-    let file = if file.contains('.') { file } else { format!("{file}.dll") };
-    let mut base = FAKE_MODULE_BASE + st.dll_bases.values().filter(|b| (FAKE_MODULE_BASE..FAKE_MODULE_END).contains(*b)).count() as u64 * 0x1_0000;
+    let file = name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_ascii_lowercase();
+    let file = if file.contains('.') {
+        file
+    } else {
+        format!("{file}.dll")
+    };
+    let mut base = FAKE_MODULE_BASE
+        + st.dll_bases
+            .values()
+            .filter(|b| (FAKE_MODULE_BASE..FAKE_MODULE_END).contains(*b))
+            .count() as u64
+            * 0x1_0000;
     while base < FAKE_MODULE_END {
         if uc.mem_map(base, 0x1000, Prot::ALL).is_ok() {
             let mut hdr = vec![0u8; 0x1000];
@@ -1115,7 +1147,11 @@ fn read_units(uc: &Unicorn<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<
     let mut c = [0u8; 2];
     for i in 0..max {
         uc.mem_read(addr + i * unit, &mut c[..unit as usize]).ok()?;
-        let v = if unit == 2 { u16::from_le_bytes(c) as u32 } else { c[0] as u32 };
+        let v = if unit == 2 {
+            u16::from_le_bytes(c) as u32
+        } else {
+            c[0] as u32
+        };
         out.push(v);
         if count < 0 && v == 0 {
             return Some(out);
@@ -1143,29 +1179,51 @@ fn write_units(uc: &mut Unicorn<'_, ()>, dst: u64, cap: usize, data: &[u8], unit
 fn host_image(path: &str, is_64: bool) -> Option<Vec<u8>> {
     let lower = path.to_ascii_lowercase().replace('/', "\\");
     let name = lower.rsplit('\\').next()?.to_string();
-    let in_system = lower.starts_with(&SYSTEM_DIR.to_ascii_lowercase()) || lower.contains("\\syswow64\\") || lower.contains("\\system32\\");
+    let in_system = lower.starts_with(&SYSTEM_DIR.to_ascii_lowercase())
+        || lower.contains("\\syswow64\\")
+        || lower.contains("\\system32\\");
     if !in_system || !name.ends_with(".dll") || name.contains("..") {
         return None;
     }
     let mut dirs = vec![crate::unpacker::engine::system_dll_dir_for(is_64)];
-    let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    let windows = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| r"C:\Windows".into());
     dirs.push(windows.join(if is_64 { "System32" } else { "SysWOW64" }));
-    let data = dirs.iter().find_map(|d| std::fs::read(d.join(&name)).ok())?;
+    let data = dirs
+        .iter()
+        .find_map(|d| std::fs::read(d.join(&name)).ok())?;
     let (_, _, opt, sections) = crate::unpacker::engine::parse_pe_bytes(&data).ok()?;
     if (opt.magic == 0x20b) != is_64 {
         return None;
     }
     let size = crate::unpacker::engine::get_virtual_memory_size(&sections);
-    Some(crate::unpacker::engine::get_memory_mapped_image(&data, &sections, size, opt.size_of_headers))
+    Some(crate::unpacker::engine::get_memory_mapped_image(
+        &data,
+        &sections,
+        size,
+        opt.size_of_headers,
+    ))
 }
 
 /// printf into `buf` (at most `count` units with the NUL, at most `max` characters),
 /// arguments read one by one from the `va_list` at `va`. Returns the characters
 /// written, or -1 when it did not fit (as the `_s` / `n` variants do).
 #[allow(clippy::too_many_arguments)]
-fn vformat_into(uc: &mut Unicorn<'_, ()>, is_64: bool, buf: u64, count: u64, max: u64, fmt: u64, va: u64, wide: bool) -> u64 {
+fn vformat_into(
+    uc: &mut Unicorn<'_, ()>,
+    is_64: bool,
+    buf: u64,
+    count: u64,
+    max: u64,
+    fmt: u64,
+    va: u64,
+    wide: bool,
+) -> u64 {
     let unit = if wide { 2 } else { 1 };
-    let Some(fmt) = read_units(uc, fmt, -1, unit) else { return u64::MAX };
+    let Some(fmt) = read_units(uc, fmt, -1, unit) else {
+        return u64::MAX;
+    };
     let mut slot = 0u64;
     let step = if is_64 { 8 } else { 4 };
     let mut next = |uc: &Unicorn<'_, ()>, size: u64| -> u64 {
@@ -1186,16 +1244,35 @@ fn vformat_into(uc: &mut Unicorn<'_, ()>, is_64: bool, buf: u64, count: u64, max
     }
     out.push(0);
     if buf >= 0x10000 && count > 0 {
-        let bytes: Vec<u8> = out.iter().flat_map(|&c| if wide { (c as u16).to_le_bytes().to_vec() } else { vec![c as u8] }).collect();
+        let bytes: Vec<u8> = out
+            .iter()
+            .flat_map(|&c| {
+                if wide {
+                    (c as u16).to_le_bytes().to_vec()
+                } else {
+                    vec![c as u8]
+                }
+            })
+            .collect();
         let _ = uc.mem_write(buf, &bytes);
     }
-    if fits { (out.len() - 1) as u64 } else { u64::MAX }
+    if fits {
+        (out.len() - 1) as u64
+    } else {
+        u64::MAX
+    }
 }
 
 /// C printf formatting: flags `-+ 0#`, width and precision (`*` too), length
 /// modifiers `h l ll z j t I I32 I64 w`, conversions `d i u x X o c s S p f e g %`.
 /// `%s` is the format's own width (`%S` the other one); `%ls` / `%ws` wide, `%hs` narrow.
-fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64, wide_fmt: bool, is_64: bool) -> String {
+fn format_c(
+    uc: &Unicorn<'_, ()>,
+    fmt: &[u32],
+    next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64,
+    wide_fmt: bool,
+    is_64: bool,
+) -> String {
     let mut out = String::new();
     let ch = |i: usize| fmt.get(i).and_then(|&c| char::from_u32(c)).unwrap_or('\0');
     let mut i = 0;
@@ -1215,7 +1292,8 @@ fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_,
             i += 1;
             continue;
         }
-        let (mut left, mut zero, mut plus, mut space, mut alt) = (false, false, false, false, false);
+        let (mut left, mut zero, mut plus, mut space, mut alt) =
+            (false, false, false, false, false);
         loop {
             match ch(i) {
                 '-' => left = true,
@@ -1227,17 +1305,22 @@ fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_,
             }
             i += 1;
         }
-        let num = |i: &mut usize, next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64| -> Option<usize> {
-            if ch(*i) == '*' {
-                *i += 1;
-                return Some(next(uc, 4) as i32 as i64 as usize);
-            }
-            let start = *i;
-            while ch(*i).is_ascii_digit() {
-                *i += 1;
-            }
-            (*i > start).then(|| fmt[start..*i].iter().fold(0usize, |a, &d| a * 10 + (d - '0' as u32) as usize))
-        };
+        let num =
+            |i: &mut usize, next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64| -> Option<usize> {
+                if ch(*i) == '*' {
+                    *i += 1;
+                    return Some(next(uc, 4) as i32 as i64 as usize);
+                }
+                let start = *i;
+                while ch(*i).is_ascii_digit() {
+                    *i += 1;
+                }
+                (*i > start).then(|| {
+                    fmt[start..*i]
+                        .iter()
+                        .fold(0usize, |a, &d| a * 10 + (d - '0' as u32) as usize)
+                })
+            };
         let width = num(&mut i, next).unwrap_or(0).min(4096);
         let prec = if ch(i) == '.' {
             i += 1;
@@ -1288,7 +1371,11 @@ fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_,
             if left {
                 format!("{s}{}", " ".repeat(fill))
             } else if zero && numeric {
-                let (sign, digits) = if s.starts_with(['-', '+', ' ']) { s.split_at(1) } else { ("", s.as_str()) };
+                let (sign, digits) = if s.starts_with(['-', '+', ' ']) {
+                    s.split_at(1)
+                } else {
+                    ("", s.as_str())
+                };
                 format!("{sign}{}{digits}", "0".repeat(fill))
             } else {
                 format!("{}{s}", " ".repeat(fill))
@@ -1297,12 +1384,24 @@ fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_,
         let piece = match conv {
             'd' | 'i' => {
                 let v = next(uc, size);
-                let v = if size == 8 { v as i64 } else { v as u32 as i32 as i64 };
+                let v = if size == 8 {
+                    v as i64
+                } else {
+                    v as u32 as i32 as i64
+                };
                 let mut s = v.unsigned_abs().to_string();
                 if let Some(p) = prec {
                     s = format!("{s:0>p$}");
                 }
-                let sign = if v < 0 { "-" } else if plus { "+" } else if space { " " } else { "" };
+                let sign = if v < 0 {
+                    "-"
+                } else if plus {
+                    "+"
+                } else if space {
+                    " "
+                } else {
+                    ""
+                };
                 pad(format!("{sign}{s}"), prec.is_none())
             }
             'u' | 'x' | 'X' | 'o' => {
@@ -1318,17 +1417,42 @@ fn format_c(uc: &Unicorn<'_, ()>, fmt: &[u32], next: &mut dyn FnMut(&Unicorn<'_,
                     s = format!("{s:0>p$}");
                 }
                 if alt && v != 0 && conv != 'u' {
-                    s = format!("{}{s}", if conv == 'o' { "0" } else if conv == 'x' { "0x" } else { "0X" });
+                    s = format!(
+                        "{}{s}",
+                        if conv == 'o' {
+                            "0"
+                        } else if conv == 'x' {
+                            "0x"
+                        } else {
+                            "0X"
+                        }
+                    );
                 }
                 pad(s, prec.is_none())
             }
             'p' => {
                 let v = next(uc, if is_64 { 8 } else { 4 });
-                pad(if is_64 { format!("{v:016X}") } else { format!("{v:08X}") }, false)
+                pad(
+                    if is_64 {
+                        format!("{v:016X}")
+                    } else {
+                        format!("{v:08X}")
+                    },
+                    false,
+                )
             }
             'c' | 'C' => {
                 let v = next(uc, 4) as u32;
-                pad(char::from_u32(if wide_arg == Some(true) || conv == 'C' { v & 0xFFFF } else { v & 0xFF }).unwrap_or('?').to_string(), false)
+                pad(
+                    char::from_u32(if wide_arg == Some(true) || conv == 'C' {
+                        v & 0xFFFF
+                    } else {
+                        v & 0xFF
+                    })
+                    .unwrap_or('?')
+                    .to_string(),
+                    false,
+                )
             }
             's' | 'S' => {
                 let p = next(uc, if is_64 { 8 } else { 4 });
@@ -1396,7 +1520,15 @@ fn copy_z(uc: &mut Unicorn<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> 
     let mut c = [0u8; 2];
     for i in 0..max.min(1 << 16) {
         let last = i + 1 == max;
-        let ch = if last || uc.mem_read(src + i * unit, &mut c[..unit as usize]).is_err() { [0, 0] } else { c };
+        let ch = if last
+            || uc
+                .mem_read(src + i * unit, &mut c[..unit as usize])
+                .is_err()
+        {
+            [0, 0]
+        } else {
+            c
+        };
         if uc.mem_write(dst + i * unit, &ch[..unit as usize]).is_err() {
             return 0;
         }
@@ -1464,8 +1596,16 @@ pub fn handle_api_call(
                 let mut b = [0u8; 8];
                 (p >= 0x10000 && uc.mem_read(p, &mut b).is_ok()).then(|| u64::from_le_bytes(b))
             };
-            let (Some(want), Some(size)) = (read(uc, base_p), read(uc, size_p)) else { return 0xC000_000D };
-            let got = handle_api_call(uc, "VirtualAlloc", &[want, size, arg(args, 4), arg(args, 5)], api_state, dllname_to_functionlist);
+            let (Some(want), Some(size)) = (read(uc, base_p), read(uc, size_p)) else {
+                return 0xC000_000D;
+            };
+            let got = handle_api_call(
+                uc,
+                "VirtualAlloc",
+                &[want, size, arg(args, 4), arg(args, 5)],
+                api_state,
+                dllname_to_functionlist,
+            );
             if got == 0 {
                 return 0xC000_0017; // STATUS_NO_MEMORY
             }
@@ -1475,7 +1615,8 @@ pub fn handle_api_call(
         }
         // NtCreateSection(*handle, access, attributes, *max_size, protect, allocation, file)
         "ntcreatesection" | "ntcreatesectionex" => {
-            let (handle_p, size_p, alloc, file) = (arg(args, 0), arg(args, 3), arg(args, 5), arg(args, 6));
+            let (handle_p, size_p, alloc, file) =
+                (arg(args, 0), arg(args, 3), arg(args, 5), arg(args, 6));
             let path = api_state.file_handles.get(&file).map(|(p, _)| p.clone());
             let mut size = 0u64;
             if size_p >= 0x10000 {
@@ -1486,9 +1627,14 @@ pub fn handle_api_call(
             }
             let h = api_state.next_file_handle;
             api_state.next_file_handle = h.wrapping_add(4);
-            api_state.sections.insert(h, (path, size, alloc & 0x0100_0000 != 0));
+            api_state
+                .sections
+                .insert(h, (path, size, alloc & 0x0100_0000 != 0));
             if handle_p >= 0x10000 {
-                let _ = uc.mem_write(handle_p, &h.to_le_bytes()[..if api_state.is_64 { 8 } else { 4 }]);
+                let _ = uc.mem_write(
+                    handle_p,
+                    &h.to_le_bytes()[..if api_state.is_64 { 8 } else { 4 }],
+                );
             }
             0
         }
@@ -1497,7 +1643,9 @@ pub fn handle_api_call(
         // their RVAs, as the loader lays it out), anything else zeroed memory.
         "ntmapviewofsection" | "ntmapviewofsectionex" => {
             let (section, base_p, view_p) = (arg(args, 0), arg(args, 2), arg(args, 6));
-            let Some((path, size, image)) = api_state.sections.get(&section).cloned() else { return 0xC000_0008 }; // STATUS_INVALID_HANDLE
+            let Some((path, size, image)) = api_state.sections.get(&section).cloned() else {
+                return 0xC000_0008;
+            }; // STATUS_INVALID_HANDLE
             let ptr = if api_state.is_64 { 8 } else { 4 };
             if let Some(&(at, len)) = api_state.section_views.get(&section) {
                 if base_p >= 0x10000 {
@@ -1508,8 +1656,15 @@ pub fn handle_api_call(
                 }
                 return 0;
             }
-            let content = if image { path.as_deref().and_then(|p| host_image(p, api_state.is_64)) } else { None };
-            let len = content.as_ref().map_or(size, |c| c.len() as u64).max(0x1000);
+            let content = if image {
+                path.as_deref().and_then(|p| host_image(p, api_state.is_64))
+            } else {
+                None
+            };
+            let len = content
+                .as_ref()
+                .map_or(size, |c| c.len() as u64)
+                .max(0x1000);
             let mut want = 0u64;
             if base_p >= 0x10000 {
                 let mut b = [0u8; 8];
@@ -1517,14 +1672,22 @@ pub fn handle_api_call(
                     want = u64::from_le_bytes(b);
                 }
             }
-            let at = handle_api_call(uc, "VirtualAlloc", &[want, len, 0x3000, 0x40], api_state, dllname_to_functionlist);
+            let at = handle_api_call(
+                uc,
+                "VirtualAlloc",
+                &[want, len, 0x3000, 0x40],
+                api_state,
+                dllname_to_functionlist,
+            );
             if at == 0 {
                 return 0xC000_0017; // STATUS_NO_MEMORY
             }
             if let Some(c) = &content {
                 let _ = uc.mem_write(at, c);
             }
-            api_state.section_views.insert(section, (at, (len + 0xFFF) & !0xFFF));
+            api_state
+                .section_views
+                .insert(section, (at, (len + 0xFFF) & !0xFFF));
             if base_p >= 0x10000 {
                 let _ = uc.mem_write(base_p, &at.to_le_bytes()[..ptr]);
             }
@@ -1536,23 +1699,49 @@ pub fn handle_api_call(
         "ntunmapviewofsection" | "ntunmapviewofsectionex" => 0,
         // --- printf family reading a va_list (UCRT and msvcrt) ---
         // UCRT: (options, buffer, count, [max_count,] format, locale, va_list)
-        "stdio_common_vsprintf" | "stdio_common_vsprintf_s" | "stdio_common_vsnprintf_s" | "stdio_common_vswprintf" | "stdio_common_vswprintf_s"
+        "stdio_common_vsprintf"
+        | "stdio_common_vsprintf_s"
+        | "stdio_common_vsnprintf_s"
+        | "stdio_common_vswprintf"
+        | "stdio_common_vswprintf_s"
         | "stdio_common_vsnwprintf_s" => {
             let wide = norm.contains("vsw") || norm.contains("vsnw");
             let has_max = norm.contains("vsnprintf_s") || norm.contains("vsnwprintf_s");
             let (buf, count) = (arg(args, 1), arg(args, 2));
-            let (fmt, va) = if has_max { (arg(args, 4), arg(args, 6)) } else { (arg(args, 3), arg(args, 5)) };
+            let (fmt, va) = if has_max {
+                (arg(args, 4), arg(args, 6))
+            } else {
+                (arg(args, 3), arg(args, 5))
+            };
             let max = if has_max { arg(args, 3) } else { u64::MAX };
             vformat_into(uc, api_state.is_64, buf, count, max, fmt, va, wide)
         }
         // msvcrt: vsprintf(buffer, format, va_list), _vsnprintf(buffer, count, format, va_list)
         "vsprintf" | "vswprintf" => {
             let wide = norm.starts_with("vsw");
-            vformat_into(uc, api_state.is_64, arg(args, 0), u64::MAX, u64::MAX, arg(args, 1), arg(args, 2), wide)
+            vformat_into(
+                uc,
+                api_state.is_64,
+                arg(args, 0),
+                u64::MAX,
+                u64::MAX,
+                arg(args, 1),
+                arg(args, 2),
+                wide,
+            )
         }
         "vsnprintf" | "vsnwprintf" => {
             let wide = norm.starts_with("vsnw");
-            vformat_into(uc, api_state.is_64, arg(args, 0), arg(args, 1), u64::MAX, arg(args, 2), arg(args, 3), wide)
+            vformat_into(
+                uc,
+                api_state.is_64,
+                arg(args, 0),
+                arg(args, 1),
+                u64::MAX,
+                arg(args, 2),
+                arg(args, 3),
+                wide,
+            )
         }
         "ntprotectvirtualmemory" => {
             // (process, *base, *size, new_protect, *old_protect)
@@ -1562,13 +1751,30 @@ pub fn handle_api_call(
             }
             0
         }
-        "ntfreevirtualmemory" | "ntdelayexecution" | "ntclose" | "ntsetinformationthread" | "ntsetinformationprocess" | "ntflushinstructioncache"
-        | "nttestalert" | "ntyieldexecution" => 0,
+        "ntfreevirtualmemory"
+        | "ntdelayexecution"
+        | "ntclose"
+        | "ntsetinformationthread"
+        | "ntsetinformationprocess"
+        | "ntflushinstructioncache"
+        | "nttestalert"
+        | "ntyieldexecution" => 0,
         "ntwritevirtualmemory" | "ntreadvirtualmemory" => {
             // (process, address, buffer, size, *done) in this process
-            let (at, buf, n, done) = (arg(args, 1), arg(args, 2), arg(args, 3).min(CRT_MAX), arg(args, 4));
-            let (src, dst) = if norm == "ntwritevirtualmemory" { (buf, at) } else { (at, buf) };
-            let Ok(b) = uc.mem_read_as_vec(src, n as usize) else { return 0xC000_0005 };
+            let (at, buf, n, done) = (
+                arg(args, 1),
+                arg(args, 2),
+                arg(args, 3).min(CRT_MAX),
+                arg(args, 4),
+            );
+            let (src, dst) = if norm == "ntwritevirtualmemory" {
+                (buf, at)
+            } else {
+                (at, buf)
+            };
+            let Ok(b) = uc.mem_read_as_vec(src, n as usize) else {
+                return 0xC000_0005;
+            };
             if uc.mem_write(dst, &b).is_err() {
                 return 0xC000_0005; // STATUS_ACCESS_VIOLATION
             }
@@ -1579,7 +1785,11 @@ pub fn handle_api_call(
         }
         "ntqueryinformationprocess" | "ntqueryinformationthread" | "ntquerysysteminformation" => {
             // Zeroed answers: no debug port, no debugger, nothing found.
-            let (buf, len, ret_p) = if norm == "ntquerysysteminformation" { (arg(args, 1), arg(args, 2), arg(args, 3)) } else { (arg(args, 2), arg(args, 3), arg(args, 4)) };
+            let (buf, len, ret_p) = if norm == "ntquerysysteminformation" {
+                (arg(args, 1), arg(args, 2), arg(args, 3))
+            } else {
+                (arg(args, 2), arg(args, 3), arg(args, 4))
+            };
             let n = len.min(0x10000);
             if buf >= 0x10000 && n > 0 {
                 let _ = uc.mem_write(buf, &vec![0u8; n as usize]);
@@ -1613,7 +1823,9 @@ pub fn handle_api_call(
             let creation_disposition = args.get(4).copied().unwrap_or(0);
             // GENERIC_WRITE = 0x40000000, FILE_WRITE_DATA = 0x2, CREATE_NEW = 1, CREATE_ALWAYS = 2, TRUNCATE_EXISTING = 5
             let is_write = (desired_access & 0x40000002 != 0)
-                || (creation_disposition == 1 || creation_disposition == 2 || creation_disposition == 5);
+                || (creation_disposition == 1
+                    || creation_disposition == 2
+                    || creation_disposition == 5);
 
             if let Some(p) = path {
                 api_state.file_handles.insert(handle, (p, is_write));
@@ -1702,8 +1914,9 @@ pub fn handle_api_call(
             api_state.find_handles.remove(&find_handle);
             1
         }
-        "movefileexw" | "movefileexa" | "movefilew" | "movefilea" | "deletefilew" | "deletefilea"
-        | "copyfilew" | "copyfilea" | "copyfileexw" | "copyfileexa" | "closehandle" => 1,
+        "movefileexw" | "movefileexa" | "movefilew" | "movefilea" | "deletefilew"
+        | "deletefilea" | "copyfilew" | "copyfilea" | "copyfileexw" | "copyfileexa"
+        | "closehandle" => 1,
         "getfileattributesw" | "getfileattributesa" => 0x80, // FILE_ATTRIBUTE_NORMAL
         "getfilesize" => 1024,
         "setfilepointer" => 0,
@@ -1746,18 +1959,20 @@ pub fn handle_api_call(
                 .iter()
                 .find(|&(_, &base)| base == module && module != 0)
                 .map_or_else(|| "dynamic".to_string(), |(name, _)| name.clone());
-            dllname_to_functionlist.entry(dll).or_default().push((func_name, allocated_hook));
+            dllname_to_functionlist
+                .entry(dll)
+                .or_default()
+                .push((func_name, allocated_hook));
 
             allocated_hook
         }
 
         // --- Registry ---
-        "regopenkeya" | "regopenkeyw" | "regopenkeyexa" | "regopenkeyexw"
-        | "regcreatekeya" | "regcreatekeyw" | "regcreatekeyexa" | "regcreatekeyexw"
-        | "regqueryvaluea" | "regqueryvaluew" | "regqueryvalueexa" | "regqueryvalueexw"
-        | "regsetvaluea" | "regsetvaluew" | "regsetvalueexa" | "regsetvalueexw"
-        | "regdeletekeya" | "regdeletekeyw" | "regdeletevaluea" | "regdeletevaluew"
-        | "regclosekey" => 0, // ERROR_SUCCESS
+        "regopenkeya" | "regopenkeyw" | "regopenkeyexa" | "regopenkeyexw" | "regcreatekeya"
+        | "regcreatekeyw" | "regcreatekeyexa" | "regcreatekeyexw" | "regqueryvaluea"
+        | "regqueryvaluew" | "regqueryvalueexa" | "regqueryvalueexw" | "regsetvaluea"
+        | "regsetvaluew" | "regsetvalueexa" | "regsetvalueexw" | "regdeletekeya"
+        | "regdeletekeyw" | "regdeletevaluea" | "regdeletevaluew" | "regclosekey" => 0, // ERROR_SUCCESS
 
         // --- Process & Command Execution ---
         "createprocessa" | "createprocessw" => 1,
@@ -1765,7 +1980,13 @@ pub fn handle_api_call(
         "shellexecuteexa" | "shellexecuteexw" => 1,
         "winexec" => 32,
         "openprocess" => 0x1020,
-        "terminateprocess" => if args.first().copied().unwrap_or(0) == 0 { 0 } else { 1 },
+        "terminateprocess" => {
+            if args.first().copied().unwrap_or(0) == 0 {
+                0
+            } else {
+                1
+            }
+        }
         "exitprocess" => 0,
         "getcurrentprocess" => 0xFFFFFFFFFFFFFFFFu64,
 
@@ -1773,7 +1994,10 @@ pub fn handle_api_call(
         "winhttpopen" => 0x3000,
         "winhttpconnect" => 0x3004,
         "winhttpopenrequest" => 0x3008,
-        "winhttpsendrequest" | "winhttpreceiveresponse" | "winhttpreaddata" | "winhttpclosehandle" => 1,
+        "winhttpsendrequest"
+        | "winhttpreceiveresponse"
+        | "winhttpreaddata"
+        | "winhttpclosehandle" => 1,
         "internetopena" | "internetopenw" => 0x3000,
         "internetconnecta" | "internetconnectw" => 0x3004,
         "httpopenrequesta" | "httpopenrequestw" => 0x3008,
@@ -1831,7 +2055,7 @@ pub fn handle_api_call(
                     let mut sa_buf = [0u8; 16];
                     sa_buf[0..2].copy_from_slice(&2u16.to_le_bytes()); // AF_INET
                     sa_buf[2..4].copy_from_slice(&port.to_be_bytes()); // sin_port (big-endian)
-                    sa_buf[4..8].copy_from_slice(&fake_ip);            // sin_addr
+                    sa_buf[4..8].copy_from_slice(&fake_ip); // sin_addr
                     let _ = uc.mem_write(sockaddr_addr, &sa_buf);
 
                     let mut ai_buf = vec![0u8; ai_size];
@@ -1871,7 +2095,11 @@ pub fn handle_api_call(
             let hostent_size = if is_64 { 32 } else { 16 };
             let hostent_addr = alloc_net_stub(uc, api_state, hostent_size);
 
-            if ip_addr < 0x10000 || addr_list_addr < 0x10000 || host_str_addr < 0x10000 || hostent_addr < 0x10000 {
+            if ip_addr < 0x10000
+                || addr_list_addr < 0x10000
+                || host_str_addr < 0x10000
+                || hostent_addr < 0x10000
+            {
                 return 0;
             }
 
@@ -1907,9 +2135,16 @@ pub fn handle_api_call(
         // --- Crypto ---
         "cryptacquirecontexta" | "cryptacquirecontextw" => 1,
         "cryptgenrandom" | "cryptcreatehash" | "crypthashdata" | "cryptderivekey" => 1,
-        "cryptencrypt" | "cryptdecrypt" | "cryptdestroyhash" | "cryptdestroykey" | "cryptreleasecontext" => 1,
-        "bcryptopenalgorithmprovider" | "bcryptclosealgorithmprovider"
-        | "bcryptgenrandom" | "bcryptencrypt" | "bcryptdecrypt" => 0, // STATUS_SUCCESS
+        "cryptencrypt"
+        | "cryptdecrypt"
+        | "cryptdestroyhash"
+        | "cryptdestroykey"
+        | "cryptreleasecontext" => 1,
+        "bcryptopenalgorithmprovider"
+        | "bcryptclosealgorithmprovider"
+        | "bcryptgenrandom"
+        | "bcryptencrypt"
+        | "bcryptdecrypt" => 0, // STATUS_SUCCESS
 
         // --- Module & Memory ---
         "loadlibrarya" | "loadlibraryw" | "loadlibraryexa" | "loadlibraryexw" => {
@@ -1973,7 +2208,8 @@ pub fn handle_api_call(
                 if uc.mem_map(addr, page_aligned, Prot::ALL).is_err() {
                     return 0;
                 }
-                api_state.next_alloc_addr = addr.saturating_add(page_aligned).saturating_add(0x10000);
+                api_state.next_alloc_addr =
+                    addr.saturating_add(page_aligned).saturating_add(0x10000);
                 addr
             }
         }
@@ -1997,7 +2233,8 @@ pub fn handle_api_call(
                 if uc.mem_map(addr, page_aligned, Prot::ALL).is_err() {
                     return 0;
                 }
-                api_state.next_alloc_addr = addr.saturating_add(page_aligned).saturating_add(0x10000);
+                api_state.next_alloc_addr =
+                    addr.saturating_add(page_aligned).saturating_add(0x10000);
                 addr
             }
         }
@@ -2009,7 +2246,10 @@ pub fn handle_api_call(
             }
             1
         }
-        "interlockedincrement" | "interlockeddecrement" | "interlockedexchange" | "interlockedexchangeadd"
+        "interlockedincrement"
+        | "interlockeddecrement"
+        | "interlockedexchange"
+        | "interlockedexchangeadd"
         | "interlockedcompareexchange" => {
             let target = args.first().copied().unwrap_or(0);
             let arg = |i: usize| args.get(i).copied().unwrap_or(0) as u32;
@@ -2077,9 +2317,16 @@ pub fn handle_api_call(
             1
         }
         "getlogicaldrivestringsa" | "getlogicaldrivestringsw" => {
-            let (cap, buf) = (args.first().copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+            let (cap, buf) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
             let wide = norm.ends_with('w');
-            let text: Vec<u8> = if wide { wide_z("C:\\").into_iter().chain([0, 0]).collect() } else { b"C:\\\0\0".to_vec() };
+            let text: Vec<u8> = if wide {
+                wide_z("C:\\").into_iter().chain([0, 0]).collect()
+            } else {
+                b"C:\\\0\0".to_vec()
+            };
             let chars = text.len() as u64 / if wide { 2 } else { 1 };
             if buf < 0x10000 || cap < chars {
                 return chars;
@@ -2091,15 +2338,38 @@ pub fn handle_api_call(
         }
         // --- Strings ---
         "widechartomultibyte" => {
-            let (src, cch, dst, cap) = (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0) as u32 as i32, args.get(4).copied().unwrap_or(0), args.get(5).copied().unwrap_or(0) as usize);
-            let Some(units) = read_units(uc, src, cch, 2) else { return 0 };
-            let bytes: Vec<u8> = char::decode_utf16(units.iter().map(|&u| u as u16)).map(|c| c.ok().filter(|c| (*c as u32) < 0x100).map_or(b'?', |c| c as u8)).collect();
+            let (src, cch, dst, cap) = (
+                args.get(2).copied().unwrap_or(0),
+                args.get(3).copied().unwrap_or(0) as u32 as i32,
+                args.get(4).copied().unwrap_or(0),
+                args.get(5).copied().unwrap_or(0) as usize,
+            );
+            let Some(units) = read_units(uc, src, cch, 2) else {
+                return 0;
+            };
+            let bytes: Vec<u8> = char::decode_utf16(units.iter().map(|&u| u as u16))
+                .map(|c| {
+                    c.ok()
+                        .filter(|c| (*c as u32) < 0x100)
+                        .map_or(b'?', |c| c as u8)
+                })
+                .collect();
             write_units(uc, dst, cap, &bytes, 1)
         }
         "multibytetowidechar" => {
-            let (src, cch, dst, cap) = (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0) as u32 as i32, args.get(4).copied().unwrap_or(0), args.get(5).copied().unwrap_or(0) as usize);
-            let Some(units) = read_units(uc, src, cch, 1) else { return 0 };
-            let wide: Vec<u8> = units.iter().flat_map(|&u| (u as u16).to_le_bytes()).collect();
+            let (src, cch, dst, cap) = (
+                args.get(2).copied().unwrap_or(0),
+                args.get(3).copied().unwrap_or(0) as u32 as i32,
+                args.get(4).copied().unwrap_or(0),
+                args.get(5).copied().unwrap_or(0) as usize,
+            );
+            let Some(units) = read_units(uc, src, cch, 1) else {
+                return 0;
+            };
+            let wide: Vec<u8> = units
+                .iter()
+                .flat_map(|&u| (u as u16).to_le_bytes())
+                .collect();
             write_units(uc, dst, cap, &wide, 2)
         }
         "charnexta" | "charnextw" => {
@@ -2111,21 +2381,38 @@ pub fn handle_api_call(
             }
         }
         "charpreva" | "charprevw" => {
-            let (start, p) = (args.first().copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+            let (start, p) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
             let unit = if norm.ends_with('w') { 2 } else { 1 };
             if p > start { p - unit } else { start }
         }
         "lstrlena" | "lstrlenw" => {
             let unit = if norm.ends_with('w') { 2 } else { 1 };
-            read_units(uc, args.first().copied().unwrap_or(0), -1, unit).map_or(0, |u| u.len().saturating_sub(1) as u64)
+            read_units(uc, args.first().copied().unwrap_or(0), -1, unit)
+                .map_or(0, |u| u.len().saturating_sub(1) as u64)
         }
         "lstrcmpa" | "lstrcmpw" | "lstrcmpia" | "lstrcmpiw" => {
             let unit = if norm.ends_with('w') { 2 } else { 1 };
             let fold = norm.starts_with("lstrcmpi");
-            let (Some(a), Some(b)) = (read_units(uc, args.first().copied().unwrap_or(0), -1, unit), read_units(uc, args.get(1).copied().unwrap_or(0), -1, unit)) else {
+            let (Some(a), Some(b)) = (
+                read_units(uc, args.first().copied().unwrap_or(0), -1, unit),
+                read_units(uc, args.get(1).copied().unwrap_or(0), -1, unit),
+            ) else {
                 return 0;
             };
-            let key = |s: &[u32]| -> Vec<u32> { s.iter().map(|&c| if fold && c < 0x80 { (c as u8).to_ascii_lowercase() as u32 } else { c }).collect() };
+            let key = |s: &[u32]| -> Vec<u32> {
+                s.iter()
+                    .map(|&c| {
+                        if fold && c < 0x80 {
+                            (c as u8).to_ascii_lowercase() as u32
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            };
             match key(&a).cmp(&key(&b)) {
                 std::cmp::Ordering::Less => (-1i64) as u64,
                 std::cmp::Ordering::Equal => 0,
@@ -2147,7 +2434,10 @@ pub fn handle_api_call(
         }
         "memcmp" => {
             let n = arg(args, 2).min(CRT_MAX) as usize;
-            match (uc.mem_read_as_vec(arg(args, 0), n), uc.mem_read_as_vec(arg(args, 1), n)) {
+            match (
+                uc.mem_read_as_vec(arg(args, 0), n),
+                uc.mem_read_as_vec(arg(args, 1), n),
+            ) {
                 (Ok(a), Ok(b)) => ordering(a.cmp(&b)),
                 _ => 0,
             }
@@ -2156,17 +2446,36 @@ pub fn handle_api_call(
             let unit = if norm.starts_with('w') { 2 } else { 1 };
             read_units(uc, arg(args, 0), -1, unit).map_or(0, |u| u.len().saturating_sub(1) as u64)
         }
-        "strcmp" | "wcscmp" | "stricmp" | "strcmpi" | "wcsicmp" | "strncmp" | "wcsncmp" | "strnicmp" | "wcsnicmp" => {
+        "strcmp" | "wcscmp" | "stricmp" | "strcmpi" | "wcsicmp" | "strncmp" | "wcsncmp"
+        | "strnicmp" | "wcsnicmp" => {
             let unit = if norm.starts_with('w') { 2 } else { 1 };
             let fold = norm.contains("icmp") || norm == "strcmpi";
             // strncmp: at most n characters; the strings end at their NUL either way.
-            let max = if norm.contains("ncmp") || norm.contains("nicmp") { arg(args, 2).min(1 << 16) as usize } else { 1 << 16 };
-            let read = |a: u64| read_units(uc, a, -1, unit).map(|mut v| {
-                v.truncate(max);
-                v
-            });
-            let (Some(a), Some(b)) = (read(arg(args, 0)), read(arg(args, 1))) else { return 0 };
-            let key = |s: &[u32]| -> Vec<u32> { s.iter().map(|&c| if fold && c < 0x80 { (c as u8).to_ascii_lowercase() as u32 } else { c }).collect() };
+            let max = if norm.contains("ncmp") || norm.contains("nicmp") {
+                arg(args, 2).min(1 << 16) as usize
+            } else {
+                1 << 16
+            };
+            let read = |a: u64| {
+                read_units(uc, a, -1, unit).map(|mut v| {
+                    v.truncate(max);
+                    v
+                })
+            };
+            let (Some(a), Some(b)) = (read(arg(args, 0)), read(arg(args, 1))) else {
+                return 0;
+            };
+            let key = |s: &[u32]| -> Vec<u32> {
+                s.iter()
+                    .map(|&c| {
+                        if fold && c < 0x80 {
+                            (c as u8).to_ascii_lowercase() as u32
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            };
             ordering(key(&a).cmp(&key(&b)))
         }
         "strcpy" | "wcscpy" => {
@@ -2179,7 +2488,16 @@ pub fn handle_api_call(
             let (dst, n) = (arg(args, 0), arg(args, 2).min(1 << 16));
             let mut src = read_units(uc, arg(args, 1), -1, unit).unwrap_or_default();
             src.resize(n as usize, 0);
-            let bytes: Vec<u8> = src.iter().flat_map(|&c| if unit == 2 { (c as u16).to_le_bytes().to_vec() } else { vec![c as u8] }).collect();
+            let bytes: Vec<u8> = src
+                .iter()
+                .flat_map(|&c| {
+                    if unit == 2 {
+                        (c as u16).to_le_bytes().to_vec()
+                    } else {
+                        vec![c as u8]
+                    }
+                })
+                .collect();
             let _ = uc.mem_write(dst, &bytes);
             dst
         }
@@ -2195,9 +2513,17 @@ pub fn handle_api_call(
             heap_alloc(uc, api_state, size)
         }
         "globalrealloc" | "localrealloc" => {
-            let (old, size) = (args.first().copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+            let (old, size) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
             let new = heap_alloc(uc, api_state, size);
-            let keep = api_state.heap_sizes.get(&old).copied().unwrap_or(0).min(size);
+            let keep = api_state
+                .heap_sizes
+                .get(&old)
+                .copied()
+                .unwrap_or(0)
+                .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
                 if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
@@ -2205,8 +2531,14 @@ pub fn handle_api_call(
             }
             new
         }
-        "globallock" | "locallock" | "globalhandle" | "localhandle" => args.first().copied().unwrap_or(0),
-        "globalsize" | "localsize" => api_state.heap_sizes.get(&args.first().copied().unwrap_or(0)).copied().unwrap_or(0),
+        "globallock" | "locallock" | "globalhandle" | "localhandle" => {
+            args.first().copied().unwrap_or(0)
+        }
+        "globalsize" | "localsize" => api_state
+            .heap_sizes
+            .get(&args.first().copied().unwrap_or(0))
+            .copied()
+            .unwrap_or(0),
         "getcpinfo" => {
             // CPINFO: MaxCharSize 1, DefaultChar "?", no lead bytes.
             let out = args.get(1).copied().unwrap_or(0);
@@ -2219,11 +2551,20 @@ pub fn handle_api_call(
             1
         }
         "getusernamea" | "getusernamew" => {
-            let (buf, size_ptr) = (args.first().copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+            let (buf, size_ptr) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
             let wide = norm.ends_with('w');
             let name = if wide { wide_z("user") } else { ansi_z("user") };
             let chars = 5u32;
-            let cap = if size_ptr >= 0x10000 { uc.mem_read_as_vec(size_ptr, 4).ok().map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) } else { 0 };
+            let cap = if size_ptr >= 0x10000 {
+                uc.mem_read_as_vec(size_ptr, 4)
+                    .ok()
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            } else {
+                0
+            };
             if size_ptr >= 0x10000 {
                 let _ = uc.mem_write(size_ptr, &chars.to_le_bytes());
             }
@@ -2239,9 +2580,17 @@ pub fn handle_api_call(
             heap_alloc(uc, api_state, size)
         }
         "heaprealloc" => {
-            let (old, size) = (args.get(2).copied().unwrap_or(0), args.get(3).copied().unwrap_or(0));
+            let (old, size) = (
+                args.get(2).copied().unwrap_or(0),
+                args.get(3).copied().unwrap_or(0),
+            );
             let new = heap_alloc(uc, api_state, size);
-            let keep = api_state.heap_sizes.get(&old).copied().unwrap_or(0).min(size);
+            let keep = api_state
+                .heap_sizes
+                .get(&old)
+                .copied()
+                .unwrap_or(0)
+                .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
                 if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
@@ -2262,7 +2611,12 @@ pub fn handle_api_call(
         "realloc" => {
             let (old, size) = (arg(args, 0), arg(args, 1));
             let new = heap_alloc(uc, api_state, size);
-            let keep = api_state.heap_sizes.get(&old).copied().unwrap_or(0).min(size);
+            let keep = api_state
+                .heap_sizes
+                .get(&old)
+                .copied()
+                .unwrap_or(0)
+                .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
                 if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
@@ -2276,7 +2630,11 @@ pub fn handle_api_call(
         // become a fixed real-looking one).
         "duplicatehandle" => {
             let (src, dst) = (arg(args, 1), arg(args, 3));
-            let h = if src >= 0xFFFF_FFFF_FFFF_FFF0 { 0x1200 + (src & 0xF) * 4 } else { src };
+            let h = if src >= 0xFFFF_FFFF_FFFF_FFF0 {
+                0x1200 + (src & 0xF) * 4
+            } else {
+                src
+            };
             if dst >= 0x10000 {
                 let bytes = h.to_le_bytes();
                 let _ = uc.mem_write(dst, &bytes[..if api_state.is_64 { 8 } else { 4 }]);
@@ -2284,8 +2642,18 @@ pub fn handle_api_call(
             1
         }
         // --- Process environment ---
-        "getcommandlinea" => scratch(uc, api_state, "cmdline_a", &ansi_z(&format!("\"{PROGRAM_PATH}\""))),
-        "getcommandlinew" => scratch(uc, api_state, "cmdline_w", &wide_z(&format!("\"{PROGRAM_PATH}\""))),
+        "getcommandlinea" => scratch(
+            uc,
+            api_state,
+            "cmdline_a",
+            &ansi_z(&format!("\"{PROGRAM_PATH}\"")),
+        ),
+        "getcommandlinew" => scratch(
+            uc,
+            api_state,
+            "cmdline_w",
+            &wide_z(&format!("\"{PROGRAM_PATH}\"")),
+        ),
         "getenvironmentstrings" | "getenvironmentstringsa" => {
             scratch(uc, api_state, "env_a", b"PATH=C:\\Windows\\system32\0\0")
         }
@@ -2294,19 +2662,41 @@ pub fn handle_api_call(
             w.extend_from_slice(&[0, 0]);
             scratch(uc, api_state, "env_w", &w)
         }
-        "getwindowsdirectorya" | "getwindowsdirectoryw" | "getsystemdirectorya" | "getsystemdirectoryw" => {
-            let dir = if norm.starts_with("getwindows") { WINDOWS_DIR } else { SYSTEM_DIR };
-            let (buf, cap) = (args.get(0).copied().unwrap_or(0), args.get(1).copied().unwrap_or(0));
+        "getwindowsdirectorya"
+        | "getwindowsdirectoryw"
+        | "getsystemdirectorya"
+        | "getsystemdirectoryw" => {
+            let dir = if norm.starts_with("getwindows") {
+                WINDOWS_DIR
+            } else {
+                SYSTEM_DIR
+            };
+            let (buf, cap) = (
+                args.get(0).copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
             write_dir(uc, buf, cap, dir, norm.ends_with('w'))
         }
         "encodepointer" | "decodepointer" => args.get(0).copied().unwrap_or(0),
         "lstrcpyna" | "lstrcpynw" => {
             let unit = if norm.ends_with('w') { 2 } else { 1 };
-            copy_z(uc, args.get(0).copied().unwrap_or(0), args.get(1).copied().unwrap_or(0), args.get(2).copied().unwrap_or(0), unit)
+            copy_z(
+                uc,
+                args.get(0).copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+                args.get(2).copied().unwrap_or(0),
+                unit,
+            )
         }
         "lstrcpya" | "lstrcpyw" => {
             let unit = if norm.ends_with('w') { 2 } else { 1 };
-            copy_z(uc, args.get(0).copied().unwrap_or(0), args.get(1).copied().unwrap_or(0), 4096, unit)
+            copy_z(
+                uc,
+                args.get(0).copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+                4096,
+                unit,
+            )
         }
         // --- CRT startup (msvcrt / ucrt) ---
         "p__fmode" => scratch(uc, api_state, "fmode", &[0u8; 4]),
@@ -2316,16 +2706,29 @@ pub fn handle_api_call(
         "p___argv" | "p___wargv" => {
             let is_64 = api_state.is_64;
             let wide = norm == "p___wargv";
-            let path = if wide { scratch(uc, api_state, "argv0_w", &wide_z(PROGRAM_PATH)) } else { scratch(uc, api_state, "argv0_a", &ansi_z(PROGRAM_PATH)) };
+            let path = if wide {
+                scratch(uc, api_state, "argv0_w", &wide_z(PROGRAM_PATH))
+            } else {
+                scratch(uc, api_state, "argv0_a", &ansi_z(PROGRAM_PATH))
+            };
             let mut argv = ptr_bytes(path, is_64);
             argv.extend(ptr_bytes(0, is_64));
             let argv = scratch(uc, api_state, if wide { "argv_w" } else { "argv_a" }, &argv);
-            scratch(uc, api_state, if wide { "pargv_w" } else { "pargv_a" }, &ptr_bytes(argv, is_64))
+            scratch(
+                uc,
+                api_state,
+                if wide { "pargv_w" } else { "pargv_a" },
+                &ptr_bytes(argv, is_64),
+            )
         }
         // FILE *__acrt_iob_func(unsigned): stdin, stdout, stderr (opaque, zeroed).
         "acrt_iob_func" => {
             let iob = scratch(uc, api_state, "iob", &[0u8; 3 * 0x58]);
-            if iob == 0 { 0 } else { iob + arg(args, 0).min(2) * 0x58 }
+            if iob == 0 {
+                0
+            } else {
+                iob + arg(args, 0).min(2) * 0x58
+            }
         }
         "get_initial_narrow_environment" => {
             let is_64 = api_state.is_64;
@@ -2335,7 +2738,11 @@ pub fn handle_api_call(
         "getmainargs" | "wgetmainargs" => {
             let is_64 = api_state.is_64;
             let wide = norm.starts_with('w');
-            let path = if wide { scratch(uc, api_state, "argv0_w", &wide_z(PROGRAM_PATH)) } else { scratch(uc, api_state, "argv0_a", &ansi_z(PROGRAM_PATH)) };
+            let path = if wide {
+                scratch(uc, api_state, "argv0_w", &wide_z(PROGRAM_PATH))
+            } else {
+                scratch(uc, api_state, "argv0_a", &ansi_z(PROGRAM_PATH))
+            };
             let mut argv = ptr_bytes(path, is_64);
             argv.extend(ptr_bytes(0, is_64));
             let argv = scratch(uc, api_state, if wide { "argv_w" } else { "argv_a" }, &argv);
@@ -2371,7 +2778,10 @@ mod tests {
 
     #[test]
     fn test_normalize_api_name() {
-        assert_eq!(normalize_api_name("KERNEL32.DLL!CreateFileW"), "createfilew");
+        assert_eq!(
+            normalize_api_name("KERNEL32.DLL!CreateFileW"),
+            "createfilew"
+        );
         assert_eq!(normalize_api_name("kernel32.createfilea"), "createfilea");
         assert_eq!(normalize_api_name("__imp_Sleep@4"), "sleep");
         assert_eq!(normalize_api_name("_exit"), "exit");
@@ -2408,7 +2818,13 @@ mod tests {
         let mut dll_map = HashMap::new();
 
         // 1. CreateFileW
-        let h1 = handle_api_call(&mut uc, "CreateFileW", &[0, 0, 0, 0, 0, 0, 0], &mut state, &mut dll_map);
+        let h1 = handle_api_call(
+            &mut uc,
+            "CreateFileW",
+            &[0, 0, 0, 0, 0, 0, 0],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(h1, 0x1000);
 
         // 2. ReadFile
@@ -2424,23 +2840,49 @@ mod tests {
         );
         assert_eq!(ret_rf, 1);
         let mut read_bytes_out = [0u8; 4];
-        uc.mem_read(bytes_read_ptr, &mut read_bytes_out).expect("mem_read");
+        uc.mem_read(bytes_read_ptr, &mut read_bytes_out)
+            .expect("mem_read");
         assert_eq!(u32::from_le_bytes(read_bytes_out), 64);
 
         // 3. FindFirstFileW / FindNextFileW
         let find_data_ptr = mem_addr + 0x200;
-        let find_h = handle_api_call(&mut uc, "FindFirstFileW", &[0, find_data_ptr], &mut state, &mut dll_map);
+        let find_h = handle_api_call(
+            &mut uc,
+            "FindFirstFileW",
+            &[0, find_data_ptr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(find_h, 0x1004);
 
-        let next1 = handle_api_call(&mut uc, "FindNextFileW", &[find_h, find_data_ptr], &mut state, &mut dll_map);
+        let next1 = handle_api_call(
+            &mut uc,
+            "FindNextFileW",
+            &[find_h, find_data_ptr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(next1, 1);
-        let next2 = handle_api_call(&mut uc, "FindNextFileW", &[find_h, find_data_ptr], &mut state, &mut dll_map);
+        let next2 = handle_api_call(
+            &mut uc,
+            "FindNextFileW",
+            &[find_h, find_data_ptr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(next2, 0);
 
         // 4. Dynamic GetProcAddress
         let proc_name_addr = mem_addr + 0x300;
-        uc.mem_write(proc_name_addr, b"VirtualProtect\0").expect("mem_write proc name");
-        let dyn_hook = handle_api_call(&mut uc, "GetProcAddress", &[0x400000, proc_name_addr], &mut state, &mut dll_map);
+        uc.mem_write(proc_name_addr, b"VirtualProtect\0")
+            .expect("mem_write proc name");
+        let dyn_hook = handle_api_call(
+            &mut uc,
+            "GetProcAddress",
+            &[0x400000, proc_name_addr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(dyn_hook, 0x7F080000);
 
         // Verify registered in dll_map
@@ -2453,8 +2895,14 @@ mod tests {
         assert_eq!(t2, t1 + 1000);
 
         // 6. Unknown API defaults to guess_default_return
-        assert_eq!(handle_api_call(&mut uc, "NonExistentApi123", &[], &mut state, &mut dll_map), 0);
-        assert_eq!(handle_api_call(&mut uc, "RegCustomSecretKey", &[], &mut state, &mut dll_map), 0);
+        assert_eq!(
+            handle_api_call(&mut uc, "NonExistentApi123", &[], &mut state, &mut dll_map),
+            0
+        );
+        assert_eq!(
+            handle_api_call(&mut uc, "RegCustomSecretKey", &[], &mut state, &mut dll_map),
+            0
+        );
     }
 
     #[test]
@@ -2474,7 +2922,8 @@ mod tests {
             .encode_utf16()
             .flat_map(|u| u.to_le_bytes())
             .collect();
-        uc.mem_write(mem_addr + 0x100, &wide_str).expect("mem_write wide");
+        uc.mem_write(mem_addr + 0x100, &wide_str)
+            .expect("mem_write wide");
         let read_wide = read_wide_string(&uc, mem_addr + 0x100, 512);
         assert_eq!(read_wide.as_deref(), Some("C:\\test\\file.txt"));
 
@@ -2502,14 +2951,10 @@ mod tests {
         // push eax (1 byte, 0x50)
         // call dword ptr [0x401000] (6 bytes, 0xFF 0x15 0x00 0x10 0x40 0x00)
         // ret_addr here: code_addr + offset + code.len()
-        let code = [
-            0x53,
-            0x6A, 0x00,
-            0x50,
-            0xFF, 0x15, 0x00, 0x10, 0x40, 0x00,
-        ];
+        let code = [0x53, 0x6A, 0x00, 0x50, 0xFF, 0x15, 0x00, 0x10, 0x40, 0x00];
         let offset = 0x100u64;
-        uc.mem_write(code_addr + offset, &code).expect("mem_write code");
+        uc.mem_write(code_addr + offset, &code)
+            .expect("mem_write code");
         let ret_addr = code_addr + offset + code.len() as u64;
 
         let estimated = estimate_x86_stdcall_arg_count(&uc, ret_addr);
@@ -2521,7 +2966,9 @@ mod tests {
         let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).expect("Unicorn new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| handle_api_call(uc, name, args, st, &mut dll_map);
+        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+            handle_api_call(uc, name, args, st, &mut dll_map)
+        };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
         let (a, b, out) = (buf, buf + 0x100, buf + 0x200);
         uc.mem_write(a, b".cfg xyz").unwrap();
@@ -2534,11 +2981,27 @@ mod tests {
         assert_eq!(call(&mut uc, &mut st, "memcmp", &[a, a, 8]), 0);
         assert_eq!(call(&mut uc, &mut st, "strlen", &[a]), 4);
         // `_stricmp` and `_strnicmp` (the leading `_` is dropped).
-        assert_eq!(call(&mut uc, &mut st, "_strnicmp", &[a, b, 4]), 0, "first 4, case folded");
-        assert_ne!(call(&mut uc, &mut st, "_stricmp", &[a, b]), 0, "whole strings differ");
-        assert_ne!(call(&mut uc, &mut st, "strncmp", &[a, b, 4]), 0, "case matters");
+        assert_eq!(
+            call(&mut uc, &mut st, "_strnicmp", &[a, b, 4]),
+            0,
+            "first 4, case folded"
+        );
+        assert_ne!(
+            call(&mut uc, &mut st, "_stricmp", &[a, b]),
+            0,
+            "whole strings differ"
+        );
+        assert_ne!(
+            call(&mut uc, &mut st, "strncmp", &[a, b, 4]),
+            0,
+            "case matters"
+        );
         assert_eq!(call(&mut uc, &mut st, "strncpy", &[out, a, 6]), out);
-        assert_eq!(uc.mem_read_as_vec(out, 6).unwrap(), b".cfg  ", "padded with NULs");
+        assert_eq!(
+            uc.mem_read_as_vec(out, 6).unwrap(),
+            b".cfg  ",
+            "padded with NULs"
+        );
     }
 
     #[test]
@@ -2546,19 +3009,61 @@ mod tests {
         let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| handle_api_call(uc, name, args, st, &mut dll_map);
+        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+            handle_api_call(uc, name, args, st, &mut dll_map)
+        };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
         let (a, w, out) = (buf, buf + 0x100, buf + 0x200);
         uc.mem_write(a, b"Hello\0").unwrap();
         uc.mem_write(w, &wide_z("hello")).unwrap();
 
         // WideCharToMultiByte: size query, then the conversion (with the NUL).
-        assert_eq!(call(&mut uc, &mut st, "WideCharToMultiByte", &[0, 0, w, u32::MAX as u64, 0, 0, 0, 0]), 6);
-        assert_eq!(call(&mut uc, &mut st, "WideCharToMultiByte", &[0, 0, w, u32::MAX as u64, out, 6, 0, 0]), 6);
+        assert_eq!(
+            call(
+                &mut uc,
+                &mut st,
+                "WideCharToMultiByte",
+                &[0, 0, w, u32::MAX as u64, 0, 0, 0, 0]
+            ),
+            6
+        );
+        assert_eq!(
+            call(
+                &mut uc,
+                &mut st,
+                "WideCharToMultiByte",
+                &[0, 0, w, u32::MAX as u64, out, 6, 0, 0]
+            ),
+            6
+        );
         assert_eq!(read_ansi_string(&uc, out, 16).unwrap(), "hello");
-        assert_eq!(call(&mut uc, &mut st, "WideCharToMultiByte", &[0, 0, w, u32::MAX as u64, out, 3, 0, 0]), 0, "too small a buffer");
-        assert_eq!(call(&mut uc, &mut st, "MultiByteToWideChar", &[0, 0, a, 5, out, 16]), 5);
-        assert_eq!(read_wide_string(&uc, out, 5).unwrap().chars().take(5).collect::<String>(), "Hello");
+        assert_eq!(
+            call(
+                &mut uc,
+                &mut st,
+                "WideCharToMultiByte",
+                &[0, 0, w, u32::MAX as u64, out, 3, 0, 0]
+            ),
+            0,
+            "too small a buffer"
+        );
+        assert_eq!(
+            call(
+                &mut uc,
+                &mut st,
+                "MultiByteToWideChar",
+                &[0, 0, a, 5, out, 16]
+            ),
+            5
+        );
+        assert_eq!(
+            read_wide_string(&uc, out, 5)
+                .unwrap()
+                .chars()
+                .take(5)
+                .collect::<String>(),
+            "Hello"
+        );
 
         // lstrcmp / lstrcmpi / lstrlen / CharNext.
         assert_eq!(call(&mut uc, &mut st, "lstrcmpiA", &[a, a]), 0);
@@ -2566,11 +3071,19 @@ mod tests {
         assert_eq!(call(&mut uc, &mut st, "lstrcmpiA", &[a, out]), 0);
         assert_ne!(call(&mut uc, &mut st, "lstrcmpA", &[a, out]), 0);
         uc.mem_write(out, b"World\0").unwrap();
-        assert_eq!(call(&mut uc, &mut st, "lstrcmpiA", &[a, out]) as u32, u32::MAX, "less than");
+        assert_eq!(
+            call(&mut uc, &mut st, "lstrcmpiA", &[a, out]) as u32,
+            u32::MAX,
+            "less than"
+        );
         assert_eq!(call(&mut uc, &mut st, "lstrlenA", &[a]), 5);
         assert_eq!(call(&mut uc, &mut st, "lstrlenW", &[w]), 5);
         assert_eq!(call(&mut uc, &mut st, "CharNextA", &[a]), a + 1);
-        assert_eq!(call(&mut uc, &mut st, "CharNextA", &[a + 5]), a + 5, "stays on the NUL");
+        assert_eq!(
+            call(&mut uc, &mut st, "CharNextA", &[a + 5]),
+            a + 5,
+            "stays on the NUL"
+        );
         assert_eq!(call(&mut uc, &mut st, "CharNextW", &[w]), w + 2);
 
         // GetSystemInfo: page size and allocation granularity where x86 has them.
@@ -2597,18 +3110,39 @@ mod tests {
         assert_eq!(uc.mem_read_as_vec(g2, 4).unwrap(), b"keep");
         // GetUserNameA: the size first, then the name.
         uc.mem_write(out + 0x100, &0u32.to_le_bytes()).unwrap();
-        assert_eq!(call(&mut uc, &mut st, "GetUserNameA", &[out, out + 0x100]), 0);
-        assert_eq!(uc.mem_read_as_vec(out + 0x100, 4).unwrap(), 5u32.to_le_bytes());
-        assert_eq!(call(&mut uc, &mut st, "GetUserNameA", &[out, out + 0x100]), 1);
+        assert_eq!(
+            call(&mut uc, &mut st, "GetUserNameA", &[out, out + 0x100]),
+            0
+        );
+        assert_eq!(
+            uc.mem_read_as_vec(out + 0x100, 4).unwrap(),
+            5u32.to_le_bytes()
+        );
+        assert_eq!(
+            call(&mut uc, &mut st, "GetUserNameA", &[out, out + 0x100]),
+            1
+        );
         assert_eq!(read_ansi_string(&uc, out, 16).unwrap(), "user");
-        let std: Vec<u64> = [-10i64, -11, -12].iter().map(|&n| call(&mut uc, &mut st, "GetStdHandle", &[n as u64])).collect();
+        let std: Vec<u64> = [-10i64, -11, -12]
+            .iter()
+            .map(|&n| call(&mut uc, &mut st, "GetStdHandle", &[n as u64]))
+            .collect();
         assert_eq!(std, [0x10, 0x14, 0x18]);
-        assert_eq!(call(&mut uc, &mut st, "GetStdHandle", &[5]) as u32, u32::MAX);
+        assert_eq!(
+            call(&mut uc, &mut st, "GetStdHandle", &[5]) as u32,
+            u32::MAX
+        );
 
         // An ordinal means something only with its DLL (GetProcAddress by ordinal
         // names it `ordinal_N`, the import table `OrdinalN`).
-        assert_eq!(get_ordinal_spec("Ordinal17", Some("comctl32.dll")).map(|s| s.arg_count), Some(0));
-        assert_eq!(get_ordinal_spec("ordinal_680", Some("shell32.dll")).map(|s| s.name), Some("isuseranadmin"));
+        assert_eq!(
+            get_ordinal_spec("Ordinal17", Some("comctl32.dll")).map(|s| s.arg_count),
+            Some(0)
+        );
+        assert_eq!(
+            get_ordinal_spec("ordinal_680", Some("shell32.dll")).map(|s| s.name),
+            Some("isuseranadmin")
+        );
         assert!(get_ordinal_spec("Ordinal17", Some("ws2_32.dll")).is_none());
     }
 
@@ -2618,7 +3152,9 @@ mod tests {
         let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| handle_api_call(uc, name, args, st, &mut dll_map);
+        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+            handle_api_call(uc, name, args, st, &mut dll_map)
+        };
         let huge = 16u64 << 30;
         let a = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, huge]);
         assert!(a >= 0x10000);
@@ -2635,7 +3171,9 @@ mod tests {
         let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| handle_api_call(uc, name, args, st, &mut dll_map);
+        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+            handle_api_call(uc, name, args, st, &mut dll_map)
+        };
 
         // Heap blocks are distinct, zeroed, and HeapReAlloc keeps the old contents.
         let a = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 8]);
@@ -2647,22 +3185,44 @@ mod tests {
 
         // The command line is written once and keeps its address.
         let cmd = call(&mut uc, &mut st, "GetCommandLineA", &[]);
-        assert_eq!(read_ansi_string(&uc, cmd, 512).unwrap(), format!("\"{PROGRAM_PATH}\""));
+        assert_eq!(
+            read_ansi_string(&uc, cmd, 512).unwrap(),
+            format!("\"{PROGRAM_PATH}\"")
+        );
         assert_eq!(call(&mut uc, &mut st, "GetCommandLineA", &[]), cmd);
 
         // GetWindowsDirectory: length when it fits, size needed otherwise.
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 64]);
-        assert_eq!(call(&mut uc, &mut st, "GetWindowsDirectoryA", &[buf, 64]), WINDOWS_DIR.len() as u64);
+        assert_eq!(
+            call(&mut uc, &mut st, "GetWindowsDirectoryA", &[buf, 64]),
+            WINDOWS_DIR.len() as u64
+        );
         assert_eq!(read_ansi_string(&uc, buf, 64).unwrap(), WINDOWS_DIR);
-        assert_eq!(call(&mut uc, &mut st, "GetWindowsDirectoryA", &[buf, 4]), WINDOWS_DIR.len() as u64 + 1);
+        assert_eq!(
+            call(&mut uc, &mut st, "GetWindowsDirectoryA", &[buf, 4]),
+            WINDOWS_DIR.len() as u64 + 1
+        );
 
         // __getmainargs: argc = 1, argv[0] = the program, argv[1] = NULL.
         let outs = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 12]);
-        assert_eq!(call(&mut uc, &mut st, "__getmainargs", &[outs, outs + 4, outs + 8, 0, 0]), 0);
-        let rd = |uc: &Unicorn<'_, ()>, a: u64| u32::from_le_bytes(uc.mem_read_as_vec(a, 4).unwrap().try_into().unwrap()) as u64;
+        assert_eq!(
+            call(
+                &mut uc,
+                &mut st,
+                "__getmainargs",
+                &[outs, outs + 4, outs + 8, 0, 0]
+            ),
+            0
+        );
+        let rd = |uc: &Unicorn<'_, ()>, a: u64| {
+            u32::from_le_bytes(uc.mem_read_as_vec(a, 4).unwrap().try_into().unwrap()) as u64
+        };
         assert_eq!(rd(&uc, outs), 1);
         let argv = rd(&uc, outs + 4);
-        assert_eq!(read_ansi_string(&uc, rd(&uc, argv), 512).unwrap(), PROGRAM_PATH);
+        assert_eq!(
+            read_ansi_string(&uc, rd(&uc, argv), 512).unwrap(),
+            PROGRAM_PATH
+        );
         assert_eq!(rd(&uc, argv + 4), 0);
 
         // InterlockedIncrement returns the new value and stores it.
@@ -2678,7 +3238,13 @@ mod tests {
         let mut dll_map = HashMap::new();
 
         // VirtualAlloc with NULL req_addr
-        let alloc_addr = handle_api_call(&mut uc, "VirtualAlloc", &[0, 0x1000, 0x1000, 0x40], &mut state, &mut dll_map);
+        let alloc_addr = handle_api_call(
+            &mut uc,
+            "VirtualAlloc",
+            &[0, 0x1000, 0x1000, 0x40],
+            &mut state,
+            &mut dll_map,
+        );
         assert!(alloc_addr >= 0x10000);
         // Verify mapped by writing and reading
         let test_payload = b"MZ\x90\x00PACKED_SHELLCODE";
@@ -2689,7 +3255,13 @@ mod tests {
 
         // VirtualProtect old_protect out pointer
         let old_protect_ptr = alloc_addr + 0x100;
-        let ret_vp = handle_api_call(&mut uc, "VirtualProtect", &[alloc_addr, 0x1000, 0x20, old_protect_ptr], &mut state, &mut dll_map);
+        let ret_vp = handle_api_call(
+            &mut uc,
+            "VirtualProtect",
+            &[alloc_addr, 0x1000, 0x20, old_protect_ptr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(ret_vp, 1);
         let mut old_prot_buf = [0u8; 4];
         assert!(uc.mem_read(old_protect_ptr, &mut old_prot_buf).is_ok());
@@ -2699,7 +3271,13 @@ mod tests {
         let dbg_ptr = alloc_addr + 0x200;
         // Pre-fill with 1 (TRUE) to ensure it gets cleared to 0 (FALSE)
         uc.mem_write(dbg_ptr, &1u32.to_le_bytes()).unwrap();
-        let ret_dbg = handle_api_call(&mut uc, "CheckRemoteDebuggerPresent", &[0xFFFFFFFF, dbg_ptr], &mut state, &mut dll_map);
+        let ret_dbg = handle_api_call(
+            &mut uc,
+            "CheckRemoteDebuggerPresent",
+            &[0xFFFFFFFF, dbg_ptr],
+            &mut state,
+            &mut dll_map,
+        );
         assert_eq!(ret_dbg, 1);
         let mut dbg_buf = [0u8; 4];
         assert!(uc.mem_read(dbg_ptr, &mut dbg_buf).is_ok());
@@ -2719,7 +3297,10 @@ mod tests {
         assert!(is_cdecl_api("_snprintf", None));
         assert!(is_cdecl_api("strlen", Some("msvcrt.dll")));
         assert!(is_cdecl_api("malloc", Some("ucrtbase.dll")));
-        assert!(is_cdecl_api("memcpy", Some("api-ms-win-crt-string-l1-1-0.dll")));
+        assert!(is_cdecl_api(
+            "memcpy",
+            Some("api-ms-win-crt-string-l1-1-0.dll")
+        ));
         assert!(!is_cdecl_api("CreateFileW", Some("kernel32.dll")));
         assert!(!is_cdecl_api("VirtualAlloc", Some("kernel32.dll")));
 
@@ -2727,7 +3308,10 @@ mod tests {
         assert!(write_fake_find_data_a(&mut uc, mem, "payload.exe"));
         let mut buf_a = [0u8; 320];
         assert!(uc.mem_read(mem, &mut buf_a).is_ok());
-        assert_eq!(u32::from_le_bytes([buf_a[0], buf_a[1], buf_a[2], buf_a[3]]), 0x80);
+        assert_eq!(
+            u32::from_le_bytes([buf_a[0], buf_a[1], buf_a[2], buf_a[3]]),
+            0x80
+        );
         let filename_a = String::from_utf8_lossy(&buf_a[44..44 + 11]);
         assert_eq!(filename_a, "payload.exe");
 
@@ -2736,7 +3320,10 @@ mod tests {
         assert!(write_fake_find_data_w(&mut uc, mem_w, "payload.exe"));
         let mut buf_w = [0u8; 592];
         assert!(uc.mem_read(mem_w, &mut buf_w).is_ok());
-        assert_eq!(u32::from_le_bytes([buf_w[0], buf_w[1], buf_w[2], buf_w[3]]), 0x80);
+        assert_eq!(
+            u32::from_le_bytes([buf_w[0], buf_w[1], buf_w[2], buf_w[3]]),
+            0x80
+        );
     }
 
     #[test]
@@ -2744,13 +3331,24 @@ mod tests {
         let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
-        state.dll_bases.insert("kernel32.dll".to_string(), 0x7B000000);
+        state
+            .dll_bases
+            .insert("kernel32.dll".to_string(), 0x7B000000);
         state.dll_bases.insert("ntdll.dll".to_string(), 0x7C000000);
 
         // find_dll_base matching
-        assert_eq!(find_dll_base(&state.dll_bases, "kernel32.dll"), Some(0x7B000000));
-        assert_eq!(find_dll_base(&state.dll_bases, "KERNEL32"), Some(0x7B000000));
-        assert_eq!(find_dll_base(&state.dll_bases, "C:\\Windows\\System32\\ntdll.dll"), Some(0x7C000000));
+        assert_eq!(
+            find_dll_base(&state.dll_bases, "kernel32.dll"),
+            Some(0x7B000000)
+        );
+        assert_eq!(
+            find_dll_base(&state.dll_bases, "KERNEL32"),
+            Some(0x7B000000)
+        );
+        assert_eq!(
+            find_dll_base(&state.dll_bases, "C:\\Windows\\System32\\ntdll.dll"),
+            Some(0x7C000000)
+        );
         assert_eq!(find_dll_base(&state.dll_bases, "unknown.dll"), None);
 
         // GetModuleHandle(NULL) returns image_base
@@ -2758,7 +3356,13 @@ mod tests {
         assert_eq!(h_null, state.image_base);
 
         // VirtualAlloc with huge/overflowing size is capped and doesn't panic
-        let huge_alloc = handle_api_call(&mut uc, "VirtualAlloc", &[0, u64::MAX, 0x1000, 0x40], &mut state, &mut dll_map);
+        let huge_alloc = handle_api_call(
+            &mut uc,
+            "VirtualAlloc",
+            &[0, u64::MAX, 0x1000, 0x40],
+            &mut state,
+            &mut dll_map,
+        );
         assert!(huge_alloc >= 0x10000);
 
         // LoadLibrary of a DLL that is not loaded maps a dummy PE header of its own.
@@ -2770,15 +3374,43 @@ mod tests {
 
         // Each DLL its own base, the same one every time, found by GetModuleHandle;
         // GetProcAddress files a function under the DLL of the handle it was given.
-        let name = handle_api_call(&mut uc, "HeapAlloc", &[0x150000, 0, 64], &mut state, &mut dll_map);
-        uc.mem_write(name, b"C:\\Windows\\System32\\MSVCRT\0").unwrap();
+        let name = handle_api_call(
+            &mut uc,
+            "HeapAlloc",
+            &[0x150000, 0, 64],
+            &mut state,
+            &mut dll_map,
+        );
+        uc.mem_write(name, b"C:\\Windows\\System32\\MSVCRT\0")
+            .unwrap();
         let msvcrt = handle_api_call(&mut uc, "LoadLibraryA", &[name], &mut state, &mut dll_map);
         assert!(msvcrt > h_dyn);
-        assert_eq!(handle_api_call(&mut uc, "LoadLibraryA", &[name], &mut state, &mut dll_map), msvcrt);
-        assert_eq!(handle_api_call(&mut uc, "GetModuleHandleA", &[name], &mut state, &mut dll_map), msvcrt);
+        assert_eq!(
+            handle_api_call(&mut uc, "LoadLibraryA", &[name], &mut state, &mut dll_map),
+            msvcrt
+        );
+        assert_eq!(
+            handle_api_call(
+                &mut uc,
+                "GetModuleHandleA",
+                &[name],
+                &mut state,
+                &mut dll_map
+            ),
+            msvcrt
+        );
         uc.mem_write(name, b"strlen\0").unwrap();
-        let proc = handle_api_call(&mut uc, "GetProcAddress", &[msvcrt, name], &mut state, &mut dll_map);
-        assert_eq!(resolve_api_and_dll(proc, &dll_map), (Some("strlen".into()), Some("msvcrt.dll".into())));
+        let proc = handle_api_call(
+            &mut uc,
+            "GetProcAddress",
+            &[msvcrt, name],
+            &mut state,
+            &mut dll_map,
+        );
+        assert_eq!(
+            resolve_api_and_dll(proc, &dll_map),
+            (Some("strlen".into()), Some("msvcrt.dll".into()))
+        );
         assert!(is_cdecl_api("strlen", Some("msvcrt.dll")));
     }
 
@@ -2794,7 +3426,10 @@ mod tests {
         let ip2 = state.resolve_or_assign_fake_ip("download.evil.com");
         assert_eq!(ip2, [192, 0, 2, 2]);
         // Same domain returns same IP
-        assert_eq!(state.resolve_or_assign_fake_ip("C2.EVIL.COM"), [192, 0, 2, 1]);
+        assert_eq!(
+            state.resolve_or_assign_fake_ip("C2.EVIL.COM"),
+            [192, 0, 2, 1]
+        );
 
         // Multi-subnet rollover resistance across TEST-NET blocks:
         // Advance to TEST-NET-2 (index 254)
@@ -2810,7 +3445,10 @@ mod tests {
         let ip_priv = state.resolve_or_assign_fake_ip("priv.evil.com");
         assert_eq!(ip_priv, [10, 200, 0, 1]);
         // Verify original ip1 mapping was NOT overwritten
-        assert_eq!(state.ip_to_host.get(&ip1).map(|s| s.as_str()), Some("c2.evil.com"));
+        assert_eq!(
+            state.ip_to_host.get(&ip1).map(|s| s.as_str()),
+            Some("c2.evil.com")
+        );
 
         // 2. sockaddr_in parsing and endpoint formatting
         let sa_addr = 0x35000u64;
@@ -2834,10 +3472,13 @@ mod tests {
         let pp_result = 0x36000u64;
         uc.mem_map(pp_result, 0x1000, Prot::ALL).expect("mem_map");
         let node_name_addr = 0x37000u64;
-        uc.mem_map(node_name_addr, 0x1000, Prot::ALL).expect("mem_map");
-        uc.mem_write(node_name_addr, b"api.victim.com\0").expect("mem_write");
+        uc.mem_map(node_name_addr, 0x1000, Prot::ALL)
+            .expect("mem_map");
+        uc.mem_write(node_name_addr, b"api.victim.com\0")
+            .expect("mem_write");
         let svc_name_addr = 0x38000u64;
-        uc.mem_map(svc_name_addr, 0x1000, Prot::ALL).expect("mem_map");
+        uc.mem_map(svc_name_addr, 0x1000, Prot::ALL)
+            .expect("mem_map");
         uc.mem_write(svc_name_addr, b"https\0").expect("mem_write");
 
         let res_ai = handle_api_call(
@@ -2899,4 +3540,3 @@ mod tests {
         assert_eq!(term_res, 0);
     }
 }
-

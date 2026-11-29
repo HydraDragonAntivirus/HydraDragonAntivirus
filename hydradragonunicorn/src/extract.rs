@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::error::{AvError, AvResult};
 
 /// Re-export the hydradragonextractor types + functions for backward compat.
-pub use hydradragonextractor::{detect_format, ExtractResult};
+pub use hydradragonextractor::{ExtractResult, detect_format};
 
 /// Extract any supported archive by content sniffing.
 ///

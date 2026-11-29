@@ -1,12 +1,12 @@
 use super::types::*;
 use super::ubo_filters::{
-    read_list, split_spec, url_host_range, Block as UboBlock, ListStats, UboFilters,
-    DEFAULT_CATEGORY as DEFAULT_LIST_CATEGORY, MAX_URL_LEN,
+    Block as UboBlock, DEFAULT_CATEGORY as DEFAULT_LIST_CATEGORY, ListStats, MAX_URL_LEN,
+    UboFilters, read_list, split_spec, url_host_range,
 };
 use crate::models::{Finding, MitreTechnique, RulePerformance, ScanReport, Verdict};
-use daachorse::DoubleArrayAhoCorasick;
 use anyhow::{Context, Result};
-use base64::{engine::general_purpose, Engine as _};
+use base64::{Engine as _, engine::general_purpose};
+use daachorse::DoubleArrayAhoCorasick;
 use memchr::memmem;
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -126,7 +126,11 @@ impl DomainCategoryDb {
     fn add_list(&mut self, path: &Path, category: Option<&str>) -> Result<()> {
         let text = read_list(path)
             .with_context(|| format!("failed to read blocklist DB {}", path.display()))?;
-        self.add_text(&text, path.parent(), category.unwrap_or(DEFAULT_LIST_CATEGORY));
+        self.add_text(
+            &text,
+            path.parent(),
+            category.unwrap_or(DEFAULT_LIST_CATEGORY),
+        );
         if let Ok(canonical) = path.canonicalize() {
             self.sources.push(canonical);
         }
@@ -135,7 +139,9 @@ impl DomainCategoryDb {
 
     /// `path` is one of the list files this DB was loaded from.
     fn is_source(&self, path: &Path) -> bool {
-        let Some(name) = path.file_name() else { return false };
+        let Some(name) = path.file_name() else {
+            return false;
+        };
         self.sources.iter().any(|s| s.file_name() == Some(name))
             && path
                 .canonicalize()
@@ -143,7 +149,12 @@ impl DomainCategoryDb {
     }
 
     fn add_text(&mut self, text: &str, base_dir: Option<&Path>, category: &str) {
-        let Self { map, legacy_entries, ubo, .. } = self;
+        let Self {
+            map,
+            legacy_entries,
+            ubo,
+            ..
+        } = self;
         ubo.parse_list(text, base_dir, category, 0, &mut |line| {
             insert_legacy_line(map, legacy_entries, line)
         });
@@ -207,7 +218,11 @@ impl DomainCategoryDb {
         let ubo_host = self.ubo.host_block(host_str);
         let block = self
             .legacy_category(host_str)
-            .map(|category| UboBlock { category, important: false, by_url: false })
+            .map(|category| UboBlock {
+                category,
+                important: false,
+                by_url: false,
+            })
             .or(ubo_host)
             .or_else(|| self.ubo.url_block(url, host.clone(), false))?;
         if !self.ubo.host_excepted(host_str) && !self.ubo.url_excepted(url, host.clone()) {
@@ -308,7 +323,8 @@ fn domain_db_for(rule_db: Option<&str>) -> Option<Arc<DomainCategoryDb>> {
                 );
             }
         }
-        cache.entry(key.clone())
+        cache
+            .entry(key.clone())
             .or_insert_with(|| Arc::new(DomainCategoryDb::default()));
         return cache.get(&key).cloned();
     }
@@ -316,8 +332,10 @@ fn domain_db_for(rule_db: Option<&str>) -> Option<Arc<DomainCategoryDb>> {
 }
 
 static DOMAIN_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)(?:[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})")
-        .unwrap()
+    Regex::new(
+        r"(?i)(?:[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})",
+    )
+    .unwrap()
 });
 
 /// URLs checked against uBO URL patterns (lists with uBO syntax only).
@@ -373,7 +391,13 @@ fn domain_tokens(text: &str) -> impl Iterator<Item = DomainToken<'_>> {
         }
     }
     runs.into_iter().flat_map(move |(s, e)| {
-        DOMAIN_TOKEN_RE.find_iter(&text[s..e]).map(move |m| DomainToken { text, start: s + m.start(), end: s + m.end() })
+        DOMAIN_TOKEN_RE
+            .find_iter(&text[s..e])
+            .map(move |m| DomainToken {
+                text,
+                start: s + m.start(),
+                end: s + m.end(),
+            })
     })
 }
 
@@ -413,15 +437,29 @@ fn domain_blocklist_evidence(
             })
     };
     // The listed references of this file, found once per scan (every category).
-    let key = (db as *const DomainCategoryDb as usize, view.decoded_lower.len());
-    let cached = view.domain_hits.borrow().iter().find(|e| (e.0, e.1) == key).map(|e| e.2.clone());
+    let key = (
+        db as *const DomainCategoryDb as usize,
+        view.decoded_lower.len(),
+    );
+    let cached = view
+        .domain_hits
+        .borrow()
+        .iter()
+        .find(|e| (e.0, e.1) == key)
+        .map(|e| e.2.clone());
     let hits = cached.unwrap_or_else(|| {
         let hits = std::rc::Rc::new(domain_blocklist_hits(db, report, view));
-        view.domain_hits.borrow_mut().push((key.0, key.1, hits.clone()));
+        view.domain_hits
+            .borrow_mut()
+            .push((key.0, key.1, hits.clone()));
         hits
     });
     // In the order they were found, as many as before (the first max(min, 8)).
-    let found: Vec<&(String, String)> = hits.iter().filter(|(_, c)| accepts(c)).take(min.max(8)).collect();
+    let found: Vec<&(String, String)> = hits
+        .iter()
+        .filter(|(_, c)| accepts(c))
+        .take(min.max(8))
+        .collect();
     if found.len() < min {
         return None;
     }
@@ -445,14 +483,22 @@ const MAX_DOMAIN_HITS: usize = 1024;
 /// category, in the order found, at most [`MAX_DOMAIN_HITS`]. With uBO lists loaded,
 /// URLs are also matched as a whole (hostname filters, URL patterns, `@@`
 /// exceptions); a URL-pattern hit is reported as the URL.
-fn domain_blocklist_hits(db: &DomainCategoryDb, report: &ScanReport, view: &ScanView) -> Vec<(String, String)> {
+fn domain_blocklist_hits(
+    db: &DomainCategoryDb,
+    report: &ScanReport,
+    view: &ScanView,
+) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Lowercase already (the view keeps the strings lowercased when it has them all).
     let lowered = view.strings_lower.len() == report.strings.len();
     let mut texts: Vec<&str> = Vec::with_capacity(report.strings.len() + view.decoded_lower.len());
     for (i, hit) in report.strings.iter().enumerate() {
-        texts.push(if lowered { &view.strings_lower[i] } else { &hit.value });
+        texts.push(if lowered {
+            &view.strings_lower[i]
+        } else {
+            &hit.value
+        });
     }
     for value in &view.decoded_lower {
         texts.push(value);
@@ -491,7 +537,9 @@ fn domain_blocklist_hits(db: &DomainCategoryDb, report: &ScanReport, view: &Scan
                 }
                 urls_checked += 1;
                 let url = truncate_at_char(m.as_str(), MAX_URL_LEN);
-                let Some(host) = url_host_range(url) else { continue };
+                let Some(host) = url_host_range(url) else {
+                    continue;
+                };
                 url_spans.push(m.range());
                 url_hosts.push(m.start() + host.start..m.start() + host.end);
                 if let Some(block) = db.url_block(url, host.clone()) {
@@ -534,7 +582,9 @@ fn domain_blocklist_hits(db: &DomainCategoryDb, report: &ScanReport, view: &Scan
                     continue;
                 }
             }
-            let Some(category) = db.category(&domain) else { continue };
+            let Some(category) = db.category(&domain) else {
+                continue;
+            };
             if record(&domain, category) {
                 break 'search;
             }
@@ -612,11 +662,15 @@ impl ScanView {
     }
 
     fn ci_hashes(&self, bytes: &[u8]) -> Option<&super::pe_extra::CiImageHashes> {
-        self.ci_hashes.get_or_init(|| super::pe_extra::ci_image_hashes(bytes)).as_ref()
+        self.ci_hashes
+            .get_or_init(|| super::pe_extra::ci_image_hashes(bytes))
+            .as_ref()
     }
 
     fn ci_signatures(&self, bytes: &[u8]) -> Option<&[super::pe_extra::CiSignature]> {
-        self.ci_signatures.get_or_init(|| super::pe_extra::ci_signatures(bytes)).as_deref()
+        self.ci_signatures
+            .get_or_init(|| super::pe_extra::ci_signatures(bytes))
+            .as_deref()
     }
 
     /// Extracts the printable ASCII / UTF-16LE strings of the file the first time a
@@ -626,9 +680,15 @@ impl ScanView {
             return;
         }
         self.strings_loaded = true;
-        let cfg = crate::scanner::strings::ExtractConfig { min_len: self.min_string_len.max(1) };
+        let cfg = crate::scanner::strings::ExtractConfig {
+            min_len: self.min_string_len.max(1),
+        };
         report.strings = crate::scanner::strings::extract_strings(bytes, &cfg);
-        self.strings_lower = report.strings.iter().map(|hit| hit.value.to_ascii_lowercase()).collect();
+        self.strings_lower = report
+            .strings
+            .iter()
+            .map(|hit| hit.value.to_ascii_lowercase())
+            .collect();
     }
 
     /// Decoded (base64 / hex) strings, when decoding is enabled.
@@ -650,10 +710,13 @@ impl ScanView {
         // list, so `decoded` conditions see script payloads like any other
         // decoded text.
         let script_cfg = crate::scanner::scripts::ScriptDecodeConfig::default();
-        let mut script_hits = crate::scanner::scripts::script_decoded_strings(&report.strings, &script_cfg);
+        let mut script_hits =
+            crate::scanner::scripts::script_decoded_strings(&report.strings, &script_cfg);
         // Office macros: the VBA project's compressed module sources, one
         // `vba_source` entry per line.
-        if crate::scanner::cfb::is_cfb(bytes) && let Some(info) = crate::scanner::vba::extract(bytes) {
+        if crate::scanner::cfb::is_cfb(bytes)
+            && let Some(info) = crate::scanner::vba::extract(bytes)
+        {
             script_hits.extend(crate::scanner::vba::decoded_strings(&info, &script_cfg));
         }
         // .NET `#US` strings, Mach-O entitlements, PDF scripts / URIs / streams.
@@ -665,13 +728,17 @@ impl ScanView {
                 .iter()
                 .map(|d| (d.method.clone(), d.source.clone()))
                 .collect();
-            report
-                .decoded_strings
-                .extend(script_hits.into_iter().filter(|d| {
-                    !seen.contains(&(d.method.clone(), d.source.clone()))
-                }));
+            report.decoded_strings.extend(
+                script_hits
+                    .into_iter()
+                    .filter(|d| !seen.contains(&(d.method.clone(), d.source.clone()))),
+            );
         }
-        self.decoded_lower = report.decoded_strings.iter().map(|hit| hit.decoded.to_ascii_lowercase()).collect();
+        self.decoded_lower = report
+            .decoded_strings
+            .iter()
+            .map(|hit| hit.decoded.to_ascii_lowercase())
+            .collect();
     }
 
     fn ensure_env(&mut self, report: &mut ScanReport, bytes: &[u8]) {
@@ -680,11 +747,15 @@ impl ScanView {
         }
         self.ensure_decoded(report, bytes);
         self.env_loaded = true;
-        report.env_hits = crate::scanner::env::scan_environment(&report.strings, &report.decoded_strings);
+        report.env_hits =
+            crate::scanner::env::scan_environment(&report.strings, &report.decoded_strings);
     }
 
     fn ensure_pe(&mut self, report: &mut ScanReport, bytes: &[u8]) {
-        if report.pe.is_none() && is_pe_magic(bytes) && let Some(pe) = crate::scanner::pe::scan_pe(bytes) {
+        if report.pe.is_none()
+            && is_pe_magic(bytes)
+            && let Some(pe) = crate::scanner::pe::scan_pe(bytes)
+        {
             self.update_pe(&pe);
             report.pe = Some(pe);
         }
@@ -710,7 +781,9 @@ impl ScanView {
             return;
         }
         self.dex_loaded = true;
-        if crate::scanner::dex::is_dex(bytes) && let Some(parsed) = crate::scanner::dex::parse_dex_full(bytes) {
+        if crate::scanner::dex::is_dex(bytes)
+            && let Some(parsed) = crate::scanner::dex::parse_dex_full(bytes)
+        {
             if report.dex.is_none() {
                 report.dex = Some(parsed.info);
             }
@@ -719,9 +792,17 @@ impl ScanView {
     }
 
     fn update_pe(&mut self, pe: &crate::models::PeInfo) {
-        self.imports_lower = pe.imports.iter().map(|imp| imp.to_ascii_lowercase()).collect();
+        self.imports_lower = pe
+            .imports
+            .iter()
+            .map(|imp| imp.to_ascii_lowercase())
+            .collect();
         self.dlls_lower = pe.dlls.iter().map(|dll| dll.to_ascii_lowercase()).collect();
-        self.exports_lower = pe.exports.iter().map(|exp| exp.to_ascii_lowercase()).collect();
+        self.exports_lower = pe
+            .exports
+            .iter()
+            .map(|exp| exp.to_ascii_lowercase())
+            .collect();
     }
 }
 
@@ -784,7 +865,8 @@ fn build_xor_text_ac(atom: &SignatureAtom) -> Option<Arc<XorTextAc>> {
         return None;
     }
 
-    let mut patterns: Vec<Vec<u8>> = Vec::with_capacity(variants.len() * (hi as usize - lo as usize + 1));
+    let mut patterns: Vec<Vec<u8>> =
+        Vec::with_capacity(variants.len() * (hi as usize - lo as usize + 1));
     let mut meta: Vec<(u8, &'static str)> = Vec::with_capacity(patterns.capacity());
 
     for k in lo..=hi {
@@ -928,19 +1010,38 @@ const ATOM_LEN: usize = 4;
 /// How common each (lowercased) byte is in executables: about log2 of its share of
 /// the bytes of a set of native and .NET Windows binaries (higher = more common).
 /// Atoms are the windows with the lowest sum, i.e. the rarest byte sequences.
-const ATOM_BYTE_COST: [u8; 256] = [30,27,26,26,26,25,26,25,25,24,25,24,24,24,24,25,25,25,25,24,24,26,24,23,24,24,23,23,23,24,23,23,25,23,23,23,25,23,23,23,25,23,24,23,23,23,23,22,24,23,23,24,23,23,23,22,23,24,23,24,23,23,23,23,24,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,6,23,23,24,23,24,23,26,24,25,25,26,24,24,27,26,23,24,26,25,25,25,25,23,25,25,26,25,24,24,24,24,23,24,23,24,23,23,25,24,23,25,23,24,23,22,23,25,22,27,22,25,22,22,24,23,23,23,23,23,23,22,22,22,22,22,22,22,22,21,23,22,23,22,23,23,22,22,23,22,22,22,23,22,22,22,23,22,22,22,22,22,22,22,23,23,23,22,22,22,22,22,25,23,23,24,24,22,23,23,23,23,22,22,26,22,22,22,24,22,22,22,22,22,22,22,23,22,22,22,22,22,22,22,24,22,22,22,22,22,22,22,24,23,22,23,23,22,22,21,24,22,22,22,22,22,23,23,24,22,22,23,22,22,24,27];
+const ATOM_BYTE_COST: [u8; 256] = [
+    30, 27, 26, 26, 26, 25, 26, 25, 25, 24, 25, 24, 24, 24, 24, 25, 25, 25, 25, 24, 24, 26, 24, 23,
+    24, 24, 23, 23, 23, 24, 23, 23, 25, 23, 23, 23, 25, 23, 23, 23, 25, 23, 24, 23, 23, 23, 23, 22,
+    24, 23, 23, 24, 23, 23, 23, 22, 23, 24, 23, 24, 23, 23, 23, 23, 24, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 23, 23, 24, 23, 24, 23, 26, 24, 25, 25, 26,
+    24, 24, 27, 26, 23, 24, 26, 25, 25, 25, 25, 23, 25, 25, 26, 25, 24, 24, 24, 24, 23, 24, 23, 24,
+    23, 23, 25, 24, 23, 25, 23, 24, 23, 22, 23, 25, 22, 27, 22, 25, 22, 22, 24, 23, 23, 23, 23, 23,
+    23, 22, 22, 22, 22, 22, 22, 22, 22, 21, 23, 22, 23, 22, 23, 23, 22, 22, 23, 22, 22, 22, 23, 22,
+    22, 22, 23, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 22, 22, 22, 22, 22, 25, 23, 23, 24, 24, 22,
+    23, 23, 23, 23, 22, 22, 26, 22, 22, 22, 24, 22, 22, 22, 22, 22, 22, 22, 23, 22, 22, 22, 22, 22,
+    22, 22, 24, 22, 22, 22, 22, 22, 22, 22, 24, 23, 22, 23, 23, 22, 22, 21, 24, 22, 22, 22, 22, 22,
+    23, 23, 24, 22, 22, 23, 22, 22, 24, 27,
+];
 
 /// The rarest window of `lower`: (offset, length).
 fn choose_atom(lower: &[u8]) -> (usize, usize) {
     let k = lower.len().min(ATOM_LEN);
     (0..=lower.len() - k)
-        .min_by_key(|&s| lower[s..s + k].iter().map(|&b| ATOM_BYTE_COST[b as usize] as u32).sum::<u32>())
+        .min_by_key(|&s| {
+            lower[s..s + k]
+                .iter()
+                .map(|&b| ATOM_BYTE_COST[b as usize] as u32)
+                .sum::<u32>()
+        })
         .map_or((0, k), |s| (s, k))
 }
 
 /// Every ASCII upper/lower case form of `atom` (lowercase input).
 fn case_forms(atom: &[u8]) -> Vec<Vec<u8>> {
-    let letters: Vec<usize> = (0..atom.len()).filter(|&i| atom[i].is_ascii_alphabetic()).collect();
+    let letters: Vec<usize> = (0..atom.len())
+        .filter(|&i| atom[i].is_ascii_alphabetic())
+        .collect();
     (0..1u32 << letters.len())
         .map(|m| {
             let mut v = atom.to_vec();
@@ -974,7 +1075,11 @@ fn to_wide_bytes(s: &str) -> Vec<u8> {
 fn to_wide_ascii_lowercase(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len() * 2);
     for u in s.encode_utf16() {
-        let b = if u < 128 { (u as u8).to_ascii_lowercase() as u16 } else { u };
+        let b = if u < 128 {
+            (u as u8).to_ascii_lowercase() as u16
+        } else {
+            u
+        };
         out.extend_from_slice(&b.to_le_bytes());
     }
     out
@@ -1051,16 +1156,44 @@ impl GlobalRuleIndex {
                             }
                         }
                     }
-                    RuleCondition::StringContains { value, nocase, ascii, wide, utf8, .. } if !value.is_empty() => {
+                    RuleCondition::StringContains {
+                        value,
+                        nocase,
+                        ascii,
+                        wide,
+                        utf8,
+                        ..
+                    } if !value.is_empty() => {
                         let mut forms: Vec<(Vec<u8>, bool)> = Vec::new();
                         if *ascii || *utf8 {
-                            forms.push((if *nocase { value.to_ascii_lowercase().into_bytes() } else { value.as_bytes().to_vec() }, false));
+                            forms.push((
+                                if *nocase {
+                                    value.to_ascii_lowercase().into_bytes()
+                                } else {
+                                    value.as_bytes().to_vec()
+                                },
+                                false,
+                            ));
                         }
                         if *wide {
-                            forms.push((if *nocase { to_wide_ascii_lowercase(value) } else { to_wide_bytes(value) }, true));
+                            forms.push((
+                                if *nocase {
+                                    to_wide_ascii_lowercase(value)
+                                } else {
+                                    to_wide_bytes(value)
+                                },
+                                true,
+                            ));
                         }
                         for (bytes, is_wide) in forms {
-                            let target = PatternTarget { rule_idx, cond_idx, item_idx: 0, value: value.clone(), is_wide, is_hex: false };
+                            let target = PatternTarget {
+                                rule_idx,
+                                cond_idx,
+                                item_idx: 0,
+                                value: value.clone(),
+                                is_wide,
+                                is_hex: false,
+                            };
                             if *nocase {
                                 nocase_pats.push(bytes);
                                 nocase_meta.push(target);
@@ -1119,7 +1252,11 @@ impl GlobalRuleIndex {
             }
             let lower = bytes.to_ascii_lowercase();
             let (off, len) = choose_atom(&lower);
-            let atom_forms = if exact { vec![bytes[off..off + len].to_vec()] } else { case_forms(&lower[off..off + len]) };
+            let atom_forms = if exact {
+                vec![bytes[off..off + len].to_vec()]
+            } else {
+                case_forms(&lower[off..off + len])
+            };
             let id = targets.len() as u32;
             for form in atom_forms {
                 let fi = *by_form.entry(form.clone()).or_insert_with(|| {
@@ -1129,7 +1266,12 @@ impl GlobalRuleIndex {
                 });
                 pattern_targets[fi].push(id);
             }
-            targets.push(IndexedLiteral { target, bytes: if exact { bytes } else { lower }, exact, atom_off: off });
+            targets.push(IndexedLiteral {
+                target,
+                bytes: if exact { bytes } else { lower },
+                exact,
+                atom_off: off,
+            });
         };
         for (p, t) in exact_pats.into_iter().zip(exact_meta) {
             add(p, t, true);
@@ -1140,11 +1282,19 @@ impl GlobalRuleIndex {
         let ac = if forms.is_empty() {
             None
         } else {
-            let patvals: Vec<(Vec<u8>, u32)> = forms.into_iter().enumerate().map(|(i, p)| (p, i as u32)).collect();
+            let patvals: Vec<(Vec<u8>, u32)> = forms
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| (p, i as u32))
+                .collect();
             DoubleArrayAhoCorasick::<u32>::with_values(patvals).ok()
         };
 
-        Self { ac, pattern_targets, targets }
+        Self {
+            ac,
+            pattern_targets,
+            targets,
+        }
     }
 
     /// Every literal found in `hay` with its start offset: atom hits on the raw bytes,
@@ -1152,12 +1302,22 @@ impl GlobalRuleIndex {
     fn for_each_match(&self, hay: &[u8], mut f: impl FnMut(&PatternTarget, usize)) {
         let Some(ac) = &self.ac else { return };
         for mat in ac.find_overlapping_iter(hay) {
-            let Some(ids) = self.pattern_targets.get(mat.value() as usize) else { continue };
+            let Some(ids) = self.pattern_targets.get(mat.value() as usize) else {
+                continue;
+            };
             for &t in ids {
                 let lit = &self.targets[t as usize];
-                let Some(start) = mat.start().checked_sub(lit.atom_off) else { continue };
-                let Some(window) = hay.get(start..start + lit.bytes.len()) else { continue };
-                let ok = if lit.exact { window == lit.bytes.as_slice() } else { window.eq_ignore_ascii_case(&lit.bytes) };
+                let Some(start) = mat.start().checked_sub(lit.atom_off) else {
+                    continue;
+                };
+                let Some(window) = hay.get(start..start + lit.bytes.len()) else {
+                    continue;
+                };
+                let ok = if lit.exact {
+                    window == lit.bytes.as_slice()
+                } else {
+                    window.eq_ignore_ascii_case(&lit.bytes)
+                };
                 if ok {
                     f(&lit.target, start);
                 }
@@ -1173,7 +1333,9 @@ impl GlobalRuleIndex {
         };
         self.for_each_match(bytes, |target, start| {
             if target.rule_idx < matches.rules.len() {
-                let cond_entry = matches.rules[target.rule_idx].entry(target.cond_idx).or_default();
+                let cond_entry = matches.rules[target.rule_idx]
+                    .entry(target.cond_idx)
+                    .or_default();
                 if !cond_entry.iter().any(|m| m.item_idx == target.item_idx) {
                     cond_entry.push(MatchedItem {
                         item_idx: target.item_idx,
@@ -1191,8 +1353,13 @@ impl GlobalRuleIndex {
     /// joined with NUL separators, so one Aho-Corasick pass replaces a substring
     /// search per rule per string. Returns, per rule and condition, the matched items
     /// with the offset of the string they were found in.
-    fn scan_texts(&self, texts: &[(&str, usize)], num_rules: usize) -> Vec<HashMap<usize, Vec<MatchedItem>>> {
-        let mut out: Vec<HashMap<usize, Vec<MatchedItem>>> = (0..num_rules).map(|_| HashMap::new()).collect();
+    fn scan_texts(
+        &self,
+        texts: &[(&str, usize)],
+        num_rules: usize,
+    ) -> Vec<HashMap<usize, Vec<MatchedItem>>> {
+        let mut out: Vec<HashMap<usize, Vec<MatchedItem>>> =
+            (0..num_rules).map(|_| HashMap::new()).collect();
         if texts.is_empty() {
             return out;
         }
@@ -1213,7 +1380,12 @@ impl GlobalRuleIndex {
             }
             let e = out[target.rule_idx].entry(target.cond_idx).or_default();
             if !e.iter().any(|m| m.item_idx == target.item_idx) {
-                e.push(MatchedItem { item_idx: target.item_idx, offset: string_offset(pos), value: target.value.clone(), is_wide: false });
+                e.push(MatchedItem {
+                    item_idx: target.item_idx,
+                    offset: string_offset(pos),
+                    value: target.value.clone(),
+                    is_wide: false,
+                });
             }
         };
         self.for_each_match(&buf, |t, pos| add(t, pos));
@@ -1287,7 +1459,10 @@ impl RuleSet {
     }
 
     /// `known_ids`: rules loaded before this document (for `rule_match`).
-    fn from_yaml_str_after(yaml: &str, known_ids: &std::collections::HashSet<String>) -> Result<Self> {
+    fn from_yaml_str_after(
+        yaml: &str,
+        known_ids: &std::collections::HashSet<String>,
+    ) -> Result<Self> {
         let file: YamlRulesFile = yaml_serde::from_str(yaml).context("invalid YAML rule file")?;
         let mut warnings = super::validate::unknown_keys(yaml);
         warnings.extend(super::validate::check_rules(&file.rules, known_ids));
@@ -1311,7 +1486,8 @@ impl RuleSet {
     /// Loads a rule file and its `!include`s. Load warnings are printed to stderr
     /// and kept in [`Self::warnings`].
     pub fn from_yaml_file(path: &Path) -> Result<Self> {
-        let mut ruleset = Self::from_yaml_file_recursive(path, 0, &std::collections::HashSet::new())?;
+        let mut ruleset =
+            Self::from_yaml_file_recursive(path, 0, &std::collections::HashSet::new())?;
         for w in &ruleset.warnings {
             eprintln!("[HydraDragonSig] Warning: {}: {w}", path.display());
         }
@@ -1321,7 +1497,11 @@ impl RuleSet {
 
     /// `known_ids`: rules loaded before this file (earlier includes of the including
     /// file), so a `rule_match` on a rule from an earlier sibling include is valid.
-    fn from_yaml_file_recursive(path: &Path, depth: u32, known_ids: &std::collections::HashSet<String>) -> Result<Self> {
+    fn from_yaml_file_recursive(
+        path: &Path,
+        depth: u32,
+        known_ids: &std::collections::HashSet<String>,
+    ) -> Result<Self> {
         if depth > 20 {
             anyhow::bail!(
                 "Max recursion depth (20) reached! Possible circular include: {}",
@@ -1415,7 +1595,9 @@ impl RuleSet {
     /// Some rule reads the emulation trace (`emulated_*` conditions): callers only
     /// need to run the emulator when this is true.
     pub fn needs_behavior(&self) -> bool {
-        self.rules.iter().any(|r| r.conditions.iter().any(RuleCondition::is_emulated))
+        self.rules
+            .iter()
+            .any(|r| r.conditions.iter().any(RuleCondition::is_emulated))
     }
 
     /// Drops the rules whose `id` is in `ids` (false-positive ignore lists, like
@@ -1443,7 +1625,12 @@ impl RuleSet {
             let mut other: Vec<(&str, usize)> = Vec::new();
             let mut wide: Vec<(&str, usize)> = Vec::new();
             for h in &report.strings {
-                if h.encoding == "utf16le" { &mut wide } else { &mut other }.push((h.value.as_str(), h.offset));
+                if h.encoding == "utf16le" {
+                    &mut wide
+                } else {
+                    &mut other
+                }
+                .push((h.value.as_str(), h.offset));
             }
             matches.in_strings = index.scan_texts(&other, self.rules.len());
             matches.in_wide_strings = index.scan_texts(&wide, self.rules.len());
@@ -1468,7 +1655,9 @@ impl RuleSet {
         matches: &RuleScanMatches,
     ) {
         for (rule_idx, rule) in self.rules.iter().enumerate() {
-            if !options.profile_rules && cannot_match(rule, rule_idx, report, matches, view.strings_external) {
+            if !options.profile_rules
+                && cannot_match(rule, rule_idx, report, matches, view.strings_external)
+            {
                 continue;
             }
             let start = options.profile_rules.then(Instant::now);
@@ -1558,7 +1747,9 @@ impl RuleSet {
         matches: &RuleScanMatches,
     ) {
         for (rule_idx, rule) in self.rules.iter().enumerate() {
-            if !options.profile_rules && cannot_match(rule, rule_idx, report, matches, view.strings_external) {
+            if !options.profile_rules
+                && cannot_match(rule, rule_idx, report, matches, view.strings_external)
+            {
                 continue;
             }
             let start = options.profile_rules.then(Instant::now);
@@ -1640,7 +1831,12 @@ fn apply_assign_types(rule: &Rule, report: &mut ScanReport) {
         if tag.is_empty() {
             continue;
         }
-        if !report.file_type.tags.iter().any(|existing| existing == &tag) {
+        if !report
+            .file_type
+            .tags
+            .iter()
+            .any(|existing| existing == &tag)
+        {
             report.file_type.tags.push(tag.clone());
             report.file_type.is_binary = !report.file_type.is_plain_text;
         }
@@ -1655,7 +1851,13 @@ fn apply_assign_types(rule: &Rule, report: &mut ScanReport) {
 /// in the raw bytes nor in the supplied strings, or a failed file-size limit. Such
 /// rules (most of a large literal rule set) are skipped, like YARA skips rules whose
 /// atoms did not hit. Mirrors the fast paths of `evaluate_rule_with_matches`.
-fn cannot_match(rule: &Rule, rule_idx: usize, report: &ScanReport, matches: &RuleScanMatches, strings_external: bool) -> bool {
+fn cannot_match(
+    rule: &Rule,
+    rule_idx: usize,
+    report: &ScanReport,
+    matches: &RuleScanMatches,
+    strings_external: bool,
+) -> bool {
     if rule.logic != RuleLogic::All {
         return false;
     }
@@ -1674,32 +1876,51 @@ fn cannot_match(rule: &Rule, rule_idx: usize, report: &ScanReport, matches: &Rul
         return false;
     }
     let hit = |list: &Vec<HashMap<usize, Vec<MatchedItem>>>, cond_idx: usize| {
-        list.get(rule_idx).and_then(|r| r.get(&cond_idx)).is_some_and(|v| !v.is_empty())
+        list.get(rule_idx)
+            .and_then(|r| r.get(&cond_idx))
+            .is_some_and(|v| !v.is_empty())
     };
-    rule.conditions.iter().enumerate().any(|(cond_idx, cond)| match cond {
-        RuleCondition::StringContains { value, decoded: false, utf16: false, ascii, wide, utf8, .. } if !value.is_empty() => {
-            if !(*ascii || *utf8 || *wide) {
-                return false;
-            }
-            if hit(&matches.rules, cond_idx) {
-                return false;
-            }
-            if strings_external {
-                // Wide-only values are searched in the UTF-16LE strings directly.
-                if *wide && !*ascii && !*utf8 {
+    rule.conditions
+        .iter()
+        .enumerate()
+        .any(|(cond_idx, cond)| match cond {
+            RuleCondition::StringContains {
+                value,
+                decoded: false,
+                utf16: false,
+                ascii,
+                wide,
+                utf8,
+                ..
+            } if !value.is_empty() => {
+                if !(*ascii || *utf8 || *wide) {
                     return false;
                 }
-                if (*ascii && hit(&matches.in_strings, cond_idx)) || (*wide && hit(&matches.in_wide_strings, cond_idx)) {
+                if hit(&matches.rules, cond_idx) {
                     return false;
                 }
+                if strings_external {
+                    // Wide-only values are searched in the UTF-16LE strings directly.
+                    if *wide && !*ascii && !*utf8 {
+                        return false;
+                    }
+                    if (*ascii && hit(&matches.in_strings, cond_idx))
+                        || (*wide && hit(&matches.in_wide_strings, cond_idx))
+                    {
+                        return false;
+                    }
+                }
+                true
             }
-            true
-        }
-        RuleCondition::BytePattern { pattern, scope: None, excludes } if excludes.is_empty() => {
-            is_indexed_byte_pattern(pattern) && !hit(&matches.rules, cond_idx)
-        }
-        _ => false,
-    })
+            RuleCondition::BytePattern {
+                pattern,
+                scope: None,
+                excludes,
+            } if excludes.is_empty() => {
+                is_indexed_byte_pattern(pattern) && !hit(&matches.rules, cond_idx)
+            }
+            _ => false,
+        })
 }
 
 fn warm_rule_caches(rule: &Rule) {
@@ -1715,7 +1936,10 @@ fn warm_rule_caches(rule: &Rule) {
             | RuleCondition::DexMethodRegex { pattern, .. } => {
                 let _ = cached_regex(pattern);
             }
-            RuleCondition::PeSection { name_regex: Some(pattern), .. } => {
+            RuleCondition::PeSection {
+                name_regex: Some(pattern),
+                ..
+            } => {
                 let _ = cached_regex(pattern);
             }
             RuleCondition::EmulatedArgRegex { pattern, .. } => {
@@ -1889,11 +2113,7 @@ fn push_rule_eval_result(report: &mut ScanReport, result: RuleEvalResult) {
     if let Some(finding) = result.finding {
         // Propagate MITRE techniques to the top-level report, deduplicating by technique ID.
         for technique in &finding.mitre {
-            if !report
-                .mitre_techniques
-                .iter()
-                .any(|t| t.id == technique.id)
-            {
+            if !report.mitre_techniques.iter().any(|t| t.id == technique.id) {
                 report.mitre_techniques.push(technique.clone());
             }
         }
@@ -1920,8 +2140,9 @@ fn rule_signature_atom_count(rule: &Rule) -> usize {
             RuleCondition::PeAnchorPattern { patterns, .. }
             | RuleCondition::SectorPattern { patterns, .. } => patterns.len().max(1),
             RuleCondition::ResourceMatch { data_patterns, .. } => data_patterns.len().max(1),
-            RuleCondition::ResourceHashAny { values }
-            | RuleCondition::ExportHashAny { values } => values.len().max(1),
+            RuleCondition::ResourceHashAny { values } | RuleCondition::ExportHashAny { values } => {
+                values.len().max(1)
+            }
             RuleCondition::Clsid { guids, .. } => guids.len().max(1),
             RuleCondition::FeatureBounds { bounds, .. } => bounds.len().max(1),
             _ => 1,
@@ -1931,15 +2152,32 @@ fn rule_signature_atom_count(rule: &Rule) -> usize {
 
 /// A value inside a decoded (base64 / hex) string. Plain strings are left out:
 /// the raw-byte index already covers them. Returns the decoding method.
-fn find_in_decoded(report: &ScanReport, view: &ScanView, value: &str, nocase: bool) -> Option<String> {
-    let needle = if nocase { value.to_ascii_lowercase() } else { value.to_string() };
-    report.decoded_strings.iter().enumerate().find_map(|(i, hit)| {
-        if hit.method == "plaintext" {
-            return None;
-        }
-        let hay = if nocase { view.decoded_lower.get(i)?.as_str() } else { hit.decoded.as_str() };
-        hay.contains(&needle).then(|| hit.method.clone())
-    })
+fn find_in_decoded(
+    report: &ScanReport,
+    view: &ScanView,
+    value: &str,
+    nocase: bool,
+) -> Option<String> {
+    let needle = if nocase {
+        value.to_ascii_lowercase()
+    } else {
+        value.to_string()
+    };
+    report
+        .decoded_strings
+        .iter()
+        .enumerate()
+        .find_map(|(i, hit)| {
+            if hit.method == "plaintext" {
+                return None;
+            }
+            let hay = if nocase {
+                view.decoded_lower.get(i)?.as_str()
+            } else {
+                hit.decoded.as_str()
+            };
+            hay.contains(&needle).then(|| hit.method.clone())
+        })
 }
 
 /// Members a group condition (`string_set`, `byte_set`, `rule_match`) needs:
@@ -1972,12 +2210,16 @@ fn evaluate_rule_with_matches(
     }
 
     // File-type pre-filter
-    if let Some(ref types) = rule.required_types && !types.iter().any(|t| report.file_type.matches_type(t)) {
+    if let Some(ref types) = rule.required_types
+        && !types.iter().any(|t| report.file_type.matches_type(t))
+    {
         return None;
     }
 
     // Path filter
-    if let Some(ref required) = rule.required_path && !path_matches_required(&report.path, required) {
+    if let Some(ref required) = rule.required_path
+        && !path_matches_required(&report.path, required)
+    {
         return None;
     }
 
@@ -1994,14 +2236,29 @@ fn evaluate_rule_with_matches(
                     .unwrap_or(0)
             };
             match cond {
-                RuleCondition::StringSet { values, min, regex: false, decoded: false, utf16: false, .. } => {
+                RuleCondition::StringSet {
+                    values,
+                    min,
+                    regex: false,
+                    decoded: false,
+                    utf16: false,
+                    ..
+                } => {
                     if hit_count() < set_needed(*min, values.len()) {
                         return None;
                     }
                 }
-                RuleCondition::ByteSet { patterns, min, scope: None, excludes } if excludes.is_empty() => {
+                RuleCondition::ByteSet {
+                    patterns,
+                    min,
+                    scope: None,
+                    excludes,
+                } if excludes.is_empty() => {
                     // Patterns with wildcards are not in the index: they may still match.
-                    let unindexed = patterns.iter().filter(|p| !is_indexed_byte_pattern(p)).count();
+                    let unindexed = patterns
+                        .iter()
+                        .filter(|p| !is_indexed_byte_pattern(p))
+                        .count();
                     if hit_count() + unindexed < set_needed(*min, patterns.len()) {
                         return None;
                     }
@@ -2011,31 +2268,73 @@ fn evaluate_rule_with_matches(
         }
     }
 
-    let eval_cond = |cond_idx: usize, cond: &RuleCondition, report: &mut ScanReport, view: &mut ScanView| -> Option<String> {
+    let eval_cond = |cond_idx: usize,
+                     cond: &RuleCondition,
+                     report: &mut ScanReport,
+                     view: &mut ScanView|
+     -> Option<String> {
         let indexed = matches.rules.get(rule_idx).and_then(|r| r.get(&cond_idx));
         // Fast paths over the global Aho-Corasick index (raw file bytes).
         match cond {
-            RuleCondition::StringContains { value, nocase, decoded, utf16, ascii, wide, utf8 } => {
+            RuleCondition::StringContains {
+                value,
+                nocase,
+                decoded,
+                utf16,
+                ascii,
+                wide,
+                utf8,
+            } => {
                 if let Some(h) = indexed.and_then(|v| v.first()) {
                     let label = if h.is_wide { " wide" } else { "" };
-                    return Some(format!("string_contains{label} `{value}` at 0x{:x}", h.offset));
+                    return Some(format!(
+                        "string_contains{label} `{value}` at 0x{:x}",
+                        h.offset
+                    ));
                 }
                 // The supplied strings, from the same index (see `RuleSet::evaluate_into`):
                 // ASCII / other strings count for `ascii`, UTF-16LE strings for `wide`.
                 if view.strings_external {
-                    let in_list = |v: &Vec<HashMap<usize, Vec<MatchedItem>>>| v.get(rule_idx).and_then(|r| r.get(&cond_idx)).and_then(|m| m.first()).map(|h| h.offset);
-                    let hit = ascii.then(|| in_list(&matches.in_strings)).flatten().or_else(|| wide.then(|| in_list(&matches.in_wide_strings)).flatten());
+                    let in_list = |v: &Vec<HashMap<usize, Vec<MatchedItem>>>| {
+                        v.get(rule_idx)
+                            .and_then(|r| r.get(&cond_idx))
+                            .and_then(|m| m.first())
+                            .map(|h| h.offset)
+                    };
+                    let hit = ascii
+                        .then(|| in_list(&matches.in_strings))
+                        .flatten()
+                        .or_else(|| wide.then(|| in_list(&matches.in_wide_strings)).flatten());
                     if let Some(offset) = hit {
                         return Some(format!("string_contains `{value}` at 0x{offset:x}"));
                     }
                     // Wide-only values have no text form in the index: search the
                     // UTF-16LE strings directly (few rules, few strings).
                     if *wide && !*ascii && !*utf8 {
-                        let needle = if *nocase { value.to_ascii_lowercase() } else { value.clone() };
-                        for (idx, h) in report.strings.iter().enumerate().filter(|(_, h)| h.encoding == "utf16le") {
-                            let hay = if *nocase { view.strings_lower.get(idx).map(String::as_str).unwrap_or("") } else { h.value.as_str() };
+                        let needle = if *nocase {
+                            value.to_ascii_lowercase()
+                        } else {
+                            value.clone()
+                        };
+                        for (idx, h) in report
+                            .strings
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, h)| h.encoding == "utf16le")
+                        {
+                            let hay = if *nocase {
+                                view.strings_lower
+                                    .get(idx)
+                                    .map(String::as_str)
+                                    .unwrap_or("")
+                            } else {
+                                h.value.as_str()
+                            };
                             if hay.contains(&needle) {
-                                return Some(format!("string_contains `{value}` at 0x{:x}", h.offset));
+                                return Some(format!(
+                                    "string_contains `{value}` at 0x{:x}",
+                                    h.offset
+                                ));
                             }
                         }
                     }
@@ -2048,14 +2347,25 @@ fn evaluate_rule_with_matches(
                         return Some(format!("decoded_string_contains `{value}` via {}", hit));
                     }
                 }
-                if *utf16 && let Some(offset) = find_text_bytes(bytes, &utf16be_bytes(value), *nocase, false) {
+                if *utf16
+                    && let Some(offset) =
+                        find_text_bytes(bytes, &utf16be_bytes(value), *nocase, false)
+                {
                     return Some(format!("string_contains utf16 `{value}` at 0x{offset:x}"));
                 }
                 // Raw bytes (all encodings), decoded strings and the supplied strings
                 // were all checked above.
                 return None;
             }
-            RuleCondition::StringSet { values, min, regex: false, nocase, decoded, utf16, .. } => {
+            RuleCondition::StringSet {
+                values,
+                min,
+                regex: false,
+                nocase,
+                decoded,
+                utf16,
+                ..
+            } => {
                 let needed = set_needed(*min, values.len());
                 let hits = indexed.map(|v| v.as_slice()).unwrap_or(&[]);
                 let mut ev_items: Vec<String> = hits
@@ -2069,7 +2379,8 @@ fn evaluate_rule_with_matches(
                 let mut count = hits.len();
                 if count < needed && (*decoded || *utf16) {
                     // UTF-16BE forms and decoded (base64 / hex) strings are not in the index.
-                    let found: std::collections::HashSet<usize> = hits.iter().map(|h| h.item_idx).collect();
+                    let found: std::collections::HashSet<usize> =
+                        hits.iter().map(|h| h.item_idx).collect();
                     if *decoded {
                         view.ensure_decoded(report, bytes);
                     }
@@ -2081,12 +2392,17 @@ fn evaluate_rule_with_matches(
                             continue;
                         }
                         let extra = if *decoded {
-                            find_in_decoded(report, view, value, *nocase).map(|m| format!("decoded literal `{value}` via {m}"))
+                            find_in_decoded(report, view, value, *nocase)
+                                .map(|m| format!("decoded literal `{value}` via {m}"))
                         } else {
                             None
                         }
                         .or_else(|| {
-                            utf16.then(|| find_text_bytes(bytes, &utf16be_bytes(value), *nocase, false)).flatten()
+                            utf16
+                                .then(|| {
+                                    find_text_bytes(bytes, &utf16be_bytes(value), *nocase, false)
+                                })
+                                .flatten()
                                 .map(|o| format!("literal utf16 `{value}` at 0x{o:x}"))
                         });
                         if let Some(ev) = extra {
@@ -2097,10 +2413,21 @@ fn evaluate_rule_with_matches(
                         }
                     }
                 }
-                return (count >= needed)
-                    .then(|| format!("string_set matched {}/{}: {}", count, needed, ev_items.join("; ")));
+                return (count >= needed).then(|| {
+                    format!(
+                        "string_set matched {}/{}: {}",
+                        count,
+                        needed,
+                        ev_items.join("; ")
+                    )
+                });
             }
-            RuleCondition::ByteSet { patterns, min, scope: None, excludes } if excludes.is_empty() => {
+            RuleCondition::ByteSet {
+                patterns,
+                min,
+                scope: None,
+                excludes,
+            } if excludes.is_empty() => {
                 let needed = set_needed(*min, patterns.len());
                 let hits = indexed.map(|v| v.as_slice()).unwrap_or(&[]);
                 let mut ev_items: Vec<String> = hits
@@ -2123,12 +2450,25 @@ fn evaluate_rule_with_matches(
                         }
                     }
                 }
-                return (count >= needed)
-                    .then(|| format!("byte_set matched {}/{}: {}", count, needed, ev_items.join("; ")));
+                return (count >= needed).then(|| {
+                    format!(
+                        "byte_set matched {}/{}: {}",
+                        count,
+                        needed,
+                        ev_items.join("; ")
+                    )
+                });
             }
-            RuleCondition::BytePattern { pattern, scope: None, excludes } if excludes.is_empty() => {
+            RuleCondition::BytePattern {
+                pattern,
+                scope: None,
+                excludes,
+            } if excludes.is_empty() => {
                 if let Some(h) = indexed.and_then(|v| v.first()) {
-                    return Some(format!("byte_pattern matched `{}` at 0x{:x}", h.value, h.offset));
+                    return Some(format!(
+                        "byte_pattern matched `{}` at 0x{:x}",
+                        h.value, h.offset
+                    ));
                 }
                 // A wildcard-free pattern is in the index: not found there, not in the file.
                 if matches.indexed && is_indexed_byte_pattern(pattern) {
@@ -2194,13 +2534,17 @@ fn evaluate_rule(
 
     // File-type pre-filter: if the rule requires specific file types, skip
     // files whose type doesn't match.
-    if let Some(ref types) = rule.required_types && !types.iter().any(|t| report.file_type.matches_type(t)) {
+    if let Some(ref types) = rule.required_types
+        && !types.iter().any(|t| report.file_type.matches_type(t))
+    {
         return None;
     }
 
     // Path filter: if the rule specifies a required path, skip files that
     // don't match. Supports %VAR% environment-variable placeholders.
-    if let Some(ref required) = rule.required_path && !path_matches_required(&report.path, required) {
+    if let Some(ref required) = rule.required_path
+        && !path_matches_required(&report.path, required)
+    {
         return None;
     }
 
@@ -2246,7 +2590,12 @@ fn evaluate_rule(
 }
 
 /// Data the scanner leaves out for speed, loaded the first time a condition needs it.
-fn ensure_condition_data(cond: &RuleCondition, report: &mut ScanReport, view: &mut ScanView, bytes: &[u8]) {
+fn ensure_condition_data(
+    cond: &RuleCondition,
+    report: &mut ScanReport,
+    view: &mut ScanView,
+    bytes: &[u8],
+) {
     match cond {
         RuleCondition::ImportAny { .. }
         | RuleCondition::ImportAll { .. }
@@ -2277,7 +2626,9 @@ fn ensure_condition_data(cond: &RuleCondition, report: &mut ScanReport, view: &m
         | RuleCondition::PeTimestamp { .. }
         | RuleCondition::OpcodePattern { arch: None, .. } => view.ensure_pe(report, bytes),
         // Only the hash the condition reads, once per scan (all four took ~0.3 s on 15 MB).
-        RuleCondition::HashSha256 { .. } if report.hashes.sha256.is_empty() && !bytes.is_empty() => {
+        RuleCondition::HashSha256 { .. }
+            if report.hashes.sha256.is_empty() && !bytes.is_empty() =>
+        {
             report.hashes.sha256 = crate::utils::hash::sha256_hex(bytes);
         }
         RuleCondition::HashMd5 { .. } if report.hashes.md5.is_empty() && !bytes.is_empty() => {
@@ -2312,8 +2663,10 @@ fn ensure_condition_data(cond: &RuleCondition, report: &mut ScanReport, view: &m
             if expression_needs_pe(expression) {
                 view.ensure_pe(report, bytes);
                 // `entrypoint` of an ELF / Mach-O.
-                view.formats.ensure(super::formats::Format::Elf, report, bytes);
-                view.formats.ensure(super::formats::Format::Macho, report, bytes);
+                view.formats
+                    .ensure(super::formats::Format::Elf, report, bytes);
+                view.formats
+                    .ensure(super::formats::Format::Macho, report, bytes);
             }
         }
         RuleCondition::EnvReference { .. } => view.ensure_env(report, bytes),
@@ -2336,8 +2689,10 @@ fn ensure_condition_data(cond: &RuleCondition, report: &mut ScanReport, view: &m
         // `arch` gives ELF / Mach-O regions too.
         RuleCondition::OpcodePattern { arch: Some(_), .. } => {
             view.ensure_pe(report, bytes);
-            view.formats.ensure(super::formats::Format::Elf, report, bytes);
-            view.formats.ensure(super::formats::Format::Macho, report, bytes);
+            view.formats
+                .ensure(super::formats::Format::Elf, report, bytes);
+            view.formats
+                .ensure(super::formats::Format::Macho, report, bytes);
         }
         RuleCondition::Bytecode { apis, .. } => {
             // `pe_rawaddr` / `get_pe_section` and the facts read the PE.
@@ -2374,15 +2729,25 @@ fn evaluate_condition(
             utf8,
             utf16,
         } => {
-            let needle = if *nocase { value.to_ascii_lowercase() } else { value.clone() };
+            let needle = if *nocase {
+                value.to_ascii_lowercase()
+            } else {
+                value.clone()
+            };
             for (idx, hit) in report.strings.iter().enumerate() {
                 let enc_ok = match hit.encoding.as_str() {
                     "ascii" => *ascii,
                     "utf16le" => *wide,
                     _ => *ascii,
                 };
-                if !enc_ok { continue; }
-                let hay = if *nocase { view.strings_lower.get(idx)? } else { &hit.value };
+                if !enc_ok {
+                    continue;
+                }
+                let hay = if *nocase {
+                    view.strings_lower.get(idx)?
+                } else {
+                    &hit.value
+                };
                 if hay.contains(&needle) {
                     return Some(format!("string_contains `{}` at 0x{:x}", value, hit.offset));
                 }
@@ -2390,14 +2755,25 @@ fn evaluate_condition(
             if *wide || *utf8 || *utf16 {
                 for (variant_bytes, label) in encoding_variants(value, *wide, *utf8, *utf16) {
                     if let Some(offset) = find_text_bytes(bytes, &variant_bytes, *nocase, false) {
-                        return Some(format!("string_contains {} `{}` at 0x{:x}", label, value, offset));
+                        return Some(format!(
+                            "string_contains {} `{}` at 0x{:x}",
+                            label, value, offset
+                        ));
                     }
                 }
             }
             if *decoded {
-                let needle_dec = if *nocase { value.to_ascii_lowercase() } else { value.clone() };
+                let needle_dec = if *nocase {
+                    value.to_ascii_lowercase()
+                } else {
+                    value.clone()
+                };
                 for (idx, hit) in report.decoded_strings.iter().enumerate() {
-                    let hay = if *nocase { &view.decoded_lower[idx] } else { &hit.decoded };
+                    let hay = if *nocase {
+                        &view.decoded_lower[idx]
+                    } else {
+                        &hit.decoded
+                    };
                     if hay.contains(&needle_dec) {
                         return Some(format!(
                             "decoded_string_contains `{}` via {}",
@@ -2418,12 +2794,12 @@ fn evaluate_condition(
                     .decoded_strings
                     .iter()
                     .find(|s| re.is_match(&s.decoded))
-                {
-                    return Some(format!(
-                        "decoded_string_regex `{}` via {}",
-                        pattern, hit.method
-                    ));
-                }
+            {
+                return Some(format!(
+                    "decoded_string_regex `{}` via {}",
+                    pattern, hit.method
+                ));
+            }
             None
         }
         RuleCondition::StringSet {
@@ -2439,7 +2815,10 @@ fn evaluate_condition(
         } => {
             let needed = set_needed(*min, values.len());
             if !regex {
-                return match_string_set_literals(report, view, bytes, values, needed, *nocase, *decoded, *ascii, *wide, *utf8, *utf16);
+                return match_string_set_literals(
+                    report, view, bytes, values, needed, *nocase, *decoded, *ascii, *wide, *utf8,
+                    *utf16,
+                );
             }
             let mut evidence = Vec::new();
             for value in values {
@@ -2543,11 +2922,7 @@ fn evaluate_condition(
             let mut found = Vec::new();
             for name in names {
                 let needle = name.to_ascii_lowercase();
-                if let Some(idx) = view
-                    .exports_lower
-                    .iter()
-                    .position(|exp| exp == &needle)
-                {
+                if let Some(idx) = view.exports_lower.iter().position(|exp| exp == &needle) {
                     found.push(pe.exports[idx].clone());
                 }
                 if found.len() >= needed {
@@ -2616,9 +2991,15 @@ fn evaluate_condition(
                 .find(|section| re.is_match(&section.name))
                 .map(|section| format!("section_name_regex `{}` matched {}", pattern, section.name))
         }
-        RuleCondition::PeSection { .. } => super::pe_section::evaluate(cond, report.pe.as_ref()?, bytes),
+        RuleCondition::PeSection { .. } => {
+            super::pe_section::evaluate(cond, report.pe.as_ref()?, bytes)
+        }
         RuleCondition::OpcodePattern { .. } => {
-            let exe = super::opcode::Exe { pe: report.pe.as_ref(), elf: report.elf.as_ref(), macho: report.macho.as_ref() };
+            let exe = super::opcode::Exe {
+                pe: report.pe.as_ref(),
+                elf: report.elf.as_ref(),
+                macho: report.macho.as_ref(),
+            };
             super::opcode::evaluate(cond, exe, bytes, &view.opcode_listings)
         }
         RuleCondition::PackedPe => {
@@ -2672,7 +3053,10 @@ fn evaluate_condition(
                 .then(|| "sha1 hash matched".to_string())
         }
         RuleCondition::HashCrc32 { value } => {
-            let clean = value.trim().trim_start_matches("0x").trim_start_matches("0X");
+            let clean = value
+                .trim()
+                .trim_start_matches("0x")
+                .trim_start_matches("0X");
             let got = if report.hashes.crc32.is_empty() {
                 crate::utils::hash::crc32_hex(bytes)
             } else {
@@ -2698,7 +3082,10 @@ fn evaluate_condition(
         }
         RuleCondition::EmulatedApiAny { names } => {
             let trace = report.behavior.as_ref()?;
-            let call = trace.calls.iter().find(|c| names.iter().any(|n| api_matches(n, &c.api)))?;
+            let call = trace
+                .calls
+                .iter()
+                .find(|c| names.iter().any(|n| api_matches(n, &c.api)))?;
             Some(format!("emulated call {}", describe_call(call)))
         }
         RuleCondition::EmulatedArgRegex { api, pattern } => {
@@ -2717,12 +3104,22 @@ fn evaluate_condition(
             let trace = report.behavior.as_ref()?;
             let calls = trace.calls.iter().filter(|c| api_matches(api, &c.api));
             let count = if *distinct {
-                calls.map(|c| c.args.as_slice()).collect::<std::collections::HashSet<_>>().len()
+                calls
+                    .map(|c| c.args.as_slice())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
             } else {
                 calls.count()
             };
             (count >= *min).then(|| {
-                format!("emulated {api} called {count} time(s){} >= {min}", if *distinct { " with distinct arguments" } else { "" })
+                format!(
+                    "emulated {api} called {count} time(s){} >= {min}",
+                    if *distinct {
+                        " with distinct arguments"
+                    } else {
+                        ""
+                    }
+                )
             })
         }
         RuleCondition::HasParent => {
@@ -2742,7 +3139,10 @@ fn evaluate_condition(
             let current = report.features.get(name)?.as_f64()?;
             let delta = current - parent;
             (delta >= *value).then(|| {
-                format!("feature {} grew {} -> {} (+{}) >= +{}", name, parent, current, delta, value)
+                format!(
+                    "feature {} grew {} -> {} (+{}) >= +{}",
+                    name, parent, current, delta, value
+                )
             })
         }
         RuleCondition::NewImportSet { names, min } => {
@@ -2752,14 +3152,22 @@ fn evaluate_condition(
             let mut found = Vec::new();
             for name in names {
                 let needle = name.to_ascii_lowercase();
-                let in_child = view.imports_lower.iter().position(|imp| imp.ends_with(&needle));
+                let in_child = view
+                    .imports_lower
+                    .iter()
+                    .position(|imp| imp.ends_with(&needle));
                 let in_parent = parent.imports.iter().any(|imp| imp.ends_with(&needle));
                 if let (Some(idx), false) = (in_child, in_parent) {
                     found.push(pe.imports[idx].clone());
                 }
             }
             (found.len() >= needed).then(|| {
-                format!("new_import_set {}/{} not in parent: {}", found.len(), needed, found.join(", "))
+                format!(
+                    "new_import_set {}/{} not in parent: {}",
+                    found.len(),
+                    needed,
+                    found.join(", ")
+                )
             })
         }
         RuleCondition::BytePattern {
@@ -2808,12 +3216,23 @@ fn evaluate_condition(
         // The rules matched so far (the rule loop runs rules in order).
         RuleCondition::RuleMatch { ids, min } => {
             let needed = set_needed(*min, ids.len());
-            let found: Vec<&str> = ids.iter().filter(|id| view.matched_rules.contains(id.as_str())).map(String::as_str).collect();
-            (found.len() >= needed).then(|| format!("rule_match {}/{}: {}", found.len(), needed, found.join(", ")))
+            let found: Vec<&str> = ids
+                .iter()
+                .filter(|id| view.matched_rules.contains(id.as_str()))
+                .map(String::as_str)
+                .collect();
+            (found.len() >= needed).then(|| {
+                format!(
+                    "rule_match {}/{}: {}",
+                    found.len(),
+                    needed,
+                    found.join(", ")
+                )
+            })
         }
-        RuleCondition::Bytecode { .. } => {
-            super::bytecode::evaluate(cond, report, bytes, &|c| evaluate_condition(c, report, view, bytes).is_some())
-        }
+        RuleCondition::Bytecode { .. } => super::bytecode::evaluate(cond, report, bytes, &|c| {
+            evaluate_condition(c, report, view, bytes).is_some()
+        }),
         RuleCondition::UnpackerAny { signatures } => {
             for signature in signatures {
                 let Some(compiled) = cached_byte_pattern(&signature.pattern) else {
@@ -2828,7 +3247,10 @@ fn evaluate_condition(
             }
             None
         }
-        RuleCondition::ImageFuzzyHashAny { hashes, max_distance } => {
+        RuleCondition::ImageFuzzyHashAny {
+            hashes,
+            max_distance,
+        } => {
             let actual = crate::fuzzy::calculate_image(bytes)?;
             let limit = max_distance.unwrap_or(0);
             let mut best: Option<(u32, &str)> = None;
@@ -2898,8 +3320,7 @@ fn evaluate_condition(
                         continue;
                     };
                     let distance = crate::rules::icon::dhash_distance(prints.dhash, candidate);
-                    if distance <= dhash_limit
-                        && best.as_ref().is_none_or(|b| !b.contains("dhash"))
+                    if distance <= dhash_limit && best.as_ref().is_none_or(|b| !b.contains("dhash"))
                     {
                         best = Some(format!(
                             "icon dhash {} within {distance} bit(s) of `{wanted}` ({side}x{side})",
@@ -2913,10 +3334,8 @@ fn evaluate_condition(
                     let Ok(candidate) = parse_image_hash(wanted) else {
                         continue;
                     };
-                    let distance =
-                        crate::fuzzy::hamming_distance(&prints.phash, &candidate);
-                    if distance <= phash_limit
-                        && best.as_ref().is_none_or(|b| !b.contains("phash"))
+                    let distance = crate::fuzzy::hamming_distance(&prints.phash, &candidate);
+                    if distance <= phash_limit && best.as_ref().is_none_or(|b| !b.contains("phash"))
                     {
                         best = Some(format!(
                             "icon phash {} within {distance} bit(s) of `{wanted}` ({side}x{side})",
@@ -2929,8 +3348,7 @@ fn evaluate_condition(
                 if sigs.is_empty() {
                     continue;
                 }
-                let Some((width, metrics)) =
-                    crate::rules::icon_metric::compute_metrics(icon)
+                let Some((width, metrics)) = crate::rules::icon_metric::compute_metrics(icon)
                 else {
                     continue;
                 };
@@ -2939,12 +3357,9 @@ fn evaluate_condition(
                     if sig.size as u32 != width {
                         continue;
                     }
-                    if let Some(confidence) = crate::rules::icon_metric::confident_match(
-                        width,
-                        bucket,
-                        &metrics,
-                        sig,
-                    ) {
+                    if let Some(confidence) =
+                        crate::rules::icon_metric::confident_match(width, bucket, &metrics, sig)
+                    {
                         best = Some(format!(
                             "icon metric `{}` matched at confidence {confidence} ({side}x{side})",
                             sig.name,
@@ -2982,7 +3397,8 @@ fn evaluate_condition(
                 }
             }
             let kind = super::pe_anchor::parse_anchor_with_section(anchor, *section)?;
-            let base_pos = super::pe_anchor::resolve(kind, *offset, report.pe.as_ref(), bytes.len() as u64)?;
+            let base_pos =
+                super::pe_anchor::resolve(kind, *offset, report.pe.as_ref(), bytes.len() as u64)?;
             let want_count = count.unwrap_or(1).max(1);
             let needed = min.unwrap_or(1).max(1);
             let mut matched_count = 0usize;
@@ -3008,7 +3424,11 @@ fn evaluate_condition(
                     }
                     let e = match range {
                         Some(r) if *r > 0 => {
-                            let span = if *r >= units.len() { *r } else { r.saturating_add(units.len()) };
+                            let span = if *r >= units.len() {
+                                *r
+                            } else {
+                                r.saturating_add(units.len())
+                            };
                             s.saturating_add(span).min(bytes.len())
                         }
                         _ => s.saturating_add(units.len()).min(bytes.len()),
@@ -3068,7 +3488,8 @@ fn evaluate_condition(
                 return None;
             }
             let kind = super::pe_anchor::parse_anchor_with_section(anchor, *section)?;
-            let pos = super::pe_anchor::resolve(kind, *offset, report.pe.as_ref(), bytes.len() as u64)?;
+            let pos =
+                super::pe_anchor::resolve(kind, *offset, report.pe.as_ref(), bytes.len() as u64)?;
             if pos < 0 {
                 return None;
             }
@@ -3091,7 +3512,8 @@ fn evaluate_condition(
                 }
                 n
             };
-            let repeats = count_non_overlapping(&bytes[end..]) + count_non_overlapping(&bytes[..start]);
+            let repeats =
+                count_non_overlapping(&bytes[end..]) + count_non_overlapping(&bytes[..start]);
             let needed = min.unwrap_or(1).max(1);
             (repeats >= needed).then(|| {
                 format!(
@@ -3128,7 +3550,10 @@ fn evaluate_condition(
                     .find(|s| super::glob::glob_match(glob, s))?;
                 why.push(format!("authenticode subject `{hit}` matched `{glob}`"));
             }
-            let publisher = publisher.as_deref().map(str::trim).filter(|p| !p.is_empty());
+            let publisher = publisher
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty());
             let oem_id = oem_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
             if !cert_tbs_any.is_empty() || publisher.is_some() || oem_id.is_some() {
                 // Every given key must hold on the same signature.
@@ -3212,21 +3637,43 @@ fn evaluate_condition(
             let mut matched_pairs = Vec::with_capacity(fields.len());
             // Numeric bounds: a file without that version never matches them.
             let bounds = [
-                ("fileversion", info.file_version4(), file_version_min, file_version_max),
-                ("productversion", info.product_version4(), product_version_min, product_version_max),
+                (
+                    "fileversion",
+                    info.file_version4(),
+                    file_version_min,
+                    file_version_max,
+                ),
+                (
+                    "productversion",
+                    info.product_version4(),
+                    product_version_min,
+                    product_version_max,
+                ),
             ];
             for (what, actual, lo, hi) in bounds {
                 if lo.is_none() && hi.is_none() {
                     continue;
                 }
                 let v = actual?;
-                if let Some(lo) = lo.as_deref() && v < super::pe_extra::parse_version_bound(lo)? {
+                if let Some(lo) = lo.as_deref()
+                    && v < super::pe_extra::parse_version_bound(lo)?
+                {
                     return None;
                 }
-                if let Some(hi) = hi.as_deref() && v > super::pe_extra::parse_version_bound(hi)? {
+                if let Some(hi) = hi.as_deref()
+                    && v > super::pe_extra::parse_version_bound(hi)?
+                {
                     return None;
                 }
-                matched_pairs.push(format!("{what}={}.{}.{}.{} in [{}, {}]", v.0, v.1, v.2, v.3, lo.as_deref().unwrap_or("*"), hi.as_deref().unwrap_or("*")));
+                matched_pairs.push(format!(
+                    "{what}={}.{}.{}.{} in [{}, {}]",
+                    v.0,
+                    v.1,
+                    v.2,
+                    v.3,
+                    lo.as_deref().unwrap_or("*"),
+                    hi.as_deref().unwrap_or("*")
+                ));
             }
             if fields.is_empty() && matched_pairs.is_empty() {
                 return Some("version_info present".to_string());
@@ -3265,7 +3712,10 @@ fn evaluate_condition(
                 }
                 matched_pairs.push(format!("{canonical}=`{actual}`"));
             }
-            Some(format!("version_info matched: {}", matched_pairs.join(", ")))
+            Some(format!(
+                "version_info matched: {}",
+                matched_pairs.join(", ")
+            ))
         }
         RuleCondition::ResourceMatch {
             type_glob,
@@ -3371,7 +3821,9 @@ fn evaluate_condition(
             key,
             recursive,
             value_pattern,
-        } => super::system_windows::registry_key_evidence(key, *recursive, value_pattern.as_deref()),
+        } => {
+            super::system_windows::registry_key_evidence(key, *recursive, value_pattern.as_deref())
+        }
         RuleCondition::RegistryValue {
             key,
             recursive,
@@ -3401,9 +3853,10 @@ fn evaluate_condition(
                 None => super::system_windows::registry_value_evidence(&query),
             }
         }
-        RuleCondition::Clsid { guids, inproc_regex } => {
-            super::system_windows::clsid_evidence(guids, inproc_regex.as_deref())
-        }
+        RuleCondition::Clsid {
+            guids,
+            inproc_regex,
+        } => super::system_windows::clsid_evidence(guids, inproc_regex.as_deref()),
         RuleCondition::HostsEntry { ip, host } => {
             let host_re = match host.as_deref().filter(|s| !s.is_empty()) {
                 Some(p) => Some(cached_regex(p)?),
@@ -3413,7 +3866,11 @@ fn evaluate_condition(
             // When the scanned file IS a hosts file, judge its bytes: a cloud
             // server scanning an endpoint's upload must not read its own hosts.
             if super::system_windows::is_hosts_file_path(&report.path) {
-                return super::system_windows::hosts_scan(&String::from_utf8_lossy(bytes), ip_glob, host_re.as_deref());
+                return super::system_windows::hosts_scan(
+                    &String::from_utf8_lossy(bytes),
+                    ip_glob,
+                    host_re.as_deref(),
+                );
             }
             super::system_windows::hosts_entry_evidence(ip_glob, host_re.as_deref())
         }
@@ -3451,15 +3908,13 @@ fn evaluate_condition(
             let needed = min.unwrap_or(bounds.len()).max(1);
             let mut matched = Vec::new();
             for b in bounds {
-                let val = report
-                    .features
-                    .get(&b.feature)
-                    .and_then(|v| v.as_f64())
-                    .or(match b.feature.as_str() {
+                let val = report.features.get(&b.feature).and_then(|v| v.as_f64()).or(
+                    match b.feature.as_str() {
                         "entropy" | "file_entropy" => Some(report.entropy),
                         "size" | "file_size" => Some(bytes.len() as f64),
                         _ => None,
-                    });
+                    },
+                );
                 let Some(val) = val else { continue };
                 if b.min.is_none_or(|lo| val >= lo) && b.max.is_none_or(|hi| val <= hi) {
                     matched.push(format!("{}={:.2}", b.feature, val));
@@ -3480,7 +3935,12 @@ fn evaluate_condition(
         RuleCondition::ExportHashAny { values } => {
             super::pe_section::evaluate_export_hash_any(values, report.pe.as_ref()?, bytes)
         }
-        RuleCondition::PeTimestamp { value, hex, min, max } => {
+        RuleCondition::PeTimestamp {
+            value,
+            hex,
+            min,
+            max,
+        } => {
             let ts = report.pe.as_ref()?.time_date_stamp;
             if value.is_some_and(|want| ts != want)
                 || min.is_some_and(|lo| ts < lo)
@@ -3489,7 +3949,10 @@ fn evaluate_condition(
                 return None;
             }
             if let Some(hex_str) = hex {
-                let clean = hex_str.trim().trim_start_matches("0x").trim_start_matches("0X");
+                let clean = hex_str
+                    .trim()
+                    .trim_start_matches("0x")
+                    .trim_start_matches("0X");
                 let want = u32::from_str_radix(clean, 16).ok()?;
                 if ts != want {
                     return None;
@@ -3523,7 +3986,12 @@ fn evaluate_condition(
             required,
             forbidden,
         ),
-        RuleCondition::DomainBlocklist { db, categories, min, .. } => {
+        RuleCondition::DomainBlocklist {
+            db,
+            categories,
+            min,
+            ..
+        } => {
             let db = domain_db_for(db.as_deref())?;
             if db.is_source(&report.path) {
                 return None;
@@ -3536,7 +4004,8 @@ fn evaluate_condition(
             if let Some(hit) = view.dex_strings.iter().find(|s| re.is_match(s)) {
                 return Some(format!("dex_string_regex `{pattern}` matched `{hit}`"));
             }
-            if view.dex_strings.is_empty() && crate::scanner::dex::is_dex(bytes)
+            if view.dex_strings.is_empty()
+                && crate::scanner::dex::is_dex(bytes)
                 && let Some(strings) = crate::scanner::dex::parse_dex_string_table(bytes)
                 && let Some(hit) = strings.iter().find(|s| re.is_match(s))
             {
@@ -3548,10 +4017,18 @@ fn evaluate_condition(
             let dex = report.dex.as_ref()?;
             let re = cached_regex(pattern)?;
             let needed = min.unwrap_or(1);
-            let hits: Vec<&str> = dex.class_names.iter().filter(|c| re.is_match(c)).map(String::as_str).collect();
+            let hits: Vec<&str> = dex
+                .class_names
+                .iter()
+                .filter(|c| re.is_match(c))
+                .map(String::as_str)
+                .collect();
             if hits.len() >= needed && !hits.is_empty() {
                 let sample = hits.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-                Some(format!("dex_class_regex `{pattern}` matched {} classes: {sample}", hits.len()))
+                Some(format!(
+                    "dex_class_regex `{pattern}` matched {} classes: {sample}",
+                    hits.len()
+                ))
             } else {
                 None
             }
@@ -3560,10 +4037,18 @@ fn evaluate_condition(
             let dex = report.dex.as_ref()?;
             let re = cached_regex(pattern)?;
             let needed = min.unwrap_or(1);
-            let hits: Vec<&str> = dex.method_names.iter().filter(|m| re.is_match(m)).map(String::as_str).collect();
+            let hits: Vec<&str> = dex
+                .method_names
+                .iter()
+                .filter(|m| re.is_match(m))
+                .map(String::as_str)
+                .collect();
             if hits.len() >= needed && !hits.is_empty() {
                 let sample = hits.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-                Some(format!("dex_method_regex `{pattern}` matched {} methods: {sample}", hits.len()))
+                Some(format!(
+                    "dex_method_regex `{pattern}` matched {} methods: {sample}",
+                    hits.len()
+                ))
             } else {
                 None
             }
@@ -3611,7 +4096,9 @@ fn evaluate_condition(
         | RuleCondition::MachoSigned { .. }
         | RuleCondition::MachoEntitlementAny { .. }
         | RuleCondition::PdfKeyword { .. }
-        | RuleCondition::PdfStreamMatch { .. } => super::formats::evaluate(cond, report, &view.formats, bytes),
+        | RuleCondition::PdfStreamMatch { .. } => {
+            super::formats::evaluate(cond, report, &view.formats, bytes)
+        }
     }
 }
 
@@ -3633,7 +4120,11 @@ pub(crate) fn pe_subsystem_value(v: &str) -> Option<u16> {
         "efi_rom" => 13,
         "xbox" => 14,
         "windows_boot_application" => 16,
-        n => return n.strip_prefix("0x").map_or_else(|| n.parse().ok(), |h| u16::from_str_radix(h, 16).ok()),
+        n => {
+            return n
+                .strip_prefix("0x")
+                .map_or_else(|| n.parse().ok(), |h| u16::from_str_radix(h, 16).ok());
+        }
     })
 }
 
@@ -3663,7 +4154,11 @@ fn api_matches(spec: &str, api: &str) -> bool {
 }
 
 fn describe_call(call: &crate::models::ApiCall) -> String {
-    let args: Vec<String> = call.args.iter().map(|a| truncate_for_evidence(a, 120)).collect();
+    let args: Vec<String> = call
+        .args
+        .iter()
+        .map(|a| truncate_for_evidence(a, 120))
+        .collect();
     format!("{}({})", call.api, args.join(", "))
 }
 
@@ -3687,7 +4182,9 @@ fn emulated_sequence(
     }
     let step_hits = |i: usize, call: &crate::models::ApiCall| {
         api_matches(&steps[i].api, &call.api)
-            && regexes[i].as_ref().is_none_or(|re| call.args.iter().any(|a| re.is_match(a)))
+            && regexes[i]
+                .as_ref()
+                .is_none_or(|re| call.args.iter().any(|a| re.is_match(a)))
     };
     // Earliest-match greedy scan: optimal for "in order" without a window. With a
     // window every possible first step is tried, each bounded by the window.
@@ -3708,7 +4205,10 @@ fn emulated_sequence(
             }
         }
         if found.len() == steps.len() {
-            let parts: Vec<String> = found.iter().map(|&k| format!("#{k} {}", describe_call(&calls[k]))).collect();
+            let parts: Vec<String> = found
+                .iter()
+                .map(|&k| format!("#{k} {}", describe_call(&calls[k])))
+                .collect();
             return Some(format!("emulated sequence: {}", parts.join(" -> ")));
         }
         within?;
@@ -3772,7 +4272,9 @@ fn match_string_set_literals(
             "utf16le" => wide,
             _ => ascii,
         };
-        if !enc_ok { continue; }
+        if !enc_ok {
+            continue;
+        }
         let hay = if nocase {
             view.strings_lower.get(idx)?.as_str()
         } else {
@@ -3807,7 +4309,9 @@ fn match_string_set_literals(
     if wide || utf8 || utf16 {
         let already_found: Vec<bool> = seen.clone();
         for (i, value) in values.iter().enumerate() {
-            if already_found[i] { continue; }
+            if already_found[i] {
+                continue;
+            }
             // If report.strings is populated, any UTF-16LE string >= 5 was already extracted and checked.
             // Only fall back to raw scanning for short strings (< 5) or non-standard encodings.
             if !report.strings.is_empty() && value.len() >= 5 && !utf8 && !utf16 {
@@ -3816,10 +4320,7 @@ fn match_string_set_literals(
             for (variant_bytes, label) in encoding_variants(value, wide, utf8, utf16) {
                 if let Some(offset) = find_text_bytes(bytes, &variant_bytes, nocase, false) {
                     seen[i] = true;
-                    evidence.push(format!(
-                        "literal {} `{}` at 0x{:x}",
-                        label, value, offset
-                    ));
+                    evidence.push(format!("literal {} `{}` at 0x{:x}", label, value, offset));
                     if evidence.len() >= needed {
                         return Some(format!(
                             "string_set matched {}/{}: {}",
@@ -3892,9 +4393,9 @@ fn match_string_value(
                 .decoded_strings
                 .iter()
                 .find(|s| re.is_match(&s.decoded))
-            {
-                return Some(format!("decoded regex `{}` via {}", value, hit.method));
-            }
+        {
+            return Some(format!("decoded regex `{}` via {}", value, hit.method));
+        }
         return None;
     }
 
@@ -3976,7 +4477,9 @@ fn evaluate_native_signature(
         truncate_for_evidence(expression, 220)
     ));
     for atom in atoms {
-        if let Some(hit) = atom_hits.get(&atom.id) && hit.matched {
+        if let Some(hit) = atom_hits.get(&atom.id)
+            && hit.matched
+        {
             let first = hit
                 .evidence
                 .first()
@@ -3995,7 +4498,8 @@ fn evaluate_native_signature(
 /// original evaluator understands it (it then keeps evaluating it) or it does
 /// not parse either.
 fn level5_expression(expression: &str, atoms: &[SignatureAtom]) -> Option<Arc<super::expr::Node>> {
-    static CACHE: Lazy<RwLock<HashMap<String, Option<Arc<super::expr::Node>>>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+    static CACHE: Lazy<RwLock<HashMap<String, Option<Arc<super::expr::Node>>>>> =
+        Lazy::new(|| RwLock::new(HashMap::new()));
     let ids: Vec<String> = atoms.iter().map(|a| a.id.clone()).collect();
     let key = format!("{expression}\u{0}{}", ids.join(","));
     if let Some(found) = CACHE.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
@@ -4005,7 +4509,10 @@ fn level5_expression(expression: &str, atoms: &[SignatureAtom]) -> Option<Arc<su
         Ok(()) => None,
         Err(_) => super::expr::parse(expression, &ids).ok().map(Arc::new),
     };
-    CACHE.write().unwrap_or_else(|e| e.into_inner()).insert(key, parsed.clone());
+    CACHE
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, parsed.clone());
     parsed
 }
 
@@ -4017,7 +4524,12 @@ fn entrypoint_offset(report: &ScanReport, bytes: &[u8]) -> Option<u64> {
     if let Some(elf) = &report.elf {
         return elf.entry_offset;
     }
-    report.macho.as_ref()?.slices.iter().find_map(|s| s.entry_offset)
+    report
+        .macho
+        .as_ref()?
+        .slices
+        .iter()
+        .find_map(|s| s.entry_offset)
 }
 
 fn evaluate_level5_signature(
@@ -4034,7 +4546,11 @@ fn evaluate_level5_signature(
         let hit = match_signature_atom(report, view, bytes, atom);
         let mut occurrences: Vec<(u64, Option<u64>)> = Vec::new();
         if hit.matched {
-            occurrences.extend(atom_all_matches(bytes, atom).into_iter().map(|(o, l)| (o as u64, Some(l as u64))));
+            occurrences.extend(
+                atom_all_matches(bytes, atom)
+                    .into_iter()
+                    .map(|(o, l)| (o as u64, Some(l as u64))),
+            );
             // Regex atoms report where in the extracted strings they matched.
             for off in &hit.offsets {
                 if !occurrences.iter().any(|(o, _)| *o == *off as u64) {
@@ -4043,7 +4559,13 @@ fn evaluate_level5_signature(
             }
             occurrences.sort_unstable_by_key(|(o, _)| *o);
         }
-        hits.insert(atom.id.clone(), super::expr::AtomHits { matched: hit.matched, occurrences });
+        hits.insert(
+            atom.id.clone(),
+            super::expr::AtomHits {
+                matched: hit.matched,
+                occurrences,
+            },
+        );
         atom_hits.insert(atom.id.clone(), hit);
     }
     let words = |w: &str| file_type_word(w, report, bytes);
@@ -4056,15 +4578,26 @@ fn evaluate_level5_signature(
     };
     let (matched, aborted) = super::expr::evaluate(node, &ctx);
     if let Some(why) = aborted {
-        log::debug!("native_signature `{}`: {why}", truncate_for_evidence(expression, 120));
+        log::debug!(
+            "native_signature `{}`: {why}",
+            truncate_for_evidence(expression, 120)
+        );
     }
     if !matched {
         return None;
     }
-    let mut evidence = vec![format!("native_signature expression matched: {}", truncate_for_evidence(expression, 220))];
+    let mut evidence = vec![format!(
+        "native_signature expression matched: {}",
+        truncate_for_evidence(expression, 220)
+    )];
     for atom in atoms {
         if let Some(hit) = atom_hits.get(&atom.id).filter(|h| h.matched) {
-            evidence.push(hit.evidence.first().cloned().unwrap_or_else(|| format!("${} matched", atom.id)));
+            evidence.push(
+                hit.evidence
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| format!("${} matched", atom.id)),
+            );
         }
         if evidence.len() >= 10 {
             break;
@@ -4077,14 +4610,18 @@ fn evaluate_level5_signature(
 const MAX_ATOM_OFFSETS: usize = 4096;
 
 fn expression_uses_offsets(expression: &str) -> bool {
-    static RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)@[A-Za-z0-9_]|\$[A-Za-z0-9_]+\s+(at|in)\b").unwrap());
+    static RE: Lazy<Regex> =
+        Lazy::new(|| Regex::new(r"(?i)@[A-Za-z0-9_]|\$[A-Za-z0-9_]+\s+(at|in)\b").unwrap());
     RE.is_match(expression)
 }
 
 /// Every raw-byte occurrence of an atom (plain text forms, base64 forms or byte
 /// pattern), up to `MAX_ATOM_OFFSETS`.
 fn atom_all_offsets(bytes: &[u8], atom: &SignatureAtom) -> Vec<usize> {
-    atom_all_matches(bytes, atom).into_iter().map(|(offset, _)| offset).collect()
+    atom_all_matches(bytes, atom)
+        .into_iter()
+        .map(|(offset, _)| offset)
+        .collect()
 }
 
 /// [`atom_all_offsets`] with the length of each match.
@@ -4093,20 +4630,33 @@ fn atom_all_matches(bytes: &[u8], atom: &SignatureAtom) -> Vec<(usize, usize)> {
     match atom.kind {
         SignatureAtomKind::Text => {
             let mut needles: Vec<(Vec<u8>, bool)> = if text_atom_matches_plain(atom) {
-                text_atom_raw_variants(atom).into_iter().map(|(_, n)| (n, atom.nocase)).collect()
+                text_atom_raw_variants(atom)
+                    .into_iter()
+                    .map(|(_, n)| (n, atom.nocase))
+                    .collect()
             } else {
                 Vec::new()
             };
             if atom.base64 {
-                needles.extend(base64_needles(atom.value.as_bytes()).into_iter().map(|n| (n, false)));
+                needles.extend(
+                    base64_needles(atom.value.as_bytes())
+                        .into_iter()
+                        .map(|n| (n, false)),
+                );
             }
             if atom.base64wide {
-                needles.extend(base64_needles(&utf16le_bytes(&atom.value)).into_iter().map(|n| (n, false)));
+                needles.extend(
+                    base64_needles(&utf16le_bytes(&atom.value))
+                        .into_iter()
+                        .map(|n| (n, false)),
+                );
             }
             for (needle, nocase) in needles {
                 let mut pos = 0usize;
                 while pos < bytes.len() && out.len() < MAX_ATOM_OFFSETS {
-                    let Some(rel) = find_text_bytes(&bytes[pos..], &needle, nocase, false) else { break };
+                    let Some(rel) = find_text_bytes(&bytes[pos..], &needle, nocase, false) else {
+                        break;
+                    };
                     let abs = pos + rel;
                     if !atom.fullword || byte_word_boundary_at(bytes, abs, needle.len()) {
                         out.push((abs, needle.len()));
@@ -4114,12 +4664,17 @@ fn atom_all_matches(bytes: &[u8], atom: &SignatureAtom) -> Vec<(usize, usize)> {
                     pos = abs + 1;
                 }
             }
-            if atom.xor && out.len() < MAX_ATOM_OFFSETS && let Some(xor_ac) = build_xor_text_ac(atom) {
+            if atom.xor
+                && out.len() < MAX_ATOM_OFFSETS
+                && let Some(xor_ac) = build_xor_text_ac(atom)
+            {
                 for mat in xor_ac.ac.find_overlapping_iter(bytes) {
                     if out.len() >= MAX_ATOM_OFFSETS {
                         break;
                     }
-                    if !atom.fullword || byte_word_boundary_at(bytes, mat.start(), mat.end() - mat.start()) {
+                    if !atom.fullword
+                        || byte_word_boundary_at(bytes, mat.start(), mat.end() - mat.start())
+                    {
                         out.push((mat.start(), mat.end() - mat.start()));
                     }
                 }
@@ -4129,8 +4684,14 @@ fn atom_all_matches(bytes: &[u8], atom: &SignatureAtom) -> Vec<(usize, usize)> {
             if let Some(pattern) = cached_byte_pattern(&atom.value) {
                 let mut pos = 0usize;
                 while out.len() < MAX_ATOM_OFFSETS {
-                    let Some(abs) = find_byte_pattern_in(bytes, pattern.as_ref(), pos, bytes.len()) else { break };
-                    out.push((abs, byte_match_len(bytes, pattern.as_ref(), abs).unwrap_or(0)));
+                    let Some(abs) = find_byte_pattern_in(bytes, pattern.as_ref(), pos, bytes.len())
+                    else {
+                        break;
+                    };
+                    out.push((
+                        abs,
+                        byte_match_len(bytes, pattern.as_ref(), abs).unwrap_or(0),
+                    ));
                     pos = abs + 1;
                 }
             }
@@ -4154,7 +4715,10 @@ fn byte_match_len(bytes: &[u8], pattern: &CompiledBytePattern, start: usize) -> 
         end.set(Some(p));
         true
     };
-    match_units(units, &record, bytes, start, &mut budget).then(|| end.get()).flatten().map(|e| e - start)
+    match_units(units, &record, bytes, start, &mut budget)
+        .then(|| end.get())
+        .flatten()
+        .map(|e| e - start)
 }
 
 fn evaluate_simple_native_signature(
@@ -4213,7 +4777,10 @@ fn evaluate_simple_native_signature(
 }
 
 /// Atoms named by an `of (...)` list. None when an explicit id names no atom.
-fn select_signature_atoms<'a>(spec: &str, atoms: &'a [SignatureAtom]) -> Option<Vec<&'a SignatureAtom>> {
+fn select_signature_atoms<'a>(
+    spec: &str,
+    atoms: &'a [SignatureAtom],
+) -> Option<Vec<&'a SignatureAtom>> {
     let mut selected = Vec::new();
     for part in spec.split(',').map(|p| p.trim()).filter(|p| !p.is_empty()) {
         let part = part.trim_start_matches('$').trim();
@@ -4498,7 +5065,8 @@ fn match_byte_atom(bytes: &[u8], atom: &SignatureAtom) -> AtomMatch {
             // and do a single O(file_len) pass — same strategy as text XOR above.
             if pattern.tokens.iter().all(|t| t.mask == 0xff) {
                 let plain: Vec<u8> = pattern.tokens.iter().map(|t| t.value).collect();
-                let mut patvals: Vec<(Vec<u8>, u32)> = Vec::with_capacity(hi as usize - lo as usize + 1);
+                let mut patvals: Vec<(Vec<u8>, u32)> =
+                    Vec::with_capacity(hi as usize - lo as usize + 1);
                 let mut keys: Vec<u8> = Vec::with_capacity(patvals.capacity());
                 for k in lo..=hi {
                     let encoded: Vec<u8> = plain.iter().map(|b| b ^ k).collect();
@@ -4623,7 +5191,12 @@ fn utf16be_bytes(text: &str) -> Vec<u8> {
 
 /// Generate raw byte encoding variants for a string value.
 /// Returns `(bytes, label)` pairs.
-fn encoding_variants(value: &str, wide: bool, utf8: bool, utf16: bool) -> Vec<(Vec<u8>, &'static str)> {
+fn encoding_variants(
+    value: &str,
+    wide: bool,
+    utf8: bool,
+    utf16: bool,
+) -> Vec<(Vec<u8>, &'static str)> {
     let mut variants = Vec::new();
     if wide {
         variants.push((utf16le_bytes(value), "wide"));
@@ -4642,11 +5215,7 @@ fn xor_key_range(atom: &SignatureAtom) -> (u8, u8) {
     // YARA default: xor without range = xor(1,255). The previous cap of 32 was a
     // performance workaround that is no longer needed now that we use Aho-Corasick.
     let hi = atom.xor_max.unwrap_or(255);
-    if lo <= hi {
-        (lo, hi)
-    } else {
-        (hi, lo)
-    }
+    if lo <= hi { (lo, hi) } else { (hi, lo) }
 }
 
 fn find_text_bytes(hay: &[u8], needle: &[u8], nocase: bool, fullword: bool) -> Option<usize> {
@@ -4808,15 +5377,10 @@ fn replace_them_of(
 /// parser runs:
 ///   `$a at $b + 40` / `$a at $b - 4`   readable alias
 ///   `@a[-4] == @b`, `@a[8] < 0x100`     YARA-compatible anchors
-fn replace_relative_offsets(
-    expr: &str,
-    atom_hits: &HashMap<String, AtomMatch>,
-) -> String {
+fn replace_relative_offsets(expr: &str, atom_hits: &HashMap<String, AtomMatch>) -> String {
     static ALIAS_RE: Lazy<Regex> = Lazy::new(|| {
-        Regex::new(
-            r"\$([A-Za-z0-9_]+)\s+at\s+\$([A-Za-z0-9_]+)\s*([+-])\s*(0x[0-9a-fA-F]+|\d+)",
-        )
-        .unwrap()
+        Regex::new(r"\$([A-Za-z0-9_]+)\s+at\s+\$([A-Za-z0-9_]+)\s*([+-])\s*(0x[0-9a-fA-F]+|\d+)")
+            .unwrap()
     });
     static YARA_RE: Lazy<Regex> = Lazy::new(|| {
         Regex::new(
@@ -4835,18 +5399,28 @@ fn replace_relative_offsets(
     while let Some(caps) = YARA_RE.captures(&out) {
         let m = caps.get(0).unwrap();
         let left = caps.get(1).unwrap().as_str();
-        let left_delta = caps.get(2).and_then(|c| c.as_str().parse::<i64>().ok()).unwrap_or(0);
+        let left_delta = caps
+            .get(2)
+            .and_then(|c| c.as_str().parse::<i64>().ok())
+            .unwrap_or(0);
         let op = caps.get(3).unwrap().as_str();
         let right = caps.get(4).unwrap().as_str();
-        let right_delta = caps.get(5).and_then(|c| c.as_str().parse::<i64>().ok()).unwrap_or(0);
-        let value = relative_offsets_match(atom_hits, left, left_delta, right, right_delta, op, None);
+        let right_delta = caps
+            .get(5)
+            .and_then(|c| c.as_str().parse::<i64>().ok())
+            .unwrap_or(0);
+        let value =
+            relative_offsets_match(atom_hits, left, left_delta, right, right_delta, op, None);
         out.replace_range(m.start()..m.end(), bool_lit(value));
     }
 
     while let Some(caps) = YARA_NUM_RE.captures(&out) {
         let m = caps.get(0).unwrap();
         let id = caps.get(1).unwrap().as_str();
-        let delta = caps.get(2).and_then(|c| c.as_str().parse::<i64>().ok()).unwrap_or(0);
+        let delta = caps
+            .get(2)
+            .and_then(|c| c.as_str().parse::<i64>().ok())
+            .unwrap_or(0);
         let op = caps.get(3).unwrap().as_str();
         let expected = parse_int(caps.get(4).unwrap().as_str());
         let value = relative_offsets_match(atom_hits, id, delta, "", 0, op, expected);
@@ -4857,7 +5431,11 @@ fn replace_relative_offsets(
         let m = caps.get(0).unwrap();
         let left = caps.get(1).unwrap().as_str();
         let right = caps.get(2).unwrap().as_str();
-        let sign = if caps.get(3).unwrap().as_str() == "-" { -1i64 } else { 1i64 };
+        let sign = if caps.get(3).unwrap().as_str() == "-" {
+            -1i64
+        } else {
+            1i64
+        };
         let magnitude = parse_int(caps.get(4).unwrap().as_str()).unwrap_or(0) as i64;
         let value = relative_offsets_match(atom_hits, left, 0, right, sign * magnitude, "==", None);
         out.replace_range(m.start()..m.end(), bool_lit(value));
@@ -5054,8 +5632,11 @@ fn file_type_word(word: &str, report: &ScanReport, bytes: &[u8]) -> Option<bool>
 fn is_macho64(bytes: &[u8]) -> bool {
     match bytes.get(0..4) {
         Some([0xfe, 0xed, 0xfa, 0xcf]) | Some([0xcf, 0xfa, 0xed, 0xfe]) => true,
-        _ => crate::scanner::macho::is_universal(bytes)
-            && crate::scanner::macho::parse_macho(bytes).is_some_and(|m| m.slices.iter().any(|s| s.is_64)),
+        _ => {
+            crate::scanner::macho::is_universal(bytes)
+                && crate::scanner::macho::parse_macho(bytes)
+                    .is_some_and(|m| m.slices.iter().any(|s| s.is_64))
+        }
     }
 }
 
@@ -5063,16 +5644,27 @@ fn is_macho64(bytes: &[u8]) -> bool {
 /// (thin or any Universal slice).
 fn is_arm64(bytes: &[u8]) -> bool {
     if is_pe_magic(bytes) {
-        let Some(at) = read_u32_le(bytes, 0x3c).map(|v| v as usize) else { return false };
+        let Some(at) = read_u32_le(bytes, 0x3c).map(|v| v as usize) else {
+            return false;
+        };
         return at.checked_add(4).and_then(|m| read_u16_le(bytes, m)) == Some(0xaa64);
     }
     if bytes.starts_with(b"\x7fELF") {
-        let machine = bytes.get(18..20).map(|m| if bytes.get(5) == Some(&2) { u16::from_be_bytes([m[0], m[1]]) } else { u16::from_le_bytes([m[0], m[1]]) });
+        let machine = bytes.get(18..20).map(|m| {
+            if bytes.get(5) == Some(&2) {
+                u16::from_be_bytes([m[0], m[1]])
+            } else {
+                u16::from_le_bytes([m[0], m[1]])
+            }
+        });
         return machine == Some(183);
     }
     if is_macho_magic(bytes) || crate::scanner::macho::is_universal(bytes) {
-        return crate::scanner::macho::parse_macho(bytes)
-            .is_some_and(|m| m.slices.iter().any(|s| s.cputype == crate::scanner::macho::CPU_TYPE_ARM64));
+        return crate::scanner::macho::parse_macho(bytes).is_some_and(|m| {
+            m.slices
+                .iter()
+                .any(|s| s.cputype == crate::scanner::macho::CPU_TYPE_ARM64)
+        });
     }
     false
 }
@@ -5108,15 +5700,39 @@ fn replace_file_type_words(expr: &str, report: &ScanReport, bytes: &[u8]) -> Str
     }
     // Words the original list did not have.
     for word in ["PDF", "OLE", "Office", "MachO64", "ARM64"] {
-        out = replace_type_word(&out, word, file_type_word(word, report, bytes).unwrap_or(false));
+        out = replace_type_word(
+            &out,
+            word,
+            file_type_word(word, report, bytes).unwrap_or(false),
+        );
     }
     out
 }
 
 /// File-type words of native signature expressions.
 pub(super) const EXPRESSION_TYPE_WORDS: [&str; 22] = [
-    "Macho", "MachO", "PE", "PE32", "PE64", "ELF", "ELF32", "ELF64", "APK", "ZIP", "Archive", "JAR", "DEX", "Text",
-    "PlainText", "Script", "DotNet", "PDF", "OLE", "Office", "MachO64", "ARM64",
+    "Macho",
+    "MachO",
+    "PE",
+    "PE32",
+    "PE64",
+    "ELF",
+    "ELF32",
+    "ELF64",
+    "APK",
+    "ZIP",
+    "Archive",
+    "JAR",
+    "DEX",
+    "Text",
+    "PlainText",
+    "Script",
+    "DotNet",
+    "PDF",
+    "OLE",
+    "Office",
+    "MachO64",
+    "ARM64",
 ];
 
 fn replace_type_word(expr: &str, word: &str, value: bool) -> String {
@@ -5130,7 +5746,10 @@ fn replace_type_word(expr: &str, word: &str, value: bool) -> String {
 /// Checks a native signature expression at load time: the original evaluator
 /// understands it, or the Level-5 parser (`expr`) does. The error is the
 /// original evaluator's for a structural mistake, else the Level-5 parser's.
-pub(crate) fn validate_signature_expression(expression: &str, atoms: &[SignatureAtom]) -> Result<(), String> {
+pub(crate) fn validate_signature_expression(
+    expression: &str,
+    atoms: &[SignatureAtom],
+) -> Result<(), String> {
     let legacy = match validate_legacy_expression(expression, atoms) {
         Ok(()) => return Ok(()),
         Err(e) => e,
@@ -5158,7 +5777,9 @@ fn validate_legacy_expression(expression: &str, atoms: &[SignatureAtom]) -> Resu
         let star = !caps.get(3).unwrap().as_str().is_empty();
         match sigil {
             "#" => return Err(format!("`#{id}` (match count) is not supported")),
-            "!" if !id.is_empty() => return Err(format!("`!{id}` (match length) is not supported")),
+            "!" if !id.is_empty() => {
+                return Err(format!("`!{id}` (match length) is not supported"));
+            }
             "!" => {}
             _ if star => {
                 if !atoms.iter().any(|a| a.id.starts_with(id)) {
@@ -5181,7 +5802,16 @@ fn validate_legacy_expression(expression: &str, atoms: &[SignatureAtom]) -> Resu
     // Evaluate the supported constructs with every atom matched at offset 0.
     let hits: HashMap<String, AtomMatch> = atoms
         .iter()
-        .map(|a| (a.id.clone(), AtomMatch { matched: true, evidence: Vec::new(), offsets: vec![0] }))
+        .map(|a| {
+            (
+                a.id.clone(),
+                AtomMatch {
+                    matched: true,
+                    evidence: Vec::new(),
+                    offsets: vec![0],
+                },
+            )
+        })
         .collect();
     let mut expr = expression.replace(['\n', '\r'], " ");
     expr = replace_group_of(&expr, &hits, atoms);
@@ -5197,7 +5827,11 @@ fn validate_legacy_expression(expression: &str, atoms: &[SignatureAtom]) -> Resu
     // Strict lexing of what is left.
     let mut depth = 0i32;
     let mut prev_operand = false;
-    for raw in expr.replace('(', " ( ").replace(')', " ) ").split_whitespace() {
+    for raw in expr
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+    {
         let tok = raw.to_ascii_lowercase();
         match tok.as_str() {
             "true" | "false" => {
@@ -5283,11 +5917,7 @@ fn eval_of_atoms(quant: &str, ids: Vec<&str>, atom_hits: &HashMap<String, AtomMa
 }
 
 fn bool_lit(value: bool) -> &'static str {
-    if value {
-        " true "
-    } else {
-        " false "
-    }
+    if value { " true " } else { " false " }
 }
 
 fn compare_u64(lhs: u64, op: &str, rhs: u64) -> bool {
@@ -5349,11 +5979,18 @@ fn is_dotnet_like(report: &ScanReport, bytes: &[u8]) -> bool {
         return false;
     }
     let imports_clr = report.pe.as_ref().is_some_and(|pe| {
-        pe.imports.iter().any(|i| i.to_ascii_lowercase().contains("_corexemain") || i.to_ascii_lowercase().contains("_cordllmain"))
-            || pe.dlls.iter().any(|dll| dll.eq_ignore_ascii_case("mscoree.dll"))
+        pe.imports.iter().any(|i| {
+            i.to_ascii_lowercase().contains("_corexemain")
+                || i.to_ascii_lowercase().contains("_cordllmain")
+        }) || pe
+            .dlls
+            .iter()
+            .any(|dll| dll.eq_ignore_ascii_case("mscoree.dll"))
     });
     // CLI metadata root signature ("BSJB") or the runtime DLL name in the file.
-    imports_clr || memmem::find(bytes, b"BSJB").is_some() || memmem::find(bytes, b"mscoree.dll").is_some()
+    imports_clr
+        || memmem::find(bytes, b"BSJB").is_some()
+        || memmem::find(bytes, b"mscoree.dll").is_some()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5493,7 +6130,10 @@ enum ByteUnit {
     /// `~XX`: any byte except XX (nibble wildcards allowed: `~4?`).
     NotByte(ByteToken),
     /// `[n]`, `[n-m]`, `[n-]`, `[-]`: skip between `min` and `max` bytes.
-    Jump { min: usize, max: usize },
+    Jump {
+        min: usize,
+        max: usize,
+    },
     /// `( A | B | ... )`
     Alt(Vec<Vec<ByteUnit>>),
 }
@@ -5555,9 +6195,15 @@ fn parse_byte_seq(chars: &[char], pos: &mut usize, depth: usize) -> Result<Vec<B
                 if *pos >= chars.len() {
                     return Err("missing `]` in jump".into());
                 }
-                let spec: String = chars[start..*pos].iter().filter(|c| !c.is_whitespace()).collect();
+                let spec: String = chars[start..*pos]
+                    .iter()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
                 *pos += 1;
-                let num = |t: &str| t.parse::<usize>().map_err(|_| format!("bad jump `[{spec}]`"));
+                let num = |t: &str| {
+                    t.parse::<usize>()
+                        .map_err(|_| format!("bad jump `[{spec}]`"))
+                };
                 let (min, max) = match spec.split_once('-') {
                     None => {
                         let n = num(&spec)?;
@@ -5573,7 +6219,9 @@ fn parse_byte_seq(chars: &[char], pos: &mut usize, depth: usize) -> Result<Vec<B
                     return Err(format!("jump `[{spec}]`: minimum is larger than maximum"));
                 }
                 if min > BYTE_JUMP_MAX || max > BYTE_JUMP_MAX {
-                    return Err(format!("jump `[{spec}]` is longer than {BYTE_JUMP_MAX} bytes"));
+                    return Err(format!(
+                        "jump `[{spec}]` is longer than {BYTE_JUMP_MAX} bytes"
+                    ));
                 }
                 out.push(ByteUnit::Jump { min, max });
             }
@@ -5593,12 +6241,21 @@ fn parse_byte_seq(chars: &[char], pos: &mut usize, depth: usize) -> Result<Vec<B
 }
 
 fn read_hex_pair(chars: &[char], pos: &mut usize) -> Result<ByteToken, String> {
-    let a = chars.get(*pos).copied().ok_or("pattern ends in the middle of a byte")?;
-    let b = chars.get(*pos + 1).copied().ok_or_else(|| format!("`{a}` is half a byte"))?;
+    let a = chars
+        .get(*pos)
+        .copied()
+        .ok_or("pattern ends in the middle of a byte")?;
+    let b = chars
+        .get(*pos + 1)
+        .copied()
+        .ok_or_else(|| format!("`{a}` is half a byte"))?;
     let (hi_val, hi_mask) = hex_nibble(a).ok_or_else(|| format!("`{a}` is not a hex digit"))?;
     let (lo_val, lo_mask) = hex_nibble(b).ok_or_else(|| format!("`{a}{b}` is not a hex byte"))?;
     *pos += 2;
-    Ok(ByteToken { value: (hi_val << 4) | lo_val, mask: (hi_mask << 4) | lo_mask })
+    Ok(ByteToken {
+        value: (hi_val << 4) | lo_val,
+        mask: (hi_mask << 4) | lo_mask,
+    })
 }
 
 /// Matches `units` at `pos`, then the continuation. Backtracks over jumps and
@@ -5619,10 +6276,14 @@ fn match_units(
     };
     match unit {
         ByteUnit::Byte(t) => {
-            pos < bytes.len() && (bytes[pos] & t.mask) == (t.value & t.mask) && match_units(rest, cont, bytes, pos + 1, budget)
+            pos < bytes.len()
+                && (bytes[pos] & t.mask) == (t.value & t.mask)
+                && match_units(rest, cont, bytes, pos + 1, budget)
         }
         ByteUnit::NotByte(t) => {
-            pos < bytes.len() && (bytes[pos] & t.mask) != (t.value & t.mask) && match_units(rest, cont, bytes, pos + 1, budget)
+            pos < bytes.len()
+                && (bytes[pos] & t.mask) != (t.value & t.mask)
+                && match_units(rest, cont, bytes, pos + 1, budget)
         }
         ByteUnit::Jump { min, max } => {
             let mut k = *min;
@@ -5648,7 +6309,12 @@ fn unit_width(unit: &ByteUnit) -> (usize, usize) {
         ByteUnit::Byte(_) | ByteUnit::NotByte(_) => (1, 1),
         ByteUnit::Jump { min, max } => (*min, *max),
         ByteUnit::Alt(alts) => alts.iter().fold((usize::MAX, 0), |(lo, hi), alt| {
-            let (a, b) = alt.iter().map(unit_width).fold((0usize, 0usize), |(x, y), (p, q)| (x.saturating_add(p), y.saturating_add(q)));
+            let (a, b) = alt
+                .iter()
+                .map(unit_width)
+                .fold((0usize, 0usize), |(x, y), (p, q)| {
+                    (x.saturating_add(p), y.saturating_add(q))
+                });
             (lo.min(a), hi.max(b))
         }),
     }
@@ -5691,7 +6357,10 @@ fn find_byte_program(bytes: &[u8], units: &[ByteUnit]) -> Option<usize> {
     // its earliest match is the earliest of its branches, each found through its
     // own anchor instead of trying every offset of the file.
     if let [ByteUnit::Alt(branches)] = units {
-        return branches.iter().filter_map(|b| find_byte_program(bytes, b)).min();
+        return branches
+            .iter()
+            .filter_map(|b| find_byte_program(bytes, b))
+            .min();
     }
     // The longest fixed run anywhere in the pattern narrows the candidate offsets
     // to the starts that put it where it occurs (a leading `( 0C | 13 )` no longer
@@ -5706,7 +6375,9 @@ fn find_byte_program(bytes: &[u8], units: &[ByteUnit]) -> Option<usize> {
     let mut untried = 0usize;
     let mut from = 0usize;
     while from < bytes.len() {
-        let Some(rel) = memmem::find(&bytes[from..], &anchor) else { break };
+        let Some(rel) = memmem::find(&bytes[from..], &anchor) else {
+            break;
+        };
         let pos = from + rel;
         let lo = pos.saturating_sub(before_hi);
         if best.is_some_and(|b| lo >= b) {
@@ -5774,10 +6445,19 @@ impl CompiledBytePattern {
 
 fn compile_byte_pattern(pattern: &str) -> Option<CompiledBytePattern> {
     byte_pattern_problem(pattern).is_none().then_some(())?;
-    let text = pattern.trim().trim_start_matches('{').trim_end_matches('}').trim();
+    let text = pattern
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim();
     if text.contains(['(', '[', '~']) {
         let units = parse_byte_program(text).ok()?;
-        return Some(CompiledBytePattern { tokens: Vec::new(), exact: None, anchor: None, program: Some(units) });
+        return Some(CompiledBytePattern {
+            tokens: Vec::new(),
+            exact: None,
+            anchor: None,
+            program: Some(units),
+        });
     }
     let tokens = normalize_hex_tokens(pattern);
     let mut out = Vec::new();
@@ -5803,7 +6483,11 @@ fn compile_byte_pattern(pattern: &str) -> Option<CompiledBytePattern> {
 
 /// Why a byte pattern is invalid, or None when it compiles.
 pub(crate) fn byte_pattern_problem(pattern: &str) -> Option<String> {
-    let text = pattern.trim().trim_start_matches('{').trim_end_matches('}').trim();
+    let text = pattern
+        .trim()
+        .trim_start_matches('{')
+        .trim_end_matches('}')
+        .trim();
     if text.is_empty() {
         return Some("empty byte pattern".into());
     }
@@ -5923,12 +6607,7 @@ fn resolve_scope(len: usize, scope: Option<&ByteScope>) -> (usize, usize) {
         }
     };
     let start = scope.start.map(anchor).unwrap_or(0).min(len);
-    let end = scope
-        .end
-        .map(anchor)
-        .unwrap_or(len)
-        .max(start)
-        .min(len);
+    let end = scope.end.map(anchor).unwrap_or(len).max(start).min(len);
     (start, end)
 }
 
@@ -6012,13 +6691,25 @@ pub fn aggregate_verdict(report: &mut ScanReport) {
         .max()
         .unwrap_or(0);
 
-    report.verdict = if report.findings.iter().any(|f| f.verdict == Verdict::Trusted) {
+    report.verdict = if report
+        .findings
+        .iter()
+        .any(|f| f.verdict == Verdict::Trusted)
+    {
         Verdict::Trusted
-    } else if report.findings.iter().any(|f| f.verdict == Verdict::Malware) {
+    } else if report
+        .findings
+        .iter()
+        .any(|f| f.verdict == Verdict::Malware)
+    {
         Verdict::Malware
     } else if report.findings.iter().any(|f| f.verdict == Verdict::Pua) {
         Verdict::Pua
-    } else if report.findings.iter().any(|f| f.verdict == Verdict::Suspicious) {
+    } else if report
+        .findings
+        .iter()
+        .any(|f| f.verdict == Verdict::Suspicious)
+    {
         Verdict::Suspicious
     } else {
         Verdict::Clean
@@ -6057,8 +6748,15 @@ fn resolve_path_template(template: &str) -> String {
 fn path_matches_required(actual_path: &std::path::Path, required: &str) -> bool {
     let expanded = super::system_windows::expand_windows_vars(required);
     let resolved = resolve_path_template(&expanded);
-    let resolved = resolved.replace('/', "\\").trim_end_matches('\\').to_string();
-    let actual = actual_path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_string();
+    let resolved = resolved
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string();
+    let actual = actual_path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string();
     actual.eq_ignore_ascii_case(&resolved)
 }
 
@@ -6081,7 +6779,10 @@ mod tests {
             "",
         ];
         for t in texts {
-            let want: Vec<(usize, usize)> = DOMAIN_TOKEN_RE.find_iter(t).map(|m| (m.start(), m.end())).collect();
+            let want: Vec<(usize, usize)> = DOMAIN_TOKEN_RE
+                .find_iter(t)
+                .map(|m| (m.start(), m.end()))
+                .collect();
             let got: Vec<(usize, usize)> = domain_tokens(t).map(|m| (m.start(), m.end())).collect();
             assert_eq!(got, want, "{t:?}");
         }
@@ -6112,22 +6813,36 @@ mod tests {
             seed ^= seed << 5;
             seed
         };
-        let alphabet = [0x00, 0x0B, 0x0C, 0x13, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x46, 0x6F, 0x72, 0x74, 0x65, 0x63];
+        let alphabet = [
+            0x00, 0x0B, 0x0C, 0x13, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0xAA, 0xBB, 0xCC,
+            0xDD, 0xEE, 0xFF, 0x46, 0x6F, 0x72, 0x74, 0x65, 0x63,
+        ];
         for p in patterns {
             let units = parse_byte_program(p).unwrap();
             assert!(byte_program_anchor(&units).is_some(), "{p}");
             for _ in 0..400 {
                 let len = (rnd() % 64) as usize;
-                let bytes: Vec<u8> = (0..len).map(|_| alphabet[(rnd() as usize) % alphabet.len()]).collect();
-                assert_eq!(find_byte_program(&bytes, &units), every_start(&bytes, &units), "{p} on {bytes:02X?}");
+                let bytes: Vec<u8> = (0..len)
+                    .map(|_| alphabet[(rnd() as usize) % alphabet.len()])
+                    .collect();
+                assert_eq!(
+                    find_byte_program(&bytes, &units),
+                    every_start(&bytes, &units),
+                    "{p} on {bytes:02X?}"
+                );
             }
         }
         let units = parse_byte_program("( 0C | 13 ) 0B 46 6F 72 74 65 63 74 20 4C 54 44").unwrap();
         let mut file = vec![0u8; 1 << 20];
         let at = file.len() - 20;
-        file[at..at + 13].copy_from_slice(&[0x13, 0x0B, 0x46, 0x6F, 0x72, 0x74, 0x65, 0x63, 0x74, 0x20, 0x4C, 0x54, 0x44]);
+        file[at..at + 13].copy_from_slice(&[
+            0x13, 0x0B, 0x46, 0x6F, 0x72, 0x74, 0x65, 0x63, 0x74, 0x20, 0x4C, 0x54, 0x44,
+        ]);
         assert_eq!(find_byte_program(&file, &units), Some(at));
-        assert_eq!(byte_program_anchor(&parse_byte_program("( AA | BB ) [1-2] ~CC").unwrap()), None);
+        assert_eq!(
+            byte_program_anchor(&parse_byte_program("( AA | BB ) [1-2] ~CC").unwrap()),
+            None
+        );
     }
 
     #[test]
@@ -6166,7 +6881,8 @@ rules:
     /// multron does with decompiler-recovered strings: found through the index.
     #[test]
     fn string_contains_finds_supplied_strings() {
-        let rs = RuleSet::from_yaml_str(r#"
+        let rs = RuleSet::from_yaml_str(
+            r#"
 rules:
   - id: S_ASCII
     title: ascii
@@ -6192,28 +6908,58 @@ rules:
         value: "widetext"
         ascii: false
         wide: true
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         let run = |strings: Vec<(&str, &str)>| {
             let mut report = ScanReport {
                 strings: strings
                     .into_iter()
                     .enumerate()
-                    .map(|(i, (v, enc))| crate::models::StringHit { value: v.to_string(), offset: i * 100, encoding: enc.to_string() })
+                    .map(|(i, (v, enc))| crate::models::StringHit {
+                        value: v.to_string(),
+                        offset: i * 100,
+                        encoding: enc.to_string(),
+                    })
                     .collect(),
                 ..ScanReport::default()
             };
-            rs.evaluate_into(&mut report, b"nothing in the raw bytes", RuleEvalOptions { profile_rules: false, parallel_rules: false, stop_on_detection: false, min_string_len: 0, decode_strings: false });
+            rs.evaluate_into(
+                &mut report,
+                b"nothing in the raw bytes",
+                RuleEvalOptions {
+                    profile_rules: false,
+                    parallel_rules: false,
+                    stop_on_detection: false,
+                    min_string_len: 0,
+                    decode_strings: false,
+                },
+            );
             let mut ids: Vec<String> = report.findings.iter().map(|f| f.rule_id.clone()).collect();
             ids.sort();
             ids
         };
-        assert_eq!(run(vec![("aaa", "ascii"), ("x EVIL\\key y", "ascii"), ("CaseSensitive!", "ascii")]), vec!["S_ASCII", "S_EXACT"]);
-        assert_eq!(run(vec![("casesensitive", "ascii")]), Vec::<String>::new(), "case-sensitive value must not match lower case");
+        assert_eq!(
+            run(vec![
+                ("aaa", "ascii"),
+                ("x EVIL\\key y", "ascii"),
+                ("CaseSensitive!", "ascii")
+            ]),
+            vec!["S_ASCII", "S_EXACT"]
+        );
+        assert_eq!(
+            run(vec![("casesensitive", "ascii")]),
+            Vec::<String>::new(),
+            "case-sensitive value must not match lower case"
+        );
         // wide-only: only UTF-16LE strings count
         assert_eq!(run(vec![("widetext", "ascii")]), Vec::<String>::new());
         assert_eq!(run(vec![("my widetext", "utf16le")]), vec!["S_WIDE_ONLY"]);
         // no match across two strings
-        assert_eq!(run(vec![("Evil", "ascii"), ("Key", "ascii")]), Vec::<String>::new());
+        assert_eq!(
+            run(vec![("Evil", "ascii"), ("Key", "ascii")]),
+            Vec::<String>::new()
+        );
     }
 
     fn pat(pattern: &str) -> CompiledBytePattern {
@@ -6231,7 +6977,10 @@ rules:
 
     #[test]
     fn scope_absolute_range() {
-        assert_eq!(resolve_scope(100, Some(&scope(Some(10), Some(20)))), (10, 20));
+        assert_eq!(
+            resolve_scope(100, Some(&scope(Some(10), Some(20)))),
+            (10, 20)
+        );
     }
 
     #[test]
@@ -6244,10 +6993,16 @@ rules:
 
     #[test]
     fn scope_clamps_and_repairs_inverted_ranges() {
-        assert_eq!(resolve_scope(100, Some(&scope(Some(500), Some(900)))), (100, 100));
+        assert_eq!(
+            resolve_scope(100, Some(&scope(Some(500), Some(900)))),
+            (100, 100)
+        );
         assert_eq!(resolve_scope(100, Some(&scope(Some(-500), None))), (0, 100));
         // end before start must not underflow the window
-        assert_eq!(resolve_scope(100, Some(&scope(Some(80), Some(20)))), (80, 80));
+        assert_eq!(
+            resolve_scope(100, Some(&scope(Some(80), Some(20)))),
+            (80, 80)
+        );
     }
 
     #[test]
@@ -6362,10 +7117,14 @@ rules:
       - type: byte_pattern
         pattern: "4D 5A"
 "#;
-        let parsed: YamlRulesFile = yaml_serde::from_str(yaml).expect("legacy yaml must still parse");
+        let parsed: YamlRulesFile =
+            yaml_serde::from_str(yaml).expect("legacy yaml must still parse");
         match &parsed.rules[0].conditions[0] {
             RuleCondition::BytePattern {
-                pattern, scope, excludes, ..
+                pattern,
+                scope,
+                excludes,
+                ..
             } => {
                 assert_eq!(pattern, "4D 5A");
                 assert!(scope.is_none());
@@ -6377,10 +7136,16 @@ rules:
 
     #[test]
     fn parses_generated_malware_pilot_rules() {
-        let path = std::path::Path::new("../OpenMalwareScannerPortable/hydradragonsig_rules/malware_pilot_rules.yaml");
+        let path = std::path::Path::new(
+            "../OpenMalwareScannerPortable/hydradragonsig_rules/malware_pilot_rules.yaml",
+        );
         if path.exists() {
-            let ruleset = RuleSet::from_yaml_file(path).expect("malware_pilot_rules.yaml must parse cleanly");
-            assert!(!ruleset.rules.is_empty(), "Generated ruleset should not be empty");
+            let ruleset =
+                RuleSet::from_yaml_file(path).expect("malware_pilot_rules.yaml must parse cleanly");
+            assert!(
+                !ruleset.rules.is_empty(),
+                "Generated ruleset should not be empty"
+            );
         }
     }
 
@@ -6478,8 +7243,14 @@ rules:
         let atom_hits = hits(&[("a", &[0x100]), ("b", &[0x124])]);
 
         assert!(eval_expr("$a and $a at $b - 0x24", &atom_hits));
-        assert!(eval_expr("($a at $b - 0x24) and ($b at $a + 0x24)", &atom_hits));
-        assert!(!eval_expr("($a at $b - 0x24) and ($b at $a - 0x24)", &atom_hits));
+        assert!(eval_expr(
+            "($a at $b - 0x24) and ($b at $a + 0x24)",
+            &atom_hits
+        ));
+        assert!(!eval_expr(
+            "($a at $b - 0x24) and ($b at $a - 0x24)",
+            &atom_hits
+        ));
     }
 
     #[test]
@@ -6495,9 +7266,11 @@ rules:
         data.extend_from_slice(&[0x60, 0xE8, 0x11, 0x22, 0x33, 0x44, 0x5D]);
         data.resize(0x100, 0);
 
-        let matched = eval_cond(&parsed[0].conditions[0], &data)
-            .expect("UPack pattern must match");
-        assert!(matched.contains("UPack"), "evidence should name the packer: {matched}");
+        let matched = eval_cond(&parsed[0].conditions[0], &data).expect("UPack pattern must match");
+        assert!(
+            matched.contains("UPack"),
+            "evidence should name the packer: {matched}"
+        );
     }
 
     #[test]
@@ -6508,24 +7281,21 @@ rules:
     }
 
     #[test]
-    fn unpacker_any_ignores_signatures_with_a_bad_pattern() {        let parsed = unpacker_rules();
+    fn unpacker_any_ignores_signatures_with_a_bad_pattern() {
+        let parsed = unpacker_rules();
 
         let mut data = vec![0xFF, 0x25];
         data.resize(0x100, 0);
 
-        assert!(eval_cond(&parsed[0].conditions[0], &data)
-            .expect("second, valid signature must still match")
-            .contains("ASPack"));
+        assert!(
+            eval_cond(&parsed[0].conditions[0], &data)
+                .expect("second, valid signature must still match")
+                .contains("ASPack")
+        );
     }
 
-
-
     fn logo_png() -> Option<Vec<u8>> {
-        std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../clamav/logo.png"
-        ))
-        .ok()
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../clamav/logo.png")).ok()
     }
 
     fn image_hash_rules(max_distance: Option<u32>) -> Vec<Rule> {
@@ -6548,7 +7318,8 @@ rules:
         {dist}
 "#
         );
-        let parsed: YamlRulesFile = yaml_serde::from_str(&yaml).expect("image hash yaml must parse");
+        let parsed: YamlRulesFile =
+            yaml_serde::from_str(&yaml).expect("image hash yaml must parse");
         parsed.rules
     }
 
@@ -6557,8 +7328,8 @@ rules:
         let Some(data) = logo_png() else { return };
         let parsed = image_hash_rules(None);
 
-        let evidence = eval_cond(&parsed[0].conditions[0], &data)
-            .expect("logo.png must match its own pHash");
+        let evidence =
+            eval_cond(&parsed[0].conditions[0], &data).expect("logo.png must match its own pHash");
 
         assert!(
             evidence.contains("af2ad01ed42993c7"),
@@ -6612,8 +7383,6 @@ rules:
         assert!(evidence.contains("within 1 bit"), "{evidence}");
     }
 
-
-
     fn icon_rules(idb_line: &str) -> Vec<Rule> {
         let idb_block = if idb_line.is_empty() {
             String::new()
@@ -6662,11 +7431,22 @@ rules:
 
     #[test]
     fn pe_icon_does_not_match_without_the_right_group() {
-        let Ok(bytes) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../clamav/unit_tests/input/pe_allmatch/test.exe")) else { return };
+        let Ok(bytes) = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../clamav/unit_tests/input/pe_allmatch/test.exe"
+        )) else {
+            return;
+        };
         let idb_line = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../clamav/unit_tests/input/pe_allmatch/weak-sigs/sig00.idb"
-        )).unwrap().lines().next().unwrap().trim().to_string();
+        ))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
 
         // A fingerprint that is present, but the rule only accepts a group the
         // signature is not in.
@@ -6694,6 +7474,4 @@ rules:
         let rules = icon_rules("nonsense");
         assert!(eval_cond(&rules[0].conditions[0], b"just some text").is_none());
     }
-
-
 }

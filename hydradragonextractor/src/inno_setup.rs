@@ -7,7 +7,10 @@
 //! `[Icons]` actions. A downloader such as OffLoader keeps its URLs in `[Code]`,
 //! which is compressed inside the installer and invisible to a plain scan.
 
-use crate::{bomb_error, is_decompression_bomb, EntryInfo, ExtractError, ExtractedEntry, Result, MAX_ARCHIVE_ENTRIES};
+use crate::{
+    EntryInfo, ExtractError, ExtractedEntry, MAX_ARCHIVE_ENTRIES, Result, bomb_error,
+    is_decompression_bomb,
+};
 
 /// Name prefix of the entries made from the installer itself (not stored files).
 pub const META_PREFIX: &str = "[inno]/";
@@ -37,10 +40,17 @@ fn meta(name: &str, data: Vec<u8>) -> ExtractedEntry {
 /// Registry value bytes as text: UTF-16LE when it looks like it, else lossy UTF-8.
 fn text(b: &[u8]) -> String {
     if b.len() >= 2 && b.len() % 2 == 0 && b.iter().skip(1).step_by(2).all(|&x| x == 0) {
-        let w: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        String::from_utf16_lossy(&w).trim_end_matches('\0').to_string()
+        let w: Vec<u16> = b
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&w)
+            .trim_end_matches('\0')
+            .to_string()
     } else {
-        String::from_utf8_lossy(b).trim_end_matches('\0').to_string()
+        String::from_utf8_lossy(b)
+            .trim_end_matches('\0')
+            .to_string()
     }
 }
 
@@ -58,14 +68,32 @@ fn summary(inst: &innospect::InnoInstaller<'_>) -> String {
     }
     let _ = writeln!(s, "encrypted={}", inst.is_encrypted());
     for cmd in inst.exec_commands() {
-        let _ = writeln!(s, "run[{:?}]={} {}", cmd.phase, cmd.filename(), cmd.parameters());
+        let _ = writeln!(
+            s,
+            "run[{:?}]={} {}",
+            cmd.phase,
+            cmd.filename(),
+            cmd.parameters()
+        );
     }
     for op in inst.registry_ops() {
         let r = op.source;
-        let _ = writeln!(s, "registry[{:?}]={:?}\\{} {}={}", op.kind, r.hive, r.subkey, r.value_name, text(&r.value));
+        let _ = writeln!(
+            s,
+            "registry[{:?}]={:?}\\{} {}={}",
+            op.kind,
+            r.hive,
+            r.subkey,
+            r.value_name,
+            text(&r.value)
+        );
     }
     for sc in inst.shortcuts() {
-        let _ = writeln!(s, "icon={} -> {} {}", sc.icon.name, sc.icon.filename, sc.icon.parameters);
+        let _ = writeln!(
+            s,
+            "icon={} -> {} {}",
+            sc.icon.name, sc.icon.filename, sc.icon.parameters
+        );
     }
     for f in inst.files() {
         let _ = writeln!(s, "file={} -> {}", f.source, f.destination);
@@ -89,7 +117,11 @@ pub(crate) fn inno_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
         if is_decompression_bomb(data.len(), total) {
             return Err(bomb_error("inno", data.len(), total));
         }
-        let name = if file.destination.is_empty() { file.source.clone() } else { file.destination.clone() };
+        let name = if file.destination.is_empty() {
+            file.source.clone()
+        } else {
+            file.destination.clone()
+        };
         out.push(ExtractedEntry {
             name: name.replace('\\', "/"),
             size_real: content.len() as u64,
@@ -106,7 +138,10 @@ pub(crate) fn inno_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 pub(crate) fn inno_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     Ok(inno_to_memory(data)?
         .into_iter()
-        .map(|e| EntryInfo { name: e.name, size: e.size_real })
+        .map(|e| EntryInfo {
+            name: e.name,
+            size: e.size_real,
+        })
         .collect())
 }
 

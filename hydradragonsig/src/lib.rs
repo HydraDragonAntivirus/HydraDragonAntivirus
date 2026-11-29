@@ -7,10 +7,10 @@ pub mod utils;
 
 use anyhow::{Context, Result};
 use models::{
-    ArchiveMemberResult, BehaviorTrace, CoreData, CoreInitOptions, Finding, MemoryScanContext, ParentInfo,
-    ScanReport, ScanResultCode, UnpackConfig, Verdict,
+    ArchiveMemberResult, BehaviorTrace, CoreData, CoreInitOptions, Finding, MemoryScanContext,
+    ParentInfo, ScanReport, ScanResultCode, UnpackConfig, Verdict,
 };
-use rules::{aggregate_verdict, RuleEvalOptions, RuleSet};
+use rules::{RuleEvalOptions, RuleSet, aggregate_verdict};
 use scanner::{HydraScanner, ScanContext, ScannerConfig};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -219,7 +219,12 @@ fn evaluate_rules(report: &mut ScanReport, bytes: &[u8], rules: &RuleSet, option
     );
 }
 
-fn finalize_report_metadata(report: &mut ScanReport, bytes: &[u8], rules: &RuleSet, options: &ScanOptions) {
+fn finalize_report_metadata(
+    report: &mut ScanReport,
+    bytes: &[u8],
+    rules: &RuleSet,
+    options: &ScanOptions,
+) {
     if options.compute_hashes && report.hashes.sha256.is_empty() && !bytes.is_empty() {
         report.hashes = crate::utils::hash::hashes(bytes);
     }
@@ -238,12 +243,7 @@ fn finalize_report_metadata(report: &mut ScanReport, bytes: &[u8], rules: &RuleS
     report.statistics.infections_found = report
         .findings
         .iter()
-        .filter(|finding| {
-            matches!(
-                finding.verdict,
-                Verdict::Malware | Verdict::Pua
-            )
-        })
+        .filter(|finding| matches!(finding.verdict, Verdict::Malware | Verdict::Pua))
         .count() as u32;
     report.statistics.suspicious_found = report
         .findings
@@ -297,7 +297,14 @@ fn scan_archive_members_from_bytes(
     depth: u32,
 ) -> Result<ArchiveScanOutput> {
     if scanner::cfb::is_cfb(bytes) {
-        return Ok(scan_cfb_members(parent_path, bytes, rules, options, scanner_config, depth));
+        return Ok(scan_cfb_members(
+            parent_path,
+            bytes,
+            rules,
+            options,
+            scanner_config,
+            depth,
+        ));
     }
     let mut output = ArchiveScanOutput::default();
     let mut archive = match ZipArchive::new(Cursor::new(bytes)) {
@@ -308,7 +315,10 @@ fn scan_archive_members_from_bytes(
     for index in 0..archive.len() {
         // An encrypted or broken member is recorded and skipped: it must not end the
         // scan of the other members (and of the archive itself).
-        let entry_name = archive.name_for_index(index).unwrap_or("").replace('\\', "/");
+        let entry_name = archive
+            .name_for_index(index)
+            .unwrap_or("")
+            .replace('\\', "/");
         let mut member = match archive.by_index(index) {
             Ok(m) => m,
             Err(_) => {
@@ -369,7 +379,17 @@ fn scan_archive_members_from_bytes(
             continue;
         }
 
-        if scan_member(&mut output, name, virtual_path, member_bytes, size, rules, options, scanner_config, depth) {
+        if scan_member(
+            &mut output,
+            name,
+            virtual_path,
+            member_bytes,
+            size,
+            rules,
+            options,
+            scanner_config,
+            depth,
+        ) {
             break;
         }
     }
@@ -398,8 +418,12 @@ fn scan_member(
     scanner_config: &ScannerConfig,
     depth: u32,
 ) -> bool {
-    let member_report = match HydraScanner::scan_bytes(member_bytes, PathBuf::from(virtual_path.clone()), scanner_config)
-        .and_then(|ctx| finalize_scan_context(ctx, rules, options, scanner_config, depth))
+    let member_report = match HydraScanner::scan_bytes(
+        member_bytes,
+        PathBuf::from(virtual_path.clone()),
+        scanner_config,
+    )
+    .and_then(|ctx| finalize_scan_context(ctx, rules, options, scanner_config, depth))
     {
         Ok(r) => r,
         Err(_) => {
@@ -424,13 +448,16 @@ fn scan_member(
         size: member_report.file_size,
         depth,
     });
-    output.members.extend(member_report.archive_members.iter().cloned());
+    output
+        .members
+        .extend(member_report.archive_members.iter().cloned());
 
     let mut member_findings = member_report.findings;
     prefix_archive_findings(&mut member_findings, &virtual_path);
     output.findings.extend(member_findings);
 
-    (options.unpack_config.break_on_threat || options.core_options.break_archive_scan) && result_code.is_infected()
+    (options.unpack_config.break_on_threat || options.core_options.break_archive_scan)
+        && result_code.is_infected()
 }
 
 /// Streams of a compound file (OLE2) as members; a `\x01Ole10Native` stream
@@ -468,14 +495,34 @@ fn scan_cfb_members(
             .ends_with("\\x01Ole10Native")
             .then(|| scanner::cfb::ole10native_payload(&stream.data))
             .flatten();
-        if scan_member(&mut output, stream.path.clone(), virtual_path, stream.data, stream.size, rules, options, scanner_config, depth) {
+        if scan_member(
+            &mut output,
+            stream.path.clone(),
+            virtual_path,
+            stream.data,
+            stream.size,
+            rules,
+            options,
+            scanner_config,
+            depth,
+        ) {
             break;
         }
         if let Some((file_name, payload)) = embedded {
             let name = format!("{}/{}", stream.path, file_name);
             let path = format!("archive://{}!{}", parent_path.display(), name);
             let size = payload.len() as u64;
-            if scan_member(&mut output, name, path, payload, size, rules, options, scanner_config, depth) {
+            if scan_member(
+                &mut output,
+                name,
+                path,
+                payload,
+                size,
+                rules,
+                options,
+                scanner_config,
+                depth,
+            ) {
                 break;
             }
         }
@@ -498,29 +545,48 @@ mod tests {
     fn scan(bytes: Vec<u8>, yaml: &str) -> ScanReport {
         let rules = RuleSet::from_yaml_str(yaml).expect("rules");
         assert!(rules.warnings().is_empty(), "{:?}", rules.warnings());
-        let ctx = MemoryScanContext { buffer: bytes, identifier: "sample".into(), base_address: None };
+        let ctx = MemoryScanContext {
+            buffer: bytes,
+            identifier: "sample".into(),
+            base_address: None,
+        };
         scan_memory(&ctx, &rules, &ScanOptions::default()).expect("scan")
     }
 
     #[test]
     fn format_structures_reported_without_rules_using_them() {
         let elf = scan(scanner::elf::tests::build_elf64(&["mprotect"]), "rules: []");
-        assert!(elf.elf.is_some() && elf.dotnet.is_none() && elf.macho.is_none() && elf.pdf.is_none());
+        assert!(
+            elf.elf.is_some() && elf.dotnet.is_none() && elf.macho.is_none() && elf.pdf.is_none()
+        );
         assert!(elf.features.contains_key("elf_import_count"));
-        let macho = scan(scanner::macho::tests::build_macho64(0x0100_000c, &[]), "rules: []");
+        let macho = scan(
+            scanner::macho::tests::build_macho64(0x0100_000c, &[]),
+            "rules: []",
+        );
         assert!(macho.macho.is_some() && macho.features.contains_key("macho_dylib_count"));
-        let dotnet = scan(scanner::dotnet::tests::build_dotnet_pe(&["hello world string"], "lib"), "rules: []");
+        let dotnet = scan(
+            scanner::dotnet::tests::build_dotnet_pe(&["hello world string"], "lib"),
+            "rules: []",
+        );
         assert!(dotnet.dotnet.is_some() && dotnet.features.contains_key("dotnet_type_count"));
-        let pdf = scan(scanner::pdf::tests::build_pdf("app.alert(1)", 0), "rules: []");
+        let pdf = scan(
+            scanner::pdf::tests::build_pdf("app.alert(1)", 0),
+            "rules: []",
+        );
         assert!(pdf.pdf.is_some() && pdf.features.contains_key("pdf_js_count"));
         assert!(scan(b"plain text".to_vec(), "rules: []").elf.is_none());
     }
 
     #[test]
     fn apk_profile_in_report_and_feature_rules() {
-        let dex = scanner::dex::tests::build_dex(&["Lcom/foo/Bar;", "onCreate"], &[0], &[0], &[(0, 1)]);
+        let dex =
+            scanner::dex::tests::build_dex(&["Lcom/foo/Bar;", "onCreate"], &[0], &[0], &[(0, 1)]);
         let manifest = b"\x03\x00\x08\x00 android.permission.SEND_SMS android.permission.READ_SMS android.permission.RECEIVE_SMS ";
-        let apk = scanner::apk::tests::zip_of(&[("AndroidManifest.xml", manifest), ("classes.dex", &dex)]);
+        let apk = scanner::apk::tests::zip_of(&[
+            ("AndroidManifest.xml", manifest),
+            ("classes.dex", &dex),
+        ]);
         let report = scan(
             apk,
             r#"
@@ -543,7 +609,14 @@ rules:
         assert_eq!(apk.features.len(), scanner::apk::APK_TREE_FEATURE_COUNT);
         assert_eq!(apk.features["sms_trio"], 1.0);
         assert_eq!(report.features["apk_dex_methods"], serde_json::json!(1.0));
-        assert!(report.findings.iter().any(|f| f.rule_id == "TEST-APK-SMS-TRIO"), "{:?}", report.findings);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "TEST-APK-SMS-TRIO"),
+            "{:?}",
+            report.findings
+        );
         let json = serde_json::to_value(&report).unwrap();
         assert!(json["apk"]["features"]["dex_classes"].is_number());
         assert!(json.get("dex").is_none(), "the APK itself is not a DEX");
@@ -573,8 +646,12 @@ rules:
         assert!(rules.warnings().is_empty(), "{:?}", rules.warnings());
         let bytes = b"some bytes to scan".to_vec();
         let mut report = scan(bytes.clone(), "rules: []");
-        report.features.insert("ml_pe_probability".into(), serde_json::json!(0.97));
-        report.features.insert("ml_url_max_prob".into(), serde_json::json!(0.8));
+        report
+            .features
+            .insert("ml_pe_probability".into(), serde_json::json!(0.97));
+        report
+            .features
+            .insert("ml_url_max_prob".into(), serde_json::json!(0.8));
         let options = rules::RuleEvalOptions {
             profile_rules: false,
             parallel_rules: false,
@@ -584,13 +661,24 @@ rules:
         };
         rules.evaluate_into(&mut report, &bytes, options);
         // The other feature made the engine rebuild the feature map: the ml_* results survive it.
-        assert_eq!(report.features["ml_pe_probability"], serde_json::json!(0.97));
-        assert!(report.findings.iter().any(|f| f.rule_id == "TEST-ML-PE"), "{:?}", report.findings);
+        assert_eq!(
+            report.features["ml_pe_probability"],
+            serde_json::json!(0.97)
+        );
+        assert!(
+            report.findings.iter().any(|f| f.rule_id == "TEST-ML-PE"),
+            "{:?}",
+            report.findings
+        );
 
         let low = RuleSet::from_yaml_str(yaml).expect("rules");
         let mut clean = scan(bytes.clone(), "rules: []");
-        clean.features.insert("ml_pe_probability".into(), serde_json::json!(0.2));
-        clean.features.insert("ml_url_max_prob".into(), serde_json::json!(0.8));
+        clean
+            .features
+            .insert("ml_pe_probability".into(), serde_json::json!(0.2));
+        clean
+            .features
+            .insert("ml_url_max_prob".into(), serde_json::json!(0.8));
         low.evaluate_into(&mut clean, &bytes, options);
         assert!(!clean.findings.iter().any(|f| f.rule_id == "TEST-ML-PE"));
     }
@@ -601,7 +689,14 @@ rules:
             "rules:\n  - id: X\n    title: x\n    severity: low\n    conditions:\n      - type: feature_gte\n        name: ml_no_such_model\n        value: 1\n",
         )
         .unwrap();
-        assert!(rules.warnings().iter().any(|w| w.contains("ml_no_such_model")), "{:?}", rules.warnings());
+        assert!(
+            rules
+                .warnings()
+                .iter()
+                .any(|w| w.contains("ml_no_such_model")),
+            "{:?}",
+            rules.warnings()
+        );
     }
 
     #[test]
@@ -610,13 +705,23 @@ rules:
             "rules:\n  - id: X\n    title: x\n    severity: low\n    conditions:\n      - type: feature_gte\n        name: apk_no_such_feature\n        value: 1\n",
         )
         .unwrap();
-        assert!(rules.warnings().iter().any(|w| w.contains("apk_no_such_feature")), "{:?}", rules.warnings());
+        assert!(
+            rules
+                .warnings()
+                .iter()
+                .any(|w| w.contains("apk_no_such_feature")),
+            "{:?}",
+            rules.warnings()
+        );
     }
 
     #[test]
     fn compound_file_streams_and_embedded_objects_are_scanned() {
         let big = vec![0x41u8; 4096];
-        let native = scanner::cfb::tests::ole10native("dropper.js", b"var s = new ActiveXObject('WScript.Shell');");
+        let native = scanner::cfb::tests::ole10native(
+            "dropper.js",
+            b"var s = new ActiveXObject('WScript.Shell');",
+        );
         let file = scanner::cfb::tests::build_cfb(b"plain stream text", &big, &native);
 
         let report = scan(
@@ -635,17 +740,37 @@ rules:
         value: "WScript.Shell"
 "#,
         );
-        let names: Vec<&str> = report.archive_members.iter().map(|m| m.name.as_str()).collect();
-        assert!(names.contains(&"Big") && names.contains(&"Small"), "{names:?}");
-        let finding = report.findings.iter().find(|f| f.rule_id == "TEST-OLE-EMBEDDED-SCRIPT").expect("finding");
-        assert!(finding.evidence[0].ends_with("Store/\\x01Ole10Native/dropper.js"), "{:?}", finding.evidence);
+        let names: Vec<&str> = report
+            .archive_members
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"Big") && names.contains(&"Small"),
+            "{names:?}"
+        );
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "TEST-OLE-EMBEDDED-SCRIPT")
+            .expect("finding");
+        assert!(
+            finding.evidence[0].ends_with("Store/\\x01Ole10Native/dropper.js"),
+            "{:?}",
+            finding.evidence
+        );
         assert_eq!(report.verdict, Verdict::Malware);
 
         let clean = scan(
             file,
             "rules:\n  - id: NOPE\n    title: x\n    severity: low\n    conditions:\n      - type: string_contains\n        value: \"never-present-marker\"\n",
         );
-        assert_eq!(clean.archive_members.len(), 4, "3 streams + 1 embedded file: {:?}", clean.archive_members);
+        assert_eq!(
+            clean.archive_members.len(),
+            4,
+            "3 streams + 1 embedded file: {:?}",
+            clean.archive_members
+        );
         assert!(clean.findings.is_empty());
     }
 }

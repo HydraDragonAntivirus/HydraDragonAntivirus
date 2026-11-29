@@ -291,12 +291,22 @@ pub enum ExprNode {
     /// A value an atomic effect produces when it runs (`what`: 0 = RFLAGS after it,
     /// 1 = RAX after `cmpxchg`, which holds the old memory value either way). The
     /// recompiled code stores it right after the effect; nothing can compute it.
-    EffectOut { id: u32, what: u8 },
+    EffectOut {
+        id: u32,
+        what: u8,
+    },
     /// RFLAGS as they were when the lifted code was entered (what a `pushfq` stores
     /// before anything changed the flags). The recompiled code saves them on entry.
     EntryRflags,
-    CallRet { call_id: u32, reg: ArchReg },
-    Load { addr: ExprId, width: u8, mem_ver: u32 },
+    CallRet {
+        call_id: u32,
+        reg: ArchReg,
+    },
+    Load {
+        addr: ExprId,
+        width: u8,
+        mem_ver: u32,
+    },
     Add(ExprId, ExprId),
     Sub(ExprId, ExprId),
     Mul(ExprId, ExprId),
@@ -314,9 +324,20 @@ pub enum ExprNode {
     MulHiS(ExprId, ExprId),
     Not(ExprId),
     Neg(ExprId),
-    SExt { val: ExprId, from_bits: u8 },
-    Cmp { pred: CondPred, lhs: ExprId, rhs: ExprId },
-    Select { cond: ExprId, if_true: ExprId, if_false: ExprId },
+    SExt {
+        val: ExprId,
+        from_bits: u8,
+    },
+    Cmp {
+        pred: CondPred,
+        lhs: ExprId,
+        rhs: ExprId,
+    },
+    Select {
+        cond: ExprId,
+        if_true: ExprId,
+        if_false: ExprId,
+    },
     EntryFlag(u8),
     Cr8Read(u32),
     Opaque(u32),
@@ -576,7 +597,9 @@ impl ExprArena {
                 }
                 (z, 0)
             }
-            ExprNode::Select { if_true, if_false, .. } => {
+            ExprNode::Select {
+                if_true, if_false, ..
+            } => {
                 let (zt, ot) = self.known_bits_depth(*if_true, d, budget);
                 let (zf, of) = self.known_bits_depth(*if_false, d, budget);
                 (zt & zf, ot & of)
@@ -726,7 +749,15 @@ impl ExprArena {
         }
         // Distribute Select over constant addition: Select(c, x, y) + k -> Select(c, x + k, y + k)
         if self.select_dist_depth < 3 {
-            if let (ExprNode::Select { cond, if_true, if_false }, Some(k)) = (&na, self.as_const(b)) {
+            if let (
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                },
+                Some(k),
+            ) = (&na, self.as_const(b))
+            {
                 self.select_dist_depth += 1;
                 let t = self.add_const(*if_true, k);
                 let f = self.add_const(*if_false, k);
@@ -751,7 +782,10 @@ impl ExprArena {
         }
 
         // MBA: (x ^ y) + 2*(x & y) -> x + y  AND  (x ^ y) + ((x & y) << 1) -> x + y
-        if let Some(res) = self.match_mba_add_xor_and(a, b).or_else(|| self.match_mba_add_xor_and(b, a)) {
+        if let Some(res) = self
+            .match_mba_add_xor_and(a, b)
+            .or_else(|| self.match_mba_add_xor_and(b, a))
+        {
             return res;
         }
         // MBA: (x | y) + (x & y) -> x + y
@@ -798,22 +832,55 @@ impl ExprArena {
                 *const_sum = const_sum.wrapping_add(c.wrapping_mul(coeff));
                 true
             }
-            ExprNode::Neg(x) => {
-                self.collect_linear_terms(*x, coeff.wrapping_neg(), depth + 1, terms, const_sum, const_count)
-            }
+            ExprNode::Neg(x) => self.collect_linear_terms(
+                *x,
+                coeff.wrapping_neg(),
+                depth + 1,
+                terms,
+                const_sum,
+                const_count,
+            ),
             ExprNode::Add(x, y) => {
                 self.collect_linear_terms(*x, coeff, depth + 1, terms, const_sum, const_count)
-                    && self.collect_linear_terms(*y, coeff, depth + 1, terms, const_sum, const_count)
+                    && self.collect_linear_terms(
+                        *y,
+                        coeff,
+                        depth + 1,
+                        terms,
+                        const_sum,
+                        const_count,
+                    )
             }
             ExprNode::Sub(x, y) => {
                 self.collect_linear_terms(*x, coeff, depth + 1, terms, const_sum, const_count)
-                    && self.collect_linear_terms(*y, coeff.wrapping_neg(), depth + 1, terms, const_sum, const_count)
+                    && self.collect_linear_terms(
+                        *y,
+                        coeff.wrapping_neg(),
+                        depth + 1,
+                        terms,
+                        const_sum,
+                        const_count,
+                    )
             }
             ExprNode::Mul(x, y) => {
                 if let Some(k) = self.as_const(*y) {
-                    self.collect_linear_terms(*x, coeff.wrapping_mul(k), depth + 1, terms, const_sum, const_count)
+                    self.collect_linear_terms(
+                        *x,
+                        coeff.wrapping_mul(k),
+                        depth + 1,
+                        terms,
+                        const_sum,
+                        const_count,
+                    )
                 } else if let Some(k) = self.as_const(*x) {
-                    self.collect_linear_terms(*y, coeff.wrapping_mul(k), depth + 1, terms, const_sum, const_count)
+                    self.collect_linear_terms(
+                        *y,
+                        coeff.wrapping_mul(k),
+                        depth + 1,
+                        terms,
+                        const_sum,
+                        const_count,
+                    )
                 } else {
                     if terms.len() >= 24 {
                         return false;
@@ -908,7 +975,11 @@ impl ExprArena {
         })
     }
 
-    fn match_mba_add_xor_and(&mut self, maybe_xor: ExprId, maybe_mul_or_shl: ExprId) -> Option<ExprId> {
+    fn match_mba_add_xor_and(
+        &mut self,
+        maybe_xor: ExprId,
+        maybe_mul_or_shl: ExprId,
+    ) -> Option<ExprId> {
         let ExprNode::Xor(xa, xb) = self.get(maybe_xor).clone() else {
             return None;
         };
@@ -1040,7 +1111,11 @@ impl ExprArena {
             Some(1) => return self.sar_const_63(a),
             _ => {}
         }
-        self.intern_node(if signed { ExprNode::MulHiS(a, b) } else { ExprNode::MulHiU(a, b) })
+        self.intern_node(if signed {
+            ExprNode::MulHiS(a, b)
+        } else {
+            ExprNode::MulHiU(a, b)
+        })
     }
 
     fn sar_const_63(&mut self, a: ExprId) -> ExprId {
@@ -1135,7 +1210,15 @@ impl ExprArena {
         }
         // Select(c, x, y) & m -> Select(c, x & m, y & m)
         if self.select_dist_depth < 3 {
-            if let (ExprNode::Select { cond, if_true, if_false }, Some(m)) = (&na, self.as_const(b)) {
+            if let (
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                },
+                Some(m),
+            ) = (&na, self.as_const(b))
+            {
                 self.select_dist_depth += 1;
                 let t = self.and_const(*if_true, m);
                 let f = self.and_const(*if_false, m);
@@ -1150,12 +1233,23 @@ impl ExprArena {
     /// `a < b` / `b <= a`, ...): one is 1 exactly when the other is 0. VM handlers
     /// build opaque branch conditions as `cmp | !cmp`, which is always 1.
     fn are_complementary_cmps(&self, x: ExprId, y: ExprId) -> bool {
-        let (ExprNode::Cmp { pred: p, lhs: a, rhs: b }, ExprNode::Cmp { pred: q, lhs: c, rhs: d }) =
-            (self.get(x), self.get(y))
+        let (
+            ExprNode::Cmp {
+                pred: p,
+                lhs: a,
+                rhs: b,
+            },
+            ExprNode::Cmp {
+                pred: q,
+                lhs: c,
+                rhs: d,
+            },
+        ) = (self.get(x), self.get(y))
         else {
             return false;
         };
-        (c == a && d == b && *q == p.invert()) || (c == b && d == a && *q == p.invert().swap_operands())
+        (c == a && d == b && *q == p.invert())
+            || (c == b && d == a && *q == p.invert().swap_operands())
     }
 
     pub fn or(&mut self, raw_a: ExprId, raw_b: ExprId) -> ExprId {
@@ -1239,12 +1333,23 @@ impl ExprArena {
             return r;
         }
         // MBA: (a ^ b) | (a & b) -> a | b
-        if let Some(r) = self.match_mba_or_xor_and(a, b).or_else(|| self.match_mba_or_xor_and(b, a)) {
+        if let Some(r) = self
+            .match_mba_or_xor_and(a, b)
+            .or_else(|| self.match_mba_or_xor_and(b, a))
+        {
             return r;
         }
         // Select(c, x, y) | m -> Select(c, x | m, y | m)
         if self.select_dist_depth < 3 {
-            if let (ExprNode::Select { cond, if_true, if_false }, Some(m)) = (&na, self.as_const(b)) {
+            if let (
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                },
+                Some(m),
+            ) = (&na, self.as_const(b))
+            {
                 self.select_dist_depth += 1;
                 let t = self.or_const(*if_true, m);
                 let f = self.or_const(*if_false, m);
@@ -1256,7 +1361,9 @@ impl ExprArena {
     }
 
     fn match_mba_or_and_not(&mut self, a: ExprId, b: ExprId) -> Option<ExprId> {
-        let (ExprNode::And(x1, x2), ExprNode::And(y1, y2)) = (self.get(a).clone(), self.get(b).clone()) else {
+        let (ExprNode::And(x1, x2), ExprNode::And(y1, y2)) =
+            (self.get(a).clone(), self.get(b).clone())
+        else {
             return None;
         };
         let is_not_pair = |u: ExprId, v: ExprId| -> bool {
@@ -1279,11 +1386,18 @@ impl ExprArena {
     }
 
     fn match_mba_or_xor_from_ands(&mut self, a: ExprId, b: ExprId) -> Option<ExprId> {
-        let (ExprNode::And(x1, x2), ExprNode::And(y1, y2)) = (self.get(a).clone(), self.get(b).clone()) else {
+        let (ExprNode::And(x1, x2), ExprNode::And(y1, y2)) =
+            (self.get(a).clone(), self.get(b).clone())
+        else {
             return None;
         };
         let is_not_of = |cand_not: ExprId, base: ExprId| matches!(self.get(cand_not), ExprNode::Not(n) if *n == base);
-        let pairs = [(x1, x2, y1, y2), (x1, x2, y2, y1), (x2, x1, y1, y2), (x2, x1, y2, y1)];
+        let pairs = [
+            (x1, x2, y1, y2),
+            (x1, x2, y2, y1),
+            (x2, x1, y1, y2),
+            (x2, x1, y2, y1),
+        ];
         for (p, nq, np, q) in pairs {
             if is_not_of(nq, q) && is_not_of(np, p) {
                 return Some(self.xor(p, q));
@@ -1293,7 +1407,9 @@ impl ExprArena {
     }
 
     fn match_mba_or_xor_and(&mut self, maybe_xor: ExprId, maybe_and: ExprId) -> Option<ExprId> {
-        let (ExprNode::Xor(xa, xb), ExprNode::And(aa, ab)) = (self.get(maybe_xor).clone(), self.get(maybe_and).clone()) else {
+        let (ExprNode::Xor(xa, xb), ExprNode::And(aa, ab)) =
+            (self.get(maybe_xor).clone(), self.get(maybe_and).clone())
+        else {
             return None;
         };
         if (xa == aa && xb == ab) || (xa == ab && xb == aa) {
@@ -1361,7 +1477,15 @@ impl ExprArena {
         }
         // Select(c, x, y) ^ k -> Select(c, x ^ k, y ^ k)
         if self.select_dist_depth < 3 {
-            if let (ExprNode::Select { cond, if_true, if_false }, Some(k)) = (&na, self.as_const(b)) {
+            if let (
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                },
+                Some(k),
+            ) = (&na, self.as_const(b))
+            {
                 self.select_dist_depth += 1;
                 let t = self.xor_const(*if_true, k);
                 let f = self.xor_const(*if_false, k);
@@ -1513,7 +1637,11 @@ impl ExprArena {
         if let Some(c) = self.as_const(val) {
             return self.const_u64(sign_extend_u64(c, from_bits));
         }
-        if let ExprNode::SExt { val: inner, from_bits: b1 } = self.get(val).clone() {
+        if let ExprNode::SExt {
+            val: inner,
+            from_bits: b1,
+        } = self.get(val).clone()
+        {
             if b1 <= from_bits {
                 return self.sext(inner, b1);
             }
@@ -1531,7 +1659,11 @@ impl ExprArena {
 
     fn extract_two_valued_state_key(&self, id: ExprId) -> Option<(ExprId, u64, u64)> {
         match self.get(id) {
-            ExprNode::Select { cond, if_true, if_false } => {
+            ExprNode::Select {
+                cond,
+                if_true,
+                if_false,
+            } => {
                 let k_t = self.as_const(*if_true)?;
                 let k_f = self.as_const(*if_false)?;
                 Some((*cond, k_t, k_f))
@@ -1574,7 +1706,11 @@ impl ExprArena {
         // in normal form the same test is recognised wherever it appears, and the
         // `Select` arms can be specialised by it.
         if matches!(pred, CondPred::Eq | CondPred::Ne) {
-            let (l, r) = if self.as_const(lhs).is_some() { (rhs, lhs) } else { (lhs, rhs) };
+            let (l, r) = if self.as_const(lhs).is_some() {
+                (rhs, lhs)
+            } else {
+                (lhs, rhs)
+            };
             if let Some(k2) = self.as_const(r) {
                 let moved = match self.get(l).clone() {
                     ExprNode::Add(y, k) => self.as_const(k).map(|k1| (y, k2.wrapping_sub(k1))),
@@ -1604,8 +1740,14 @@ impl ExprArena {
         }
         // Fold `Cmp(Eq, Cmp(p, a, b), 0)` -> `Cmp(p.invert(), a, b)`
         // Fold `Cmp(Ne, Cmp(p, a, b), 0)` -> `Cmp(p, a, b)`
-        if let (ExprNode::Cmp { pred: ip, lhs: il, rhs: ir }, Some(0)) =
-            (self.get(lhs).clone(), self.as_const(rhs))
+        if let (
+            ExprNode::Cmp {
+                pred: ip,
+                lhs: il,
+                rhs: ir,
+            },
+            Some(0),
+        ) = (self.get(lhs).clone(), self.as_const(rhs))
         {
             if pred == CondPred::Eq {
                 return self.cmp(ip.invert(), il, ir);
@@ -1614,8 +1756,14 @@ impl ExprArena {
                 return self.cmp(ip, il, ir);
             }
         }
-        if let (Some(0), ExprNode::Cmp { pred: ip, lhs: il, rhs: ir }) =
-            (self.as_const(lhs), self.get(rhs).clone())
+        if let (
+            Some(0),
+            ExprNode::Cmp {
+                pred: ip,
+                lhs: il,
+                rhs: ir,
+            },
+        ) = (self.as_const(lhs), self.get(rhs).clone())
         {
             if pred == CondPred::Eq {
                 return self.cmp(ip.invert(), il, ir);
@@ -1655,7 +1803,12 @@ impl ExprArena {
         let (zl, ol) = self.known_bits(lhs);
         if matches!(
             pred,
-            CondPred::Eq | CondPred::Ne | CondPred::Ult | CondPred::Ule | CondPred::Ugt | CondPred::Uge
+            CondPred::Eq
+                | CondPred::Ne
+                | CondPred::Ult
+                | CondPred::Ule
+                | CondPred::Ugt
+                | CondPred::Uge
         ) {
             let (zr, or) = self.known_bits(rhs);
             match pred {
@@ -1718,13 +1871,23 @@ impl ExprArena {
         // access; left as they were, codegen emitted every unreachable level (a
         // 232-instruction VM stub came out as 920 native instructions). `cond` is
         // hash-consed, so an id comparison is enough.
-        while let ExprNode::Select { cond: c2, if_true: t2, .. } = *self.get(if_true) {
+        while let ExprNode::Select {
+            cond: c2,
+            if_true: t2,
+            ..
+        } = *self.get(if_true)
+        {
             if c2 != cond {
                 break;
             }
             if_true = t2;
         }
-        while let ExprNode::Select { cond: c2, if_false: f2, .. } = *self.get(if_false) {
+        while let ExprNode::Select {
+            cond: c2,
+            if_false: f2,
+            ..
+        } = *self.get(if_false)
+        {
             if c2 != cond {
                 break;
             }
@@ -1780,12 +1943,16 @@ impl ExprArena {
     pub fn as_stack_offset(&self, id: ExprId) -> Option<(StackSpace, i64)> {
         match self.get(id) {
             ExprNode::StackBase => Some((StackSpace::CallerStack, 0)),
-            ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => Some((StackSpace::AlignedScratch(*bid), 0)),
+            ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => {
+                Some((StackSpace::AlignedScratch(*bid), 0))
+            }
             ExprNode::Add(base, off_id) => {
                 let k = self.as_const(*off_id)? as i64;
                 match self.get(*base) {
                     ExprNode::StackBase => Some((StackSpace::CallerStack, k)),
-                    ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => Some((StackSpace::AlignedScratch(*bid), k)),
+                    ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => {
+                        Some((StackSpace::AlignedScratch(*bid), k))
+                    }
                     _ => None,
                 }
             }
@@ -1793,7 +1960,9 @@ impl ExprArena {
                 let k = self.as_const(*off_id)? as i64;
                 match self.get(*base) {
                     ExprNode::StackBase => Some((StackSpace::CallerStack, k.wrapping_neg())),
-                    ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => Some((StackSpace::AlignedScratch(*bid), k.wrapping_neg())),
+                    ExprNode::AlignedBase(bid) | ExprNode::AlignedDyn(bid, _) => {
+                        Some((StackSpace::AlignedScratch(*bid), k.wrapping_neg()))
+                    }
                     _ => None,
                 }
             }
@@ -1844,7 +2013,11 @@ impl ExprArena {
                     stack.push(*a);
                     stack.push(*b);
                 }
-                ExprNode::Select { cond, if_true, if_false } => {
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                } => {
                     stack.push(*cond);
                     stack.push(*if_true);
                     stack.push(*if_false);
@@ -1906,79 +2079,147 @@ impl ExprArena {
             }
             ExprNode::SExt { val, from_bits } => {
                 let nv = self.substitute_memo(val, from, to, memo);
-                if nv == val { id } else { self.sext(nv, from_bits) }
+                if nv == val {
+                    id
+                } else {
+                    self.sext(nv, from_bits)
+                }
             }
-            ExprNode::Load { addr, width, mem_ver } => {
+            ExprNode::Load {
+                addr,
+                width,
+                mem_ver,
+            } => {
                 let na = self.substitute_memo(addr, from, to, memo);
-                if na == addr { id } else { self.load(na, width, mem_ver) }
+                if na == addr {
+                    id
+                } else {
+                    self.load(na, width, mem_ver)
+                }
             }
             ExprNode::Add(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.add(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.add(na, nb)
+                }
             }
             ExprNode::Sub(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.sub(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.sub(na, nb)
+                }
             }
             ExprNode::Mul(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.mul(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.mul(na, nb)
+                }
             }
             ExprNode::And(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.and(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.and(na, nb)
+                }
             }
             ExprNode::Or(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.or(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.or(na, nb)
+                }
             }
             ExprNode::Xor(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.xor(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.xor(na, nb)
+                }
             }
             ExprNode::Shl(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.shl(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.shl(na, nb)
+                }
             }
             ExprNode::Shr(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.shr(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.shr(na, nb)
+                }
             }
             ExprNode::Sar(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.sar(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.sar(na, nb)
+                }
             }
             ExprNode::Rol(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.rol(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.rol(na, nb)
+                }
             }
             ExprNode::MulHiU(a, b) | ExprNode::MulHiS(a, b) => {
                 let signed = matches!(self.get(id), ExprNode::MulHiS(..));
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.mul_hi(na, nb, signed) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.mul_hi(na, nb, signed)
+                }
             }
             ExprNode::Ror(a, b) => {
                 let na = self.substitute_memo(a, from, to, memo);
                 let nb = self.substitute_memo(b, from, to, memo);
-                if na == a && nb == b { id } else { self.ror(na, nb) }
+                if na == a && nb == b {
+                    id
+                } else {
+                    self.ror(na, nb)
+                }
             }
             ExprNode::Cmp { pred, lhs, rhs } => {
                 let nl = self.substitute_memo(lhs, from, to, memo);
                 let nr = self.substitute_memo(rhs, from, to, memo);
-                if nl == lhs && nr == rhs { id } else { self.cmp(pred, nl, nr) }
+                if nl == lhs && nr == rhs {
+                    id
+                } else {
+                    self.cmp(pred, nl, nr)
+                }
             }
-            ExprNode::Select { cond, if_true, if_false } => {
+            ExprNode::Select {
+                cond,
+                if_true,
+                if_false,
+            } => {
                 let nc = self.substitute_memo(cond, from, to, memo);
                 let nt = self.substitute_memo(if_true, from, to, memo);
                 let nf = self.substitute_memo(if_false, from, to, memo);
@@ -2135,7 +2376,14 @@ impl SymStack {
         let hi_bytes = w - lo_bytes;
         self.write_scalar(arena, space, off, lo_bytes, val, mem_ver);
         let hi_val = arena.shr_const(val, (lo_bytes as u64) * 8);
-        self.write_scalar(arena, space, off + lo_bytes as i64, hi_bytes, hi_val, mem_ver);
+        self.write_scalar(
+            arena,
+            space,
+            off + lo_bytes as i64,
+            hi_bytes,
+            hi_val,
+            mem_ver,
+        );
     }
 
     /// Records a new aligned frame made from RSP = caller-stack offset `poff` (see
@@ -2396,7 +2644,10 @@ mod tests {
         let combined = a.add(lhs, t4);
         let collapsed = a.add_const(combined, 0xab16_cbae_14a1_a3d1);
 
-        assert_eq!(a.as_stack_offset(collapsed), Some((StackSpace::AlignedScratch(0), -0x10)));
+        assert_eq!(
+            a.as_stack_offset(collapsed),
+            Some((StackSpace::AlignedScratch(0), -0x10))
+        );
     }
 
     #[test]
@@ -2462,7 +2713,11 @@ mod tests {
 
         for (off, expected) in [(-9, b0), (-11, b1), (-10, b2)] {
             let v = stack.read_scalar(&mut a, sp, off, 1, 0);
-            assert!(!a.contains_opaque(v), "slot {off} leaked Opaque: {:?}", a.get(v));
+            assert!(
+                !a.contains_opaque(v),
+                "slot {off} leaked Opaque: {:?}",
+                a.get(v)
+            );
             assert_eq!(a.known_bits(v).0 & !1u64, !1u64);
             assert_eq!(v, expected);
         }
@@ -2495,7 +2750,12 @@ mod tests {
                 stack.write_scalar(&mut a, StackSpace::CallerStack, -0x10, 8, xmm12, 0);
                 stack.write_scalar(&mut a, StackSpace::CallerStack, -0x18 + rem, 8, val, 0);
                 let got = stack.read_scalar(&mut a, StackSpace::CallerStack, -0x18 + rem, 8, 0);
-                assert_eq!(got, val, "unaligned offset rem={rem} failed round-trip: {:?}", a.get(got));
+                assert_eq!(
+                    got,
+                    val,
+                    "unaligned offset rem={rem} failed round-trip: {:?}",
+                    a.get(got)
+                );
             }
         }
     }

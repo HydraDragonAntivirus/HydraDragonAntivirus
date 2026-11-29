@@ -18,7 +18,7 @@
 //! the host code; an infector leaves the host's code section intact. `InfectorFinding`
 //! reports which case was seen and the caller decides how to score it.
 
-use crate::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
+use crate::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
 
 /// What emulation found.
 #[derive(Debug, Clone)]
@@ -63,10 +63,13 @@ fn entropy(b: &[u8]) -> f64 {
         c[x as usize] += 1;
     }
     let n = b.len() as f64;
-    c.iter().filter(|&&v| v > 0).map(|&v| {
-        let p = v as f64 / n;
-        -p * p.log2()
-    }).sum()
+    c.iter()
+        .filter(|&&v| v > 0)
+        .map(|&v| {
+            let p = v as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 /// Cheap pre-check, no emulation: does the file have a trailing section the
@@ -74,7 +77,11 @@ fn entropy(b: &[u8]) -> f64 {
 /// addresses to emulate (entry point first when it is in that section).
 pub fn transfer_candidates(sample: &Sample) -> Vec<(u64, bool, u64)> {
     let secs = &sample.sections;
-    let Some((li, last)) = secs.iter().enumerate().max_by_key(|(_, s)| s.virtual_address) else {
+    let Some((li, last)) = secs
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, s)| s.virtual_address)
+    else {
         return Vec::new();
     };
     if last.size_of_raw_data < MIN_BODY_RAW || secs.len() < 2 {
@@ -109,7 +116,8 @@ pub fn transfer_candidates(sample: &Sample) -> Vec<(u64, bool, u64)> {
         while k + 5 <= code.len() && out.len() < MAX_EPO_CANDIDATES + 1 {
             let op = code[k];
             if op == 0xE8 || op == 0xE9 {
-                let rel = i32::from_le_bytes([code[k + 1], code[k + 2], code[k + 3], code[k + 4]]) as i64;
+                let rel =
+                    i32::from_le_bytes([code[k + 1], code[k + 2], code[k + 3], code[k + 4]]) as i64;
                 let at = sva + k as u64;
                 let target = (at as i64 + 5 + rel) as u64;
                 if target >= lo && target < hi {
@@ -152,11 +160,19 @@ fn jump_chain_heads(sample: &Sample, is64: bool) -> Vec<u64> {
     let base = sample.base_addr;
     let bits = if is64 { 64 } else { 32 };
     // (va, bytes) of every executable section but the trailing one.
-    let last_va = sample.sections.iter().map(|s| s.virtual_address).max().unwrap_or(0);
+    let last_va = sample
+        .sections
+        .iter()
+        .map(|s| s.virtual_address)
+        .max()
+        .unwrap_or(0);
     let code: Vec<(u64, &[u8])> = sample
         .sections
         .iter()
-        .filter(|s| s.virtual_address != last_va && s.characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE) != 0)
+        .filter(|s| {
+            s.virtual_address != last_va
+                && s.characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE) != 0
+        })
         .filter_map(|s| {
             let off = s.pointer_to_raw_data as usize;
             let len = (s.size_of_raw_data as usize).min(raw.len().saturating_sub(off));
@@ -164,7 +180,9 @@ fn jump_chain_heads(sample: &Sample, is64: bool) -> Vec<u64> {
         })
         .collect();
     let bytes_at = |va: u64| -> Option<&[u8]> {
-        code.iter().find(|(s, b)| va >= *s && va < *s + b.len() as u64).map(|(s, b)| &b[(va - s) as usize..])
+        code.iter()
+            .find(|(s, b)| va >= *s && va < *s + b.len() as u64)
+            .map(|(s, b)| &b[(va - s) as usize..])
     };
     // Next fragment of the chain from `va`, if `va` starts a short fragment ending
     // in an unconditional direct jmp (no call/ret/branch in between).
@@ -181,7 +199,9 @@ fn jump_chain_heads(sample: &Sample, is64: bool) -> Vec<u64> {
             }
             match i.flow_control() {
                 FlowControl::Next => {}
-                FlowControl::UnconditionalBranch if i.is_jmp_short_or_near() => return Some(i.near_branch_target()),
+                FlowControl::UnconditionalBranch if i.is_jmp_short_or_near() => {
+                    return Some(i.near_branch_target());
+                }
                 // A conditional jump as the last real instruction is still part of
                 // the junk; the chain continues at the jcc target.
                 _ => return None,
@@ -226,7 +246,11 @@ fn jump_chain_heads(sample: &Sample, is64: bool) -> Vec<u64> {
         .filter(|&(t, h)| h >= CHAIN_MIN_HOPS && !inner.contains(&t))
         .collect();
     heads.sort_by(|a, b| b.1.cmp(&a.1));
-    heads.into_iter().take(MAX_EPO_CANDIDATES).map(|(t, _)| t).collect()
+    heads
+        .into_iter()
+        .take(MAX_EPO_CANDIDATES)
+        .map(|(t, _)| t)
+        .collect()
 }
 
 fn host_code_intact(sample: &Sample) -> bool {
@@ -260,12 +284,31 @@ pub fn sample_is_64(data: &[u8]) -> bool {
 pub fn seed_registers(eng: &mut UnpackerEngine, is64: bool) {
     use unicorn_engine::{RegisterX86 as R, unicorn_const::Prot};
     let Some(uc) = eng.unicorn_mut() else { return };
-    if uc.mem_map(SCRATCH, SCRATCH_SIZE, Prot::READ | Prot::WRITE).is_err() {
+    if uc
+        .mem_map(SCRATCH, SCRATCH_SIZE, Prot::READ | Prot::WRITE)
+        .is_err()
+    {
         return;
     }
     let mid = SCRATCH + SCRATCH_SIZE / 2;
     let regs: &[R] = if is64 {
-        &[R::RAX, R::RBX, R::RCX, R::RDX, R::RSI, R::RDI, R::RBP, R::R8, R::R9, R::R10, R::R11, R::R12, R::R13, R::R14, R::R15]
+        &[
+            R::RAX,
+            R::RBX,
+            R::RCX,
+            R::RDX,
+            R::RSI,
+            R::RDI,
+            R::RBP,
+            R::R8,
+            R::R9,
+            R::R10,
+            R::R11,
+            R::R12,
+            R::R13,
+            R::R14,
+            R::R15,
+        ]
     } else {
         &[R::EAX, R::EBX, R::ECX, R::EDX, R::ESI, R::EDI, R::EBP]
     };
@@ -284,7 +327,9 @@ pub fn find_self_decrypting_body(data: &[u8]) -> Option<InfectorFinding> {
     }
     let intact = host_code_intact(&sample);
     for (start, from_epo, transfer_from) in cands {
-        let Ok(s) = Sample::from_bytes(data) else { continue };
+        let Ok(s) = Sample::from_bytes(data) else {
+            continue;
+        };
         let mut eng = UnpackerEngine::new(s, "memory");
         if eng.init_uc().is_err() {
             continue;

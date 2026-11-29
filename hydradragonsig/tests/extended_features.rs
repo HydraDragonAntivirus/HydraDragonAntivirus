@@ -22,7 +22,11 @@ fn scan_bytes(bytes: &[u8], rules: &RuleSet, options: &ScanOptions) -> ScanRepor
 /// - Optional `WIN_CERTIFICATE` (PKCS#7 SignedData) appended in the security directory
 fn build_test_pe(with_resources: bool, with_overlay: bool, signer_cn: Option<&str>) -> Vec<u8> {
     let num_sections: u16 = if with_resources { 2 } else { 1 };
-    let raw_end = if with_resources { 0x600usize } else { 0x400usize };
+    let raw_end = if with_resources {
+        0x600usize
+    } else {
+        0x400usize
+    };
     let mut buf = vec![0u8; raw_end];
 
     // DOS header
@@ -271,7 +275,10 @@ fn build_minimal_pkcs7_with_cn(cn: &str) -> Vec<u8> {
     let signed_data = der_tlv(0x30, &sd_body);
 
     // ContentInfo := SEQ { oid, [0] signed_data }
-    let mut ci_body = der_tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02]);
+    let mut ci_body = der_tlv(
+        0x06,
+        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02],
+    );
     ci_body.extend_from_slice(&der_tlv(0xA0, &signed_data));
     der_tlv(0x30, &ci_body)
 }
@@ -535,7 +542,11 @@ rules:
         },
     );
     assert!(del_str_out.applied);
-    assert!(!std::fs::read_to_string(&prefs_file).unwrap().contains("clean.example"));
+    assert!(
+        !std::fs::read_to_string(&prefs_file)
+            .unwrap()
+            .contains("clean.example")
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -781,7 +792,10 @@ rules:
         h=hosts-entry.example\0";
     let hit = scan(bytes, "TEST-UBO-HIT", 4).expect("four listed references");
     let evidence = format!("{hit:?}");
-    assert!(evidence.contains("https://drop.example/payload/stage/run.exe"), "{evidence}");
+    assert!(
+        evidence.contains("https://drop.example/payload/stage/run.exe"),
+        "{evidence}"
+    );
     assert!(evidence.contains("a.evil-cdn.example"), "{evidence}");
 
     // Exceptions, cosmetic-only hosts and inactive `!#if` blocks never match.
@@ -790,17 +804,26 @@ rules:
         c=https://cosmetic.example/\0\
         n=https://never.example/\0\
         p=https://drop.example/readme.txt\0";
-    assert!(scan(clean, "TEST-UBO-CLEAN", 1).is_none(), "excepted/ignored entries matched");
+    assert!(
+        scan(clean, "TEST-UBO-CLEAN", 1).is_none(),
+        "excepted/ignored entries matched"
+    );
 
     // Scanning the list file itself never reports its own entries; a copy
     // of it elsewhere still does.
     let rules = RuleSet::from_yaml_str_strict(&rule("TEST-UBO-SELF", 1)).expect("valid rules");
     let own = scan_path(&list_path, &rules, &ScanOptions::default()).expect("scan list");
-    assert!(own.findings.iter().all(|f| f.rule_id != "TEST-UBO-SELF"), "list file flagged itself");
+    assert!(
+        own.findings.iter().all(|f| f.rule_id != "TEST-UBO-SELF"),
+        "list file flagged itself"
+    );
     let copy_path = dir.join("copy.txt");
     std::fs::copy(&list_path, &copy_path).unwrap();
     let copy = scan_path(&copy_path, &rules, &ScanOptions::default()).expect("scan copy");
-    assert!(copy.findings.iter().any(|f| f.rule_id == "TEST-UBO-SELF"), "copy of the list not flagged");
+    assert!(
+        copy.findings.iter().any(|f| f.rule_id == "TEST-UBO-SELF"),
+        "copy of the list not flagged"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -833,11 +856,19 @@ fn ftm_magic_db_classifies_bytes() {
         "wanted hymarker tag in {:?}",
         info.tags
     );
-    assert_eq!(info.primary, "hymarker", "unresolved primary adopts the ftm name");
+    assert_eq!(
+        info.primary, "hymarker",
+        "unresolved primary adopts the ftm name"
+    );
 
     // Alias `rar` raises the archive flags for the RAR5 layout bytes.
-    let rar = hydradragonsig::scanner::filetype::classify_bytes_only(b"Rar!\x1A\x07\x01\x00FTMTEST");
-    assert!(rar.is_rar && rar.is_archive, "rar flags from ftm: {:?}", rar.tags);
+    let rar =
+        hydradragonsig::scanner::filetype::classify_bytes_only(b"Rar!\x1A\x07\x01\x00FTMTEST");
+    assert!(
+        rar.is_rar && rar.is_archive,
+        "rar flags from ftm: {:?}",
+        rar.tags
+    );
     assert!(rar.tags.iter().any(|t| t == "rar"));
 
     // Negative offset: `~~` must be the last two bytes.
@@ -873,11 +904,7 @@ rules:
     let bytes = b"nothing here MARKER_ASSIGN_SOURCE ok";
     let report = scan_bytes(bytes, &rules, &ScanOptions::default());
     assert!(
-        report
-            .file_type
-            .tags
-            .iter()
-            .any(|t| t == "update_verifier"),
+        report.file_type.tags.iter().any(|t| t == "update_verifier"),
         "assigned type missing in {:?}",
         report.file_type.tags
     );
@@ -916,7 +943,10 @@ rules:
 (state) Chr(100)&Chr(111)&Chr(119)&Chr(110)&Chr(108)&Chr(111)&Chr(97)&Chr(100)&Chr(45)&Chr(112)&Chr(97)&Chr(121)&Chr(108)&Chr(111)&Chr(99) ok".to_string()
     .into_bytes();
     // Both rules must be evaluated: the library default stops at the first detection.
-    let options = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let options = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
     let report = scan_bytes(&bytes, &rules, &options);
     assert!(
         report.findings.iter().any(|f| f.rule_id == "TEST-PS-ENC"),
@@ -927,12 +957,18 @@ rules:
         "vbs chr chain condition must match"
     );
     assert!(
-        report.decoded_strings.iter().any(|d| d.method == "ps_frombase64string" && d.decoded == "cdn-alert-runner boot"),
+        report
+            .decoded_strings
+            .iter()
+            .any(|d| d.method == "ps_frombase64string" && d.decoded == "cdn-alert-runner boot"),
         "script decoders must publish constructs: {:?}",
         report.decoded_strings
     );
     assert!(
-        report.decoded_strings.iter().any(|d| d.method == "ps_encodedcommand"),
+        report
+            .decoded_strings
+            .iter()
+            .any(|d| d.method == "ps_encodedcommand"),
         "encodedcommand decoder must publish"
     );
 }
@@ -965,9 +1001,16 @@ rules:
         values: [pdf]
 "#;
     let rules = RuleSet::from_yaml_str_strict(yaml).expect("ftm names validate");
-    let options = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let options = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
     let report = scan_bytes(b"QZFTM\x02 ftm name payload", &rules, &options);
-    for id in ["TEST-FTM-BY-NAME", "TEST-FTM-BY-ALIAS", "TEST-FTM-BUILTIN-FLAG"] {
+    for id in [
+        "TEST-FTM-BY-NAME",
+        "TEST-FTM-BY-ALIAS",
+        "TEST-FTM-BUILTIN-FLAG",
+    ] {
         assert!(
             report.findings.iter().any(|f| f.rule_id == id),
             "{id} must match: tags {:?}",
@@ -976,7 +1019,11 @@ rules:
     }
 
     let zip = hydradragonsig::scanner::filetype::classify_bytes_only(b"QZFTM\x01 zip-like");
-    assert!(zip.is_zip && zip.is_archive, "zip flags from the namespaced name: {:?}", zip.tags);
+    assert!(
+        zip.is_zip && zip.is_archive,
+        "zip flags from the namespaced name: {:?}",
+        zip.tags
+    );
     assert!(zip.matches_type("QZ_TYPE_ZIP") && zip.matches_type("archive"));
 }
 
@@ -988,23 +1035,33 @@ fn ftm_names_pass_file_type_validation() {
     let known = "rules:\n  - id: R\n    title: t\n    severity: low\n    conditions:\n      - type: file_type\n        values: [QZ_TYPE_ZIP, QZ_TYPE_PDF, qzdoc]\n";
     let set = RuleSet::from_yaml_str(known).unwrap();
     assert!(
-        !set.warnings().iter().any(|w| w.contains("unknown file type")),
+        !set.warnings()
+            .iter()
+            .any(|w| w.contains("unknown file type")),
         "{:?}",
         set.warnings()
     );
     let unknown = "rules:\n  - id: R\n    title: t\n    severity: low\n    conditions:\n      - type: file_type\n        values: [QZ_TYPE_NOT_LOADED]\n";
     let set = RuleSet::from_yaml_str(unknown).unwrap();
     assert!(
-        set.warnings().iter().any(|w| w.contains("unknown file type `QZ_TYPE_NOT_LOADED`")),
+        set.warnings()
+            .iter()
+            .any(|w| w.contains("unknown file type `QZ_TYPE_NOT_LOADED`")),
         "{:?}",
         set.warnings()
     );
 }
 
-fn build_synthetic_dex(strings: &[&str], types: &[u32], classes: &[u32], methods: &[(u16, u32)]) -> Vec<u8> {
+fn build_synthetic_dex(
+    strings: &[&str],
+    types: &[u32],
+    classes: &[u32],
+    methods: &[(u16, u32)],
+) -> Vec<u8> {
     let mut buf = vec![0u8; 0x70];
     buf[0..8].copy_from_slice(b"dex\n035\0");
-    let put = |buf: &mut Vec<u8>, at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put =
+        |buf: &mut Vec<u8>, at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
 
     let string_ids_off = buf.len();
     buf.resize(string_ids_off + strings.len() * 4, 0);
@@ -1057,7 +1114,13 @@ fn build_synthetic_dex(strings: &[&str], types: &[u32], classes: &[u32], methods
 #[test]
 fn dex_conditions_and_report_facts() {
     let dex = build_synthetic_dex(
-        &["Lcom/foo/Bar;", "android/receiver", "onCreate", "V", "trojan_payload_indicator"],
+        &[
+            "Lcom/foo/Bar;",
+            "android/receiver",
+            "onCreate",
+            "V",
+            "trojan_payload_indicator",
+        ],
         &[0, 3],
         &[0],
         &[(0, 2), (1, 2)],
@@ -1091,24 +1154,39 @@ rules:
         min: 10
 "#;
     let rules = RuleSet::from_yaml_str_strict(yaml).expect("valid dex rules");
-    let options = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let options = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
 
     // 1. Scan the synthetic DEX
     let report = scan_bytes(&dex, &rules, &options);
     assert!(
-        report.findings.iter().any(|f| f.rule_id == "TEST-DEX-CLASS"),
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "TEST-DEX-CLASS"),
         "dex_class_regex must trigger on com.foo.Bar"
     );
     assert!(
-        report.findings.iter().any(|f| f.rule_id == "TEST-DEX-STRING"),
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "TEST-DEX-STRING"),
         "dex_string_regex must trigger on trojan_payload_indicator"
     );
     assert!(
-        report.findings.iter().any(|f| f.rule_id == "TEST-DEX-METHOD-COUNT-OK"),
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "TEST-DEX-METHOD-COUNT-OK"),
         "dex_method_count >= 2 must match"
     );
     assert!(
-        !report.findings.iter().any(|f| f.rule_id == "TEST-DEX-METHOD-COUNT-HIGH"),
+        !report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "TEST-DEX-METHOD-COUNT-HIGH"),
         "dex_method_count >= 10 must NOT match (actual = 2)"
     );
 
@@ -1121,7 +1199,10 @@ rules:
     assert_eq!(dex_facts.class_names, vec!["com.foo.Bar"]);
 
     let json = serde_json::to_string(&report).expect("report serializes to JSON");
-    assert!(json.contains(r#""dex":{"#), "JSON report must contain dex field");
+    assert!(
+        json.contains(r#""dex":{"#),
+        "JSON report must contain dex field"
+    );
     assert!(json.contains(r#""classes":1"#));
     assert!(json.contains(r#""methods":2"#));
     assert!(json.contains(r#""strings":5"#));
@@ -1130,13 +1211,29 @@ rules:
     // Verify skip_serializing_if for empty vectors
     let empty_dex = hydradragonsig::models::DexInfo::default();
     let empty_json = serde_json::to_string(&empty_dex).expect("DexInfo serializes");
-    assert!(!empty_json.contains("class_names"), "empty class_names must be skipped");
-    assert!(!empty_json.contains("method_names"), "empty method_names must be skipped");
+    assert!(
+        !empty_json.contains("class_names"),
+        "empty class_names must be skipped"
+    );
+    assert!(
+        !empty_json.contains("method_names"),
+        "empty method_names must be skipped"
+    );
 
     // 3. Scan plain text file: DEX rules must NOT match
-    let text_report = scan_bytes(b"This is a plain text file without DEX magic.", &rules, &options);
-    assert!(text_report.findings.is_empty(), "non-DEX file must fail all DEX conditions");
-    assert!(text_report.dex.is_none(), "non-DEX report must have dex = None");
+    let text_report = scan_bytes(
+        b"This is a plain text file without DEX magic.",
+        &rules,
+        &options,
+    );
+    assert!(
+        text_report.findings.is_empty(),
+        "non-DEX file must fail all DEX conditions"
+    );
+    assert!(
+        text_report.dex.is_none(),
+        "non-DEX report must have dex = None"
+    );
 }
 
 /// [MS-OVBA] container holding only literal tokens (valid, uncompressed in effect).
@@ -1159,10 +1256,16 @@ fn macro_doc(module_source: &str) -> Vec<u8> {
     let mut module = vec![0xccu8; 21];
     module.extend(ovba_literals(module_source.as_bytes()));
     let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
-    file.create_stream("/WordDocument").unwrap().write_all(&[0u8; 64]).unwrap();
+    file.create_stream("/WordDocument")
+        .unwrap()
+        .write_all(&[0u8; 64])
+        .unwrap();
     file.create_storage("/Macros").unwrap();
     file.create_storage("/Macros/VBA").unwrap();
-    file.create_stream("/Macros/VBA/AutoMod").unwrap().write_all(&module).unwrap();
+    file.create_stream("/Macros/VBA/AutoMod")
+        .unwrap()
+        .write_all(&module)
+        .unwrap();
     file.flush().unwrap();
     file.into_inner().into_inner()
 }
@@ -1197,17 +1300,52 @@ rules:
     .unwrap();
     assert!(rules.warnings().is_empty(), "{:?}", rules.warnings());
     let report = scan_bytes(&doc, &rules, &ScanOptions::default());
-    let finding = report.findings.iter().find(|f| f.rule_id == "TEST-VBAMACRO-SHELL").expect("macro rule matched");
+    let finding = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "TEST-VBAMACRO-SHELL")
+        .expect("macro rule matched");
     assert_eq!(report.verdict, Verdict::Malware);
-    assert!(finding.evidence.iter().any(|e| e.to_ascii_lowercase().contains("wscript.shell")), "{:?}", finding.evidence);
-    let vba: Vec<_> = report.decoded_strings.iter().filter(|d| d.method == "vba_source").collect();
-    assert!(vba.iter().any(|d| d.source == "AutoMod:3" && d.decoded.contains("CreateObject")), "{vba:?}");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|e| e.to_ascii_lowercase().contains("wscript.shell")),
+        "{:?}",
+        finding.evidence
+    );
+    let vba: Vec<_> = report
+        .decoded_strings
+        .iter()
+        .filter(|d| d.method == "vba_source")
+        .collect();
+    assert!(
+        vba.iter()
+            .any(|d| d.source == "AutoMod:3" && d.decoded.contains("CreateObject")),
+        "{vba:?}"
+    );
     let json = serde_json::to_value(&report).unwrap();
-    assert!(json["decoded_strings"].as_array().unwrap().iter().any(|d| d["method"] == "vba_source"));
+    assert!(
+        json["decoded_strings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["method"] == "vba_source")
+    );
     assert!(json.get("dex").is_none());
 
-    let off = scan_bytes(&doc, &rules, &ScanOptions { decode_obfuscated_strings: false, ..ScanOptions::default() });
-    assert!(off.decoded_strings.iter().all(|d| d.method != "vba_source"), "--no-decode skips macro sources");
+    let off = scan_bytes(
+        &doc,
+        &rules,
+        &ScanOptions {
+            decode_obfuscated_strings: false,
+            ..ScanOptions::default()
+        },
+    );
+    assert!(
+        off.decoded_strings.iter().all(|d| d.method != "vba_source"),
+        "--no-decode skips macro sources"
+    );
 }
 // ---------------------------------------------------------------------------
 // `bytecode` condition: a hand-encoded `.cbc` (ClamBC nibble format)
@@ -1288,7 +1426,11 @@ mod cbc {
         let mut e = b"E".to_vec();
         num(&mut e, 202);
         num(&mut e, 3);
-        for (id, tid, name) in [(17u64, 69u64, "file_byteat"), (201, 70, "hds_sections"), (202, 69, "hds_param")] {
+        for (id, tid, name) in [
+            (17u64, 69u64, "file_byteat"),
+            (201, 70, "hds_sections"),
+            (202, 69, "hds_param"),
+        ] {
             num(&mut e, id);
             num(&mut e, tid);
             string(&mut e, name);
@@ -1340,7 +1482,11 @@ mod cbc {
         b.push(b'E');
         lines.push(b);
         lines.push(b"S".to_vec());
-        lines.into_iter().map(|l| String::from_utf8(l).unwrap()).collect::<Vec<_>>().join("\n")
+        lines
+            .into_iter()
+            .map(|l| String::from_utf8(l).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -1412,13 +1558,26 @@ rules:
     let rules = RuleSet::from_yaml_file(&dir.join("rules.yaml")).expect("valid rules");
 
     let pe = build_test_pe(true, false, None); // .text + .rsrc
-    let all = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let all = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
     let report = scan_bytes(&pe, &rules, &all);
     let mut ids: Vec<&str> = report.findings.iter().map(|f| f.rule_id.as_str()).collect();
     ids.sort();
     assert_eq!(ids, ["BC-CONDITION", "BC-CONST", "BC-FACT"]);
-    let fact = report.findings.iter().find(|f| f.rule_id == "BC-FACT").unwrap();
-    assert!(fact.evidence.iter().any(|e| e.contains("sum.cbc returned 179")), "{:?}", fact.evidence);
+    let fact = report
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "BC-FACT")
+        .unwrap();
+    assert!(
+        fact.evidence
+            .iter()
+            .any(|e| e.contains("sum.cbc returned 179")),
+        "{:?}",
+        fact.evidence
+    );
 
     // Not a PE: no sections, other first bytes; the fact rule does not match.
     let other = scan_bytes(b"hello world, not a PE", &rules, &all);
@@ -1472,10 +1631,25 @@ rules:
 "#;
     let rules = RuleSet::from_yaml_str_strict(yaml).expect("valid rules");
     assert!(rules.warnings().is_empty(), "{:?}", rules.warnings());
-    let options = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let options = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
     let report = scan_bytes(b"xx QZREFMARKER-ONE yy QZREFMARKER-TWO", &rules, &options);
-    let refs = |id: &str| report.findings.iter().find(|f| f.rule_id == id).map(|f| f.references.clone());
-    assert_eq!(refs("REF-LIST"), Some(vec!["https://example.test/report".to_string(), "sha256 0123abcd".to_string()]));
+    let refs = |id: &str| {
+        report
+            .findings
+            .iter()
+            .find(|f| f.rule_id == id)
+            .map(|f| f.references.clone())
+    };
+    assert_eq!(
+        refs("REF-LIST"),
+        Some(vec![
+            "https://example.test/report".to_string(),
+            "sha256 0123abcd".to_string()
+        ])
+    );
     assert_eq!(refs("REF-ONE"), Some(vec!["seen in the wild".to_string()]));
     let json = serde_json::to_value(&report.findings).unwrap();
     assert_eq!(json[0]["references"][0], "https://example.test/report");

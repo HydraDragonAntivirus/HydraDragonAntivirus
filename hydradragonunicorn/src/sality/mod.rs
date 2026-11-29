@@ -100,7 +100,10 @@ impl Default for SalityModule {
 
 impl Module for SalityModule {
     fn module_info(&self) -> ModuleInfo {
-        ModuleInfo { module_type: ModuleType::ScanModule, name: NAME.into() }
+        ModuleInfo {
+            module_type: ModuleType::ScanModule,
+            name: NAME.into(),
+        }
     }
 
     fn module_type(&self) -> ModuleType {

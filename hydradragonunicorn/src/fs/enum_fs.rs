@@ -11,8 +11,8 @@ use crate::error::{AvError, AvResult};
 use crate::fs::file_fs::FileFs;
 use std::path::Path;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 // ---------------------------------------------------------------------------
@@ -156,7 +156,8 @@ impl FsEnumerator for FileFsEnumerator {
 
     fn remove_observer(&mut self, observer: &Arc<dyn FsEnumObserver>) -> AvResult<()> {
         let ptr = Arc::as_ptr(observer) as *const () as usize;
-        self.observers.retain(|o| Arc::as_ptr(o) as *const () as usize != ptr);
+        self.observers
+            .retain(|o| Arc::as_ptr(o) as *const () as usize != ptr);
         Ok(())
     }
 
