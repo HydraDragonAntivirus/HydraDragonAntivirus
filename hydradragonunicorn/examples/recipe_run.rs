@@ -30,21 +30,14 @@ fn main() {
         eprintln!("{}: {e}", args[2]);
         std::process::exit(2);
     });
-    let budget = Budget {
-        max_instructions: 20_000_000,
-        timeout_us: 20_000_000,
-    };
+    let budget = Budget { max_instructions: 20_000_000, timeout_us: 20_000_000 };
     let Some(run) = rules.unpack(&data, budget) else {
         println!("no rule matches");
         return;
     };
     println!("rule: {}", run.rule);
     match &run.outcome {
-        Outcome::Unpacked(p) => println!(
-            "payloads: {} ({} bytes)",
-            p.len(),
-            p.iter().map(Vec::len).sum::<usize>()
-        ),
+        Outcome::Unpacked(p) => println!("payloads: {} ({} bytes)", p.len(), p.iter().map(Vec::len).sum::<usize>()),
         Outcome::Failed(e) => println!("failed: {e}"),
     }
     for v in &run.trace.extracted {

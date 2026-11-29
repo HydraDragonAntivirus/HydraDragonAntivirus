@@ -113,10 +113,8 @@ impl ExportIndex {
                 let Some(name) = &sym.name else { continue };
                 let mod_lower = normalize_module_name(&sym.module_name);
                 let name_lower = name.to_ascii_lowercase();
-                by_dll_and_name.insert(
-                    (mod_lower.clone(), name_lower.clone()),
-                    (sym.module_name.clone(), name.clone()),
-                );
+                by_dll_and_name
+                    .insert((mod_lower.clone(), name_lower.clone()), (sym.module_name.clone(), name.clone()));
 
                 let rank = dll_preference_rank(&mod_lower);
                 let replace = by_name_fallback
@@ -158,21 +156,22 @@ impl ExportIndex {
                     }
                 } else {
                     let func_lower = raw_name.to_ascii_lowercase();
-                    let (resolved_mod, resolved_name) = if dll_name.eq_ignore_ascii_case("dynamic")
-                    {
-                        if let Some((canon_mod, canon_name, _)) = by_name_fallback.get(&func_lower)
+                    let (resolved_mod, resolved_name) =
+                        if dll_name.eq_ignore_ascii_case("dynamic") {
+                            if let Some((canon_mod, canon_name, _)) =
+                                by_name_fallback.get(&func_lower)
+                            {
+                                (canon_mod.clone(), canon_name.clone())
+                            } else {
+                                (default_mod.clone(), raw_name.clone())
+                            }
+                        } else if let Some((canon_mod, canon_name)) =
+                            by_dll_and_name.get(&(norm_dll.clone(), func_lower))
                         {
                             (canon_mod.clone(), canon_name.clone())
                         } else {
                             (default_mod.clone(), raw_name.clone())
-                        }
-                    } else if let Some((canon_mod, canon_name)) =
-                        by_dll_and_name.get(&(norm_dll.clone(), func_lower))
-                    {
-                        (canon_mod.clone(), canon_name.clone())
-                    } else {
-                        (default_mod.clone(), raw_name.clone())
-                    };
+                        };
                     ExportSymbol {
                         module_name: resolved_mod,
                         name: Some(resolved_name),
@@ -297,9 +296,7 @@ fn probe_mapped_module<M: MemorySource>(
     if opt_size < 60 || opt_size > MAX_OPTIONAL_HEADER_SIZE {
         return None;
     }
-    let opt_addr = base_address
-        .checked_add(nt_offset)?
-        .checked_add(NT_PREFIX_SIZE as u64)?;
+    let opt_addr = base_address.checked_add(nt_offset)?.checked_add(NT_PREFIX_SIZE as u64)?;
     let mut opt_head = [0_u8; 60];
     memory.read_exact(opt_addr, &mut opt_head).ok()?;
     let magic = read_u16(&opt_head, 0);
@@ -392,8 +389,12 @@ fn read_module<M: MemorySource>(
         directory.function_count,
     )?;
     let name_rvas = read_u32_array(memory, module, directory.names_rva, directory.name_count)?;
-    let name_ordinals =
-        read_u16_array(memory, module, directory.ordinals_rva, directory.name_count)?;
+    let name_ordinals = read_u16_array(
+        memory,
+        module,
+        directory.ordinals_rva,
+        directory.name_count,
+    )?;
     let mut named_functions = vec![false; function_rvas.len()];
     let mut definitions = Vec::with_capacity(function_rvas.len());
 
@@ -499,10 +500,7 @@ fn parse_forwarder(module: &Module, rva: u32, raw: &str) -> Result<ExportKey, Ex
 
 fn normalize_module_name(module_name: &str) -> String {
     let mut normalized = module_name.to_ascii_lowercase();
-    if !normalized.ends_with(".dll")
-        && !normalized.ends_with(".exe")
-        && !normalized.ends_with(".sys")
-    {
+    if !normalized.ends_with(".dll") && !normalized.ends_with(".exe") && !normalized.ends_with(".sys") {
         normalized.push_str(".dll");
     }
     normalized
@@ -732,12 +730,7 @@ fn read_directory<M: MemorySource>(
     )?;
 
     let mut directory_bytes = [0_u8; EXPORT_DIRECTORY_SIZE];
-    read_image(
-        memory,
-        module,
-        u64::from(directory_rva),
-        &mut directory_bytes,
-    )?;
+    read_image(memory, module, u64::from(directory_rva), &mut directory_bytes)?;
     let function_count = read_u32(&directory_bytes, 20);
     let name_count = read_u32(&directory_bytes, 24);
     if function_count > MAX_EXPORT_COUNT || name_count > MAX_EXPORT_COUNT {
@@ -1112,19 +1105,10 @@ mod tests {
             &hook_map,
         );
 
-        assert_eq!(
-            index.at(dll_base + 0x1200)[0].name.as_deref(),
-            Some("VirtualAlloc")
-        );
-        assert_eq!(
-            index.at(0x7F08_0000)[0].name.as_deref(),
-            Some("VirtualAlloc")
-        );
+        assert_eq!(index.at(dll_base + 0x1200)[0].name.as_deref(), Some("VirtualAlloc"));
+        assert_eq!(index.at(0x7F08_0000)[0].name.as_deref(), Some("VirtualAlloc"));
         assert_eq!(index.at(0x7F08_0020)[0].module_name, "KERNEL32.dll");
-        assert_eq!(
-            index.at(0x7F08_0020)[0].name.as_deref(),
-            Some("VirtualAlloc")
-        );
+        assert_eq!(index.at(0x7F08_0020)[0].name.as_deref(), Some("VirtualAlloc"));
         assert_eq!(index.at(0x7F00_0008)[0].ordinal, 77);
         assert_eq!(index.at(0x7F08_0010)[0].ordinal, 88);
         assert!(index.at(0x7F08_0018).is_empty());

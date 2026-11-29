@@ -1293,10 +1293,7 @@ fn rebuilt_pointer_rva(
     import_layout: &ImportSectionLayout,
     destination_address: u64,
 ) -> Result<u32, PatchError> {
-    if let Some(&pointer_rva) = import_layout
-        .pointer_rva_by_address
-        .get(&destination_address)
-    {
+    if let Some(&pointer_rva) = import_layout.pointer_rva_by_address.get(&destination_address) {
         return Ok(pointer_rva);
     }
     import_layout

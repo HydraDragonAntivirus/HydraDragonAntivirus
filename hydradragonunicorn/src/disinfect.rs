@@ -39,10 +39,7 @@ pub enum DisinfectOutcome {
         removed_bytes: usize,
     },
     /// The infection is known but cannot be removed safely (e.g. patient zero).
-    NotRepairable {
-        malware_name: String,
-        reason: String,
-    },
+    NotRepairable { malware_name: String, reason: String },
 }
 
 /// Run the built-in definitions over `raw`.
@@ -62,10 +59,7 @@ pub fn disinfect_bytes_with(raw: &[u8], rules: &DisinfectRules) -> DisinfectOutc
     };
     let rule = &rules.rules[found.rule];
     let name = rule.rule.name.clone();
-    let not_repairable = |reason: String| DisinfectOutcome::NotRepairable {
-        malware_name: name.clone(),
-        reason,
-    };
+    let not_repairable = |reason: String| DisinfectOutcome::NotRepairable { malware_name: name.clone(), reason };
     let plan = match found.plan {
         Ok(p) => p,
         Err(e) => return not_repairable(e),
@@ -75,9 +69,7 @@ pub fn disinfect_bytes_with(raw: &[u8], rules: &DisinfectRules) -> DisinfectOutc
         Err(e) => return not_repairable(format!("repair failed: {e}")),
     };
     // The repaired file must not be recognised any more (by this definition).
-    let single = DisinfectRules {
-        rules: vec![rule.clone()],
-    };
+    let single = DisinfectRules { rules: vec![rule.clone()] };
     if engine::emulate(&data, &single.rules).is_some() {
         return not_repairable("the virus is still recognised after the repair".into());
     }
@@ -87,11 +79,7 @@ pub fn disinfect_bytes_with(raw: &[u8], rules: &DisinfectRules) -> DisinfectOutc
         plan.oep,
         plan.restores.len()
     );
-    DisinfectOutcome::Disinfected {
-        malware_name: name,
-        removed_bytes: raw.len().saturating_sub(data.len()),
-        data,
-    }
+    DisinfectOutcome::Disinfected { malware_name: name, removed_bytes: raw.len().saturating_sub(data.len()), data }
 }
 
 fn rva(plan: &Plan, va: u64) -> Result<u32, String> {
@@ -127,8 +115,7 @@ fn apply(raw: &[u8], plan: &Plan, fix_checksum: bool) -> Result<Vec<u8>, String>
                 pe::truncate_at(&mut d, off)?;
             }
             PlannedCleanup::RemoveSectionOf(va) => {
-                let s = pe::section_of_rva(&secs, rva(plan, va)?)
-                    .ok_or("virus start is in no section")?;
+                let s = pe::section_of_rva(&secs, rva(plan, va)?).ok_or("virus start is in no section")?;
                 pe::remove_section(&mut d, s.index)?;
             }
             PlannedCleanup::ZeroRange(lo, hi) => {
@@ -138,8 +125,7 @@ fn apply(raw: &[u8], plan: &Plan, fix_checksum: bool) -> Result<Vec<u8>, String>
                 let file_end = s.va.saturating_add(s.raw_size);
                 let end = (rva(plan, hi)?).min(file_end);
                 if end > r {
-                    let off = pe::rva_to_offset(&secs, r, (end - r) as usize)
-                        .ok_or("virus body is outside the file data")?;
+                    let off = pe::rva_to_offset(&secs, r, (end - r) as usize).ok_or("virus body is outside the file data")?;
                     d[off..off + (end - r) as usize].fill(0);
                 }
             }
@@ -151,15 +137,11 @@ fn apply(raw: &[u8], plan: &Plan, fix_checksum: bool) -> Result<Vec<u8>, String>
     let l = pe::layout(&d)?;
     let secs = pe::sections(&d, &l);
     if pe::rva_to_offset(&secs, oep, 1).is_none() {
-        return Err(format!(
-            "restored entry point RVA 0x{oep:x} is not in the repaired file"
-        ));
+        return Err(format!("restored entry point RVA 0x{oep:x} is not in the repaired file"));
     }
     for (r, off, len) in restored {
         if pe::rva_to_offset(&secs, r, len) != Some(off) {
-            return Err(format!(
-                "restored code at RVA 0x{r:x} was removed by the cleanup"
-            ));
+            return Err(format!("restored code at RVA 0x{r:x} was removed by the cleanup"));
         }
     }
     if fix_checksum && had_checksum {
