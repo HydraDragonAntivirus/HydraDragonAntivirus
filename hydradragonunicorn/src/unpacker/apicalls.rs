@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use unicorn_engine::{Prot, Unicorn};
 
+use crate::unpacker::host_env::HostEnv;
+
 /// String argument encoding type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StringType {
@@ -206,6 +208,9 @@ api_specs! {
     // WideCharToMultiByte 12, and one or two each for the rest.
     "getsysteminfo"(1) -> 0;
     "getnativesysteminfo"(1) -> 0;
+    "getcomputernamea"(2) -> 0;
+    "getcomputernamew"(2) -> 0;
+    "globalmemorystatusex"(1) -> 1;
     "iswow64process"(2) -> 1;
     "getvolumeinformationa"(8, [ (0, Ansi) ]) -> 1;
     "getvolumeinformationw"(8, [ (0, Wide) ]) -> 1;
@@ -521,6 +526,7 @@ pub struct ApiState {
     pub next_tls_index: u64,
     pub qpc_counter: u64,
     pub is_64: bool,
+    pub host: &'static HostEnv,
     pub dns_cache: HashMap<String, [u8; 4]>,
     pub ip_to_host: HashMap<[u8; 4], String>,
     pub next_fake_ip_index: usize,
@@ -573,6 +579,7 @@ impl Default for ApiState {
             next_tls_index: 1,
             qpc_counter: 10_000_000,
             is_64: false,
+            host: HostEnv::hardcoded(),
             dns_cache: HashMap::new(),
             ip_to_host: HashMap::new(),
             next_fake_ip_index: 0,
@@ -1002,6 +1009,7 @@ pub fn write_fake_find_data_w(uc: &mut Unicorn<'_, ()>, addr: u64, filename: &st
 
 /// Path the CRT startup is told the program runs from.
 const PROGRAM_PATH: &str = "C:\\Users\\user\\Desktop\\sample.exe";
+#[cfg(test)]
 const WINDOWS_DIR: &str = "C:\\Windows";
 const SYSTEM_DIR: &str = "C:\\Windows\\system32";
 /// Heap arena mapped at a time; blocks above `HEAP_DIRECT` get pages of their own.
@@ -1145,26 +1153,32 @@ fn fake_module(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
     0
 }
 
-/// SYSTEM_INFO of a 4-core x86 / x64 machine (4 KB pages, 64 KB granularity).
-fn system_info(is_64: bool) -> Vec<u8> {
+/// SYSTEM_INFO built from the host CPU but with the emulated process bitness.
+fn system_info(is_64: bool, host: &HostEnv) -> Vec<u8> {
     let mut s = Vec::with_capacity(48);
+    let count = host.processor_count.max(1).min(if is_64 { 64 } else { 32 });
+    let mask = if count >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << count) - 1
+    };
     s.extend_from_slice(&(if is_64 { 9u16 } else { 0u16 }).to_le_bytes()); // wProcessorArchitecture
     s.extend_from_slice(&0u16.to_le_bytes());
-    s.extend_from_slice(&0x1000u32.to_le_bytes()); // dwPageSize
+    s.extend_from_slice(&host.page_size.max(0x1000).to_le_bytes()); // dwPageSize
     if is_64 {
         s.extend_from_slice(&0x1_0000u64.to_le_bytes());
         s.extend_from_slice(&0x7FFF_FFFE_FFFFu64.to_le_bytes());
-        s.extend_from_slice(&0xFu64.to_le_bytes()); // dwActiveProcessorMask
+        s.extend_from_slice(&mask.to_le_bytes()); // dwActiveProcessorMask
     } else {
         s.extend_from_slice(&0x1_0000u32.to_le_bytes());
         s.extend_from_slice(&0x7FFE_FFFFu32.to_le_bytes());
-        s.extend_from_slice(&0xFu32.to_le_bytes());
+        s.extend_from_slice(&(mask as u32).to_le_bytes());
     }
-    s.extend_from_slice(&4u32.to_le_bytes()); // dwNumberOfProcessors
+    s.extend_from_slice(&count.to_le_bytes()); // dwNumberOfProcessors
     s.extend_from_slice(&(if is_64 { 8664u32 } else { 586u32 }).to_le_bytes()); // dwProcessorType
-    s.extend_from_slice(&0x1_0000u32.to_le_bytes()); // dwAllocationGranularity
-    s.extend_from_slice(&6u16.to_le_bytes()); // wProcessorLevel
-    s.extend_from_slice(&0x9E0Au16.to_le_bytes()); // wProcessorRevision
+    s.extend_from_slice(&host.allocation_granularity.max(0x1_0000).to_le_bytes()); // dwAllocationGranularity
+    s.extend_from_slice(&host.processor_level.to_le_bytes()); // wProcessorLevel
+    s.extend_from_slice(&host.processor_revision.to_le_bytes()); // wProcessorRevision
     s
 }
 
@@ -1774,34 +1788,7 @@ pub fn handle_api_call(
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            const ANTI_ANALYSIS_DEVICES: &[&str] = &[
-                "titanhide",
-                "sice",
-                "ntice",
-                "siwvid",
-                "siwdebug",
-                "syser",
-                "syserboot",
-                "syserdbgmsg",
-                "ntfirevxd",
-                "iceext",
-                "regvxg",
-                "regsys",
-                "filevxg",
-                "filem",
-                "trw",
-                "dbgmsg",
-                "httpdebuggersdk",
-                "extrem",
-                "vboxguest",
-                "vboxmouse",
-                "vmci",
-                "vmmemctl",
-                "sandboxie",
-                "sbiedll",
-                "prochide",
-            ];
-            if ANTI_ANALYSIS_DEVICES.contains(&leaf.as_str()) {
+            if api_state.host.is_anti_analysis_device(&leaf) {
                 let ptr = if api_state.is_64 { 8 } else { 4 };
                 if ios >= 0x10000 {
                     let _ = uc.mem_write(ios, &0xC000_0034u64.to_le_bytes()[..ptr]); // Status
@@ -2127,6 +2114,8 @@ pub fn handle_api_call(
         "setfilepointer" => 0,
 
         // --- Time & Anti-Evasion ---
+        "getcurrentprocessid" => api_state.host.process_id as u64,
+        "getcurrentthreadid" => api_state.host.thread_id as u64,
         "gettickcount" | "timegettime" => {
             api_state.simulated_tick_count = api_state.simulated_tick_count.wrapping_add(1000);
             api_state.simulated_tick_count & 0xFFFFFFFF
@@ -2151,14 +2140,16 @@ pub fn handle_api_call(
         "queryperformancefrequency" => {
             let out = arg(args, 0);
             if out >= 0x10000 {
-                let _ = uc.mem_write(out, &10_000_000u64.to_le_bytes());
+                let _ = uc.mem_write(out, &api_state.host.qpc_frequency.to_le_bytes());
             }
             1
         }
         "getsystemtimeasfiletime" => {
             let out = arg(args, 0);
             if out >= 0x10000 {
-                let ft = 134_000_000_000_000_000u64
+                let ft = api_state
+                    .host
+                    .system_time_ft
                     .wrapping_add(api_state.simulated_tick_count.wrapping_mul(10_000));
                 let _ = uc.mem_write(out, &ft.to_le_bytes());
             }
@@ -2552,12 +2543,117 @@ pub fn handle_api_call(
             n @ 0xFFFF_FFF4..=0xFFFF_FFF6 => 0x10 + (0xFFFF_FFF6 - n) as u64 * 4,
             _ => u64::MAX, // INVALID_HANDLE_VALUE
         },
+        "getversion" => api_state.host.version_nt() as u64,
+        "getversionexa" | "getversionexw" => {
+            let out = args.first().copied().unwrap_or(0);
+            if out < 0x10000 {
+                return 0;
+            }
+            let wide = norm.ends_with('w');
+            let host = api_state.host;
+            let mut size_buf = [0u8; 4];
+            if uc.mem_read(out, &mut size_buf).is_err() {
+                return 0;
+            }
+            let size = u32::from_le_bytes(size_buf) as usize;
+            let min_size = if wide { 276 } else { 148 };
+            if size < min_size {
+                return 0;
+            }
+            let mut buf = vec![0u8; size];
+            buf[0..4].copy_from_slice(&(size as u32).to_le_bytes());
+            buf[4..8].copy_from_slice(&host.os_major.to_le_bytes());
+            buf[8..12].copy_from_slice(&host.os_minor.to_le_bytes());
+            buf[12..16].copy_from_slice(&host.os_build.to_le_bytes());
+            buf[16..20].copy_from_slice(&host.os_platform_id.to_le_bytes());
+            if wide {
+                for (i, unit) in host.os_csd.encode_utf16().take(127).enumerate() {
+                    let off = 20 + i * 2;
+                    buf[off..off + 2].copy_from_slice(&unit.to_le_bytes());
+                }
+            } else {
+                let csd = host.os_csd.as_bytes();
+                let n = csd.len().min(127);
+                buf[20..20 + n].copy_from_slice(&csd[..n]);
+            }
+            let _ = uc.mem_write(out, &buf);
+            1
+        }
+        "gettemppatha" | "gettemppathw" => {
+            let (cap, buf) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
+            let wide = norm.ends_with('w');
+            let path = &api_state.host.temp_dir;
+            let text = if wide { wide_z(path) } else { ansi_z(path) };
+            let chars = (text.len() / if wide { 2 } else { 1 }) as u64;
+            if buf < 0x10000 || cap < chars {
+                return chars;
+            }
+            if uc.mem_write(buf, &text).is_err() {
+                return 0;
+            }
+            chars - 1
+        }
         "getsysteminfo" | "getnativesysteminfo" => {
             let out = args.first().copied().unwrap_or(0);
             if out >= 0x10000 {
-                let _ = uc.mem_write(out, &system_info(api_state.is_64));
+                let _ = uc.mem_write(out, &system_info(api_state.is_64, api_state.host));
             }
             0
+        }
+        "getcomputernamea" | "getcomputernamew" => {
+            let (buf, size_ptr) = (
+                args.first().copied().unwrap_or(0),
+                args.get(1).copied().unwrap_or(0),
+            );
+            let wide = norm.ends_with('w');
+            let host = api_state.host;
+            let name = if wide {
+                wide_z(&host.computer_name)
+            } else {
+                ansi_z(&host.computer_name)
+            };
+            let chars = name.len() as u64 / if wide { 2 } else { 1 };
+            let cap = if size_ptr >= 0x10000 {
+                uc.mem_read_as_vec(size_ptr, 4)
+                    .ok()
+                    .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            } else {
+                0
+            };
+            if buf < 0x10000 || (cap as u64) < chars {
+                if size_ptr >= 0x10000 {
+                    let _ = uc.mem_write(size_ptr, &(chars as u32).to_le_bytes());
+                }
+                return 0;
+            }
+            if uc.mem_write(buf, &name).is_err() {
+                return 0;
+            }
+            if size_ptr >= 0x10000 {
+                let _ = uc.mem_write(size_ptr, &((chars - 1) as u32).to_le_bytes());
+            }
+            1
+        }
+        "globalmemorystatusex" => {
+            let out = args.first().copied().unwrap_or(0);
+            if out < 0x10000 {
+                return 0;
+            }
+            let host = api_state.host;
+            let mut m = [0u8; 64];
+            m[0..4].copy_from_slice(&64u32.to_le_bytes());
+            m[4..8].copy_from_slice(&host.memory_load.to_le_bytes());
+            m[8..16].copy_from_slice(&host.total_phys.to_le_bytes());
+            m[16..24].copy_from_slice(&host.avail_phys.to_le_bytes());
+            m[24..32].copy_from_slice(&host.total_page_file.to_le_bytes());
+            m[32..40].copy_from_slice(&host.avail_page_file.to_le_bytes());
+            m[40..48].copy_from_slice(&host.total_virtual.to_le_bytes());
+            m[48..56].copy_from_slice(&host.avail_virtual.to_le_bytes());
+            let _ = uc.mem_write(out, &m);
+            1
         }
         "iswow64process" => {
             let out = args.get(1).copied().unwrap_or(0);
@@ -2567,10 +2663,42 @@ pub fn handle_api_call(
             1
         }
         "getvolumeinformationa" | "getvolumeinformationw" => {
-            let serial = args.get(4).copied().unwrap_or(0);
+            let wide = norm.ends_with('w');
+            let host = api_state.host;
+            let put_str = |uc: &mut Unicorn<'_, ()>, buf: u64, cap: u64, s: &str| {
+                if buf < 0x10000 {
+                    return;
+                }
+                let bytes = if wide { wide_z(s) } else { ansi_z(s) };
+                let chars = (bytes.len() / if wide { 2 } else { 1 }) as u64;
+                if cap >= chars {
+                    let _ = uc.mem_write(buf, &bytes);
+                }
+            };
+            put_str(
+                uc,
+                args.get(1).copied().unwrap_or(0),
+                args.get(2).copied().unwrap_or(0),
+                &host.volume_label,
+            );
+            let serial = args.get(3).copied().unwrap_or(0);
             if serial >= 0x10000 {
-                let _ = uc.mem_write(serial, &0x5A3C_91E2u32.to_le_bytes());
+                let _ = uc.mem_write(serial, &host.volume_serial.to_le_bytes());
             }
+            let max_comp = args.get(4).copied().unwrap_or(0);
+            if max_comp >= 0x10000 {
+                let _ = uc.mem_write(max_comp, &255u32.to_le_bytes());
+            }
+            let flags = args.get(5).copied().unwrap_or(0);
+            if flags >= 0x10000 {
+                let _ = uc.mem_write(flags, &0u32.to_le_bytes());
+            }
+            put_str(
+                uc,
+                args.get(6).copied().unwrap_or(0),
+                args.get(7).copied().unwrap_or(0),
+                &host.file_system_name,
+            );
             1
         }
         "getlogicaldrivestringsa" | "getlogicaldrivestringsw" => {
@@ -2579,10 +2707,14 @@ pub fn handle_api_call(
                 args.get(1).copied().unwrap_or(0),
             );
             let wide = norm.ends_with('w');
+            let drives = &api_state.host.logical_drives;
             let text: Vec<u8> = if wide {
-                wide_z("C:\\").into_iter().chain([0, 0]).collect()
+                drives
+                    .encode_utf16()
+                    .flat_map(|u| u.to_le_bytes())
+                    .collect()
             } else {
-                b"C:\\\0\0".to_vec()
+                drives.as_bytes().to_vec()
             };
             let chars = text.len() as u64 / if wide { 2 } else { 1 };
             if buf < 0x10000 || cap < chars {
@@ -2813,8 +2945,9 @@ pub fn handle_api_call(
                 args.get(1).copied().unwrap_or(0),
             );
             let wide = norm.ends_with('w');
-            let name = if wide { wide_z("user") } else { ansi_z("user") };
-            let chars = 5u32;
+            let user = &api_state.host.user_name;
+            let name = if wide { wide_z(user) } else { ansi_z(user) };
+            let chars = (name.len() / if wide { 2 } else { 1 }) as u32;
             let cap = if size_ptr >= 0x10000 {
                 uc.mem_read_as_vec(size_ptr, 4)
                     .ok()
@@ -2912,27 +3045,28 @@ pub fn handle_api_call(
             &wide_z(&format!("\"{PROGRAM_PATH}\"")),
         ),
         "getenvironmentstrings" | "getenvironmentstringsa" => {
-            scratch(uc, api_state, "env_a", b"PATH=C:\\Windows\\system32\0\0")
+            let bytes = api_state.host.environment_block(false);
+            scratch(uc, api_state, "env_a", &bytes)
         }
         "getenvironmentstringsw" => {
-            let mut w = wide_z("PATH=C:\\Windows\\system32");
-            w.extend_from_slice(&[0, 0]);
-            scratch(uc, api_state, "env_w", &w)
+            let bytes = api_state.host.environment_block(true);
+            scratch(uc, api_state, "env_w", &bytes)
         }
         "getwindowsdirectorya"
         | "getwindowsdirectoryw"
         | "getsystemdirectorya"
         | "getsystemdirectoryw" => {
+            let wide = norm.ends_with('w');
             let dir = if norm.starts_with("getwindows") {
-                WINDOWS_DIR
+                api_state.host.windows_dir.clone()
             } else {
-                SYSTEM_DIR
+                api_state.host.system_dir_for(api_state.is_64)
             };
             let (buf, cap) = (
                 args.get(0).copied().unwrap_or(0),
                 args.get(1).copied().unwrap_or(0),
             );
-            write_dir(uc, buf, cap, dir, norm.ends_with('w'))
+            write_dir(uc, buf, cap, &dir, wide)
         }
         "encodepointer" | "decodepointer" => args.get(0).copied().unwrap_or(0),
         "lstrcpyna" | "lstrcpynw" => {
@@ -3444,8 +3578,8 @@ mod tests {
         let si = uc.mem_read_as_vec(out, 36).unwrap();
         assert_eq!(u32::from_le_bytes(si[4..8].try_into().unwrap()), 0x1000);
         assert_eq!(u32::from_le_bytes(si[28..32].try_into().unwrap()), 0x1_0000);
-        assert_eq!(system_info(true).len(), 48);
-        assert_eq!(system_info(false).len(), 36);
+        assert_eq!(system_info(true, HostEnv::hardcoded()).len(), 48);
+        assert_eq!(system_info(false, HostEnv::hardcoded()).len(), 36);
 
         // GetStartupInfo: cb set, the rest zero; GetStdHandle: one handle per stream.
         uc.mem_write(out, &[0xAA; 68]).unwrap();

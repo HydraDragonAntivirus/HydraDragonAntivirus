@@ -3,6 +3,7 @@ pub mod codecs;
 pub mod engine;
 pub mod error;
 pub mod expr;
+pub mod host_env;
 pub mod imagedump;
 pub mod kernel_structs;
 pub mod packers;

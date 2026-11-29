@@ -42,11 +42,11 @@ pub(crate) const RAR15_MAGIC: [u8; 7] = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x0
 /// RAR v5: `Rar!\x1a\x07\x01\x00`
 pub(crate) const RAR5_MAGIC: [u8; 8] = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00];
 
-mod rar;
-mod pe_embedded;
 mod electron_asar;
-pub mod inno_setup;
 pub mod heuristics;
+pub mod inno_setup;
+mod pe_embedded;
+mod rar;
 
 pub struct ExtractResult {
     pub files: Vec<PathBuf>,
@@ -127,8 +127,7 @@ pub(crate) fn is_rar(data: &[u8]) -> bool {
 }
 
 fn is_iso(data: &[u8]) -> bool {
-    data.len() > ISO_MAGIC_OFFSET + 5
-        && data[ISO_MAGIC_OFFSET..ISO_MAGIC_OFFSET + 5] == ISO_MAGIC
+    data.len() > ISO_MAGIC_OFFSET + 5 && data[ISO_MAGIC_OFFSET..ISO_MAGIC_OFFSET + 5] == ISO_MAGIC
 }
 
 // ---------------------------------------------------------------------------
@@ -182,9 +181,9 @@ pub struct ZipEntryInfo {
 /// List ZIP entry names and sizes without extracting their content.
 /// Enables the caller to filter by name first, then extract only relevant entries.
 pub fn zip_list_entries(data: &[u8]) -> Result<Vec<ZipEntryInfo>> {
-    let info = ripzip::extract::zip_reader::parse_archive(data)
-        .map_err(map_err)?;
-    Ok(info.entries
+    let info = ripzip::extract::zip_reader::parse_archive(data).map_err(map_err)?;
+    Ok(info
+        .entries
         .iter()
         .filter(|e| !e.is_dir)
         .take(MAX_ARCHIVE_ENTRIES)
@@ -200,9 +199,10 @@ pub fn zip_list_entries(data: &[u8]) -> Result<Vec<ZipEntryInfo>> {
 /// entries when only a subset is needed — the caller first filters names
 /// from [`zip_list_entries`], then extracts only matching entries.
 pub fn zip_extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
-    let info = ripzip::extract::zip_reader::parse_archive(data)
-        .map_err(map_err)?;
-    let entry = info.entries.iter()
+    let info = ripzip::extract::zip_reader::parse_archive(data).map_err(map_err)?;
+    let entry = info
+        .entries
+        .iter()
         .find(|e| e.file_name == name && !e.is_dir)
         .ok_or_else(|| ExtractError::OperationFailed {
             reason: format!("entry not found in zip: {name}"),
@@ -215,14 +215,19 @@ fn extract_ripzip_entry(
     entry: &ripzip::extract::zip_reader::ZipEntry,
 ) -> Result<Vec<u8>> {
     let data_offset = ripzip::extract::zip_reader::parse_local_header_data_offset(
-        archive_data, entry.local_header_offset,
-    ).map_err(map_err)?;
+        archive_data,
+        entry.local_header_offset,
+    )
+    .map_err(map_err)?;
 
     let start = data_offset as usize;
     let end = start + entry.compressed_size as usize;
     if end > archive_data.len() {
         return Err(ExtractError::OperationFailed {
-            reason: format!("entry data for '{}' extends beyond archive", entry.file_name),
+            reason: format!(
+                "entry data for '{}' extends beyond archive",
+                entry.file_name
+            ),
         });
     }
     let compressed = &archive_data[start..end];
@@ -243,9 +248,14 @@ fn extract_ripzip_entry(
             use std::io::Read;
             let mut decoder = flate2::read::DeflateDecoder::new(compressed);
             let mut out = Vec::with_capacity(entry.uncompressed_size as usize);
-            decoder.read_to_end(&mut out).map_err(|e| ExtractError::OperationFailed {
-                reason: format!("deflate decompression failed for '{}': {e}", entry.file_name),
-            })?;
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|e| ExtractError::OperationFailed {
+                    reason: format!(
+                        "deflate decompression failed for '{}': {e}",
+                        entry.file_name
+                    ),
+                })?;
             let crc = ripzip::zip_format::crc::crc32(&out);
             if entry.uncompressed_size > 0 && crc != entry.crc32 {
                 return Err(ExtractError::OperationFailed {
@@ -256,13 +266,16 @@ fn extract_ripzip_entry(
         }
         ripzip::zip_format::COMPRESSION_ZSTD => {
             use std::io::Read;
-            let mut decoder = zstd::Decoder::new(compressed).map_err(|e| ExtractError::OperationFailed {
-                reason: format!("zstd init failed for '{}': {e}", entry.file_name),
-            })?;
+            let mut decoder =
+                zstd::Decoder::new(compressed).map_err(|e| ExtractError::OperationFailed {
+                    reason: format!("zstd init failed for '{}': {e}", entry.file_name),
+                })?;
             let mut out = Vec::with_capacity(entry.uncompressed_size as usize);
-            decoder.read_to_end(&mut out).map_err(|e| ExtractError::OperationFailed {
-                reason: format!("zstd decompression failed for '{}': {e}", entry.file_name),
-            })?;
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|e| ExtractError::OperationFailed {
+                    reason: format!("zstd decompression failed for '{}': {e}", entry.file_name),
+                })?;
             let crc = ripzip::zip_format::crc::crc32(&out);
             if entry.uncompressed_size > 0 && crc != entry.crc32 {
                 return Err(ExtractError::OperationFailed {
@@ -272,7 +285,10 @@ fn extract_ripzip_entry(
             Ok(out)
         }
         m => Err(ExtractError::OperationFailed {
-            reason: format!("unsupported compression method {m} for '{}'", entry.file_name),
+            reason: format!(
+                "unsupported compression method {m} for '{}'",
+                entry.file_name
+            ),
         }),
     }
 }
@@ -315,7 +331,10 @@ pub fn list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     if data.starts_with(&ZIP_LOCAL_MAGIC) {
         return zip_list_entries(data).map(|v| {
             v.into_iter()
-                .map(|e| EntryInfo { name: e.name, size: e.size })
+                .map(|e| EntryInfo {
+                    name: e.name,
+                    size: e.size,
+                })
                 .collect()
         });
     }
@@ -323,13 +342,25 @@ pub fn list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
         return sz_list_entries(data);
     }
     if is_tar(data) {
-        return Ok(tar_entries(data)?.into_iter().map(|e| EntryInfo { name: e.name, size: e.size_real }).collect());
+        return Ok(tar_entries(data)?
+            .into_iter()
+            .map(|e| EntryInfo {
+                name: e.name,
+                size: e.size_real,
+            })
+            .collect());
     }
     // Compression formats: report a single "decompressed" entry.
-    if data.starts_with(&GZIP_MAGIC) || data.starts_with(&XZ_MAGIC)
-        || data.starts_with(&BZ2_MAGIC) || data.starts_with(&ZSTD_MAGIC)
-        || data.starts_with(&[0x5d, 0x00]) {
-        return Ok(vec![EntryInfo { name: "decompressed".to_string(), size: 0 }]);
+    if data.starts_with(&GZIP_MAGIC)
+        || data.starts_with(&XZ_MAGIC)
+        || data.starts_with(&BZ2_MAGIC)
+        || data.starts_with(&ZSTD_MAGIC)
+        || data.starts_with(&[0x5d, 0x00])
+    {
+        return Ok(vec![EntryInfo {
+            name: "decompressed".to_string(),
+            size: 0,
+        }]);
     }
     if is_iso(data) {
         return iso_list_entries(data);
@@ -378,7 +409,10 @@ pub fn extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
     }
     if is_tar(data) {
         let entries = tar_entries(data)?;
-        return entries.into_iter().find(|e| e.name == name).map(|e| e.data)
+        return entries
+            .into_iter()
+            .find(|e| e.name == name)
+            .map(|e| e.data)
             .ok_or_else(|| ExtractError::OperationFailed {
                 reason: format!("entry not found in tar: {name}"),
             });
@@ -402,8 +436,6 @@ pub fn extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
         reason: "extraction not supported for this format".to_string(),
     })
 }
-
-
 
 // ---------------------------------------------------------------------------
 // Internal: in-memory extraction
@@ -500,16 +532,22 @@ pub(crate) fn is_decompression_bomb(compressed_len: usize, decompressed_len: usi
     if !DETECT_BOMBS.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
     }
-    decompressed_len as u64 > MAX_DECOMPRESSED_SIZE || is_ratio_bomb(compressed_len, decompressed_len)
+    decompressed_len as u64 > MAX_DECOMPRESSED_SIZE
+        || is_ratio_bomb(compressed_len, decompressed_len)
 }
 
 fn is_ratio_bomb(compressed_len: usize, decompressed_len: usize) -> bool {
-    decompressed_len >= MIN_RATIO_CHECK_SIZE && decompressed_len / compressed_len.max(1) > BOMB_RATIO
+    decompressed_len >= MIN_RATIO_CHECK_SIZE
+        && decompressed_len / compressed_len.max(1) > BOMB_RATIO
 }
 
 /// The error for a failed `is_decompression_bomb` check: a bomb only for the
 /// ratio, otherwise the output is merely past the size cap (not a detection).
-pub(crate) fn bomb_error(format: &'static str, compressed_len: usize, decompressed_len: usize) -> ExtractError {
+pub(crate) fn bomb_error(
+    format: &'static str,
+    compressed_len: usize,
+    decompressed_len: usize,
+) -> ExtractError {
     if is_ratio_bomb(compressed_len, decompressed_len) {
         ExtractError::DecompressionBomb { format }
     } else {
@@ -528,9 +566,11 @@ pub fn is_bomb_error(e: &ExtractError) -> bool {
 pub(crate) fn decompress_gzip(data: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = flate2::read::GzDecoder::new(data);
     let mut out = Vec::new();
-    decoder.read_to_end(&mut out).map_err(|e| ExtractError::OperationFailed {
-        reason: format!("gzip decompression failed: {e}"),
-    })?;
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| ExtractError::OperationFailed {
+            reason: format!("gzip decompression failed: {e}"),
+        })?;
     if is_decompression_bomb(data.len(), out.len()) {
         return Err(bomb_error("gzip", data.len(), out.len()));
     }
@@ -540,9 +580,11 @@ pub(crate) fn decompress_gzip(data: &[u8]) -> Result<Vec<u8>> {
 fn decompress_xz(data: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = lzma_rust2::XzReader::new(Cursor::new(data), true);
     let mut out = Vec::new();
-    decoder.read_to_end(&mut out).map_err(|e| ExtractError::OperationFailed {
-        reason: format!("xz decompression failed: {e}"),
-    })?;
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| ExtractError::OperationFailed {
+            reason: format!("xz decompression failed: {e}"),
+        })?;
     if is_decompression_bomb(data.len(), out.len()) {
         return Err(bomb_error("xz", data.len(), out.len()));
     }
@@ -552,9 +594,11 @@ fn decompress_xz(data: &[u8]) -> Result<Vec<u8>> {
 fn decompress_bzip2(data: &[u8]) -> Result<Vec<u8>> {
     let mut decoder = bzip2::read::BzDecoder::new(data);
     let mut out = Vec::new();
-    decoder.read_to_end(&mut out).map_err(|e| ExtractError::OperationFailed {
-        reason: format!("bzip2 decompression failed: {e}"),
-    })?;
+    decoder
+        .read_to_end(&mut out)
+        .map_err(|e| ExtractError::OperationFailed {
+            reason: format!("bzip2 decompression failed: {e}"),
+        })?;
     if is_decompression_bomb(data.len(), out.len()) {
         return Err(bomb_error("bzip2", data.len(), out.len()));
     }
@@ -635,9 +679,7 @@ fn should_extract_by_name(name: &str, uncompressed_size: u64, relevant_only: boo
     // Always extract known executable/archive/security types.
     if filename == "androidmanifest.xml"
         || (lower.contains("classes")
-            && (lower.ends_with(".dex")
-                || lower.ends_with(".vdex")
-                || lower.ends_with(".odex")))
+            && (lower.ends_with(".dex") || lower.ends_with(".vdex") || lower.ends_with(".odex")))
         || lower.ends_with(".so")
         || lower.ends_with(".apk")
         || lower.ends_with(".zip")
@@ -708,12 +750,17 @@ fn zip_to_memory(data: &[u8], relevant_only: bool) -> Result<Vec<ExtractedEntry>
 
     let info = parse_archive(data).map_err(map_err)?;
 
-    let entries_to_extract: Vec<(usize, &ripzip::extract::zip_reader::ZipEntry)> = info.entries
+    let entries_to_extract: Vec<(usize, &ripzip::extract::zip_reader::ZipEntry)> = info
+        .entries
         .iter()
         .enumerate()
         .filter(|(_, e)| {
-            if e.is_dir { return false; }
-            if is_harmless_asset_extension(&e.file_name) { return false; }
+            if e.is_dir {
+                return false;
+            }
+            if is_harmless_asset_extension(&e.file_name) {
+                return false;
+            }
             should_extract_by_name(&e.file_name, e.uncompressed_size, relevant_only)
         })
         .take(MAX_ARCHIVE_ENTRIES)
@@ -742,7 +789,11 @@ fn zip_to_memory(data: &[u8], relevant_only: bool) -> Result<Vec<ExtractedEntry>
                         Err(_) => continue,
                     };
                     if is_decompression_bomb(entry.compressed_size as usize, content.len()) {
-                        let kind = if is_ratio_bomb(entry.compressed_size as usize, content.len()) { 2 } else { 1 };
+                        let kind = if is_ratio_bomb(entry.compressed_size as usize, content.len()) {
+                            2
+                        } else {
+                            1
+                        };
                         bomb_found_ref.fetch_max(kind, std::sync::atomic::Ordering::Relaxed);
                     } else {
                         local.push(ExtractedEntry {
@@ -779,9 +830,12 @@ fn zip_to_memory(data: &[u8], relevant_only: bool) -> Result<Vec<ExtractedEntry>
 pub(crate) fn tar_entries(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
     let mut archive = tar::Archive::new(data);
     let mut out = Vec::new();
-    for entry in archive.entries().map_err(|e| ExtractError::OperationFailed {
-        reason: format!("tar entries failed: {e}"),
-    })? {
+    for entry in archive
+        .entries()
+        .map_err(|e| ExtractError::OperationFailed {
+            reason: format!("tar entries failed: {e}"),
+        })?
+    {
         let mut entry = entry.map_err(|e| ExtractError::OperationFailed {
             reason: format!("tar entry read failed: {e}"),
         })?;
@@ -794,9 +848,11 @@ pub(crate) fn tar_entries(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
         }
         let size_real = entry.size();
         let mut data_buf = Vec::new();
-        entry.read_to_end(&mut data_buf).map_err(|e| ExtractError::OperationFailed {
-            reason: format!("tar entry data read failed: {e}"),
-        })?;
+        entry
+            .read_to_end(&mut data_buf)
+            .map_err(|e| ExtractError::OperationFailed {
+                reason: format!("tar entry data read failed: {e}"),
+            })?;
         out.push(ExtractedEntry {
             name,
             size_real,
@@ -829,21 +885,29 @@ fn sz_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
         reason: format!("output dir creation failed: {e}"),
     })?;
     {
-        let mut f = std::fs::File::create(&input_path).map_err(|e| ExtractError::OperationFailed {
-            reason: format!("temp file creation failed: {e}"),
-        })?;
-        f.write_all(data).map_err(|e| ExtractError::OperationFailed {
-            reason: format!("temp file write failed: {e}"),
-        })?;
+        let mut f =
+            std::fs::File::create(&input_path).map_err(|e| ExtractError::OperationFailed {
+                reason: format!("temp file creation failed: {e}"),
+            })?;
+        f.write_all(data)
+            .map_err(|e| ExtractError::OperationFailed {
+                reason: format!("temp file write failed: {e}"),
+            })?;
     }
-    sevenz_rust2::decompress_file(&input_path, &out_dir).map_err(|e| ExtractError::OperationFailed {
-        reason: format!("7z decompress failed: {e}"),
+    sevenz_rust2::decompress_file(&input_path, &out_dir).map_err(|e| {
+        ExtractError::OperationFailed {
+            reason: format!("7z decompress failed: {e}"),
+        }
     })?;
     let mut file_paths = Vec::new();
     collect_files(&out_dir, &mut file_paths);
     let mut out = Vec::new();
     for p in file_paths {
-        let rel = p.strip_prefix(&out_dir).unwrap_or(&p).to_string_lossy().to_string();
+        let rel = p
+            .strip_prefix(&out_dir)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .to_string();
         let content = std::fs::read(&p).map_err(|e| ExtractError::OperationFailed {
             reason: format!("7z entry read failed: {e}"),
         })?;
@@ -867,12 +931,21 @@ fn sz_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 
 fn sz_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     let entries = sz_to_memory(data)?;
-    Ok(entries.into_iter().map(|e| EntryInfo { name: e.name, size: e.size_real }).collect())
+    Ok(entries
+        .into_iter()
+        .map(|e| EntryInfo {
+            name: e.name,
+            size: e.size_real,
+        })
+        .collect())
 }
 
 fn sz_extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
     let entries = sz_to_memory(data)?;
-    entries.into_iter().find(|e| e.name == name).map(|e| e.data)
+    entries
+        .into_iter()
+        .find(|e| e.name == name)
+        .map(|e| e.data)
         .ok_or_else(|| ExtractError::OperationFailed {
             reason: format!("entry not found in 7z: {name}"),
         })
@@ -884,10 +957,11 @@ fn sz_extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
 
 fn iso_entries(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
     let mut cursor = Cursor::new(data);
-    let root = isomage::detect_and_parse_filesystem(&mut cursor, "image.iso")
-        .map_err(|e| ExtractError::OperationFailed {
+    let root = isomage::detect_and_parse_filesystem(&mut cursor, "image.iso").map_err(|e| {
+        ExtractError::OperationFailed {
             reason: format!("ISO parse failed: {e}"),
-        })?;
+        }
+    })?;
     let mut out = Vec::new();
     collect_iso_entries(&mut cursor, &root, &mut out, data.len())?;
     Ok(out)
@@ -907,8 +981,10 @@ fn collect_iso_entries(
             collect_iso_entries(reader, child, entries, compressed_len)?;
         } else {
             let mut buf = Vec::new();
-            isomage::cat_node(reader, child, &mut buf).map_err(|e| ExtractError::OperationFailed {
-                reason: format!("ISO read failed: {e}"),
+            isomage::cat_node(reader, child, &mut buf).map_err(|e| {
+                ExtractError::OperationFailed {
+                    reason: format!("ISO read failed: {e}"),
+                }
             })?;
             if is_decompression_bomb(compressed_len, buf.len()) {
                 return Err(bomb_error("iso", compressed_len, buf.len()));
@@ -930,18 +1006,27 @@ fn iso_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 
 fn iso_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     let entries = iso_entries(data)?;
-    Ok(entries.into_iter().map(|e| EntryInfo { name: e.name, size: e.size_real }).collect())
+    Ok(entries
+        .into_iter()
+        .map(|e| EntryInfo {
+            name: e.name,
+            size: e.size_real,
+        })
+        .collect())
 }
 
 fn iso_extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
-    let root = isomage::detect_and_parse_filesystem(&mut cursor, "image.iso")
-        .map_err(|e| ExtractError::OperationFailed {
+    let root = isomage::detect_and_parse_filesystem(&mut cursor, "image.iso").map_err(|e| {
+        ExtractError::OperationFailed {
             reason: format!("ISO parse failed: {e}"),
-        })?;
-    let node = root.find_node(name).ok_or_else(|| ExtractError::OperationFailed {
-        reason: format!("entry not found in ISO: {name}"),
+        }
     })?;
+    let node = root
+        .find_node(name)
+        .ok_or_else(|| ExtractError::OperationFailed {
+            reason: format!("entry not found in ISO: {name}"),
+        })?;
     let mut buf = Vec::new();
     isomage::cat_node(&mut cursor, node, &mut buf).map_err(|e| ExtractError::OperationFailed {
         reason: format!("ISO read failed: {e}"),
@@ -967,7 +1052,11 @@ fn cab_names(data: &[u8]) -> Result<Vec<(String, u64)>> {
     Ok(names)
 }
 
-fn cab_read(cabinet: &mut cab::Cabinet<Cursor<&[u8]>>, name: &str, compressed_len: usize) -> Result<Vec<u8>> {
+fn cab_read(
+    cabinet: &mut cab::Cabinet<Cursor<&[u8]>>,
+    name: &str,
+    compressed_len: usize,
+) -> Result<Vec<u8>> {
     let reader = cabinet.read_file(name).map_err(map_err)?;
     let mut buf = Vec::new();
     reader
@@ -989,11 +1078,15 @@ struct CabFile {
 }
 
 fn rd_u16(d: &[u8], o: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(d.get(o..o.checked_add(2)?)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        d.get(o..o.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn rd_u32(d: &[u8], o: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        d.get(o..o.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// The CFFILE table (header `coffFiles` at 16, `cFiles` at 28). Files continued from
@@ -1009,7 +1102,12 @@ fn cab_files(data: &[u8]) -> Option<Vec<CabFile>> {
         let start = p.checked_add(16)?;
         let end = start + data.get(start..)?.iter().position(|&b| b == 0)?;
         if folder < 0xFFFD {
-            out.push(CabFile { name: String::from_utf8_lossy(&data[start..end]).into_owned(), size, offset, folder });
+            out.push(CabFile {
+                name: String::from_utf8_lossy(&data[start..end]).into_owned(),
+                size,
+                offset,
+                folder,
+            });
         }
         p = end + 1;
     }
@@ -1027,7 +1125,11 @@ fn cab_files(data: &[u8]) -> Option<Vec<CabFile>> {
 /// folder (appended after the data, header offsets patched), so the crate's own
 /// decompressors read every folder start to end once. A damaged folder keeps what was
 /// decompressed before the error.
-fn cab_folder_streams(data: &[u8], files: &[CabFile], compressed_len: usize) -> Result<Vec<Option<Vec<u8>>>> {
+fn cab_folder_streams(
+    data: &[u8],
+    files: &[CabFile],
+    compressed_len: usize,
+) -> Result<Vec<Option<Vec<u8>>>> {
     let folders = rd_u16(data, 26).unwrap_or(0) as usize;
     let mut patched = data.to_vec();
     let table = patched.len() as u32;
@@ -1078,9 +1180,13 @@ fn cab_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
             if out.len() >= MAX_ARCHIVE_ENTRIES {
                 break;
             }
-            let Some(Some(stream)) = streams.get(f.folder as usize) else { continue };
+            let Some(Some(stream)) = streams.get(f.folder as usize) else {
+                continue;
+            };
             let (start, end) = (f.offset as usize, f.offset as usize + f.size as usize);
-            let Some(content) = stream.get(start..end) else { continue };
+            let Some(content) = stream.get(start..end) else {
+                continue;
+            };
             if !content.is_empty() {
                 out.push(ExtractedEntry {
                     name: f.name.replace('\\', "/"),
@@ -1122,7 +1228,9 @@ fn cab_to_memory_per_file(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
                     });
                 }
             }
-            Err(e @ (ExtractError::DecompressionBomb { .. } | ExtractError::TooLarge { .. })) => return Err(e),
+            Err(e @ (ExtractError::DecompressionBomb { .. } | ExtractError::TooLarge { .. })) => {
+                return Err(e);
+            }
             // A damaged or Quantum folder: skip its files, keep the others.
             Err(e) => last_err = Some(e),
         }
@@ -1136,7 +1244,10 @@ fn cab_to_memory_per_file(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 fn cab_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     Ok(cab_names(data)?
         .into_iter()
-        .map(|(name, size)| EntryInfo { name: name.replace('\\', "/"), size })
+        .map(|(name, size)| EntryInfo {
+            name: name.replace('\\', "/"),
+            size,
+        })
         .collect())
 }
 
@@ -1145,7 +1256,9 @@ fn cab_extract_entry(data: &[u8], name: &str) -> Result<Vec<u8>> {
         .into_iter()
         .map(|(n, _)| n)
         .find(|n| n == name || n.replace('\\', "/") == name)
-        .ok_or_else(|| ExtractError::OperationFailed { reason: format!("entry not found in cab: {name}") })?;
+        .ok_or_else(|| ExtractError::OperationFailed {
+            reason: format!("entry not found in cab: {name}"),
+        })?;
     let mut cabinet = cab::Cabinet::new(Cursor::new(data)).map_err(map_err)?;
     cab_read(&mut cabinet, &stored, data.len())
 }
@@ -1257,7 +1370,8 @@ mod tests {
         let input = b"Hello HydraDragon gzip test\x00\x01\x02\x03";
         let mut compressed = Vec::new();
         {
-            let mut enc = flate2::write::GzEncoder::new(&mut compressed, flate2::Compression::fast());
+            let mut enc =
+                flate2::write::GzEncoder::new(&mut compressed, flate2::Compression::fast());
             enc.write_all(input).unwrap();
             enc.finish().unwrap();
         }
@@ -1301,7 +1415,8 @@ mod tests {
         let input = b"xz payload data \xf0\xf1\xf2\xf3";
         let compressed = {
             let mut buf = Vec::new();
-            let mut enc = lzma_rust2::XzWriter::new(&mut buf, lzma_rust2::XzOptions::default()).unwrap();
+            let mut enc =
+                lzma_rust2::XzWriter::new(&mut buf, lzma_rust2::XzOptions::default()).unwrap();
             enc.write_all(input).unwrap();
             enc.finish().unwrap();
             buf
@@ -1445,7 +1560,11 @@ mod tests {
         let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
         while let Some(mut w) = writer.next_file().unwrap() {
             use std::io::Write;
-            let body: &[u8] = if w.file_name() == "readme.txt" { b"hello cab" } else { b"MZ fake exe body" };
+            let body: &[u8] = if w.file_name() == "readme.txt" {
+                b"hello cab"
+            } else {
+                b"MZ fake exe body"
+            };
             w.write_all(body).unwrap();
         }
         let data = writer.finish().unwrap().into_inner();
@@ -1455,7 +1574,10 @@ mod tests {
         assert_eq!(names, vec!["dir/evil.exe", "readme.txt"]);
         assert_eq!(entries[1].data, b"hello cab");
         assert_eq!(list_entries(&data).unwrap().len(), 2);
-        assert_eq!(extract_entry(&data, "dir/evil.exe").unwrap(), b"MZ fake exe body");
+        assert_eq!(
+            extract_entry(&data, "dir/evil.exe").unwrap(),
+            b"MZ fake exe body"
+        );
     }
 
     /// Many files in solid folders (two MSZIP folders, one stored): the single pass per
@@ -1463,9 +1585,20 @@ mod tests {
     #[test]
     fn cab_folders_are_read_once_and_match_per_file_reads() {
         let mut builder = cab::CabinetBuilder::new();
-        let body = |i: usize| -> Vec<u8> { (0..(i * 997) % 70_000 + 1).map(|k| ((k * 31 + i * 7) % 251) as u8).collect() };
+        let body = |i: usize| -> Vec<u8> {
+            (0..(i * 997) % 70_000 + 1)
+                .map(|k| ((k * 31 + i * 7) % 251) as u8)
+                .collect()
+        };
         let mut names = Vec::new();
-        for (f, kind) in [cab::CompressionType::MsZip, cab::CompressionType::None, cab::CompressionType::MsZip].into_iter().enumerate() {
+        for (f, kind) in [
+            cab::CompressionType::MsZip,
+            cab::CompressionType::None,
+            cab::CompressionType::MsZip,
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let folder = builder.add_folder(kind);
             for i in 0..40 {
                 let name = format!("f{f}\\file{i}.html");

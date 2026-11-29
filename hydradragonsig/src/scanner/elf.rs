@@ -39,7 +39,11 @@ const DT_RUNPATH: u64 = 29;
 const NT_GNU_BUILD_ID: u32 = 3;
 
 /// Section flag names of `elf_section` (`flags_all` / `flags_none`).
-pub const SECTION_FLAGS: &[(&str, u64)] = &[("write", SHF_WRITE), ("alloc", SHF_ALLOC), ("exec", SHF_EXECINSTR)];
+pub const SECTION_FLAGS: &[(&str, u64)] = &[
+    ("write", SHF_WRITE),
+    ("alloc", SHF_ALLOC),
+    ("exec", SHF_EXECINSTR),
+];
 /// Segment flag names of `elf_segment`.
 pub const SEGMENT_FLAGS: &[(&str, u64)] = &[
     ("r", PF_R as u64),
@@ -152,16 +156,24 @@ impl ElfInfo {
 
     /// File offset of a virtual address inside a `PT_LOAD` segment's file bytes.
     pub fn vaddr_to_offset(&self, vaddr: u64) -> Option<u64> {
-        self.segments.iter().filter(|s| s.p_type == PT_LOAD).find_map(|s| {
-            let rel = vaddr.checked_sub(s.vaddr)?;
-            (rel < s.filesz).then(|| s.offset.checked_add(rel)).flatten()
-        })
+        self.segments
+            .iter()
+            .filter(|s| s.p_type == PT_LOAD)
+            .find_map(|s| {
+                let rel = vaddr.checked_sub(s.vaddr)?;
+                (rel < s.filesz)
+                    .then(|| s.offset.checked_add(rel))
+                    .flatten()
+            })
     }
 
     /// The section holding the entry point.
     pub fn entry_section(&self) -> Option<usize> {
         self.sections.iter().position(|s| {
-            s.flags & SHF_ALLOC != 0 && s.size > 0 && self.entry >= s.addr && self.entry - s.addr < s.size
+            s.flags & SHF_ALLOC != 0
+                && s.size > 0
+                && self.entry >= s.addr
+                && self.entry - s.addr < s.size
         })
     }
 }
@@ -223,8 +235,16 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
         _ => return None,
     };
     let r = Reader::new(bytes, little);
-    let (entry, phoff, shoff, phentsize_at, ehsize) = if is_64 { (r.u64(24)?, r.u64(32)?, r.u64(40)?, 54u64, 64u64) } else {
-        (u64::from(r.u32(24)?), u64::from(r.u32(28)?), u64::from(r.u32(32)?), 42u64, 52u64)
+    let (entry, phoff, shoff, phentsize_at, ehsize) = if is_64 {
+        (r.u64(24)?, r.u64(32)?, r.u64(40)?, 54u64, 64u64)
+    } else {
+        (
+            u64::from(r.u32(24)?),
+            u64::from(r.u32(28)?),
+            u64::from(r.u32(32)?),
+            42u64,
+            52u64,
+        )
     };
     if (bytes.len() as u64) < ehsize {
         return None;
@@ -251,10 +271,15 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
     let min_ph = if is_64 { 56 } else { 32 };
     if phoff != 0 && phentsize >= min_ph {
         for i in 0..phnum.min(MAX_SEGMENTS) {
-            let Some(at) = phoff.checked_add(i as u64 * phentsize) else { break };
+            let Some(at) = phoff.checked_add(i as u64 * phentsize) else {
+                break;
+            };
             let seg = if is_64 {
                 ElfSegment {
-                    p_type: match r.u32(at) { Some(v) => v, None => break },
+                    p_type: match r.u32(at) {
+                        Some(v) => v,
+                        None => break,
+                    },
                     flags: r.u32(at + 4).unwrap_or(0),
                     offset: r.u64(at + 8).unwrap_or(0),
                     vaddr: r.u64(at + 16).unwrap_or(0),
@@ -263,7 +288,10 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
                 }
             } else {
                 ElfSegment {
-                    p_type: match r.u32(at) { Some(v) => v, None => break },
+                    p_type: match r.u32(at) {
+                        Some(v) => v,
+                        None => break,
+                    },
                     offset: u64::from(r.u32(at + 4).unwrap_or(0)),
                     vaddr: u64::from(r.u32(at + 8).unwrap_or(0)),
                     filesz: u64::from(r.u32(at + 16).unwrap_or(0)),
@@ -281,12 +309,19 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
     if shoff != 0 && shentsize >= min_sh {
         let mut name_offs = Vec::new();
         for i in 0..shnum.min(MAX_SECTIONS) {
-            let Some(at) = shoff.checked_add(i as u64 * shentsize) else { break };
+            let Some(at) = shoff.checked_add(i as u64 * shentsize) else {
+                break;
+            };
             let Some(name_off) = r.u32(at) else { break };
             name_offs.push(u64::from(name_off));
             let sh_type = r.u32(at + 4).unwrap_or(0);
             let (flags, addr, offset, size) = if is_64 {
-                (r.u64(at + 8).unwrap_or(0), r.u64(at + 16).unwrap_or(0), r.u64(at + 24).unwrap_or(0), r.u64(at + 32).unwrap_or(0))
+                (
+                    r.u64(at + 8).unwrap_or(0),
+                    r.u64(at + 16).unwrap_or(0),
+                    r.u64(at + 24).unwrap_or(0),
+                    r.u64(at + 32).unwrap_or(0),
+                )
             } else {
                 (
                     u64::from(r.u32(at + 8).unwrap_or(0)),
@@ -295,20 +330,35 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
                     u64::from(r.u32(at + 20).unwrap_or(0)),
                 )
             };
-            info.sections.push(ElfSection { name: String::new(), sh_type, flags, offset, size, addr });
+            info.sections.push(ElfSection {
+                name: String::new(),
+                sh_type,
+                flags,
+                offset,
+                size,
+                addr,
+            });
         }
         // Names resolve once the section name table is known.
         let names_at = info.sections.get(shstrndx).map(|s| (s.offset, s.size));
         for (s, off) in info.sections.iter_mut().zip(name_offs) {
             s.name = match names_at {
-                Some((base, size)) if off < size => r.cstr(base.saturating_add(off), MAX_NAME.min((size - off) as usize)).unwrap_or_default(),
+                Some((base, size)) if off < size => r
+                    .cstr(
+                        base.saturating_add(off),
+                        MAX_NAME.min((size - off) as usize),
+                    )
+                    .unwrap_or_default(),
                 _ => String::new(),
             };
         }
     }
     let links: Vec<u32> = if shoff != 0 && shentsize >= min_sh {
         (0..info.sections.len())
-            .map(|i| r.u32(shoff + i as u64 * shentsize + if is_64 { 40 } else { 24 }).unwrap_or(0))
+            .map(|i| {
+                r.u32(shoff + i as u64 * shentsize + if is_64 { 40 } else { 24 })
+                    .unwrap_or(0)
+            })
             .collect()
     } else {
         Vec::new()
@@ -317,38 +367,49 @@ pub fn parse_elf(bytes: &[u8]) -> Option<ElfInfo> {
 
     // Interpreter.
     if let Some(seg) = info.segments.iter().find(|s| s.p_type == PT_INTERP) {
-        info.interpreter = r.cstr(seg.offset, (seg.filesz as usize).min(MAX_NAME)).filter(|s| !s.is_empty());
+        info.interpreter = r
+            .cstr(seg.offset, (seg.filesz as usize).min(MAX_NAME))
+            .filter(|s| !s.is_empty());
     }
 
     read_dynamic(&r, &mut info, &links);
     read_symbols(&r, &mut info, &links);
     read_build_id(&r, &mut info);
 
-    info.is_go_binary = info.sections.iter().any(|s| matches!(s.name.as_str(), ".gopclntab" | ".go.buildinfo" | ".note.go.buildid"))
-        || memchr::memmem::find(bytes, b"\xff Go buildinf:").is_some();
-    info.is_rust_binary = info
-        .imports
-        .iter()
-        .chain(&info.exports)
-        .any(|s| s.contains("rust_begin_unwind") || s.contains("rust_panic") || s.contains("__rust_"))
-        || memchr::memmem::find(bytes, b"/rustc/").is_some();
+    info.is_go_binary = info.sections.iter().any(|s| {
+        matches!(
+            s.name.as_str(),
+            ".gopclntab" | ".go.buildinfo" | ".note.go.buildid"
+        )
+    }) || memchr::memmem::find(bytes, b"\xff Go buildinf:").is_some();
+    info.is_rust_binary = info.imports.iter().chain(&info.exports).any(|s| {
+        s.contains("rust_begin_unwind") || s.contains("rust_panic") || s.contains("__rust_")
+    }) || memchr::memmem::find(bytes, b"/rustc/").is_some();
     Some(info)
 }
 
 /// String table (offset, size) of the `.dynamic` / `PT_DYNAMIC` entries.
 fn read_dynamic(r: &Reader, info: &mut ElfInfo, links: &[u32]) {
     let ent = if info.is_64 { 16 } else { 8 };
-    let (dyn_off, dyn_size, link) = match info.sections.iter().position(|s| s.sh_type == SHT_DYNAMIC) {
-        Some(i) => (info.sections[i].offset, info.sections[i].size, links.get(i).copied()),
-        None => match info.segments.iter().find(|s| s.p_type == PT_DYNAMIC) {
-            Some(s) => (s.offset, s.filesz, None),
-            None => return,
-        },
-    };
+    let (dyn_off, dyn_size, link) =
+        match info.sections.iter().position(|s| s.sh_type == SHT_DYNAMIC) {
+            Some(i) => (
+                info.sections[i].offset,
+                info.sections[i].size,
+                links.get(i).copied(),
+            ),
+            None => match info.segments.iter().find(|s| s.p_type == PT_DYNAMIC) {
+                Some(s) => (s.offset, s.filesz, None),
+                None => return,
+            },
+        };
     let mut entries = Vec::new();
     for i in 0..(dyn_size / ent).min(MAX_DYN_ENTRIES as u64) {
         let at = dyn_off.saturating_add(i * ent);
-        let (Some(tag), Some(val)) = (r.word(at, info.is_64), r.word(at + ent / 2, info.is_64)) else { break };
+        let (Some(tag), Some(val)) = (r.word(at, info.is_64), r.word(at + ent / 2, info.is_64))
+        else {
+            break;
+        };
         if tag == 0 {
             break;
         }
@@ -359,15 +420,21 @@ fn read_dynamic(r: &Reader, info: &mut ElfInfo, links: &[u32]) {
         .map(|s| (s.offset, s.size))
         .or_else(|| {
             let addr = entries.iter().find(|(t, _)| *t == DT_STRTAB)?.1;
-            let size = entries.iter().find(|(t, _)| *t == DT_STRSZ).map_or(u64::MAX, |e| e.1);
+            let size = entries
+                .iter()
+                .find(|(t, _)| *t == DT_STRSZ)
+                .map_or(u64::MAX, |e| e.1);
             Some((info.vaddr_to_offset(addr)?, size))
         });
-    let Some((str_off, str_size)) = strtab else { return };
+    let Some((str_off, str_size)) = strtab else {
+        return;
+    };
     let string = |off: u64| -> String {
         if off >= str_size {
             return String::new();
         }
-        r.cstr(str_off.saturating_add(off), MAX_NAME).unwrap_or_default()
+        r.cstr(str_off.saturating_add(off), MAX_NAME)
+            .unwrap_or_default()
     };
     for (tag, val) in entries {
         match tag {
@@ -387,7 +454,9 @@ fn read_symbols(r: &Reader, info: &mut ElfInfo, links: &[u32]) {
         .or_else(|| info.sections.iter().position(|s| s.sh_type == SHT_SYMTAB));
     let Some(ti) = table else { return };
     let (sym_off, sym_size) = (info.sections[ti].offset, info.sections[ti].size);
-    let Some(strtab) = links.get(ti).and_then(|l| info.sections.get(*l as usize)) else { return };
+    let Some(strtab) = links.get(ti).and_then(|l| info.sections.get(*l as usize)) else {
+        return;
+    };
     let (str_off, str_size) = (strtab.offset, strtab.size);
     let ent = if info.is_64 { 24 } else { 16 };
     let mut imports = Vec::new();
@@ -395,15 +464,25 @@ fn read_symbols(r: &Reader, info: &mut ElfInfo, links: &[u32]) {
     // Entry 0 is the null symbol.
     for i in 1..(sym_size / ent).min(MAX_SYMBOLS as u64) {
         let at = sym_off.saturating_add(i * ent);
-        let Some(name) = r.u32(at).map(u64::from) else { break };
-        let (st_info, shndx) = if info.is_64 { (r.u8(at + 4), r.u16(at + 6)) } else { (r.u8(at + 12), r.u16(at + 14)) };
-        let (Some(st_info), Some(shndx)) = (st_info, shndx) else { break };
+        let Some(name) = r.u32(at).map(u64::from) else {
+            break;
+        };
+        let (st_info, shndx) = if info.is_64 {
+            (r.u8(at + 4), r.u16(at + 6))
+        } else {
+            (r.u8(at + 12), r.u16(at + 14))
+        };
+        let (Some(st_info), Some(shndx)) = (st_info, shndx) else {
+            break;
+        };
         if name == 0 || name >= str_size {
             continue;
         }
         let bind = st_info >> 4;
         let kind = st_info & 0xf;
-        let Some(n) = r.cstr(str_off.saturating_add(name), MAX_NAME) else { continue };
+        let Some(n) = r.cstr(str_off.saturating_add(name), MAX_NAME) else {
+            continue;
+        };
         if shndx == 0 {
             if kind != 4 && kind != 3 {
                 push_capped(&mut imports, n);
@@ -422,7 +501,12 @@ fn read_build_id(r: &Reader, info: &mut ElfInfo) {
         .iter()
         .filter(|s| s.sh_type == SHT_NOTE)
         .map(|s| (s.offset, s.size))
-        .chain(info.segments.iter().filter(|s| s.p_type == PT_NOTE).map(|s| (s.offset, s.filesz)))
+        .chain(
+            info.segments
+                .iter()
+                .filter(|s| s.p_type == PT_NOTE)
+                .map(|s| (s.offset, s.filesz)),
+        )
         .take(64)
         .collect();
     for (off, size) in notes {
@@ -432,14 +516,20 @@ fn read_build_id(r: &Reader, info: &mut ElfInfo) {
             if at.saturating_add(12) > end {
                 break;
             }
-            let (Some(namesz), Some(descsz), Some(kind)) = (r.u32(at), r.u32(at + 4), r.u32(at + 8)) else { break };
+            let (Some(namesz), Some(descsz), Some(kind)) =
+                (r.u32(at), r.u32(at + 4), r.u32(at + 8))
+            else {
+                break;
+            };
             let name_at = at + 12;
             let desc_at = name_at + u64::from(namesz).next_multiple_of(4);
             let next = desc_at.saturating_add(u64::from(descsz).next_multiple_of(4));
             if next > end || next <= at {
                 break;
             }
-            if kind == NT_GNU_BUILD_ID && r.slice(name_at, u64::from(namesz)) == Some(b"GNU\0".as_slice()) && descsz <= 64
+            if kind == NT_GNU_BUILD_ID
+                && r.slice(name_at, u64::from(namesz)) == Some(b"GNU\0".as_slice())
+                && descsz <= 64
                 && let Some(desc) = r.slice(desc_at, u64::from(descsz))
             {
                 info.build_id = Some(hex::encode(desc));
@@ -471,10 +561,17 @@ pub(crate) mod tests {
         let import_names: Vec<u32> = imports.iter().map(|s| add(s, &mut dynstr)).collect();
         let export = add("run_payload", &mut dynstr);
         let mut shstr = vec![0u8];
-        let names: Vec<u32> = [".text", ".dynstr", ".dynsym", ".dynamic", ".note.gnu.build-id", ".shstrtab"]
-            .iter()
-            .map(|n| add(n, &mut shstr))
-            .collect();
+        let names: Vec<u32> = [
+            ".text",
+            ".dynstr",
+            ".dynsym",
+            ".dynamic",
+            ".note.gnu.build-id",
+            ".shstrtab",
+        ]
+        .iter()
+        .map(|n| add(n, &mut shstr))
+        .collect();
 
         let mut dynsym = vec![0u8; 24];
         for n in &import_names {
@@ -523,10 +620,31 @@ pub(crate) mod tests {
         let base = 0x400000u64;
         let sections = [
             (0, 0u32, 0u64, 0u64, 0u64, 0u32),
-            (names[0], 1, SHF_ALLOC | SHF_EXECINSTR, text_at, text.len() as u64, 0),
+            (
+                names[0],
+                1,
+                SHF_ALLOC | SHF_EXECINSTR,
+                text_at,
+                text.len() as u64,
+                0,
+            ),
             (names[1], 3, SHF_ALLOC, dynstr_at, dynstr.len() as u64, 0),
-            (names[2], SHT_DYNSYM, SHF_ALLOC, dynsym_at, dynsym.len() as u64, 2),
-            (names[3], SHT_DYNAMIC, SHF_ALLOC | SHF_WRITE, dynamic_at, dynamic.len() as u64, 2),
+            (
+                names[2],
+                SHT_DYNSYM,
+                SHF_ALLOC,
+                dynsym_at,
+                dynsym.len() as u64,
+                2,
+            ),
+            (
+                names[3],
+                SHT_DYNAMIC,
+                SHF_ALLOC | SHF_WRITE,
+                dynamic_at,
+                dynamic.len() as u64,
+                2,
+            ),
             (names[4], SHT_NOTE, SHF_ALLOC, note_at, note.len() as u64, 0),
             (names[5], 3, 0, shstr_at, shstr.len() as u64, 0),
         ];
@@ -535,7 +653,14 @@ pub(crate) mod tests {
             sh[0..4].copy_from_slice(&name.to_le_bytes());
             sh[4..8].copy_from_slice(&ty.to_le_bytes());
             sh[8..16].copy_from_slice(&flags.to_le_bytes());
-            sh[16..24].copy_from_slice(&(if flags & SHF_ALLOC != 0 { base + off } else { 0 }).to_le_bytes());
+            sh[16..24].copy_from_slice(
+                &(if flags & SHF_ALLOC != 0 {
+                    base + off
+                } else {
+                    0
+                })
+                .to_le_bytes(),
+            );
             sh[24..32].copy_from_slice(&off.to_le_bytes());
             sh[32..40].copy_from_slice(&size.to_le_bytes());
             sh[40..44].copy_from_slice(&link.to_le_bytes());
@@ -543,13 +668,18 @@ pub(crate) mod tests {
         }
         let file_len = out.len() as u64;
         // PT_LOAD RWX over the whole file with a 64 KiB BSS gap, then PT_GNU_STACK RWX.
-        for (i, (ty, flags, filesz, memsz)) in
-            [(PT_LOAD, PF_R | PF_W | PF_X, file_len, file_len + 0x10000), (PT_GNU_STACK, PF_R | PF_W | PF_X, 0, 0)].into_iter().enumerate()
+        for (i, (ty, flags, filesz, memsz)) in [
+            (PT_LOAD, PF_R | PF_W | PF_X, file_len, file_len + 0x10000),
+            (PT_GNU_STACK, PF_R | PF_W | PF_X, 0, 0),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let at = phoff as usize + i * 56;
             out[at..at + 4].copy_from_slice(&ty.to_le_bytes());
             out[at + 4..at + 8].copy_from_slice(&flags.to_le_bytes());
-            out[at + 16..at + 24].copy_from_slice(&(if ty == PT_LOAD { base } else { 0 }).to_le_bytes());
+            out[at + 16..at + 24]
+                .copy_from_slice(&(if ty == PT_LOAD { base } else { 0 }).to_le_bytes());
             out[at + 32..at + 40].copy_from_slice(&filesz.to_le_bytes());
             out[at + 40..at + 48].copy_from_slice(&memsz.to_le_bytes());
         }
@@ -576,7 +706,10 @@ pub(crate) mod tests {
     fn parses_the_synthetic_elf() {
         let elf = parse_elf(&build_elf64(&["mprotect", "dlopen"])).unwrap();
         assert!(elf.is_64 && elf.little_endian);
-        assert_eq!((elf.e_type.as_str(), elf.machine.as_str()), ("dyn", "x86_64"));
+        assert_eq!(
+            (elf.e_type.as_str(), elf.machine.as_str()),
+            ("dyn", "x86_64")
+        );
         assert_eq!(elf.needed, vec!["libc.so.6", "libdl.so.2"]);
         assert_eq!(elf.imports, vec!["mprotect", "dlopen"]);
         assert_eq!(elf.exports, vec!["run_payload"]);

@@ -1,18 +1,16 @@
-use std::path::Path;
-use crate::error::PeError;
-use crate::headers::{
-    DosHeader, FileHeader, OptionalHeader, DataDirectory,
-    DIRECTORY_ENTRY_EXPORT, DIRECTORY_ENTRY_IMPORT, DIRECTORY_ENTRY_DEBUG,
-    DIRECTORY_ENTRY_TLS,
-};
-use crate::sections::Section;
 use crate::directories::{
-    ImportDirectory, ImportSymbol, ExportDirectory, ExportSymbol,
-    ResourceDirectory, ResourceEntry,
-    DebugEntry, TlsDirectory, LoadConfigDirectory, RelocationBlock,
+    DebugEntry, ExportDirectory, ExportSymbol, ImportDirectory, ImportSymbol, LoadConfigDirectory,
+    RelocationBlock, ResourceDirectory, ResourceEntry, TlsDirectory,
 };
 use crate::directories::{read_resource_data_entry, read_resource_dir_string};
+use crate::error::PeError;
+use crate::headers::{
+    DIRECTORY_ENTRY_DEBUG, DIRECTORY_ENTRY_EXPORT, DIRECTORY_ENTRY_IMPORT, DIRECTORY_ENTRY_TLS,
+    DataDirectory, DosHeader, FileHeader, OptionalHeader,
+};
+use crate::sections::Section;
 use crate::utils::calculate_entropy;
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -69,12 +67,18 @@ impl PE {
 
         let coff_off = e_lfanew + 4;
         let machine = u16::from_le_bytes(data[coff_off..coff_off + 2].try_into().unwrap());
-        let number_of_sections = u16::from_le_bytes(data[coff_off + 2..coff_off + 4].try_into().unwrap());
-        let time_date_stamp = u32::from_le_bytes(data[coff_off + 4..coff_off + 8].try_into().unwrap());
-        let pointer_to_symbol_table = u32::from_le_bytes(data[coff_off + 8..coff_off + 12].try_into().unwrap());
-        let number_of_symbols = u32::from_le_bytes(data[coff_off + 12..coff_off + 16].try_into().unwrap());
-        let size_of_optional_header = u16::from_le_bytes(data[coff_off + 16..coff_off + 18].try_into().unwrap()) as usize;
-        let characteristics = u16::from_le_bytes(data[coff_off + 18..coff_off + 20].try_into().unwrap());
+        let number_of_sections =
+            u16::from_le_bytes(data[coff_off + 2..coff_off + 4].try_into().unwrap());
+        let time_date_stamp =
+            u32::from_le_bytes(data[coff_off + 4..coff_off + 8].try_into().unwrap());
+        let pointer_to_symbol_table =
+            u32::from_le_bytes(data[coff_off + 8..coff_off + 12].try_into().unwrap());
+        let number_of_symbols =
+            u32::from_le_bytes(data[coff_off + 12..coff_off + 16].try_into().unwrap());
+        let size_of_optional_header =
+            u16::from_le_bytes(data[coff_off + 16..coff_off + 18].try_into().unwrap()) as usize;
+        let characteristics =
+            u16::from_le_bytes(data[coff_off + 18..coff_off + 20].try_into().unwrap());
 
         let file_header = FileHeader {
             machine,
@@ -98,11 +102,16 @@ impl PE {
         let optional_header = if size_of_optional_header >= 28 && opt_off + 28 <= data.len() {
             let major_linker_version = data[opt_off + 2];
             let minor_linker_version = data[opt_off + 3];
-            let size_of_code = u32::from_le_bytes(data[opt_off + 4..opt_off + 8].try_into().unwrap());
-            let size_of_initialized_data = u32::from_le_bytes(data[opt_off + 8..opt_off + 12].try_into().unwrap());
-            let size_of_uninitialized_data = u32::from_le_bytes(data[opt_off + 12..opt_off + 16].try_into().unwrap());
-            let address_of_entry_point = u32::from_le_bytes(data[opt_off + 16..opt_off + 20].try_into().unwrap());
-            let base_of_code = u32::from_le_bytes(data[opt_off + 20..opt_off + 24].try_into().unwrap());
+            let size_of_code =
+                u32::from_le_bytes(data[opt_off + 4..opt_off + 8].try_into().unwrap());
+            let size_of_initialized_data =
+                u32::from_le_bytes(data[opt_off + 8..opt_off + 12].try_into().unwrap());
+            let size_of_uninitialized_data =
+                u32::from_le_bytes(data[opt_off + 12..opt_off + 16].try_into().unwrap());
+            let address_of_entry_point =
+                u32::from_le_bytes(data[opt_off + 16..opt_off + 20].try_into().unwrap());
+            let base_of_code =
+                u32::from_le_bytes(data[opt_off + 20..opt_off + 24].try_into().unwrap());
             let base_of_data = if !is_64bit && opt_off + 28 <= data.len() {
                 u32::from_le_bytes(data[opt_off + 24..opt_off + 28].try_into().unwrap())
             } else {
@@ -110,51 +119,298 @@ impl PE {
             };
 
             let (image_base, win_fields_off) = if is_64bit {
-                (u64::from_le_bytes(data[opt_off + 24..opt_off + 32].try_into().unwrap_or([0; 8])), opt_off + 32)
+                (
+                    u64::from_le_bytes(
+                        data[opt_off + 24..opt_off + 32]
+                            .try_into()
+                            .unwrap_or([0; 8]),
+                    ),
+                    opt_off + 32,
+                )
             } else {
-                (u32::from_le_bytes(data[opt_off + 28..opt_off + 32].try_into().unwrap_or([0; 4])) as u64, opt_off + 32)
+                (
+                    u32::from_le_bytes(
+                        data[opt_off + 28..opt_off + 32]
+                            .try_into()
+                            .unwrap_or([0; 4]),
+                    ) as u64,
+                    opt_off + 32,
+                )
             };
 
-            let section_alignment = if win_fields_off + 4 <= data.len() { u32::from_le_bytes(data[win_fields_off..win_fields_off + 4].try_into().unwrap()) } else { 0x1000 };
-            let file_alignment = if win_fields_off + 8 <= data.len() { u32::from_le_bytes(data[win_fields_off + 4..win_fields_off + 8].try_into().unwrap()) } else { 0x200 };
-            let major_operating_system_version = if win_fields_off + 10 <= data.len() { u16::from_le_bytes(data[win_fields_off + 8..win_fields_off + 10].try_into().unwrap()) } else { 0 };
-            let minor_operating_system_version = if win_fields_off + 12 <= data.len() { u16::from_le_bytes(data[win_fields_off + 10..win_fields_off + 12].try_into().unwrap()) } else { 0 };
-            let major_image_version = if win_fields_off + 14 <= data.len() { u16::from_le_bytes(data[win_fields_off + 12..win_fields_off + 14].try_into().unwrap()) } else { 0 };
-            let minor_image_version = if win_fields_off + 16 <= data.len() { u16::from_le_bytes(data[win_fields_off + 14..win_fields_off + 16].try_into().unwrap()) } else { 0 };
-            let major_subsystem_version = if win_fields_off + 18 <= data.len() { u16::from_le_bytes(data[win_fields_off + 16..win_fields_off + 18].try_into().unwrap()) } else { 0 };
-            let minor_subsystem_version = if win_fields_off + 20 <= data.len() { u16::from_le_bytes(data[win_fields_off + 18..win_fields_off + 20].try_into().unwrap()) } else { 0 };
-            let win32_version_value = if win_fields_off + 24 <= data.len() { u32::from_le_bytes(data[win_fields_off + 20..win_fields_off + 24].try_into().unwrap()) } else { 0 };
-            let size_of_image = if win_fields_off + 28 <= data.len() { u32::from_le_bytes(data[win_fields_off + 24..win_fields_off + 28].try_into().unwrap()) } else { 0 };
-            let size_of_headers = if win_fields_off + 32 <= data.len() { u32::from_le_bytes(data[win_fields_off + 28..win_fields_off + 32].try_into().unwrap()) } else { 0 };
-            let check_sum = if win_fields_off + 36 <= data.len() { u32::from_le_bytes(data[win_fields_off + 32..win_fields_off + 36].try_into().unwrap()) } else { 0 };
-            let subsystem = if win_fields_off + 38 <= data.len() { u16::from_le_bytes(data[win_fields_off + 36..win_fields_off + 38].try_into().unwrap()) } else { 0 };
-            let dll_characteristics = if win_fields_off + 40 <= data.len() { u16::from_le_bytes(data[win_fields_off + 38..win_fields_off + 40].try_into().unwrap()) } else { 0 };
-
-            let (size_of_stack_reserve, size_of_stack_commit, size_of_heap_reserve, size_of_heap_commit, loader_flags, num_rva, dd_start) = if is_64bit {
-                let s_res = if win_fields_off + 48 <= data.len() { u64::from_le_bytes(data[win_fields_off + 40..win_fields_off + 48].try_into().unwrap()) } else { 0 };
-                let s_com = if win_fields_off + 56 <= data.len() { u64::from_le_bytes(data[win_fields_off + 48..win_fields_off + 56].try_into().unwrap()) } else { 0 };
-                let h_res = if win_fields_off + 64 <= data.len() { u64::from_le_bytes(data[win_fields_off + 56..win_fields_off + 64].try_into().unwrap()) } else { 0 };
-                let h_com = if win_fields_off + 72 <= data.len() { u64::from_le_bytes(data[win_fields_off + 64..win_fields_off + 72].try_into().unwrap()) } else { 0 };
-                let l_flags = if win_fields_off + 76 <= data.len() { u32::from_le_bytes(data[win_fields_off + 72..win_fields_off + 76].try_into().unwrap()) } else { 0 };
-                let n_rva = if win_fields_off + 80 <= data.len() { u32::from_le_bytes(data[win_fields_off + 76..win_fields_off + 80].try_into().unwrap()) } else { 0 };
-                (s_res, s_com, h_res, h_com, l_flags, n_rva, win_fields_off + 80)
+            let section_alignment = if win_fields_off + 4 <= data.len() {
+                u32::from_le_bytes(data[win_fields_off..win_fields_off + 4].try_into().unwrap())
             } else {
-                let s_res = if win_fields_off + 44 <= data.len() { u32::from_le_bytes(data[win_fields_off + 40..win_fields_off + 44].try_into().unwrap()) as u64 } else { 0 };
-                let s_com = if win_fields_off + 48 <= data.len() { u32::from_le_bytes(data[win_fields_off + 44..win_fields_off + 48].try_into().unwrap()) as u64 } else { 0 };
-                let h_res = if win_fields_off + 52 <= data.len() { u32::from_le_bytes(data[win_fields_off + 48..win_fields_off + 52].try_into().unwrap()) as u64 } else { 0 };
-                let h_com = if win_fields_off + 56 <= data.len() { u32::from_le_bytes(data[win_fields_off + 52..win_fields_off + 56].try_into().unwrap()) as u64 } else { 0 };
-                let l_flags = if win_fields_off + 60 <= data.len() { u32::from_le_bytes(data[win_fields_off + 56..win_fields_off + 60].try_into().unwrap()) } else { 0 };
-                let n_rva = if win_fields_off + 64 <= data.len() { u32::from_le_bytes(data[win_fields_off + 60..win_fields_off + 64].try_into().unwrap()) } else { 0 };
-                (s_res, s_com, h_res, h_com, l_flags, n_rva, win_fields_off + 64)
+                0x1000
+            };
+            let file_alignment = if win_fields_off + 8 <= data.len() {
+                u32::from_le_bytes(
+                    data[win_fields_off + 4..win_fields_off + 8]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0x200
+            };
+            let major_operating_system_version = if win_fields_off + 10 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 8..win_fields_off + 10]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let minor_operating_system_version = if win_fields_off + 12 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 10..win_fields_off + 12]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let major_image_version = if win_fields_off + 14 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 12..win_fields_off + 14]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let minor_image_version = if win_fields_off + 16 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 14..win_fields_off + 16]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let major_subsystem_version = if win_fields_off + 18 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 16..win_fields_off + 18]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let minor_subsystem_version = if win_fields_off + 20 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 18..win_fields_off + 20]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let win32_version_value = if win_fields_off + 24 <= data.len() {
+                u32::from_le_bytes(
+                    data[win_fields_off + 20..win_fields_off + 24]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let size_of_image = if win_fields_off + 28 <= data.len() {
+                u32::from_le_bytes(
+                    data[win_fields_off + 24..win_fields_off + 28]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let size_of_headers = if win_fields_off + 32 <= data.len() {
+                u32::from_le_bytes(
+                    data[win_fields_off + 28..win_fields_off + 32]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let check_sum = if win_fields_off + 36 <= data.len() {
+                u32::from_le_bytes(
+                    data[win_fields_off + 32..win_fields_off + 36]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let subsystem = if win_fields_off + 38 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 36..win_fields_off + 38]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+            let dll_characteristics = if win_fields_off + 40 <= data.len() {
+                u16::from_le_bytes(
+                    data[win_fields_off + 38..win_fields_off + 40]
+                        .try_into()
+                        .unwrap(),
+                )
+            } else {
+                0
+            };
+
+            let (
+                size_of_stack_reserve,
+                size_of_stack_commit,
+                size_of_heap_reserve,
+                size_of_heap_commit,
+                loader_flags,
+                num_rva,
+                dd_start,
+            ) = if is_64bit {
+                let s_res = if win_fields_off + 48 <= data.len() {
+                    u64::from_le_bytes(
+                        data[win_fields_off + 40..win_fields_off + 48]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let s_com = if win_fields_off + 56 <= data.len() {
+                    u64::from_le_bytes(
+                        data[win_fields_off + 48..win_fields_off + 56]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let h_res = if win_fields_off + 64 <= data.len() {
+                    u64::from_le_bytes(
+                        data[win_fields_off + 56..win_fields_off + 64]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let h_com = if win_fields_off + 72 <= data.len() {
+                    u64::from_le_bytes(
+                        data[win_fields_off + 64..win_fields_off + 72]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let l_flags = if win_fields_off + 76 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 72..win_fields_off + 76]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let n_rva = if win_fields_off + 80 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 76..win_fields_off + 80]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                (
+                    s_res,
+                    s_com,
+                    h_res,
+                    h_com,
+                    l_flags,
+                    n_rva,
+                    win_fields_off + 80,
+                )
+            } else {
+                let s_res = if win_fields_off + 44 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 40..win_fields_off + 44]
+                            .try_into()
+                            .unwrap(),
+                    ) as u64
+                } else {
+                    0
+                };
+                let s_com = if win_fields_off + 48 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 44..win_fields_off + 48]
+                            .try_into()
+                            .unwrap(),
+                    ) as u64
+                } else {
+                    0
+                };
+                let h_res = if win_fields_off + 52 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 48..win_fields_off + 52]
+                            .try_into()
+                            .unwrap(),
+                    ) as u64
+                } else {
+                    0
+                };
+                let h_com = if win_fields_off + 56 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 52..win_fields_off + 56]
+                            .try_into()
+                            .unwrap(),
+                    ) as u64
+                } else {
+                    0
+                };
+                let l_flags = if win_fields_off + 60 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 56..win_fields_off + 60]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                let n_rva = if win_fields_off + 64 <= data.len() {
+                    u32::from_le_bytes(
+                        data[win_fields_off + 60..win_fields_off + 64]
+                            .try_into()
+                            .unwrap(),
+                    )
+                } else {
+                    0
+                };
+                (
+                    s_res,
+                    s_com,
+                    h_res,
+                    h_com,
+                    l_flags,
+                    n_rva,
+                    win_fields_off + 64,
+                )
             };
 
             let mut data_directories = Vec::new();
             for i in 0..num_rva.min(16) as usize {
                 let entry_off = dd_start + i * 8;
                 if entry_off + 8 <= data.len() {
-                    let virtual_address = u32::from_le_bytes(data[entry_off..entry_off + 4].try_into().unwrap());
-                    let size = u32::from_le_bytes(data[entry_off + 4..entry_off + 8].try_into().unwrap());
-                    data_directories.push(DataDirectory { virtual_address, size });
+                    let virtual_address =
+                        u32::from_le_bytes(data[entry_off..entry_off + 4].try_into().unwrap());
+                    let size =
+                        u32::from_le_bytes(data[entry_off + 4..entry_off + 8].try_into().unwrap());
+                    data_directories.push(DataDirectory {
+                        virtual_address,
+                        size,
+                    });
                 }
             }
 
@@ -201,16 +457,26 @@ impl PE {
             let off = sec_start + i * 40;
             if off + 40 <= data.len() {
                 let name_raw = &data[off..off + 8];
-                let name = String::from_utf8_lossy(name_raw).trim_end_matches('\0').to_string();
+                let name = String::from_utf8_lossy(name_raw)
+                    .trim_end_matches('\0')
+                    .to_string();
                 let virtual_size = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
-                let virtual_address = u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
-                let size_of_raw_data = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
-                let pointer_to_raw_data = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
-                let pointer_to_relocations = u32::from_le_bytes(data[off + 24..off + 28].try_into().unwrap());
-                let pointer_to_linenumbers = u32::from_le_bytes(data[off + 28..off + 32].try_into().unwrap());
-                let number_of_relocations = u16::from_le_bytes(data[off + 32..off + 34].try_into().unwrap());
-                let number_of_linenumbers = u16::from_le_bytes(data[off + 34..off + 36].try_into().unwrap());
-                let characteristics = u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
+                let virtual_address =
+                    u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
+                let size_of_raw_data =
+                    u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
+                let pointer_to_raw_data =
+                    u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
+                let pointer_to_relocations =
+                    u32::from_le_bytes(data[off + 24..off + 28].try_into().unwrap());
+                let pointer_to_linenumbers =
+                    u32::from_le_bytes(data[off + 28..off + 32].try_into().unwrap());
+                let number_of_relocations =
+                    u16::from_le_bytes(data[off + 32..off + 34].try_into().unwrap());
+                let number_of_linenumbers =
+                    u16::from_le_bytes(data[off + 34..off + 36].try_into().unwrap());
+                let characteristics =
+                    u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
 
                 sections.push(Section {
                     name,
@@ -373,11 +639,16 @@ impl PE {
             && imports.len() < MAX_IMPORT_DLLS
             && total_symbols < MAX_TOTAL_IMPORT_SYMBOLS
         {
-            let orig_first_thunk = u32::from_le_bytes(raw[desc_off..desc_off + 4].try_into().unwrap());
-            let time_date_stamp = u32::from_le_bytes(raw[desc_off + 4..desc_off + 8].try_into().unwrap());
-            let forwarder_chain = u32::from_le_bytes(raw[desc_off + 8..desc_off + 12].try_into().unwrap());
-            let name_rva = u32::from_le_bytes(raw[desc_off + 12..desc_off + 16].try_into().unwrap());
-            let first_thunk = u32::from_le_bytes(raw[desc_off + 16..desc_off + 20].try_into().unwrap());
+            let orig_first_thunk =
+                u32::from_le_bytes(raw[desc_off..desc_off + 4].try_into().unwrap());
+            let time_date_stamp =
+                u32::from_le_bytes(raw[desc_off + 4..desc_off + 8].try_into().unwrap());
+            let forwarder_chain =
+                u32::from_le_bytes(raw[desc_off + 8..desc_off + 12].try_into().unwrap());
+            let name_rva =
+                u32::from_le_bytes(raw[desc_off + 12..desc_off + 16].try_into().unwrap());
+            let first_thunk =
+                u32::from_le_bytes(raw[desc_off + 16..desc_off + 20].try_into().unwrap());
 
             if orig_first_thunk == 0 && first_thunk == 0 && name_rva == 0 {
                 break;
@@ -385,16 +656,28 @@ impl PE {
 
             let dll_name = self.get_string_at_rva(name_rva, 256).unwrap_or_default();
             let mut entries = Vec::new();
-            let thunk_rva_base = if orig_first_thunk != 0 { orig_first_thunk } else { first_thunk };
+            let thunk_rva_base = if orig_first_thunk != 0 {
+                orig_first_thunk
+            } else {
+                first_thunk
+            };
             let mut thunk_idx = 0;
 
             if self.is_64bit {
                 while thunk_idx < MAX_IMPORT_SYMBOLS {
-                    let Some(thunk_rva) = thunk_rva_base.checked_add(thunk_idx * 8) else { break };
-                    let Ok(t_off) = self.get_offset_from_rva(thunk_rva) else { break };
-                    if t_off + 8 > raw.len() { break; }
+                    let Some(thunk_rva) = thunk_rva_base.checked_add(thunk_idx * 8) else {
+                        break;
+                    };
+                    let Ok(t_off) = self.get_offset_from_rva(thunk_rva) else {
+                        break;
+                    };
+                    if t_off + 8 > raw.len() {
+                        break;
+                    }
                     let thunk_val = u64::from_le_bytes(raw[t_off..t_off + 8].try_into().unwrap());
-                    if thunk_val == 0 { break; }
+                    if thunk_val == 0 {
+                        break;
+                    }
 
                     if (thunk_val & 0x8000_0000_0000_0000) != 0 {
                         entries.push(ImportSymbol {
@@ -407,7 +690,9 @@ impl PE {
                         let name_rva = (thunk_val & 0xFFFF_FFFF) as u32;
                         if let Ok(ibn_off) = self.get_offset_from_rva(name_rva) {
                             if ibn_off + 2 <= raw.len() {
-                                let hint = u16::from_le_bytes(raw[ibn_off..ibn_off + 2].try_into().unwrap());
+                                let hint = u16::from_le_bytes(
+                                    raw[ibn_off..ibn_off + 2].try_into().unwrap(),
+                                );
                                 let name = self.get_string_at_rva(name_rva + 2, 256);
                                 entries.push(ImportSymbol {
                                     name,
@@ -422,11 +707,19 @@ impl PE {
                 }
             } else {
                 while thunk_idx < MAX_IMPORT_SYMBOLS {
-                    let Some(thunk_rva) = thunk_rva_base.checked_add(thunk_idx * 4) else { break };
-                    let Ok(t_off) = self.get_offset_from_rva(thunk_rva) else { break };
-                    if t_off + 4 > raw.len() { break; }
+                    let Some(thunk_rva) = thunk_rva_base.checked_add(thunk_idx * 4) else {
+                        break;
+                    };
+                    let Ok(t_off) = self.get_offset_from_rva(thunk_rva) else {
+                        break;
+                    };
+                    if t_off + 4 > raw.len() {
+                        break;
+                    }
                     let thunk_val = u32::from_le_bytes(raw[t_off..t_off + 4].try_into().unwrap());
-                    if thunk_val == 0 { break; }
+                    if thunk_val == 0 {
+                        break;
+                    }
 
                     if (thunk_val & 0x8000_0000) != 0 {
                         entries.push(ImportSymbol {
@@ -438,7 +731,9 @@ impl PE {
                     } else {
                         if let Ok(ibn_off) = self.get_offset_from_rva(thunk_val) {
                             if ibn_off + 2 <= raw.len() {
-                                let hint = u16::from_le_bytes(raw[ibn_off..ibn_off + 2].try_into().unwrap());
+                                let hint = u16::from_le_bytes(
+                                    raw[ibn_off..ibn_off + 2].try_into().unwrap(),
+                                );
                                 let name = self.get_string_at_rva(thunk_val + 2, 256);
                                 entries.push(ImportSymbol {
                                     name,
@@ -499,7 +794,8 @@ impl PE {
         let number_of_names = u32::from_le_bytes(raw[off + 24..off + 28].try_into().unwrap());
         let address_of_functions = u32::from_le_bytes(raw[off + 28..off + 32].try_into().unwrap());
         let address_of_names = u32::from_le_bytes(raw[off + 32..off + 36].try_into().unwrap());
-        let address_of_name_ordinals = u32::from_le_bytes(raw[off + 36..off + 40].try_into().unwrap());
+        let address_of_name_ordinals =
+            u32::from_le_bytes(raw[off + 36..off + 40].try_into().unwrap());
 
         let name = self.get_string_at_rva(name_rva, 256);
         let mut symbols = Vec::new();
@@ -507,7 +803,11 @@ impl PE {
         if let Ok(funcs_off) = self.get_offset_from_rva(address_of_functions) {
             for i in 0..number_of_functions.min(4096) as usize {
                 if funcs_off + (i + 1) * 4 <= raw.len() {
-                    let addr = u32::from_le_bytes(raw[funcs_off + i * 4..funcs_off + (i + 1) * 4].try_into().unwrap());
+                    let addr = u32::from_le_bytes(
+                        raw[funcs_off + i * 4..funcs_off + (i + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    );
                     if addr != 0 {
                         symbols.push(ExportSymbol {
                             name: None,
@@ -520,11 +820,22 @@ impl PE {
             }
         }
 
-        if let (Ok(names_off), Ok(ord_off)) = (self.get_offset_from_rva(address_of_names), self.get_offset_from_rva(address_of_name_ordinals)) {
+        if let (Ok(names_off), Ok(ord_off)) = (
+            self.get_offset_from_rva(address_of_names),
+            self.get_offset_from_rva(address_of_name_ordinals),
+        ) {
             for i in 0..number_of_names.min(4096) as usize {
                 if names_off + (i + 1) * 4 <= raw.len() && ord_off + (i + 1) * 2 <= raw.len() {
-                    let n_rva = u32::from_le_bytes(raw[names_off + i * 4..names_off + (i + 1) * 4].try_into().unwrap());
-                    let ord = u16::from_le_bytes(raw[ord_off + i * 2..ord_off + (i + 1) * 2].try_into().unwrap());
+                    let n_rva = u32::from_le_bytes(
+                        raw[names_off + i * 4..names_off + (i + 1) * 4]
+                            .try_into()
+                            .unwrap(),
+                    );
+                    let ord = u16::from_le_bytes(
+                        raw[ord_off + i * 2..ord_off + (i + 1) * 2]
+                            .try_into()
+                            .unwrap(),
+                    );
                     let sym_name = self.get_string_at_rva(n_rva, 256);
 
                     if (ord as usize) < symbols.len() {
@@ -622,8 +933,12 @@ impl PE {
                 Some(o) if o + 8 <= raw.len() => o,
                 _ => break,
             };
-            let Some(name_field) = read_u32(entry_off) else { break };
-            let Some(target) = read_u32(entry_off + 4) else { break };
+            let Some(name_field) = read_u32(entry_off) else {
+                break;
+            };
+            let Some(target) = read_u32(entry_off + 4) else {
+                break;
+            };
 
             // Names come first in the table, then ids; keep them in file order.
             let is_name = name_field & 0x8000_0000 != 0;
@@ -683,20 +998,32 @@ impl PE {
             let e_off = off + i * 28;
             if e_off + 28 <= raw.len() {
                 let characteristics = u32::from_le_bytes(raw[e_off..e_off + 4].try_into().unwrap());
-                let time_date_stamp = u32::from_le_bytes(raw[e_off + 4..e_off + 8].try_into().unwrap());
-                let major_version = u16::from_le_bytes(raw[e_off + 8..e_off + 10].try_into().unwrap());
-                let minor_version = u16::from_le_bytes(raw[e_off + 10..e_off + 12].try_into().unwrap());
-                let debug_type = u32::from_le_bytes(raw[e_off + 12..e_off + 16].try_into().unwrap());
-                let size_of_data = u32::from_le_bytes(raw[e_off + 16..e_off + 20].try_into().unwrap());
-                let address_of_raw_data = u32::from_le_bytes(raw[e_off + 20..e_off + 24].try_into().unwrap());
-                let pointer_to_raw_data = u32::from_le_bytes(raw[e_off + 24..e_off + 28].try_into().unwrap());
+                let time_date_stamp =
+                    u32::from_le_bytes(raw[e_off + 4..e_off + 8].try_into().unwrap());
+                let major_version =
+                    u16::from_le_bytes(raw[e_off + 8..e_off + 10].try_into().unwrap());
+                let minor_version =
+                    u16::from_le_bytes(raw[e_off + 10..e_off + 12].try_into().unwrap());
+                let debug_type =
+                    u32::from_le_bytes(raw[e_off + 12..e_off + 16].try_into().unwrap());
+                let size_of_data =
+                    u32::from_le_bytes(raw[e_off + 16..e_off + 20].try_into().unwrap());
+                let address_of_raw_data =
+                    u32::from_le_bytes(raw[e_off + 20..e_off + 24].try_into().unwrap());
+                let pointer_to_raw_data =
+                    u32::from_le_bytes(raw[e_off + 24..e_off + 28].try_into().unwrap());
 
                 let mut guid_pdb_path = None;
-                if debug_type == 2 && (pointer_to_raw_data as usize) + (size_of_data as usize) <= raw.len() {
+                if debug_type == 2
+                    && (pointer_to_raw_data as usize) + (size_of_data as usize) <= raw.len()
+                {
                     let p_off = pointer_to_raw_data as usize;
                     if size_of_data >= 24 && &raw[p_off..p_off + 4] == b"RSDS" {
                         let pdb_bytes = &raw[p_off + 24..p_off + size_of_data as usize];
-                        guid_pdb_path = String::from_utf8(pdb_bytes.iter().copied().take_while(|&b| b != 0).collect()).ok();
+                        guid_pdb_path = String::from_utf8(
+                            pdb_bytes.iter().copied().take_while(|&b| b != 0).collect(),
+                        )
+                        .ok();
                     }
                 }
 
@@ -733,10 +1060,13 @@ impl PE {
 
         let raw = &self.raw_data;
         if self.is_64bit && off + 40 <= raw.len() {
-            let start_address_of_raw_data = u64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
-            let end_address_of_raw_data = u64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
+            let start_address_of_raw_data =
+                u64::from_le_bytes(raw[off..off + 8].try_into().unwrap());
+            let end_address_of_raw_data =
+                u64::from_le_bytes(raw[off + 8..off + 16].try_into().unwrap());
             let address_of_index = u64::from_le_bytes(raw[off + 16..off + 24].try_into().unwrap());
-            let address_of_callbacks = u64::from_le_bytes(raw[off + 24..off + 32].try_into().unwrap());
+            let address_of_callbacks =
+                u64::from_le_bytes(raw[off + 24..off + 32].try_into().unwrap());
             let size_of_zero_fill = u32::from_le_bytes(raw[off + 32..off + 36].try_into().unwrap());
             let characteristics = u32::from_le_bytes(raw[off + 36..off + 40].try_into().unwrap());
 
@@ -750,10 +1080,14 @@ impl PE {
                 callbacks: Vec::new(),
             });
         } else if !self.is_64bit && off + 24 <= raw.len() {
-            let start_address_of_raw_data = u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as u64;
-            let end_address_of_raw_data = u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap()) as u64;
-            let address_of_index = u32::from_le_bytes(raw[off + 8..off + 12].try_into().unwrap()) as u64;
-            let address_of_callbacks = u32::from_le_bytes(raw[off + 12..off + 16].try_into().unwrap()) as u64;
+            let start_address_of_raw_data =
+                u32::from_le_bytes(raw[off..off + 4].try_into().unwrap()) as u64;
+            let end_address_of_raw_data =
+                u32::from_le_bytes(raw[off + 4..off + 8].try_into().unwrap()) as u64;
+            let address_of_index =
+                u32::from_le_bytes(raw[off + 8..off + 12].try_into().unwrap()) as u64;
+            let address_of_callbacks =
+                u32::from_le_bytes(raw[off + 12..off + 16].try_into().unwrap()) as u64;
             let size_of_zero_fill = u32::from_le_bytes(raw[off + 16..off + 20].try_into().unwrap());
             let characteristics = u32::from_le_bytes(raw[off + 20..off + 24].try_into().unwrap());
 

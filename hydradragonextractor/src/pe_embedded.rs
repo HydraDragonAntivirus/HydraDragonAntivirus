@@ -4,8 +4,8 @@
 //! where installers and SFX stubs keep their payload.
 
 use crate::{
-    bomb_error, is_decompression_bomb, EntryInfo, ExtractError, ExtractedEntry, Result, MAX_ARCHIVE_ENTRIES,
-    RAR15_MAGIC, RAR5_MAGIC, SEVENZ_MAGIC, ZIP_LOCAL_MAGIC,
+    EntryInfo, ExtractError, ExtractedEntry, MAX_ARCHIVE_ENTRIES, RAR5_MAGIC, RAR15_MAGIC, Result,
+    SEVENZ_MAGIC, ZIP_LOCAL_MAGIC, bomb_error, is_decompression_bomb,
 };
 
 /// NSIS FirstHeader signature (`flags`, `0xDEADBEEF`, then this string).
@@ -67,7 +67,10 @@ pub(crate) fn is_nsis(data: &[u8]) -> bool {
         let pos = from + rel;
         if pos >= 8
             && (pos - 8) % 512 == 0
-            && matches!(&data[pos - 4..pos], [0xef, 0xbe, 0xad, 0xde] | [0xed, 0xbe, 0xad, 0xde])
+            && matches!(
+                &data[pos - 4..pos],
+                [0xef, 0xbe, 0xad, 0xde] | [0xed, 0xbe, 0xad, 0xde]
+            )
         {
             return true;
         }
@@ -81,11 +84,16 @@ pub(crate) fn is_nsis(data: &[u8]) -> bool {
 pub(crate) fn sfx_payload(data: &[u8]) -> Option<&[u8]> {
     let ov = overlay(data)?;
     let window = &ov[..ov.len().min(SFX_SEARCH_LIMIT)];
-    [&SEVENZ_MAGIC[..], &RAR5_MAGIC[..], &RAR15_MAGIC[..], &ZIP_LOCAL_MAGIC[..]]
-        .iter()
-        .filter_map(|magic| find(window, magic))
-        .min()
-        .map(|pos| &ov[pos..])
+    [
+        &SEVENZ_MAGIC[..],
+        &RAR5_MAGIC[..],
+        &RAR15_MAGIC[..],
+        &ZIP_LOCAL_MAGIC[..],
+    ]
+    .iter()
+    .filter_map(|magic| find(window, magic))
+    .min()
+    .map(|pos| &ov[pos..])
 }
 
 /// Total length of a 7z archive from its signature header: 32-byte start header +
@@ -105,13 +113,20 @@ fn sevenz_len(a: &[u8]) -> Option<usize> {
 /// right where the previous 7z ends. At most 16.
 pub(crate) fn sfx_extra_payloads(data: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
-    let Some(mut cur) = sfx_payload(data) else { return out };
+    let Some(mut cur) = sfx_payload(data) else {
+        return out;
+    };
     while out.len() < 16 {
         let Some(len) = sevenz_len(cur) else { break };
         let next = &cur[len..];
-        let starts = [&SEVENZ_MAGIC[..], &RAR5_MAGIC[..], &RAR15_MAGIC[..], &ZIP_LOCAL_MAGIC[..]]
-            .iter()
-            .any(|m| next.starts_with(m));
+        let starts = [
+            &SEVENZ_MAGIC[..],
+            &RAR5_MAGIC[..],
+            &RAR15_MAGIC[..],
+            &ZIP_LOCAL_MAGIC[..],
+        ]
+        .iter()
+        .any(|m| next.starts_with(m));
         if !starts {
             break;
         }
@@ -139,13 +154,16 @@ pub(crate) fn detect(data: &[u8]) -> Option<&'static str> {
 /// Every file stored in an NSIS installer, decompressed. Best-effort: entries
 /// that fail to parse or decompress are skipped.
 pub(crate) fn nsis_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
-    let installer = nsis::NsisInstaller::from_bytes(data).map_err(|e| ExtractError::OperationFailed {
-        reason: format!("nsis parse failed: {e}"),
-    })?;
+    let installer =
+        nsis::NsisInstaller::from_bytes(data).map_err(|e| ExtractError::OperationFailed {
+            reason: format!("nsis parse failed: {e}"),
+        })?;
     let mut out = Vec::new();
     for (index, file) in installer.files().enumerate() {
         let Ok(file) = file else { continue };
-        let Ok(content) = file.decompress() else { continue };
+        let Ok(content) = file.decompress() else {
+            continue;
+        };
         if is_decompression_bomb(data.len(), content.len()) {
             return Err(bomb_error("nsis", data.len(), content.len()));
         }
@@ -153,7 +171,11 @@ pub(crate) fn nsis_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
             .name()
             .map(|n| n.to_string().replace('\\', "/"))
             .unwrap_or_default();
-        let name = if name.is_empty() { format!("nsis_file_{index}") } else { name };
+        let name = if name.is_empty() {
+            format!("nsis_file_{index}")
+        } else {
+            name
+        };
         out.push(ExtractedEntry {
             name,
             size_real: content.len() as u64,
@@ -170,7 +192,10 @@ pub(crate) fn nsis_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 pub(crate) fn nsis_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     Ok(nsis_to_memory(data)?
         .into_iter()
-        .map(|e| EntryInfo { name: e.name, size: e.size_real })
+        .map(|e| EntryInfo {
+            name: e.name,
+            size: e.size_real,
+        })
         .collect())
 }
 
@@ -213,7 +238,9 @@ mod tests {
         let mut pe = tiny_pe(b"");
         pe[0x300..0x30c].copy_from_slice(NSIS_SIGNATURE); // bare string, no siginfo
         assert!(!is_nsis(&pe));
-        assert!(is_nsis(&tiny_pe(b"\x00\x00\x00\x00\xef\xbe\xad\xdeNullsoftInst")));
+        assert!(is_nsis(&tiny_pe(
+            b"\x00\x00\x00\x00\xef\xbe\xad\xdeNullsoftInst"
+        )));
     }
 
     #[test]

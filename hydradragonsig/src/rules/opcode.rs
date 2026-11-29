@@ -31,7 +31,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, Instruction, IntelFormatter, MemorySizeOptions, Mnemonic, OpKind};
+use iced_x86::{
+    Decoder, DecoderOptions, FlowControl, Formatter, Instruction, IntelFormatter,
+    MemorySizeOptions, Mnemonic, OpKind,
+};
 
 use super::arm64;
 use super::pe_anchor::{self, AnchorKind};
@@ -80,8 +83,14 @@ enum OpPat {
 enum Step {
     /// `mnemonics: None` = any instruction; `operands: None` = any operands.
     /// Mnemonic ids are iced `Mnemonic` values (x86) or `arm64::MNEMONICS` indexes.
-    Insn { mnemonics: Option<Vec<u16>>, operands: Option<Vec<OpPat>> },
-    Gap { min: usize, max: usize },
+    Insn {
+        mnemonics: Option<Vec<u16>>,
+        operands: Option<Vec<OpPat>>,
+    },
+    Gap {
+        min: usize,
+        max: usize,
+    },
 }
 
 #[derive(Debug)]
@@ -123,20 +132,35 @@ fn glob(pat: &[u8], text: &[u8]) -> bool {
 }
 
 fn normalize(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase()
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 /// AArch64 operand text: no spaces, no `#`, lower case.
 fn normalize_arm(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace() && *c != '#').collect::<String>().to_ascii_lowercase()
+    s.chars()
+        .filter(|c| !c.is_whitespace() && *c != '#')
+        .collect::<String>()
+        .to_ascii_lowercase()
 }
 
 /// Mnemonics matching one `|`-separated mnemonic glob list.
 pub fn mnemonic_set(spec: &str) -> Result<Vec<Mnemonic>, String> {
     let mut out = Vec::new();
-    for alt in spec.split('|').map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()) {
+    for alt in spec
+        .split('|')
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+    {
         let before = out.len();
-        out.extend(mnemonic_names().iter().filter(|(_, n)| glob(alt.as_bytes(), n.as_bytes())).map(|(m, _)| *m));
+        out.extend(
+            mnemonic_names()
+                .iter()
+                .filter(|(_, n)| glob(alt.as_bytes(), n.as_bytes()))
+                .map(|(m, _)| *m),
+        );
         if out.len() == before {
             return Err(format!("unknown mnemonic `{alt}`"));
         }
@@ -152,10 +176,18 @@ pub fn mnemonic_set(spec: &str) -> Result<Vec<Mnemonic>, String> {
 /// AArch64 mnemonics matching one `|`-separated glob list.
 pub fn arm64_mnemonic_set(spec: &str) -> Result<Vec<u16>, String> {
     let mut out = Vec::new();
-    for alt in spec.split('|').map(|a| a.trim().to_ascii_lowercase()).filter(|a| !a.is_empty()) {
+    for alt in spec
+        .split('|')
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+    {
         let before = out.len();
         out.extend(
-            arm64::MNEMONICS.iter().enumerate().filter(|(_, n)| glob(alt.as_bytes(), n.as_bytes())).map(|(i, _)| i as u16),
+            arm64::MNEMONICS
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| glob(alt.as_bytes(), n.as_bytes()))
+                .map(|(i, _)| i as u16),
         );
         if out.len() == before {
             return Err(format!("unknown arm64 mnemonic `{alt}`"));
@@ -178,7 +210,11 @@ fn mnemonic_ids(spec: &str, arm: bool) -> Result<Vec<u16>, String> {
 }
 
 fn parse_gap(inner: &str) -> Result<Step, String> {
-    let num = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("invalid gap `[{inner}]`"));
+    let num = |s: &str| {
+        s.trim()
+            .parse::<usize>()
+            .map_err(|_| format!("invalid gap `[{inner}]`"))
+    };
     let (min, max) = match inner.split_once('-') {
         None => {
             let n = num(inner)?;
@@ -186,11 +222,17 @@ fn parse_gap(inner: &str) -> Result<Step, String> {
         }
         Some((a, b)) => (
             if a.trim().is_empty() { 0 } else { num(a)? },
-            if b.trim().is_empty() { MAX_GAP } else { num(b)? },
+            if b.trim().is_empty() {
+                MAX_GAP
+            } else {
+                num(b)?
+            },
         ),
     };
     if min > max || max > MAX_GAP {
-        return Err(format!("gap `[{inner}]` must be n-m with n <= m <= {MAX_GAP}"));
+        return Err(format!(
+            "gap `[{inner}]` must be n-m with n <= m <= {MAX_GAP}"
+        ));
     }
     Ok(Step::Gap { min, max })
 }
@@ -226,7 +268,11 @@ pub fn compile_arm64(pattern: &str) -> Result<Compiled, String> {
 
 fn compile_for(pattern: &str, arm: bool) -> Result<Compiled, String> {
     let mut steps = Vec::new();
-    for raw in pattern.split([';', '\n']).map(str::trim).filter(|s| !s.is_empty()) {
+    for raw in pattern
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         if let Some(inner) = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
             steps.push(parse_gap(inner)?);
             continue;
@@ -235,25 +281,34 @@ fn compile_for(pattern: &str, arm: bool) -> Result<Compiled, String> {
             Some(i) => (&raw[..i], raw[i..].trim()),
             None => (raw, ""),
         };
-        let mnemonics = if mn == "*" { None } else { Some(mnemonic_ids(mn, arm)?) };
+        let mnemonics = if mn == "*" {
+            None
+        } else {
+            Some(mnemonic_ids(mn, arm)?)
+        };
         let operands = if rest.is_empty() {
             None
         } else {
             Some(
                 split_operands(rest)
                     .into_iter()
-                    .map(|o| match (if arm { normalize_arm(o) } else { normalize(o) }).as_str() {
-                        "" => Err(format!("empty operand in `{raw}`")),
-                        "*" => Ok(OpPat::Any),
-                        "reg" => Ok(OpPat::Reg),
-                        "mem" => Ok(OpPat::Mem),
-                        "imm" => Ok(OpPat::Imm),
-                        g => Ok(OpPat::Glob(g.split('|').map(str::to_string).collect())),
-                    })
+                    .map(
+                        |o| match (if arm { normalize_arm(o) } else { normalize(o) }).as_str() {
+                            "" => Err(format!("empty operand in `{raw}`")),
+                            "*" => Ok(OpPat::Any),
+                            "reg" => Ok(OpPat::Reg),
+                            "mem" => Ok(OpPat::Mem),
+                            "imm" => Ok(OpPat::Imm),
+                            g => Ok(OpPat::Glob(g.split('|').map(str::to_string).collect())),
+                        },
+                    )
                     .collect::<Result<Vec<_>, _>>()?,
             )
         };
-        steps.push(Step::Insn { mnemonics, operands });
+        steps.push(Step::Insn {
+            mnemonics,
+            operands,
+        });
     }
     if !steps.iter().any(|s| matches!(s, Step::Insn { .. })) {
         return Err("no instruction step".into());
@@ -270,7 +325,9 @@ type PatternCache = Mutex<HashMap<(String, bool), Option<Arc<Compiled>>>>;
 fn cached(pattern: &str, arm: bool) -> Option<Arc<Compiled>> {
     static CACHE: LazyLock<PatternCache> = LazyLock::new(Default::default);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    c.entry((pattern.to_string(), arm)).or_insert_with(|| compile_for(pattern, arm).ok().map(Arc::new)).clone()
+    c.entry((pattern.to_string(), arm))
+        .or_insert_with(|| compile_for(pattern, arm).ok().map(Arc::new))
+        .clone()
 }
 
 /// Where code is decoded: file bytes `start..end`, address of `start`, instruction set.
@@ -301,7 +358,10 @@ fn explicit_arch(arch: Option<&str>, bitness: Option<u32>) -> Option<Arch> {
 }
 
 pub fn valid_arch(arch: &str) -> bool {
-    matches!(arch.trim().to_ascii_lowercase().as_str(), "auto" | "x86" | "i386" | "x64" | "x86_64" | "amd64" | "arm64" | "aarch64")
+    matches!(
+        arch.trim().to_ascii_lowercase().as_str(),
+        "auto" | "x86" | "i386" | "x64" | "x86_64" | "amd64" | "arm64" | "aarch64"
+    )
 }
 
 pub fn valid_mode(mode: &str) -> bool {
@@ -322,17 +382,44 @@ fn pe_machine(bytes: &[u8]) -> Option<u16> {
 /// PE is always decoded as x86 of its own bitness, as before `arch` existed;
 /// with it, an AArch64 PE decodes as `arm64` and ELF / Mach-O files have
 /// `entry` and `code` regions too.
-fn regions(region: &str, max_bytes: Option<usize>, chosen: Option<Arch>, auto_detect: bool, bitness: Option<u32>, exe: Exe, bytes: &[u8]) -> Option<Vec<Region>> {
+fn regions(
+    region: &str,
+    max_bytes: Option<usize>,
+    chosen: Option<Arch>,
+    auto_detect: bool,
+    bitness: Option<u32>,
+    exe: Exe,
+    bytes: &[u8],
+) -> Option<Vec<Region>> {
     let len = bytes.len();
     let pe = exe.pe;
     let pe_bits = pe.map(|p| if p.is_64 { 64 } else { 32 });
     let pe_arch = pe.map(|p| {
-        if auto_detect && pe_machine(bytes) == Some(IMAGE_FILE_MACHINE_ARM64) { Arch::Arm64 } else { Arch::X86(if p.is_64 { 64 } else { 32 }) }
+        if auto_detect && pe_machine(bytes) == Some(IMAGE_FILE_MACHINE_ARM64) {
+            Arch::Arm64
+        } else {
+            Arch::X86(if p.is_64 { 64 } else { 32 })
+        }
     });
-    let exe = if auto_detect { exe } else { Exe { pe, ..Exe::default() } };
-    let elf_arch = exe.elf.map(|e| if e.e_machine == 183 { Arch::Arm64 } else { Arch::X86(if e.is_64 { 64 } else { 32 }) });
+    let exe = if auto_detect {
+        exe
+    } else {
+        Exe {
+            pe,
+            ..Exe::default()
+        }
+    };
+    let elf_arch = exe.elf.map(|e| {
+        if e.e_machine == 183 {
+            Arch::Arm64
+        } else {
+            Arch::X86(if e.is_64 { 64 } else { 32 })
+        }
+    });
     let max = |default: usize| max_bytes.unwrap_or(default).clamp(1, MAX_REGION_BYTES);
-    let span = |start: usize, limit: usize| (start < len).then(|| (start, start.saturating_add(limit).min(len)));
+    let span = |start: usize, limit: usize| {
+        (start < len).then(|| (start, start.saturating_add(limit).min(len)))
+    };
     let pick = |native: Arch| chosen.unwrap_or(native);
     let raw_arch = chosen.unwrap_or(Arch::X86(bitness.or(pe_bits).unwrap_or(32)));
     let lower = region.trim().to_ascii_lowercase();
@@ -341,21 +428,47 @@ fn regions(region: &str, max_bytes: Option<usize>, chosen: Option<Arch>, auto_de
             if let Some(pe) = pe {
                 let off = pe_anchor::entry_file_offset(pe, len as u64)? as usize;
                 let (start, end) = span(off, max(DEFAULT_ENTRY_BYTES))?;
-                vec![Region { start, end, ip: pe.image_base.wrapping_add(pe.entry), arch: pick(pe_arch?) }]
+                vec![Region {
+                    start,
+                    end,
+                    ip: pe.image_base.wrapping_add(pe.entry),
+                    arch: pick(pe_arch?),
+                }]
             } else if let Some(elf) = exe.elf {
-                let (start, end) = span(usize::try_from(elf.entry_offset?).ok()?, max(DEFAULT_ENTRY_BYTES))?;
-                vec![Region { start, end, ip: elf.entry, arch: pick(elf_arch?) }]
+                let (start, end) = span(
+                    usize::try_from(elf.entry_offset?).ok()?,
+                    max(DEFAULT_ENTRY_BYTES),
+                )?;
+                vec![Region {
+                    start,
+                    end,
+                    ip: elf.entry,
+                    arch: pick(elf_arch?),
+                }]
             } else {
                 exe.macho?
                     .slices
                     .iter()
                     .filter_map(|s| {
                         let off = s.entry_offset?;
-                        let (start, end) = span(usize::try_from(off).ok()?, max(DEFAULT_ENTRY_BYTES))?;
+                        let (start, end) =
+                            span(usize::try_from(off).ok()?, max(DEFAULT_ENTRY_BYTES))?;
                         let rel = off.checked_sub(s.offset)?;
-                        let seg = s.segments.iter().find(|g| rel >= g.fileoff && rel - g.fileoff < g.filesize)?;
-                        let arch = if s.cputype == crate::scanner::macho::CPU_TYPE_ARM64 { Arch::Arm64 } else { Arch::X86(if s.is_64 { 64 } else { 32 }) };
-                        Some(Region { start, end, ip: seg.vmaddr.wrapping_add(rel - seg.fileoff), arch: pick(arch) })
+                        let seg = s
+                            .segments
+                            .iter()
+                            .find(|g| rel >= g.fileoff && rel - g.fileoff < g.filesize)?;
+                        let arch = if s.cputype == crate::scanner::macho::CPU_TYPE_ARM64 {
+                            Arch::Arm64
+                        } else {
+                            Arch::X86(if s.is_64 { 64 } else { 32 })
+                        };
+                        Some(Region {
+                            start,
+                            end,
+                            ip: seg.vmaddr.wrapping_add(rel - seg.fileoff),
+                            arch: pick(arch),
+                        })
                     })
                     .collect()
             }
@@ -364,19 +477,42 @@ fn regions(region: &str, max_bytes: Option<usize>, chosen: Option<Arch>, auto_de
             if let Some(pe) = pe {
                 pe.sections
                     .iter()
-                    .filter(|s| s.characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE) != 0 && s.raw_size > 0)
+                    .filter(|s| {
+                        s.characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE) != 0
+                            && s.raw_size > 0
+                    })
                     .filter_map(|s| {
-                        let (start, end) = span(s.raw_offset as usize, (s.raw_size as usize).min(max(DEFAULT_REGION_BYTES)))?;
-                        Some(Region { start, end, ip: pe.image_base.wrapping_add(s.virtual_address), arch: pick(pe_arch?) })
+                        let (start, end) = span(
+                            s.raw_offset as usize,
+                            (s.raw_size as usize).min(max(DEFAULT_REGION_BYTES)),
+                        )?;
+                        Some(Region {
+                            start,
+                            end,
+                            ip: pe.image_base.wrapping_add(s.virtual_address),
+                            arch: pick(pe_arch?),
+                        })
                     })
                     .collect()
             } else if let Some(elf) = exe.elf {
                 elf.sections
                     .iter()
-                    .filter(|s| s.flags & crate::scanner::elf::SHF_EXECINSTR != 0 && s.size > 0 && s.sh_type != 8)
+                    .filter(|s| {
+                        s.flags & crate::scanner::elf::SHF_EXECINSTR != 0
+                            && s.size > 0
+                            && s.sh_type != 8
+                    })
                     .filter_map(|s| {
-                        let (start, end) = span(usize::try_from(s.offset).ok()?, usize::try_from(s.size).ok()?.min(max(DEFAULT_REGION_BYTES)))?;
-                        Some(Region { start, end, ip: s.addr, arch: pick(elf_arch?) })
+                        let (start, end) = span(
+                            usize::try_from(s.offset).ok()?,
+                            usize::try_from(s.size).ok()?.min(max(DEFAULT_REGION_BYTES)),
+                        )?;
+                        Some(Region {
+                            start,
+                            end,
+                            ip: s.addr,
+                            arch: pick(elf_arch?),
+                        })
                     })
                     .collect()
             } else {
@@ -388,32 +524,66 @@ fn regions(region: &str, max_bytes: Option<usize>, chosen: Option<Arch>, auto_de
                     .filter(|(_, s)| s.flags & 0x8000_0400 != 0 && s.size > 0)
                     .filter_map(|(sl, s)| {
                         let off = sl.offset.checked_add(s.offset)?;
-                        let (start, end) = span(usize::try_from(off).ok()?, usize::try_from(s.size).ok()?.min(max(DEFAULT_REGION_BYTES)))?;
-                        let seg = sl.segments.iter().find(|g| s.offset >= g.fileoff && s.offset - g.fileoff < g.filesize.max(1))?;
-                        let arch = if sl.cputype == crate::scanner::macho::CPU_TYPE_ARM64 { Arch::Arm64 } else { Arch::X86(if sl.is_64 { 64 } else { 32 }) };
-                        Some(Region { start, end, ip: seg.vmaddr.wrapping_add(s.offset - seg.fileoff), arch: pick(arch) })
+                        let (start, end) = span(
+                            usize::try_from(off).ok()?,
+                            usize::try_from(s.size).ok()?.min(max(DEFAULT_REGION_BYTES)),
+                        )?;
+                        let seg = sl.segments.iter().find(|g| {
+                            s.offset >= g.fileoff && s.offset - g.fileoff < g.filesize.max(1)
+                        })?;
+                        let arch = if sl.cputype == crate::scanner::macho::CPU_TYPE_ARM64 {
+                            Arch::Arm64
+                        } else {
+                            Arch::X86(if sl.is_64 { 64 } else { 32 })
+                        };
+                        Some(Region {
+                            start,
+                            end,
+                            ip: seg.vmaddr.wrapping_add(s.offset - seg.fileoff),
+                            arch: pick(arch),
+                        })
                     })
                     .collect()
             }
         }
         "exports" | "tls_callbacks" => {
             let pe = pe?;
-            let rvas = if lower == "exports" { export_rvas(pe, bytes) } else { tls_callback_rvas(pe, bytes) };
+            let rvas = if lower == "exports" {
+                export_rvas(pe, bytes)
+            } else {
+                tls_callback_rvas(pe, bytes)
+            };
             rvas.into_iter()
                 .filter_map(|rva| {
-                    let (start, end) = span(pe_rva_to_offset(pe, rva, len)?, max(DEFAULT_ENTRY_BYTES))?;
-                    Some(Region { start, end, ip: pe.image_base.wrapping_add(rva), arch: pick(pe_arch?) })
+                    let (start, end) =
+                        span(pe_rva_to_offset(pe, rva, len)?, max(DEFAULT_ENTRY_BYTES))?;
+                    Some(Region {
+                        start,
+                        end,
+                        ip: pe.image_base.wrapping_add(rva),
+                        arch: pick(pe_arch?),
+                    })
                 })
                 .collect()
         }
         "overlay" | "%eope%" => {
             let off = pe_anchor::resolve(AnchorKind::Overlay, 0, pe, len as u64)? as usize;
             let (start, end) = span(off, max(DEFAULT_REGION_BYTES))?;
-            vec![Region { start, end, ip: 0, arch: raw_arch }]
+            vec![Region {
+                start,
+                end,
+                ip: 0,
+                arch: raw_arch,
+            }]
         }
         "file" => {
             let (start, end) = span(0, max(DEFAULT_REGION_BYTES))?;
-            vec![Region { start, end, ip: 0, arch: raw_arch }]
+            vec![Region {
+                start,
+                end,
+                ip: 0,
+                arch: raw_arch,
+            }]
         }
         _ => {
             let AnchorKind::Section(n) = pe_anchor::parse_anchor(region)? else {
@@ -421,8 +591,16 @@ fn regions(region: &str, max_bytes: Option<usize>, chosen: Option<Arch>, auto_de
             };
             let pe = pe?;
             let s = pe.sections.get(n.checked_sub(1)? as usize)?;
-            let (start, end) = span(s.raw_offset as usize, (s.raw_size as usize).min(max(DEFAULT_REGION_BYTES)))?;
-            vec![Region { start, end, ip: pe.image_base.wrapping_add(s.virtual_address), arch: pick(pe_arch?) }]
+            let (start, end) = span(
+                s.raw_offset as usize,
+                (s.raw_size as usize).min(max(DEFAULT_REGION_BYTES)),
+            )?;
+            vec![Region {
+                start,
+                end,
+                ip: pe.image_base.wrapping_add(s.virtual_address),
+                arch: pick(pe_arch?),
+            }]
         }
     };
     Some(out)
@@ -435,26 +613,41 @@ pub const MAX_START_POINTS: usize = 256;
 fn pe_rva_to_offset(pe: &PeInfo, rva: u64, len: usize) -> Option<usize> {
     let off = pe.sections.iter().find_map(|s| {
         let rel = rva.checked_sub(s.virtual_address)?;
-        (rel < s.raw_size).then(|| s.raw_offset.checked_add(rel)).flatten()
+        (rel < s.raw_size)
+            .then(|| s.raw_offset.checked_add(rel))
+            .flatten()
     })?;
     usize::try_from(off).ok().filter(|o| *o < len)
 }
 
 fn le_u32(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// RVAs of the exported functions (`AddressOfFunctions`), forwarders and
 /// zero entries left out, at most [`MAX_START_POINTS`].
 fn export_rvas(pe: &PeInfo, bytes: &[u8]) -> Vec<u64> {
     let mut out = Vec::new();
-    let Some(&(dir_rva, dir_size)) = pe.data_directories.first().filter(|d| d.0 != 0) else { return out };
-    let Some(dir) = pe_rva_to_offset(pe, u64::from(dir_rva), bytes.len()) else { return out };
-    let (Some(count), Some(table_rva)) = (le_u32(bytes, dir + 0x14), le_u32(bytes, dir + 0x1c)) else { return out };
-    let Some(table) = pe_rva_to_offset(pe, u64::from(table_rva), bytes.len()) else { return out };
+    let Some(&(dir_rva, dir_size)) = pe.data_directories.first().filter(|d| d.0 != 0) else {
+        return out;
+    };
+    let Some(dir) = pe_rva_to_offset(pe, u64::from(dir_rva), bytes.len()) else {
+        return out;
+    };
+    let (Some(count), Some(table_rva)) = (le_u32(bytes, dir + 0x14), le_u32(bytes, dir + 0x1c))
+    else {
+        return out;
+    };
+    let Some(table) = pe_rva_to_offset(pe, u64::from(table_rva), bytes.len()) else {
+        return out;
+    };
     let forwarder = |rva: u32| rva >= dir_rva && rva - dir_rva < dir_size;
     for i in 0..(count as usize).min(65_536) {
-        let Some(rva) = le_u32(bytes, table + i * 4) else { break };
+        let Some(rva) = le_u32(bytes, table + i * 4) else {
+            break;
+        };
         if rva != 0 && !forwarder(rva) && !out.contains(&u64::from(rva)) {
             out.push(u64::from(rva));
             if out.len() >= MAX_START_POINTS {
@@ -469,20 +662,35 @@ fn export_rvas(pe: &PeInfo, bytes: &[u8]) -> Vec<u64> {
 /// addresses), at most [`MAX_START_POINTS`].
 fn tls_callback_rvas(pe: &PeInfo, bytes: &[u8]) -> Vec<u64> {
     let mut out = Vec::new();
-    let Some(&(dir_rva, _)) = pe.data_directories.get(9).filter(|d| d.0 != 0) else { return out };
-    let Some(dir) = pe_rva_to_offset(pe, u64::from(dir_rva), bytes.len()) else { return out };
+    let Some(&(dir_rva, _)) = pe.data_directories.get(9).filter(|d| d.0 != 0) else {
+        return out;
+    };
+    let Some(dir) = pe_rva_to_offset(pe, u64::from(dir_rva), bytes.len()) else {
+        return out;
+    };
     let word = |at: usize| -> Option<u64> {
         if pe.is_64 {
-            Some(u64::from_le_bytes(bytes.get(at..at.checked_add(8)?)?.try_into().ok()?))
+            Some(u64::from_le_bytes(
+                bytes.get(at..at.checked_add(8)?)?.try_into().ok()?,
+            ))
         } else {
             le_u32(bytes, at).map(u64::from)
         }
     };
     let (step, field) = if pe.is_64 { (8, 24) } else { (4, 12) };
-    let Some(list_va) = word(dir + field) else { return out };
-    let Some(list) = list_va.checked_sub(pe.image_base).and_then(|rva| pe_rva_to_offset(pe, rva, bytes.len())) else { return out };
+    let Some(list_va) = word(dir + field) else {
+        return out;
+    };
+    let Some(list) = list_va
+        .checked_sub(pe.image_base)
+        .and_then(|rva| pe_rva_to_offset(pe, rva, bytes.len()))
+    else {
+        return out;
+    };
     for i in 0..MAX_START_POINTS {
-        let Some(va) = word(list + i * step).filter(|v| *v != 0) else { break };
+        let Some(va) = word(list + i * step).filter(|v| *v != 0) else {
+            break;
+        };
         if let Some(rva) = va.checked_sub(pe.image_base).filter(|r| !out.contains(r)) {
             out.push(rva);
         }
@@ -492,8 +700,21 @@ fn tls_callback_rvas(pe: &PeInfo, bytes: &[u8]) -> Vec<u64> {
 
 /// Whether `region` is a value `regions` understands (for validation).
 pub fn valid_region(region: &str) -> bool {
-    matches!(region.trim().to_ascii_lowercase().as_str(), "entry" | "ep" | "%ep%" | "code" | "exports" | "tls_callbacks" | "overlay" | "%eope%" | "file")
-        || matches!(pe_anchor::parse_anchor(region), Some(AnchorKind::Section(_)))
+    matches!(
+        region.trim().to_ascii_lowercase().as_str(),
+        "entry"
+            | "ep"
+            | "%ep%"
+            | "code"
+            | "exports"
+            | "tls_callbacks"
+            | "overlay"
+            | "%eope%"
+            | "file"
+    ) || matches!(
+        pe_anchor::parse_anchor(region),
+        Some(AnchorKind::Section(_))
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -532,20 +753,28 @@ fn invalid_id(arch: Arch) -> u16 {
 }
 
 fn arm_word(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 fn decode(bytes: &[u8], r: Region) -> Listing {
     let mut entries = Vec::new();
     match r.arch {
         Arch::X86(bitness) => {
-            if let Ok(mut d) = Decoder::try_with_ip(bitness, &bytes[r.start..r.end], r.ip, DecoderOptions::NONE) {
+            if let Ok(mut d) =
+                Decoder::try_with_ip(bitness, &bytes[r.start..r.end], r.ip, DecoderOptions::NONE)
+            {
                 entries.reserve((r.end - r.start) / 4);
                 let mut ins = Instruction::default();
                 let mut offset = 0u32;
                 while d.can_decode() {
                     d.decode_out(&mut ins);
-                    entries.push(Entry { mnemonic: ins.mnemonic() as u16, offset, len: ins.len() as u8 });
+                    entries.push(Entry {
+                        mnemonic: ins.mnemonic() as u16,
+                        offset,
+                        len: ins.len() as u8,
+                    });
                     offset += ins.len() as u32;
                 }
             }
@@ -556,12 +785,21 @@ fn decode(bytes: &[u8], r: Region) -> Listing {
             while let Some(w) = arm_word(&bytes[..r.end], at) {
                 let ip = r.ip.wrapping_add((at - r.start) as u64);
                 let mnemonic = arm64::mnemonic_id(arm64::decode(w, ip).mnemonic);
-                entries.push(Entry { mnemonic, offset: (at - r.start) as u32, len: 4 });
+                entries.push(Entry {
+                    mnemonic,
+                    offset: (at - r.start) as u32,
+                    len: 4,
+                });
                 at += 4;
             }
         }
     }
-    Listing { region: r, entries, ips: Vec::new(), runs: Vec::new() }
+    Listing {
+        region: r,
+        entries,
+        ips: Vec::new(),
+        runs: Vec::new(),
+    }
 }
 
 /// One decoded instruction for the control-flow walk.
@@ -575,31 +813,54 @@ fn decode_one(bytes: &[u8], off: usize, ip: u64, arch: Arch) -> Option<Step1> {
     match arch {
         Arch::Arm64 => {
             let i = arm64::decode(arm_word(bytes, off)?, ip);
-            (i.mnemonic != "unknown").then(|| Step1 { mnemonic: arm64::mnemonic_id(i.mnemonic), len: 4, flow: i.flow })
+            (i.mnemonic != "unknown").then(|| Step1 {
+                mnemonic: arm64::mnemonic_id(i.mnemonic),
+                len: 4,
+                flow: i.flow,
+            })
         }
         Arch::X86(bitness) => {
             let end = bytes.len().min(off.checked_add(16)?);
-            let mut d = Decoder::try_with_ip(bitness, bytes.get(off..end)?, ip, DecoderOptions::NONE).ok()?;
+            let mut d =
+                Decoder::try_with_ip(bitness, bytes.get(off..end)?, ip, DecoderOptions::NONE)
+                    .ok()?;
             let ins = d.decode();
             if ins.is_invalid() {
                 return None;
             }
-            let direct = ins.op_count() == 1 && matches!(ins.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64);
+            let direct = ins.op_count() == 1
+                && matches!(
+                    ins.op0_kind(),
+                    OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
+                );
             let target = ins.near_branch_target();
             let flow = match ins.flow_control() {
                 FlowControl::UnconditionalBranch if direct => arm64::Flow::Jump(target),
                 FlowControl::ConditionalBranch if direct => arm64::Flow::CondJump(target),
                 FlowControl::Call if direct => arm64::Flow::Call(target),
-                FlowControl::UnconditionalBranch | FlowControl::IndirectBranch | FlowControl::Return | FlowControl::Interrupt
+                FlowControl::UnconditionalBranch
+                | FlowControl::IndirectBranch
+                | FlowControl::Return
+                | FlowControl::Interrupt
                     if ins.mnemonic() != Mnemonic::Int && ins.mnemonic() != Mnemonic::Into =>
                 {
                     arm64::Flow::End
                 }
                 FlowControl::Exception => arm64::Flow::End,
-                _ if matches!(ins.mnemonic(), Mnemonic::Hlt | Mnemonic::Ud2 | Mnemonic::Int3) => arm64::Flow::End,
+                _ if matches!(
+                    ins.mnemonic(),
+                    Mnemonic::Hlt | Mnemonic::Ud2 | Mnemonic::Int3
+                ) =>
+                {
+                    arm64::Flow::End
+                }
                 _ => arm64::Flow::Next,
             };
-            Some(Step1 { mnemonic: ins.mnemonic() as u16, len: ins.len(), flow })
+            Some(Step1 {
+                mnemonic: ins.mnemonic() as u16,
+                len: ins.len(),
+                flow,
+            })
         }
     }
 }
@@ -618,7 +879,9 @@ impl AddressMap<'_> {
             let rva = ip.checked_sub(pe.image_base)?;
             pe.sections.iter().find_map(|s| {
                 let rel = rva.checked_sub(s.virtual_address)?;
-                (rel < s.raw_size && s.raw_size > 0).then(|| s.raw_offset.checked_add(rel)).flatten()
+                (rel < s.raw_size && s.raw_size > 0)
+                    .then(|| s.raw_offset.checked_add(rel))
+                    .flatten()
             })?
         } else if let Some(elf) = self.exe.elf {
             elf.vaddr_to_offset(ip)?
@@ -626,7 +889,9 @@ impl AddressMap<'_> {
             m.slices.iter().find_map(|sl| {
                 sl.segments.iter().find_map(|g| {
                     let rel = ip.checked_sub(g.vmaddr)?;
-                    (rel < g.filesize).then(|| sl.offset.checked_add(g.fileoff)?.checked_add(rel)).flatten()
+                    (rel < g.filesize)
+                        .then(|| sl.offset.checked_add(g.fileoff)?.checked_add(rel))
+                        .flatten()
                 })
             })?
         } else {
@@ -644,8 +909,24 @@ impl AddressMap<'_> {
 type Edges = Vec<(u64, u64)>;
 
 /// Walk the code from `start` along the control flow (module notes).
-fn walk(bytes: &[u8], map: AddressMap, start: u64, arch: Arch, limits: CfgLimits) -> (Listing, Edges) {
-    let mut listing = Listing { region: Region { start: 0, end: bytes.len(), ip: 0, arch }, entries: Vec::new(), ips: Vec::new(), runs: Vec::new() };
+fn walk(
+    bytes: &[u8],
+    map: AddressMap,
+    start: u64,
+    arch: Arch,
+    limits: CfgLimits,
+) -> (Listing, Edges) {
+    let mut listing = Listing {
+        region: Region {
+            start: 0,
+            end: bytes.len(),
+            ip: 0,
+            arch,
+        },
+        entries: Vec::new(),
+        ips: Vec::new(),
+        runs: Vec::new(),
+    };
     let mut edges = Vec::new();
     let mut queue = VecDeque::from([start]);
     let mut seen: HashSet<u64> = HashSet::new();
@@ -665,10 +946,16 @@ fn walk(bytes: &[u8], map: AddressMap, start: u64, arch: Arch, limits: CfgLimits
                 break;
             }
             let Some(off) = map.offset(ip) else { break };
-            let Some(step) = decode_one(bytes, off, ip, arch) else { break };
+            let Some(step) = decode_one(bytes, off, ip, arch) else {
+                break;
+            };
             let next = ip.wrapping_add(step.len as u64);
             let push = |listing: &mut Listing| {
-                listing.entries.push(Entry { mnemonic: step.mnemonic, offset: off as u32, len: step.len as u8 });
+                listing.entries.push(Entry {
+                    mnemonic: step.mnemonic,
+                    offset: off as u32,
+                    len: step.len as u8,
+                });
                 listing.ips.push(ip);
             };
             match step.flow {
@@ -725,10 +1012,34 @@ pub fn pe_cfg_edges(pe: &PeInfo, bytes: &[u8]) -> Edges {
         return Vec::new();
     }
     let arch = Arch::X86(if pe.is_64 { 64 } else { 32 });
-    let region = Region { start: 0, end: bytes.len(), ip: 0, arch };
-    let map = AddressMap { exe: Exe { pe: Some(pe), ..Exe::default() }, region, len: bytes.len() };
-    let limits = CfgLimits { max_blocks: MAX_MAX_BLOCKS, max_insns: MAX_MAX_INSNS, follow_calls: true, follow_jumps: true };
-    walk(bytes, map, pe.image_base.wrapping_add(pe.entry), arch, limits).1
+    let region = Region {
+        start: 0,
+        end: bytes.len(),
+        ip: 0,
+        arch,
+    };
+    let map = AddressMap {
+        exe: Exe {
+            pe: Some(pe),
+            ..Exe::default()
+        },
+        region,
+        len: bytes.len(),
+    };
+    let limits = CfgLimits {
+        max_blocks: MAX_MAX_BLOCKS,
+        max_insns: MAX_MAX_INSNS,
+        follow_calls: true,
+        follow_jumps: true,
+    };
+    walk(
+        bytes,
+        map,
+        pe.image_base.wrapping_add(pe.entry),
+        arch,
+        limits,
+    )
+    .1
 }
 
 /// Regions decoded in this scan, shared by every `opcode_pattern` condition,
@@ -753,7 +1064,11 @@ impl ListingCache {
         let new = Arc::new(match cfg {
             None => decode(bytes, r),
             Some((limits, exe)) => {
-                let map = AddressMap { exe, region: r, len: bytes.len() };
+                let map = AddressMap {
+                    exe,
+                    region: r,
+                    len: bytes.len(),
+                };
                 let mut listing = walk(bytes, map, r.ip, r.arch, limits).0;
                 listing.region = r;
                 listing
@@ -774,14 +1089,21 @@ impl Listing {
     fn place(&self, i: usize) -> (usize, u64) {
         let e = self.entries[i];
         if self.ips.is_empty() {
-            (self.region.start + e.offset as usize, self.region.ip.wrapping_add(e.offset as u64))
+            (
+                self.region.start + e.offset as usize,
+                self.region.ip.wrapping_add(e.offset as u64),
+            )
         } else {
             (e.offset as usize, self.ips[i])
         }
     }
 
     fn runs(&self) -> Vec<(usize, usize)> {
-        if self.ips.is_empty() { vec![(0, self.entries.len())] } else { self.runs.clone() }
+        if self.ips.is_empty() {
+            vec![(0, self.entries.len())]
+        } else {
+            self.runs.clone()
+        }
     }
 }
 
@@ -818,7 +1140,10 @@ fn is_imm(k: OpKind) -> bool {
 
 /// Kind of the formatter's operand `i` (formatter and instruction number operands differently).
 fn op_kind(fmt: &mut IntelFormatter, ins: &Instruction, i: usize) -> Option<OpKind> {
-    fmt.get_instruction_operand(ins, i as u32).ok().flatten().map(|o| ins.op_kind(o))
+    fmt.get_instruction_operand(ins, i as u32)
+        .ok()
+        .flatten()
+        .map(|o| ins.op_kind(o))
 }
 
 fn formatter() -> IntelFormatter {
@@ -850,8 +1175,15 @@ impl Matcher<'_> {
     fn instruction(&self, idx: usize) -> Instruction {
         let e = self.listing.entries[idx];
         let (s, ip) = self.listing.place(idx);
-        let Arch::X86(bitness) = self.listing.region.arch else { return Instruction::default() };
-        let mut d = Decoder::with_ip(bitness, &self.bytes[s..s + e.len as usize], ip, DecoderOptions::NONE);
+        let Arch::X86(bitness) = self.listing.region.arch else {
+            return Instruction::default();
+        };
+        let mut d = Decoder::with_ip(
+            bitness,
+            &self.bytes[s..s + e.len as usize],
+            ip,
+            DecoderOptions::NONE,
+        );
         d.decode()
     }
 
@@ -872,12 +1204,19 @@ impl Matcher<'_> {
                 OpPat::Imm => op_kind(&mut self.fmt, ins, i).is_some_and(is_imm),
                 OpPat::Glob(g) => {
                     self.text.clear();
-                    if self.fmt.format_operand(ins, &mut self.text, i as u32).is_err() {
+                    if self
+                        .fmt
+                        .format_operand(ins, &mut self.text, i as u32)
+                        .is_err()
+                    {
                         return false;
                     }
                     let t = normalize(&self.text);
                     let bare = t.find("ptr").map(|at| &t[at + 3..]);
-                    g.iter().any(|g| glob(g.as_bytes(), t.as_bytes()) || bare.is_some_and(|b| glob(g.as_bytes(), b.as_bytes())))
+                    g.iter().any(|g| {
+                        glob(g.as_bytes(), t.as_bytes())
+                            || bare.is_some_and(|b| glob(g.as_bytes(), b.as_bytes()))
+                    })
                 }
             };
             if !ok {
@@ -899,15 +1238,27 @@ impl Matcher<'_> {
     }
 
     fn step_matches(&mut self, step: &Step, pos: usize) -> bool {
-        let Step::Insn { mnemonics, operands } = step else { return false };
+        let Step::Insn {
+            mnemonics,
+            operands,
+        } = step
+        else {
+            return false;
+        };
         let idx = self.order[pos] as usize;
         let e = self.listing.entries[idx];
-        if e.mnemonic == invalid_id(self.listing.region.arch) || mnemonics.as_ref().is_some_and(|m| m.binary_search(&e.mnemonic).is_err()) {
+        if e.mnemonic == invalid_id(self.listing.region.arch)
+            || mnemonics
+                .as_ref()
+                .is_some_and(|m| m.binary_search(&e.mnemonic).is_err())
+        {
             return false;
         }
         match operands {
             None => true,
-            Some(p) if self.listing.region.arch == Arch::Arm64 => Self::arm_operands_match(&self.arm_instruction(idx), p),
+            Some(p) if self.listing.region.arch == Arch::Arm64 => {
+                Self::arm_operands_match(&self.arm_instruction(idx), p)
+            }
             Some(p) => {
                 let ins = self.instruction(idx);
                 self.operands_match(&ins, p)
@@ -917,7 +1268,9 @@ impl Matcher<'_> {
 
     /// Position after the match of `steps` starting at `pos`.
     fn match_from(&mut self, steps: &[Step], pos: usize) -> Option<usize> {
-        let Some(step) = steps.first() else { return Some(pos) };
+        let Some(step) = steps.first() else {
+            return Some(pos);
+        };
         if self.budget == 0 {
             return None;
         }
@@ -946,8 +1299,21 @@ impl Matcher<'_> {
     /// First match: (positions start..end in `order`).
     fn find(&mut self, c: &Compiled) -> Option<(usize, usize)> {
         // Leading gaps only move the start; trailing ones only need room.
-        let lead = c.steps.iter().take_while(|s| matches!(s, Step::Gap { .. })).count();
-        let lead_min: usize = c.steps[..lead].iter().map(|s| if let Step::Gap { min, .. } = s { *min } else { 0 }).sum();
+        let lead = c
+            .steps
+            .iter()
+            .take_while(|s| matches!(s, Step::Gap { .. }))
+            .count();
+        let lead_min: usize = c.steps[..lead]
+            .iter()
+            .map(|s| {
+                if let Step::Gap { min, .. } = s {
+                    *min
+                } else {
+                    0
+                }
+            })
+            .sum();
         let steps = &c.steps[lead..];
         for start in lead_min..self.order.len() {
             if self.budget == 0 {
@@ -988,8 +1354,17 @@ impl Matcher<'_> {
 fn find_in(listing: &Listing, bytes: &[u8], c: &Compiled, skip: &[u16]) -> Option<(usize, String)> {
     let mut budget = MATCH_BUDGET;
     for (from, to) in listing.runs() {
-        let order = (from as u32..to as u32).filter(|&i| !skip.contains(&listing.entries[i as usize].mnemonic)).collect();
-        let mut m = Matcher { listing, bytes, order, fmt: formatter(), text: String::new(), budget };
+        let order = (from as u32..to as u32)
+            .filter(|&i| !skip.contains(&listing.entries[i as usize].mnemonic))
+            .collect();
+        let mut m = Matcher {
+            listing,
+            bytes,
+            order,
+            fmt: formatter(),
+            text: String::new(),
+            budget,
+        };
         let found = m.find(c);
         budget = m.budget;
         if let Some((start, end)) = found {
@@ -1003,9 +1378,27 @@ fn find_in(listing: &Listing, bytes: &[u8], c: &Compiled, skip: &[u16]) -> Optio
     None
 }
 
-pub fn evaluate(cond: &RuleCondition, exe: Exe, bytes: &[u8], cache: &ListingCache) -> Option<String> {
-    let RuleCondition::OpcodePattern { pattern, patterns, min, region, max_bytes, bitness, skip, mode, arch, max_blocks, max_insns, follow_calls, follow_jumps } =
-        cond
+pub fn evaluate(
+    cond: &RuleCondition,
+    exe: Exe,
+    bytes: &[u8],
+    cache: &ListingCache,
+) -> Option<String> {
+    let RuleCondition::OpcodePattern {
+        pattern,
+        patterns,
+        min,
+        region,
+        max_bytes,
+        bitness,
+        skip,
+        mode,
+        arch,
+        max_blocks,
+        max_insns,
+        follow_calls,
+        follow_jumps,
+    } = cond
     else {
         return None;
     };
@@ -1014,16 +1407,31 @@ pub fn evaluate(cond: &RuleCondition, exe: Exe, bytes: &[u8], cache: &ListingCac
         return None;
     }
     let chosen = explicit_arch(arch.as_deref(), *bitness);
-    let regions = regions(region, *max_bytes, chosen, arch.is_some(), *bitness, exe, bytes)?;
+    let regions = regions(
+        region,
+        *max_bytes,
+        chosen,
+        arch.is_some(),
+        *bitness,
+        exe,
+        bytes,
+    )?;
     if regions.is_empty() {
         return None;
     }
-    let cfg = mode.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("cfg")).then(|| CfgLimits {
-        max_blocks: max_blocks.unwrap_or(DEFAULT_MAX_BLOCKS).clamp(1, MAX_MAX_BLOCKS),
-        max_insns: max_insns.unwrap_or(DEFAULT_MAX_INSNS).clamp(1, MAX_MAX_INSNS),
-        follow_calls: *follow_calls,
-        follow_jumps: follow_jumps.unwrap_or(true),
-    });
+    let cfg = mode
+        .as_deref()
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("cfg"))
+        .then(|| CfgLimits {
+            max_blocks: max_blocks
+                .unwrap_or(DEFAULT_MAX_BLOCKS)
+                .clamp(1, MAX_MAX_BLOCKS),
+            max_insns: max_insns
+                .unwrap_or(DEFAULT_MAX_INSNS)
+                .clamp(1, MAX_MAX_INSNS),
+            follow_calls: *follow_calls,
+            follow_jumps: follow_jumps.unwrap_or(true),
+        });
     let needed = min.unwrap_or(1).max(1);
     let mut matched = 0usize;
     let mut detail = Vec::new();
@@ -1031,7 +1439,11 @@ pub fn evaluate(cond: &RuleCondition, exe: Exe, bytes: &[u8], cache: &ListingCac
         let found = regions.iter().find_map(|r| {
             let arm = r.arch == Arch::Arm64;
             let c = cached(p, arm)?;
-            let skip: Vec<u16> = skip.iter().filter_map(|s| mnemonic_ids(s, arm).ok()).flatten().collect();
+            let skip: Vec<u16> = skip
+                .iter()
+                .filter_map(|s| mnemonic_ids(s, arm).ok())
+                .flatten()
+                .collect();
             let listing = cache.get(bytes, *r, cfg.map(|l| (l, exe)));
             find_in(&listing, bytes, &c, &skip)
         });
@@ -1042,8 +1454,17 @@ pub fn evaluate(cond: &RuleCondition, exe: Exe, bytes: &[u8], cache: &ListingCac
             }
         }
     }
-    let how = if cfg.is_some() { format!("{region}, cfg") } else { region.clone() };
-    (matched >= needed).then(|| format!("opcode_pattern matched {matched}/{needed} ({how}): {}", detail.join(", ")))
+    let how = if cfg.is_some() {
+        format!("{region}, cfg")
+    } else {
+        region.clone()
+    };
+    (matched >= needed).then(|| {
+        format!(
+            "opcode_pattern matched {matched}/{needed} ({how}): {}",
+            detail.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1069,7 +1490,12 @@ mod tests {
     }
 
     fn run(code: &[u8], bits: u32, pattern: &str, skip: &[&str]) -> Option<String> {
-        evaluate(&cond(pattern, bits, skip), Exe::default(), code, &ListingCache::default())
+        evaluate(
+            &cond(pattern, bits, skip),
+            Exe::default(),
+            code,
+            &ListingCache::default(),
+        )
     }
 
     // xor byte ptr [eax],0x5a ; inc eax ; loop -6
@@ -1077,10 +1503,21 @@ mod tests {
 
     #[test]
     fn matches_steps_operands_and_classes() {
-        assert!(run(XOR_LOOP, 32, "xor byte ptr [eax], 0x5a; inc eax; loop *", &[]).is_some());
+        assert!(
+            run(
+                XOR_LOOP,
+                32,
+                "xor byte ptr [eax], 0x5a; inc eax; loop *",
+                &[]
+            )
+            .is_some()
+        );
         assert!(run(XOR_LOOP, 32, "xor [*], imm; inc reg; loop", &[]).is_some());
         assert!(run(XOR_LOOP, 32, "xor mem, imm; dec reg", &[]).is_none());
-        assert!(run(XOR_LOOP, 32, "xor reg, imm", &[]).is_none(), "memory operand is not reg");
+        assert!(
+            run(XOR_LOOP, 32, "xor reg, imm", &[]).is_none(),
+            "memory operand is not reg"
+        );
         assert!(run(XOR_LOOP, 32, "xor|add *, *; *; j*|loop*", &[]).is_some());
         assert!(run(XOR_LOOP, 32, "xor [ecx]|[eax], 0x1|0x5a; inc ebx|eax", &[]).is_some());
         assert!(run(XOR_LOOP, 32, "xor [ecx]|[edx], *", &[]).is_none());
@@ -1121,7 +1558,10 @@ mod tests {
         assert!(compile("j*; [2-]; call *").is_ok());
         assert!(compile_arm64("stp x29, x30, [sp, #-0x10]!; ldrb|ldr *, mem; b.* *").is_ok());
         assert!(compile_arm64("movx x0, x1").is_err());
-        assert!(compile("stp x29, x30, [sp]").is_err(), "not an x86 mnemonic");
+        assert!(
+            compile("stp x29, x30, [sp]").is_err(),
+            "not an x86 mnemonic"
+        );
     }
 
     /// PE32 with `.text` at RVA 0x1000 (raw 0x200): entry `ret`, an export
@@ -1129,7 +1569,8 @@ mod tests {
     /// TLS directory with one callback at 0x1400 (`push ebp; mov ebp,esp; ret`).
     fn pe_with_exports_and_tls() -> (PeInfo, Vec<u8>) {
         let mut bytes = vec![0u8; 0x800];
-        let put32 = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let put32 =
+            |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         let off = |rva: usize| rva - 0x1000 + 0x200;
         bytes[off(0x1000)] = 0xC3;
         put32(&mut bytes, off(0x1100) + 0x14, 2);
@@ -1152,19 +1593,38 @@ mod tests {
             raw_offset: 0x200,
             ..Default::default()
         };
-        let pe = PeInfo { image_base: 0x40_0000, entry: 0x1000, sections: vec![text], data_directories: dirs, ..Default::default() };
+        let pe = PeInfo {
+            image_base: 0x40_0000,
+            entry: 0x1000,
+            sections: vec![text],
+            data_directories: dirs,
+            ..Default::default()
+        };
         (pe, bytes)
     }
 
     #[test]
     fn exports_and_tls_callback_regions() {
         let (pe, bytes) = pe_with_exports_and_tls();
-        assert_eq!(export_rvas(&pe, &bytes), [0x1200], "forwarders are left out");
+        assert_eq!(
+            export_rvas(&pe, &bytes),
+            [0x1200],
+            "forwarders are left out"
+        );
         assert_eq!(tls_callback_rvas(&pe, &bytes), [0x1400]);
-        let exe = Exe { pe: Some(&pe), ..Exe::default() };
+        let exe = Exe {
+            pe: Some(&pe),
+            ..Exe::default()
+        };
         let at = |region: &str, pattern: &str, cfg: bool| {
             let mut c = cond(pattern, 32, &[]);
-            if let RuleCondition::OpcodePattern { region: r, bitness, mode, .. } = &mut c {
+            if let RuleCondition::OpcodePattern {
+                region: r,
+                bitness,
+                mode,
+                ..
+            } = &mut c
+            {
                 *r = region.into();
                 *bitness = None;
                 *mode = cfg.then(|| "cfg".into());
@@ -1172,7 +1632,10 @@ mod tests {
             evaluate(&c, exe, &bytes, &ListingCache::default())
         };
         let xor = "xor byte ptr [eax], 0x5a; inc eax; loop *";
-        assert!(at("entry", xor, true).is_none(), "the entry walk ends at its `ret`");
+        assert!(
+            at("entry", xor, true).is_none(),
+            "the entry walk ends at its `ret`"
+        );
         let hit = at("exports", xor, false).expect("export region");
         assert!(hit.contains("at 0x400"), "{hit}");
         assert!(at("exports", xor, true).is_some());
@@ -1180,8 +1643,25 @@ mod tests {
         assert!(at("tls_callbacks", "push ebp; mov ebp, esp; ret", true).is_some());
         assert!(at("tls_callbacks", xor, false).is_none());
         // A file without the directories has no such regions.
-        let bare = PeInfo { data_directories: Vec::new(), ..pe.clone() };
-        assert!(regions("exports", None, None, false, None, Exe { pe: Some(&bare), ..Exe::default() }, &bytes).is_some_and(|r| r.is_empty()));
+        let bare = PeInfo {
+            data_directories: Vec::new(),
+            ..pe.clone()
+        };
+        assert!(
+            regions(
+                "exports",
+                None,
+                None,
+                false,
+                None,
+                Exe {
+                    pe: Some(&bare),
+                    ..Exe::default()
+                },
+                &bytes
+            )
+            .is_some_and(|r| r.is_empty())
+        );
         assert!(valid_region("exports") && valid_region("TLS_CALLBACKS"));
     }
 
@@ -1205,7 +1685,10 @@ mod tests {
     fn cfg_mode_follows_jumps_over_junk() {
         let code = jump_islands();
         let pattern = "push ebp; mov ebp, esp; xor byte ptr [eax], 0x5a; inc eax; loop *";
-        assert!(run(&code, 32, pattern, &[]).is_none(), "linear sweep sees the jumps and junk");
+        assert!(
+            run(&code, 32, pattern, &[]).is_none(),
+            "linear sweep sees the jumps and junk"
+        );
         let mut c = cond(pattern, 32, &[]);
         if let RuleCondition::OpcodePattern { mode, .. } = &mut c {
             *mode = Some("cfg".into());
@@ -1223,11 +1706,29 @@ mod tests {
     fn cfg_walk_is_bounded() {
         // A chain of 5000 `jmp +0` (EB 00) stops at the block budget.
         let code = [0xEBu8, 0x00].repeat(5000);
-        let region = Region { start: 0, end: code.len(), ip: 0, arch: Arch::X86(32) };
-        let map = AddressMap { exe: Exe::default(), region, len: code.len() };
-        let limits = CfgLimits { max_blocks: 64, max_insns: 100, follow_calls: true, follow_jumps: true };
+        let region = Region {
+            start: 0,
+            end: code.len(),
+            ip: 0,
+            arch: Arch::X86(32),
+        };
+        let map = AddressMap {
+            exe: Exe::default(),
+            region,
+            len: code.len(),
+        };
+        let limits = CfgLimits {
+            max_blocks: 64,
+            max_insns: 100,
+            follow_calls: true,
+            follow_jumps: true,
+        };
         let (listing, edges) = walk(&code, map, 0, Arch::X86(32), limits);
-        assert!(listing.entries.is_empty() && edges.len() <= 65, "{}", edges.len());
+        assert!(
+            listing.entries.is_empty() && edges.len() <= 65,
+            "{}",
+            edges.len()
+        );
         // Loops end at code already decoded.
         let (listing, _) = walk(&[0x40, 0xEB, 0xFD], map, 0, Arch::X86(32), limits);
         assert_eq!(listing.entries.len(), 1);
@@ -1266,8 +1767,17 @@ mod tests {
         let hit = arm(decryptor, None).expect("linear");
         assert!(hit.contains("stp x29,x30,[sp,-0x10]!"), "{hit}");
         assert!(arm(decryptor, Some("cfg")).is_some());
-        assert!(arm("ldrb reg, mem; eor reg, reg, reg; strb w8, [x0], 0x1; subs x2, x2, imm; b* *", None).is_some());
+        assert!(
+            arm(
+                "ldrb reg, mem; eor reg, reg, reg; strb w8, [x0], 0x1; subs x2, x2, imm; b* *",
+                None
+            )
+            .is_some()
+        );
         assert!(arm("eor x*, x*, x*", None).is_none(), "32-bit registers");
-        assert!(run(&code, 64, "eor *, *, *", &[]).is_none(), "x86 decoding of the same bytes");
+        assert!(
+            run(&code, 64, "eor *, *, *", &[]).is_none(),
+            "x86 decoding of the same bytes"
+        );
     }
 }
