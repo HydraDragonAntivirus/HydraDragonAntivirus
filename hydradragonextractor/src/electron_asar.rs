@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{EntryInfo, ExtractError, ExtractedEntry, MAX_ARCHIVE_ENTRIES, Result};
+use crate::{EntryInfo, ExtractError, ExtractedEntry, Result, MAX_ARCHIVE_ENTRIES};
 
 /// `.asar` has no dedicated magic: it begins with a Pickle `uint32 = 4` length
 /// prefix followed by the JSON header `{"files":...`. Both are required so that
@@ -16,10 +16,8 @@ pub(crate) fn is_asar(data: &[u8]) -> bool {
 }
 
 pub(crate) fn asar_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
-    let reader = asar::AsarReader::new(data, None::<PathBuf>).map_err(|e| {
-        ExtractError::OperationFailed {
-            reason: format!("asar parse failed: {e}"),
-        }
+    let reader = asar::AsarReader::new(data, None::<PathBuf>).map_err(|e| ExtractError::OperationFailed {
+        reason: format!("asar parse failed: {e}"),
     })?;
     let mut out = Vec::new();
     for (path, file) in reader.files() {
@@ -40,10 +38,7 @@ pub(crate) fn asar_to_memory(data: &[u8]) -> Result<Vec<ExtractedEntry>> {
 pub(crate) fn asar_list_entries(data: &[u8]) -> Result<Vec<EntryInfo>> {
     Ok(asar_to_memory(data)?
         .into_iter()
-        .map(|e| EntryInfo {
-            name: e.name,
-            size: e.size_real,
-        })
+        .map(|e| EntryInfo { name: e.name, size: e.size_real })
         .collect())
 }
 
@@ -66,26 +61,18 @@ mod tests {
         let mut data = vec![0x04, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0];
         data.extend_from_slice(b"{\"files\":{}}");
         assert!(is_asar(&data));
-        assert!(!is_asar(&[
-            0x04, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
-        ]));
+        assert!(!is_asar(&[0x04, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
     }
 
     #[test]
     fn extracts_asar_in_memory() {
         let mut writer = asar::AsarWriter::new();
-        writer
-            .write_file("main.js", b"console.log(1)", false)
-            .unwrap();
+        writer.write_file("main.js", b"console.log(1)", false).unwrap();
         writer.write_file("lib/a.txt", b"hello", false).unwrap();
         let mut buf = Vec::new();
         writer.finalize(&mut buf).unwrap();
         assert_eq!(crate::detect_format(&buf), Some("asar"));
-        let names: Vec<_> = crate::list_entries(&buf)
-            .unwrap()
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
+        let names: Vec<_> = crate::list_entries(&buf).unwrap().into_iter().map(|e| e.name).collect();
         assert!(names.contains(&"main.js".to_string()));
         assert_eq!(crate::extract_entry(&buf, "lib/a.txt").unwrap(), b"hello");
     }

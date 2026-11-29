@@ -91,7 +91,10 @@ pub struct DumpContext {
 }
 
 impl DumpContext {
-    pub fn new(virtualmemorysize: u64, hook_addr: u64) -> Self {
+    pub fn new(
+        virtualmemorysize: u64,
+        hook_addr: u64,
+    ) -> Self {
         Self {
             virtualmemorysize,
             hook_addr,
@@ -144,7 +147,9 @@ fn pe_signature_offset(data: &[u8]) -> Option<usize> {
 
 /// Parse PE headers and return (optional_header_offset, is_pe32plus, number_of_sections,
 /// size_of_optional_header, sections_end_offset)
-fn parse_pe_headers(data: &[u8]) -> Option<(usize, bool, u16, u16, usize)> {
+fn parse_pe_headers(
+    data: &[u8],
+) -> Option<(usize, bool, u16, u16, usize)> {
     let sig_offset = pe_signature_offset(data)?;
     let coff_offset = sig_offset + 4;
 
@@ -175,13 +180,7 @@ fn parse_pe_headers(data: &[u8]) -> Option<(usize, bool, u16, u16, usize)> {
 
     let sections_end = optional_header_offset + size_of_optional_header as usize;
 
-    Some((
-        optional_header_offset,
-        is_pe32plus,
-        number_of_sections,
-        size_of_optional_header,
-        sections_end,
-    ))
+    Some((optional_header_offset, is_pe32plus, number_of_sections, size_of_optional_header, sections_end))
 }
 
 fn read_section_headers(data: &[u8], section_hdr_offset: usize, count: u16) -> Vec<Section> {
@@ -192,10 +191,7 @@ fn read_section_headers(data: &[u8], section_hdr_offset: usize, count: u16) -> V
             break;
         }
         let name_raw = &data[off..off + IMAGE_SIZEOF_SHORT_NAME];
-        let name_end = name_raw
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(IMAGE_SIZEOF_SHORT_NAME);
+        let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(IMAGE_SIZEOF_SHORT_NAME);
         let name = String::from_utf8_lossy(&name_raw[..name_end]).to_string();
 
         sections.push(Section {
@@ -228,8 +224,8 @@ fn align_up(val: u32, align: u32) -> u32 {
 /// Fix section sizes and raw pointers for a virtual-memory PE image dump where
 /// each section's raw data sits at its `VirtualAddress` in the buffer.
 pub fn fix_sections(data: &mut [u8], file_align: u32) -> UnpackerResult<()> {
-    let (opt_hdr_off, _, number_of_sections, _, sections_end) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, _, number_of_sections, _, sections_end) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
 
     let align_val = file_align.max(0x200);
     if opt_hdr_off + 40 <= data.len() {
@@ -271,8 +267,8 @@ pub fn fix_section_mem_protections(
     allocated_chunks: &[(u64, u64)],
     base_addr: u64,
 ) -> UnpackerResult<()> {
-    let (_, _, number_of_sections, _, sections_end) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, number_of_sections, _, sections_end) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
 
     let section_hdr_offset = sections_end;
 
@@ -315,8 +311,8 @@ pub fn add_section(
     pointer_to_raw_data: u32,
     characteristics: u32,
 ) -> UnpackerResult<()> {
-    let (_, _, _, _, sections_end) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, _, _, sections_end) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
 
     let new_section = Section {
         name: name.to_string(),
@@ -334,8 +330,8 @@ pub fn add_section(
     let section_bytes = new_section.to_bytes();
 
     // Find actual end of section headers
-    let (_, _, old_num_sections, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, old_num_sections, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let coff_offset = pe_signature_offset(data).unwrap() + 4;
 
     // Update number of sections
@@ -392,7 +388,10 @@ pub fn chunk_to_image_section_hdr(
 
 /// Find IAT entries in the dumped binary.
 /// Scans the binary for RVAs that fall within the import address table range.
-pub fn find_iat(data: &[u8], import_rvas: &[(u32, u32)]) -> Vec<(usize, u32)> {
+pub fn find_iat(
+    data: &[u8],
+    import_rvas: &[(u32, u32)],
+) -> Vec<(usize, u32)> {
     let mut found = Vec::new();
 
     if data.len() < 4 {
@@ -437,8 +436,8 @@ pub fn fix_imports_by_rebuilding(
         return Ok(ctx.original_imports.clone());
     }
 
-    let (opt_hdr_off, is_pe64, _, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, is_pe64, _, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
 
     let data_dir_offset = if is_pe64 {
         opt_hdr_off + 112
@@ -577,12 +576,10 @@ pub fn fix_imports_by_rebuilding(
         write_u32(&mut section_data, desc_off + 16, iat_rva);
 
         let name_start = entry.dll_name_offset as usize;
-        section_data[name_start..name_start + dll.dll_name_bytes.len()]
-            .copy_from_slice(&dll.dll_name_bytes);
+        section_data[name_start..name_start + dll.dll_name_bytes.len()].copy_from_slice(&dll.dll_name_bytes);
 
         let hint_start = entry.hint_name_offset as usize;
-        section_data[hint_start..hint_start + dll.hint_name_data.len()]
-            .copy_from_slice(&dll.hint_name_data);
+        section_data[hint_start..hint_start + dll.hint_name_data.len()].copy_from_slice(&dll.hint_name_data);
 
         let hint_rva_base = import_section_rva + entry.hint_name_offset;
         let mut oft_cur = entry.oft_offset as usize;
@@ -593,12 +590,8 @@ pub fn fix_imports_by_rebuilding(
                     ThunkSpec::Ordinal(ord) => 0x8000_0000_0000_0000u64 | ord as u64,
                     ThunkSpec::Named(rel) => (hint_rva_base + rel) as u64,
                 };
-                (&mut section_data[oft_cur..oft_cur + 8])
-                    .write_u64::<LittleEndian>(val64)
-                    .ok();
-                (&mut section_data[iat_cur..iat_cur + 8])
-                    .write_u64::<LittleEndian>(val64)
-                    .ok();
+                (&mut section_data[oft_cur..oft_cur + 8]).write_u64::<LittleEndian>(val64).ok();
+                (&mut section_data[iat_cur..iat_cur + 8]).write_u64::<LittleEndian>(val64).ok();
                 oft_cur += 8;
                 iat_cur += 8;
             } else {
@@ -616,14 +609,13 @@ pub fn fix_imports_by_rebuilding(
     }
 
     // Now add the section to the PE
-    let (_, _, _, _, sections_end) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, _, _, sections_end) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let num_sections = read_u16(data, pe_signature_offset(data).unwrap() + 6);
 
     let section_hdr_offset = sections_end;
     let last_section_raw_end = if num_sections > 0 {
-        let last_off =
-            section_hdr_offset + (num_sections as usize - 1) * IMAGE_SIZEOF_SECTION_HEADER;
+        let last_off = section_hdr_offset + (num_sections as usize - 1) * IMAGE_SIZEOF_SECTION_HEADER;
         let last_raw_ptr = read_u32(data, last_off + 20);
         let last_raw_size = read_u32(data, last_off + 16);
         last_raw_ptr.saturating_add(last_raw_size)
@@ -632,9 +624,7 @@ pub fn fix_imports_by_rebuilding(
     };
 
     let data_end_u32 = u32::try_from(data.len()).unwrap_or(u32::MAX);
-    let append_base = last_section_raw_end
-        .max(data_end_u32)
-        .max(import_section_rva.min(data_end_u32));
+    let append_base = last_section_raw_end.max(data_end_u32).max(import_section_rva.min(data_end_u32));
     let new_raw_pointer = align_up(append_base, file_alignment);
     let raw_data_len = section_data.len() as u32;
     let new_raw_size = align_up(raw_data_len, file_alignment);
@@ -670,10 +660,7 @@ pub fn fix_imports_by_rebuilding(
     write_u32(data, iat_dir_offset, import_section_rva + iat_block_start);
     write_u32(data, iat_dir_offset + 4, iat_block_size);
 
-    let new_size_of_image = align_up(
-        import_section_rva.saturating_add(new_raw_size),
-        section_alignment,
-    );
+    let new_size_of_image = align_up(import_section_rva.saturating_add(new_raw_size), section_alignment);
     if opt_hdr_off + 60 <= data.len() {
         write_u32(data, opt_hdr_off + 56, new_size_of_image);
     }
@@ -708,9 +695,7 @@ pub fn fix_imports_by_rebuilding(
 /// 16-bit end-around-carry algorithm plus file size.
 pub fn fix_checksum(data: &mut [u8]) -> UnpackerResult<()> {
     if data.len() < 64 {
-        return Err(UnpackerError::InvalidPeFile(
-            "file too small for PE headers".into(),
-        ));
+        return Err(UnpackerError::InvalidPeFile("file too small for PE headers".into()));
     }
 
     let sig_offset = pe_signature_offset(data)
@@ -720,9 +705,7 @@ pub fn fix_checksum(data: &mut [u8]) -> UnpackerResult<()> {
     let is_pe64 = {
         let optional_header_offset = coff_offset + 20;
         if optional_header_offset + 2 > data.len() {
-            return Err(UnpackerError::InvalidPeFile(
-                "optional header too small".into(),
-            ));
+            return Err(UnpackerError::InvalidPeFile("optional header too small".into()));
         }
         let magic = read_u16(data, optional_header_offset);
         magic == PE32_PLUS_MAGIC
@@ -777,13 +760,12 @@ pub fn add_import_section_api(
     let raw_size = align_up(raw_data.len() as u32, file_alignment);
 
     // Find where the last section's raw data ends
-    let (_, _, num_sections, _, sections_end) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, num_sections, _, sections_end) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let section_hdr_offset = sections_end;
 
     let new_raw_ptr = if num_sections > 0 {
-        let last_off =
-            section_hdr_offset + (num_sections as usize - 1) * IMAGE_SIZEOF_SECTION_HEADER;
+        let last_off = section_hdr_offset + (num_sections as usize - 1) * IMAGE_SIZEOF_SECTION_HEADER;
         let last_raw_ptr = read_u32(data, last_off + 20);
         let last_raw_size = read_u32(data, last_off + 16);
         align_up(last_raw_ptr + last_raw_size, file_alignment)
@@ -834,14 +816,11 @@ fn build_dump_bytes(
     let mem_size = virtualmemorysize as usize;
     let mut image_data = vec![0u8; mem_size];
 
-    uc.mem_read(base_addr, &mut image_data).map_err(|e| {
-        UnpackerError::EmulatorError(format!("failed to read emulated memory: {e}"))
-    })?;
+    uc.mem_read(base_addr, &mut image_data)
+        .map_err(|e| UnpackerError::EmulatorError(format!("failed to read emulated memory: {e}")))?;
 
     let (opt_hdr_off, is_pe64, num_sections, _, section_hdr_offset) = parse_pe_headers(&image_data)
-        .ok_or_else(|| {
-            UnpackerError::InvalidPeFile("cannot parse PE headers from emulated memory".into())
-        })?;
+        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers from emulated memory".into()))?;
 
     let section_alignment = read_u32(&image_data, opt_hdr_off + 32).max(0x200);
     let sections = read_section_headers(&image_data, section_hdr_offset, num_sections);
@@ -849,10 +828,7 @@ fn build_dump_bytes(
     let actual_image_size = {
         let max_end = sections
             .iter()
-            .map(|s| {
-                s.virtual_address
-                    .saturating_add(s.virtual_size.max(s.size_of_raw_data))
-            })
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)))
             .max()
             .unwrap_or(0);
         align_up(max_end, section_alignment)
@@ -864,9 +840,7 @@ fn build_dump_bytes(
     } else {
         image_data
     };
-    if (actual_image_size as usize) > pe_data.len()
-        && actual_image_size <= (virtualmemorysize as u32)
-    {
+    if (actual_image_size as usize) > pe_data.len() && actual_image_size <= (virtualmemorysize as u32) {
         pe_data.resize(actual_image_size as usize, 0);
     }
 
@@ -875,22 +849,20 @@ fn build_dump_bytes(
         unicorn_engine::unicorn_const::Arch::X86 => {
             if is_pe64 {
                 uc.reg_read(unicorn_engine::RegisterX86::RIP)
-                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read RIP: {e}")))?
-                    as u64
+                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read RIP: {e}")))? as u64
             } else {
                 uc.reg_read(unicorn_engine::RegisterX86::EIP)
-                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read EIP: {e}")))?
-                    as u64
+                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read EIP: {e}")))? as u64
             }
         }
-        unicorn_engine::unicorn_const::Arch::ARM => uc
-            .reg_read(unicorn_engine::RegisterARM::PC)
-            .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
-            as u64,
-        unicorn_engine::unicorn_const::Arch::ARM64 => uc
-            .reg_read(unicorn_engine::RegisterARM64::PC)
-            .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
-            as u64,
+        unicorn_engine::unicorn_const::Arch::ARM => {
+            uc.reg_read(unicorn_engine::RegisterARM::PC)
+                .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))? as u64
+        }
+        unicorn_engine::unicorn_const::Arch::ARM64 => {
+            uc.reg_read(unicorn_engine::RegisterARM64::PC)
+                .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))? as u64
+        }
         _ => base_addr,
     };
 
@@ -908,13 +880,7 @@ fn build_dump_bytes(
     fix_section_mem_protections(&mut pe_data, &ctx.allocated_chunks, base_addr)?;
 
     // 4-5. Imports, certificate / relocations, checksum
-    finish_dump(
-        &mut pe_data,
-        ctx,
-        actual_image_size,
-        section_alignment,
-        section_alignment,
-    )?;
+    finish_dump(&mut pe_data, ctx, actual_image_size, section_alignment, section_alignment)?;
 
     Ok((pe_data, oep_rva))
 }
@@ -971,17 +937,11 @@ fn finish_dump(
     section_alignment: u32,
     file_alignment: u32,
 ) -> UnpackerResult<()> {
-    let _new_imports =
-        fix_imports_by_rebuilding(pe_data, ctx, image_size, section_alignment, file_alignment)?;
+    let _new_imports = fix_imports_by_rebuilding(pe_data, ctx, image_size, section_alignment, file_alignment)?;
 
-    let (opt_hdr_off, is_pe64, _, _, _) = parse_pe_headers(pe_data).ok_or_else(|| {
-        UnpackerError::InvalidPeFile("cannot parse PE headers for checksum fix".into())
-    })?;
-    let data_dir_offset = if is_pe64 {
-        opt_hdr_off + 112
-    } else {
-        opt_hdr_off + 96
-    };
+    let (opt_hdr_off, is_pe64, _, _, _) = parse_pe_headers(pe_data)
+        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers for checksum fix".into()))?;
+    let data_dir_offset = if is_pe64 { opt_hdr_off + 112 } else { opt_hdr_off + 96 };
     let security_dir_offset = data_dir_offset + IMAGE_DIRECTORY_ENTRY_SECURITY * 8;
     if security_dir_offset + 8 <= pe_data.len() {
         write_u32(pe_data, security_dir_offset, 0);
@@ -992,11 +952,7 @@ fn finish_dump(
         .ok_or_else(|| UnpackerError::InvalidPeFile("no PE signature".into()))?
         + 4;
     let characteristics = read_u16(pe_data, coff_offset + 18);
-    write_u16(
-        pe_data,
-        coff_offset + 18,
-        characteristics | IMAGE_FILE_RELOCS_STRIPPED,
-    );
+    write_u16(pe_data, coff_offset + 18, characteristics | IMAGE_FILE_RELOCS_STRIPPED);
 
     let reloc_dir_offset = data_dir_offset + IMAGE_DIRECTORY_ENTRY_BASERELOC * 8;
     if reloc_dir_offset + 8 <= pe_data.len() {
@@ -1009,22 +965,16 @@ fn finish_dump(
 
 /// Returns `(next_section_rva, section_alignment)` for appending a new section to `data`.
 pub fn next_section_rva(data: &[u8]) -> UnpackerResult<(u32, u32)> {
-    let (opt_hdr_off, _, num_sections, _, section_hdr_offset) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, _, num_sections, _, section_hdr_offset) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let section_alignment = read_u32(data, opt_hdr_off + 32).max(0x200);
     let sections = read_section_headers(data, section_hdr_offset, num_sections);
     let max_end = sections
         .iter()
-        .map(|s| {
-            s.virtual_address
-                .saturating_add(s.virtual_size.max(s.size_of_raw_data))
-        })
+        .map(|s| s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)))
         .max()
         .unwrap_or(section_alignment);
-    Ok((
-        align_up(max_end.max(section_alignment), section_alignment),
-        section_alignment,
-    ))
+    Ok((align_up(max_end.max(section_alignment), section_alignment), section_alignment))
 }
 
 /// Appends a section with explicit `characteristics` to `data`, updates
@@ -1036,15 +986,14 @@ pub fn append_section_with_chars(
     section_bytes: &[u8],
     characteristics: u32,
 ) -> UnpackerResult<u32> {
-    let (opt_hdr_off, is_pe64, num_sections, _, section_hdr_offset) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, is_pe64, num_sections, _, section_hdr_offset) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let section_alignment = read_u32(data, opt_hdr_off + 32).max(0x200);
     let file_alignment = read_u32(data, opt_hdr_off + 36).max(0x200);
     let size_of_headers = read_u32(data, opt_hdr_off + 60);
     let sections = read_section_headers(data, section_hdr_offset, num_sections);
 
-    let new_hdr_end =
-        section_hdr_offset + (num_sections as usize + 1) * IMAGE_SIZEOF_SECTION_HEADER;
+    let new_hdr_end = section_hdr_offset + (num_sections as usize + 1) * IMAGE_SIZEOF_SECTION_HEADER;
     let min_raw_ptr = sections
         .iter()
         .filter(|s| s.pointer_to_raw_data > 0)
@@ -1057,11 +1006,7 @@ pub fn append_section_with_chars(
         )));
     }
     if new_hdr_end > size_of_headers as usize {
-        write_u32(
-            data,
-            opt_hdr_off + 60,
-            align_up(new_hdr_end as u32, file_alignment).min(min_raw_ptr as u32),
-        );
+        write_u32(data, opt_hdr_off + 60, align_up(new_hdr_end as u32, file_alignment).min(min_raw_ptr as u32));
     }
 
     let (va, _) = next_section_rva(data)?;
@@ -1080,21 +1025,13 @@ pub fn append_section_with_chars(
         align_up(max_raw_end, file_alignment)
     };
 
-    let num_dirs_off = if is_pe64 {
-        opt_hdr_off + 108
-    } else {
-        opt_hdr_off + 92
-    };
+    let num_dirs_off = if is_pe64 { opt_hdr_off + 108 } else { opt_hdr_off + 92 };
     let num_dirs = if num_dirs_off + 4 <= data.len() {
         read_u32(data, num_dirs_off) as usize
     } else {
         0
     };
-    let data_dir_offset = if is_pe64 {
-        opt_hdr_off + 112
-    } else {
-        opt_hdr_off + 96
-    };
+    let data_dir_offset = if is_pe64 { opt_hdr_off + 112 } else { opt_hdr_off + 96 };
     let security_dir_offset = data_dir_offset + IMAGE_DIRECTORY_ENTRY_SECURITY * 8;
     if num_dirs > IMAGE_DIRECTORY_ENTRY_SECURITY && security_dir_offset + 8 <= data.len() {
         let sec_off = read_u32(data, security_dir_offset);
@@ -1160,13 +1097,12 @@ pub fn rebuild_import_section_with_map(
     data: &mut Vec<u8>,
     imports: &[(String, Vec<String>)],
 ) -> UnpackerResult<(u32, HashMap<(String, String), u32>)> {
-    let (_, is_pe64, _, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, is_pe64, _, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let (import_section_rva, _) = next_section_rva(data)?;
 
     // Merge duplicate DLLs case-insensitively while preserving first original casing.
-    let mut merged: HashMap<String, (String, Vec<String>, std::collections::HashSet<String>)> =
-        HashMap::new();
+    let mut merged: HashMap<String, (String, Vec<String>, std::collections::HashSet<String>)> = HashMap::new();
     let mut dll_order: Vec<String> = Vec::new();
     for (dll_name, funcs) in imports {
         if funcs.is_empty() {
@@ -1175,11 +1111,7 @@ pub fn rebuild_import_section_with_map(
         let key = dll_name.to_ascii_lowercase();
         let entry = merged.entry(key.clone()).or_insert_with(|| {
             dll_order.push(key);
-            (
-                dll_name.clone(),
-                Vec::new(),
-                std::collections::HashSet::new(),
-            )
+            (dll_name.clone(), Vec::new(), std::collections::HashSet::new())
         });
         for f in funcs {
             if entry.2.insert(f.clone()) {
@@ -1306,12 +1238,8 @@ pub fn rebuild_import_section_with_map(
                     ThunkSpec::Ordinal(ord) => 0x8000_0000_0000_0000u64 | ord as u64,
                     ThunkSpec::Named(rel) => (hint_rva_base + rel) as u64,
                 };
-                (&mut section_data[oft_cur..oft_cur + 8])
-                    .write_u64::<LittleEndian>(val64)
-                    .ok();
-                (&mut section_data[iat_cur..iat_cur + 8])
-                    .write_u64::<LittleEndian>(val64)
-                    .ok();
+                (&mut section_data[oft_cur..oft_cur + 8]).write_u64::<LittleEndian>(val64).ok();
+                (&mut section_data[iat_cur..iat_cur + 8]).write_u64::<LittleEndian>(val64).ok();
                 oft_cur += 8;
                 iat_cur += 8;
             } else {
@@ -1339,13 +1267,9 @@ pub fn rebuild_import_section_with_map(
         )));
     }
 
-    let (opt_hdr_off2, is_pe64_2, _, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
-    let data_dir_offset = if is_pe64_2 {
-        opt_hdr_off2 + 112
-    } else {
-        opt_hdr_off2 + 96
-    };
+    let (opt_hdr_off2, is_pe64_2, _, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let data_dir_offset = if is_pe64_2 { opt_hdr_off2 + 112 } else { opt_hdr_off2 + 96 };
     let import_dir_offset = data_dir_offset + IMAGE_DIRECTORY_ENTRY_IMPORT * 8;
     let iat_dir_offset = data_dir_offset + IMAGE_DIRECTORY_ENTRY_IAT * 8;
     if iat_dir_offset + 8 <= data.len() {
@@ -1363,8 +1287,8 @@ pub fn rebuild_import_section_with_map(
 /// clears `BASERELOC` + `SECURITY` data directories while preserving `RESOURCE`, `EXCEPTION`,
 /// `TLS`, and `LOAD_CONFIG`.
 pub fn disable_aslr_and_strip_relocs(data: &mut Vec<u8>) -> UnpackerResult<()> {
-    let (opt_hdr_off, is_pe64, _, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, is_pe64, _, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let sig_offset = pe_signature_offset(data)
         .ok_or_else(|| UnpackerError::InvalidPeFile("no PE signature".into()))?;
     let coff_offset = sig_offset + 4;
@@ -1375,21 +1299,10 @@ pub fn disable_aslr_and_strip_relocs(data: &mut Vec<u8>) -> UnpackerResult<()> {
     }
     if coff_offset + 20 <= data.len() {
         let file_chars = read_u16(data, coff_offset + 18);
-        write_u16(
-            data,
-            coff_offset + 18,
-            file_chars | IMAGE_FILE_RELOCS_STRIPPED,
-        );
+        write_u16(data, coff_offset + 18, file_chars | IMAGE_FILE_RELOCS_STRIPPED);
     }
-    let data_dir_offset = if is_pe64 {
-        opt_hdr_off + 112
-    } else {
-        opt_hdr_off + 96
-    };
-    for dir_idx in [
-        IMAGE_DIRECTORY_ENTRY_SECURITY,
-        IMAGE_DIRECTORY_ENTRY_BASERELOC,
-    ] {
+    let data_dir_offset = if is_pe64 { opt_hdr_off + 112 } else { opt_hdr_off + 96 };
+    for dir_idx in [IMAGE_DIRECTORY_ENTRY_SECURITY, IMAGE_DIRECTORY_ENTRY_BASERELOC] {
         let off = data_dir_offset + dir_idx * 8;
         if off + 8 <= data.len() {
             write_u32(data, off, 0);
@@ -1405,8 +1318,8 @@ pub fn mark_sections_writable_for_rvas(data: &mut [u8], rvas: &[u32]) -> Unpacke
     if rvas.is_empty() {
         return Ok(0);
     }
-    let (_, _, num_sections, _, section_hdr_offset) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (_, _, num_sections, _, section_hdr_offset) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let mut modified = 0usize;
     for i in 0..num_sections as usize {
         let off = section_hdr_offset + i * IMAGE_SIZEOF_SECTION_HEADER;
@@ -1420,10 +1333,7 @@ pub fn mark_sections_writable_for_rvas(data: &mut [u8], rvas: &[u32]) -> Unpacke
         if span == 0 {
             continue;
         }
-        if rvas
-            .iter()
-            .any(|&rva| rva >= va && rva < va.saturating_add(span))
-        {
+        if rvas.iter().any(|&rva| rva >= va && rva < va.saturating_add(span)) {
             let chars = read_u32(data, off + 36);
             if (chars & IMAGE_SCN_MEM_WRITE) == 0 {
                 write_u32(data, off + 36, chars | IMAGE_SCN_MEM_WRITE);
@@ -1436,12 +1346,10 @@ pub fn mark_sections_writable_for_rvas(data: &mut [u8], rvas: &[u32]) -> Unpacke
 
 /// Sets `OptionalHeader.AddressOfEntryPoint` to `ep_rva`.
 pub fn set_entry_point(data: &mut [u8], ep_rva: u32) -> UnpackerResult<()> {
-    let (opt_hdr_off, _, _, _, _) = parse_pe_headers(data)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, _, _, _, _) =
+        parse_pe_headers(data).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     if opt_hdr_off + 20 > data.len() {
-        return Err(UnpackerError::InvalidPeFile(
-            "optional header too short for entry point".into(),
-        ));
+        return Err(UnpackerError::InvalidPeFile("optional header too short for entry point".into()));
     }
     write_u32(data, opt_hdr_off + 16, ep_rva);
     Ok(())
@@ -1457,8 +1365,8 @@ pub fn image_to_pe(
     oep_rva: u32,
     imports: HashMap<String, Vec<(String, u64)>>,
 ) -> UnpackerResult<Vec<u8>> {
-    let (opt_hdr_off, _, num_sections, _, section_hdr_offset) = parse_pe_headers(&image)
-        .ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
+    let (opt_hdr_off, _, num_sections, _, section_hdr_offset) =
+        parse_pe_headers(&image).ok_or_else(|| UnpackerError::InvalidPeFile("cannot parse PE headers".into()))?;
     let section_alignment = read_u32(&image, opt_hdr_off + 32).max(0x200);
     write_u32(&mut image, opt_hdr_off + 16, oep_rva);
     write_u32(&mut image, opt_hdr_off + 36, section_alignment);
@@ -1478,13 +1386,7 @@ pub fn image_to_pe(
     image.resize(image_size as usize, 0);
     let mut ctx = DumpContext::new(image_size as u64, 0);
     ctx.dllname_to_functionlist = imports;
-    finish_dump(
-        &mut image,
-        &ctx,
-        image_size,
-        section_alignment,
-        section_alignment,
-    )?;
+    finish_dump(&mut image, &ctx, image_size, section_alignment, section_alignment)?;
     Ok(image)
 }
 
@@ -1506,11 +1408,7 @@ mod tests {
         write_u16(&mut pe, coff + 18, 0x22); // Characteristics
 
         let opt = coff + 20;
-        write_u16(
-            &mut pe,
-            opt,
-            if is_pe64 { PE32_PLUS_MAGIC } else { PE32_MAGIC },
-        );
+        write_u16(&mut pe, opt, if is_pe64 { PE32_PLUS_MAGIC } else { PE32_MAGIC });
         write_u32(&mut pe, opt + 16, 0x1000); // AddressOfEntryPoint
         write_u32(&mut pe, opt + 32, 0x1000); // SectionAlignment
         write_u32(&mut pe, opt + 36, 0x200); // FileAlignment (disk alignment differs from VA)
@@ -1566,16 +1464,16 @@ mod tests {
             "kernel32.dll".to_string(),
             vec![("VirtualAlloc".to_string(), 0), ("ord_42".to_string(), 0)],
         );
-        ctx.dllname_to_functionlist
-            .insert("ntdll.dll".to_string(), vec![("NtClose".to_string(), 0)]);
+        ctx.dllname_to_functionlist.insert(
+            "ntdll.dll".to_string(),
+            vec![("NtClose".to_string(), 0)],
+        );
 
         finish_dump(&mut pe, &ctx, 0x3000, 0x1000, 0x1000).unwrap();
 
         let (opt_off, _, num_secs2, _, sec_hdr2) = parse_pe_headers(&pe).unwrap();
         assert_eq!(num_secs2, 3);
-        let imp_sec = read_section_headers(&pe, sec_hdr2, num_secs2)
-            .pop()
-            .unwrap();
+        let imp_sec = read_section_headers(&pe, sec_hdr2, num_secs2).pop().unwrap();
         assert_eq!(imp_sec.name, ".import");
         assert_eq!(imp_sec.virtual_address, 0x3000);
         assert_eq!(imp_sec.pointer_to_raw_data, 0x3000);
@@ -1604,10 +1502,8 @@ mod tests {
             let mut cursor_iat = rva_to_raw_virtual(ft);
             loop {
                 if is_pe64 {
-                    let v_oft =
-                        u64::from_le_bytes(pe[cursor_oft..cursor_oft + 8].try_into().unwrap());
-                    let v_iat =
-                        u64::from_le_bytes(pe[cursor_iat..cursor_iat + 8].try_into().unwrap());
+                    let v_oft = u64::from_le_bytes(pe[cursor_oft..cursor_oft + 8].try_into().unwrap());
+                    let v_iat = u64::from_le_bytes(pe[cursor_iat..cursor_iat + 8].try_into().unwrap());
                     assert_eq!(v_oft, v_iat);
                     if v_oft == 0 {
                         break;
@@ -1643,10 +1539,7 @@ mod tests {
         assert_eq!(
             recovered,
             vec![
-                (
-                    "kernel32.dll".to_string(),
-                    vec!["VirtualAlloc".to_string(), "ord_42".to_string()]
-                ),
+                ("kernel32.dll".to_string(), vec!["VirtualAlloc".to_string(), "ord_42".to_string()]),
                 ("ntdll.dll".to_string(), vec!["NtClose".to_string()]),
             ]
         );
@@ -1676,9 +1569,7 @@ mod tests {
         assert_eq!(rva64, 0x3000);
         let (_, _, nsec64, _, _) = parse_pe_headers(&pe64).unwrap();
         assert_eq!(nsec64, 3);
-        let added64 = read_section_headers(&pe64, sec_off64, nsec64)
-            .pop()
-            .unwrap();
+        let added64 = read_section_headers(&pe64, sec_off64, nsec64).pop().unwrap();
         assert_eq!(added64.name, ".devirt");
         assert_eq!(added64.virtual_address, 0x3000);
         assert_eq!(added64.pointer_to_raw_data, 0x3000);
@@ -1688,15 +1579,11 @@ mod tests {
 
         // Case 2: Disk-aligned PE32 (FileAlignment = 0x200, SectionAlignment = 0x1000)
         let mut pe32 = build_minimal_pe(false);
-        let rva32 =
-            append_code_section(&mut pe32, ".devirt", &[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3])
-                .unwrap();
+        let rva32 = append_code_section(&mut pe32, ".devirt", &[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3]).unwrap();
         assert_eq!(rva32, 0x3000);
         let (opt32, _, nsec32, _, sec_off32) = parse_pe_headers(&pe32).unwrap();
         assert_eq!(nsec32, 3);
-        let added32 = read_section_headers(&pe32, sec_off32, nsec32)
-            .pop()
-            .unwrap();
+        let added32 = read_section_headers(&pe32, sec_off32, nsec32).pop().unwrap();
         assert_eq!(added32.virtual_address, 0x3000);
         assert_eq!(added32.pointer_to_raw_data, 0x800);
         assert_eq!(added32.size_of_raw_data, 0x200);

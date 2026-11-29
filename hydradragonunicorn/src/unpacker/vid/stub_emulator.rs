@@ -255,9 +255,7 @@ impl StubEmulator {
 
             unicorn
                 .mem_map(self.module_base, self.mapped_image_size, Prot::ALL)
-                .map_err(|source| {
-                    EmulationError::unicorn("cannot map the module snapshot", source)
-                })?;
+                .map_err(|source| EmulationError::unicorn("cannot map the module snapshot", source))?;
             unicorn
                 .mem_write(self.module_base, &self.module_snapshot)
                 .map_err(|source| {
@@ -266,9 +264,7 @@ impl StubEmulator {
 
             unicorn
                 .mem_map(self.stack_base, STACK_SIZE, Prot::ALL)
-                .map_err(|source| {
-                    EmulationError::unicorn("cannot map the synthetic stack", source)
-                })?;
+                .map_err(|source| EmulationError::unicorn("cannot map the synthetic stack", source))?;
 
             let mapped_extra = self.map_extra_data_regions(&mut unicorn);
             *self.mapped_extra_regions.borrow_mut() = mapped_extra;
@@ -413,8 +409,10 @@ impl StubEmulator {
         }
         let module_end = self.module_base + self.mapped_image_size;
         let stack_end = self.stack_base + STACK_SIZE;
-        let mut mapped_ranges: Vec<(u64, u64)> =
-            vec![(self.module_base, module_end), (self.stack_base, stack_end)];
+        let mut mapped_ranges: Vec<(u64, u64)> = vec![
+            (self.module_base, module_end),
+            (self.stack_base, stack_end),
+        ];
 
         for (idx, (base, bytes)) in self.extra_data_regions.iter().enumerate() {
             if bytes.is_empty() || !base.is_multiple_of(PAGE_SIZE) {
@@ -591,7 +589,9 @@ fn install_dirty_write_hook(
             },
         )
         .map(|_| ())
-        .map_err(|source| EmulationError::unicorn("cannot install the dirty write hook", source))
+        .map_err(|source| {
+            EmulationError::unicorn("cannot install the dirty write hook", source)
+        })
 }
 
 fn install_stop_hooks(unicorn: &mut Unicorn<'_, ExecutionMonitor>) -> Result<(), EmulationError> {
@@ -628,22 +628,23 @@ fn install_stop_hooks(unicorn: &mut Unicorn<'_, ExecutionMonitor>) -> Result<(),
             1,
             0,
             |unicorn, memory_type, address, byte_count, _write_value| {
-                let stop_reason =
-                    if matches!(memory_type, MemType::FETCH_UNMAPPED | MemType::FETCH_PROT)
-                        && !address_inside_module(unicorn.get_data(), address)
-                    {
-                        EmulationStop::ExternalTransfer {
-                            destination_address: address,
-                            stack_pointer_delta: 0,
-                            external_return_address: 0,
-                        }
-                    } else {
-                        EmulationStop::UnmappedMemory {
-                            access: memory_access(memory_type),
-                            address,
-                            byte_count,
-                        }
-                    };
+                let stop_reason = if matches!(
+                    memory_type,
+                    MemType::FETCH_UNMAPPED | MemType::FETCH_PROT
+                ) && !address_inside_module(unicorn.get_data(), address)
+                {
+                    EmulationStop::ExternalTransfer {
+                        destination_address: address,
+                        stack_pointer_delta: 0,
+                        external_return_address: 0,
+                    }
+                } else {
+                    EmulationStop::UnmappedMemory {
+                        access: memory_access(memory_type),
+                        address,
+                        byte_count,
+                    }
+                };
                 unicorn.get_data_mut().stop_reason = Some(stop_reason);
                 let _ = unicorn.emu_stop();
                 false
@@ -1038,11 +1039,7 @@ mod tests {
             .expect("valid x86 emulator");
 
         let s1 = emulator
-            .emulate_stub(
-                MODULE_BASE,
-                Some(RESUME_ADDRESS),
-                NonZeroUsize::new(64).unwrap(),
-            )
+            .emulate_stub(MODULE_BASE, Some(RESUME_ADDRESS), NonZeroUsize::new(64).unwrap())
             .expect("stub 1 ok");
         assert!(matches!(s1, EmulationStop::ReturnedToCaller { .. }));
 
@@ -1101,11 +1098,7 @@ mod tests {
             .with_extra_data_regions(vec![(EXTRA_BASE, extra_page)]);
 
         let _ = emulator
-            .emulate_stub(
-                MODULE_BASE,
-                Some(RESUME_ADDRESS),
-                NonZeroUsize::new(64).unwrap(),
-            )
+            .emulate_stub(MODULE_BASE, Some(RESUME_ADDRESS), NonZeroUsize::new(64).unwrap())
             .expect("stub 1 ok");
         let s2 = emulator
             .emulate_stub(

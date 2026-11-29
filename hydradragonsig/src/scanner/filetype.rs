@@ -8,13 +8,15 @@ use std::io::Cursor;
 use std::path::Path;
 use zip::ZipArchive;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default)]
 enum FormatValidation {
     #[default]
     NotDetected,
     Valid,
     Broken,
 }
+
 
 #[derive(Debug, Clone, Default)]
 struct BinaryFormatValidation {
@@ -41,10 +43,7 @@ pub fn classify_path(path: &Path) -> Result<FileTypeInfo> {
 
 pub fn classify_bytes(path: &Path, data: &[u8]) -> FileTypeInfo {
     let mut info = FileTypeInfo {
-        extension: path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase()),
+        extension: path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()),
         ..FileTypeInfo::default()
     };
 
@@ -467,9 +466,7 @@ fn apply_known_formats(info: &mut FileTypeInfo, data: &[u8]) {
     if info.is_pe || info.is_elf || info.is_macho || info.primary != "unknown" {
         return;
     }
-    let Some(kind) = known_format(data) else {
-        return;
-    };
+    let Some(kind) = known_format(data) else { return };
     if matches!(kind, "mscab" | "installshield_cab") {
         info.is_archive = true;
         push_tag(info, "cab");
@@ -480,13 +477,11 @@ fn apply_known_formats(info: &mut FileTypeInfo, data: &[u8]) {
 }
 
 fn le16(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]) as u32)
+    d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32)
 }
 
 fn le32(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
 /// ICO (type 1) / CUR (type 2): header + every directory entry must fit the
@@ -513,9 +508,7 @@ fn icon_kind(d: &[u8]) -> Option<&'static str> {
         if d[e + 3] != 0 {
             return None;
         }
-        if kind == "ico"
-            && (le16(d, e + 4)? > 1 || !matches!(le16(d, e + 6)?, 0 | 1 | 2 | 4 | 8 | 16 | 24 | 32))
-        {
+        if kind == "ico" && (le16(d, e + 4)? > 1 || !matches!(le16(d, e + 6)?, 0 | 1 | 2 | 4 | 8 | 16 | 24 | 32)) {
             return None;
         }
         let (size, off) = (le32(d, e + 8)? as usize, le32(d, e + 12)? as usize);
@@ -559,13 +552,7 @@ fn known_format(d: &[u8]) -> Option<&'static str> {
     if at(0, b"qv4cdata") {
         return Some("qt_qmlc");
     }
-    if at(
-        0,
-        &[
-            0x3C, 0xB8, 0x64, 0x18, 0xCA, 0xEF, 0x9C, 0x95, 0xCD, 0x21, 0x1C, 0xBF, 0x60, 0xA1,
-            0xBD, 0xDD,
-        ],
-    ) {
+    if at(0, &[0x3C, 0xB8, 0x64, 0x18, 0xCA, 0xEF, 0x9C, 0x95, 0xCD, 0x21, 0x1C, 0xBF, 0x60, 0xA1, 0xBD, 0xDD]) {
         return Some("qt_qm");
     }
     if at(0, b"qres\0\0\0") {
@@ -583,19 +570,11 @@ fn known_format(d: &[u8]) -> Option<&'static str> {
     // TrueType: version 1.0, then a sane table count and a printable first tag.
     if at(0, &[0, 1, 0, 0]) && d.len() >= 6 {
         let tables = u16::from_be_bytes([d[4], d[5]]) as usize;
-        if (1..=64).contains(&tables)
-            && d.len() >= 12 + 16 * tables
-            && d[12..16].iter().all(|c| c.is_ascii_graphic() || *c == b' ')
-        {
+        if (1..=64).contains(&tables) && d.len() >= 12 + 16 * tables && d[12..16].iter().all(|c| c.is_ascii_graphic() || *c == b' ') {
             return Some("font");
         }
     }
-    if at(4, b"ftyp")
-        && d.len() >= 12
-        && d[8..12]
-            .iter()
-            .all(|c| c.is_ascii_alphanumeric() || *c == b' ')
-    {
+    if at(4, b"ftyp") && d.len() >= 12 && d[8..12].iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ') {
         return Some("mp4");
     }
     // MPEG transport stream: sync byte every 188 bytes.
@@ -609,9 +588,7 @@ fn known_format(d: &[u8]) -> Option<&'static str> {
     if d.len() >= 4 && d[0] == 0x30 {
         let total = match d[1] {
             0x82 => Some(u16::from_be_bytes([d[2], d[3]]) as usize + 4),
-            0x83 if d.len() >= 5 => {
-                Some(((d[2] as usize) << 16 | (d[3] as usize) << 8 | d[4] as usize) + 5)
-            }
+            0x83 if d.len() >= 5 => Some(((d[2] as usize) << 16 | (d[3] as usize) << 8 | d[4] as usize) + 5),
             _ => None,
         };
         if total == Some(d.len()) {
@@ -905,9 +882,7 @@ fn has_macho_magic(data: &[u8]) -> bool {
 /// A thin Mach-O header whose load commands fit in the file: CPU type set,
 /// at least one load command, and `sizeofcmds` inside the file.
 fn macho_header_valid(data: &[u8]) -> bool {
-    let Some(magic) = read_u32_be(data, 0) else {
-        return false;
-    };
+    let Some(magic) = read_u32_be(data, 0) else { return false };
     let (big_endian, header_len) = match magic {
         0xfeedface => (true, 28usize),
         0xfeedfacf => (true, 32usize),
@@ -918,11 +893,7 @@ fn macho_header_valid(data: &[u8]) -> bool {
     let field = |off: usize| -> Option<u32> {
         let b = data.get(off..off + 4)?;
         let arr = [b[0], b[1], b[2], b[3]];
-        Some(if big_endian {
-            u32::from_be_bytes(arr)
-        } else {
-            u32::from_le_bytes(arr)
-        })
+        Some(if big_endian { u32::from_be_bytes(arr) } else { u32::from_le_bytes(arr) })
     };
     let (Some(cputype), Some(ncmds), Some(sizeofcmds)) = (field(4), field(16), field(20)) else {
         return false;
@@ -1061,8 +1032,7 @@ mod tests {
         use std::io::Write;
         let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in entries {
-            w.start_file(*name, zip::write::SimpleFileOptions::default())
-                .unwrap();
+            w.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
             w.write_all(data).unwrap();
         }
         w.finish().unwrap().into_inner()
@@ -1079,19 +1049,13 @@ mod tests {
         // Android build-tool JAR: the APK names only as strings inside a class.
         let tool = zip_of(&[
             ("META-INF/MANIFEST.MF", jar_mf),
-            (
-                "com/android/build/Packager.class",
-                b"\xca\xfe\xba\xbe AndroidManifest.xml classes.dex",
-            ),
+            ("com/android/build/Packager.class", b"\xca\xfe\xba\xbe AndroidManifest.xml classes.dex"),
         ]);
         let info = classify_bytes_only(&tool);
         assert!(!info.is_apk && !info.is_broken_apk);
         assert_eq!(info.primary, "jar");
         // A real APK, whatever it is named.
-        let apk = zip_of(&[
-            ("AndroidManifest.xml", b"\x03\x00\x08\x00"),
-            ("classes.dex", b"dex\n"),
-        ]);
+        let apk = zip_of(&[("AndroidManifest.xml", b"\x03\x00\x08\x00"), ("classes.dex", b"dex\n")]);
         assert!(classify_bytes_only(&apk).is_apk);
     }
 

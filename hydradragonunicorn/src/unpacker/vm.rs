@@ -22,16 +22,16 @@ use iced_x86::{
     IntelFormatter, Mnemonic, OpKind as IcedOpKind, Register,
 };
 use serde::Serialize;
-use unicorn_engine::RegisterX86;
 use unicorn_engine::unicorn_const::HookType as UcHookType;
+use unicorn_engine::RegisterX86;
 
-use crate::unpacker::UnpackerEngine;
 use crate::unpacker::apicalls;
 use crate::unpacker::engine::{
-    ENTRY_RETURN_ADDR, SEH_RETURN_ADDR, SEH64_RETURN_ADDR, STACK_ADDR, STACK_SIZE,
-    collect_strings_from_bytes, parse_pe_bytes,
+    collect_strings_from_bytes, parse_pe_bytes, ENTRY_RETURN_ADDR, SEH64_RETURN_ADDR,
+    SEH_RETURN_ADDR, STACK_ADDR, STACK_SIZE,
 };
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
+use crate::unpacker::UnpackerEngine;
 
 const MAX_STATIC_SAMPLE_BYTES: usize = 256 * 1024;
 const HOOK_REGION_SIZE: u64 = 0x10_0000;
@@ -106,21 +106,14 @@ fn is_protector_section_name(name: &str) -> Option<f64> {
 }
 
 fn is_stack_base_reg(reg: Register) -> bool {
-    matches!(
-        reg,
-        Register::RSP | Register::RBP | Register::ESP | Register::EBP
-    )
+    matches!(reg, Register::RSP | Register::RBP | Register::ESP | Register::EBP)
 }
 
 fn is_context_save_insn(ins: &Instruction) -> bool {
     match ins.mnemonic() {
         Mnemonic::Pushfd | Mnemonic::Pushfq | Mnemonic::Pushad => true,
         Mnemonic::Push => ins.op0_kind() == IcedOpKind::Register,
-        Mnemonic::Mov
-        | Mnemonic::Movups
-        | Mnemonic::Movaps
-        | Mnemonic::Movdqu
-        | Mnemonic::Movdqa => {
+        Mnemonic::Mov | Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa => {
             ins.op0_kind() == IcedOpKind::Memory
                 && is_stack_base_reg(ins.memory_base())
                 && ins.op1_kind() == IcedOpKind::Register
@@ -158,10 +151,7 @@ fn score_vm_window(
             }
         }
 
-        if matches!(
-            ins.mnemonic(),
-            Mnemonic::Pushfd | Mnemonic::Pushfq | Mnemonic::Pushad
-        ) {
+        if matches!(ins.mnemonic(), Mnemonic::Pushfd | Mnemonic::Pushfq | Mnemonic::Pushad) {
             context_save_markers += 1;
             save_run = 0;
         } else if is_context_save_insn(&ins) {
@@ -234,14 +224,11 @@ pub fn detect_vm_sections(pe_bytes: &[u8]) -> UnpackerResult<VmProfile> {
         if raw_start >= pe_bytes.len() {
             continue;
         }
-        let raw_end = raw_start
-            .saturating_add(sec.size_of_raw_data as usize)
-            .min(pe_bytes.len());
+        let raw_end = raw_start.saturating_add(sec.size_of_raw_data as usize).min(pe_bytes.len());
         let sec_bytes = &pe_bytes[raw_start..raw_end];
 
         let name_bonus = is_protector_section_name(&sec.name);
-        let unnamed_large_bonus = if sec.name.trim().is_empty() && sec.size_of_raw_data > 128 * 1024
-        {
+        let unnamed_large_bonus = if sec.name.trim().is_empty() && sec.size_of_raw_data > 128 * 1024 {
             Some(0.25)
         } else {
             None
@@ -523,10 +510,11 @@ fn detect_pure_alu(ins: &Instruction) -> Option<(String, PureAluOp, u64)> {
         return None;
     }
     let op = match ins.mnemonic() {
-        Mnemonic::Mov if ins.op1_kind().is_immediate() => (PureAluOp::MovImm, ins.immediate(1)),
+        Mnemonic::Mov if ins.op1_kind().is_immediate() => {
+            (PureAluOp::MovImm, ins.immediate(1))
+        }
         Mnemonic::Xor
-            if ins.op1_kind() == IcedOpKind::Register
-                && ins.op0_register() == ins.op1_register() =>
+            if ins.op1_kind() == IcedOpKind::Register && ins.op0_register() == ins.op1_register() =>
         {
             (PureAluOp::SelfXorZero, 0)
         }
@@ -566,7 +554,10 @@ pub fn find_dispatcher_ips(steps: &[TraceStep]) -> Vec<(u64, usize)> {
             *counts.entry(s.ip).or_insert(0) += 1;
         }
     }
-    let mut dispatchers: Vec<(u64, usize)> = counts.into_iter().filter(|&(_, c)| c >= 3).collect();
+    let mut dispatchers: Vec<(u64, usize)> = counts
+        .into_iter()
+        .filter(|&(_, c)| c >= 3)
+        .collect();
     dispatchers.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     dispatchers
 }
@@ -590,8 +581,9 @@ pub fn strip_dead_stores(
     let mut live_flags = false;
 
     for (idx, step) in steps.iter().enumerate().rev() {
-        let is_collapsed_disp =
-            collapse_dispatchers && step.is_indirect_branch && dispatcher_set.contains(&step.ip);
+        let is_collapsed_disp = collapse_dispatchers
+            && step.is_indirect_branch
+            && dispatcher_set.contains(&step.ip);
         if is_collapsed_disp {
             continue;
         }
@@ -733,11 +725,7 @@ pub fn simplify_trace(
     } else {
         steps
             .iter()
-            .map(|s| {
-                !(cfg.collapse_dispatchers
-                    && s.is_indirect_branch
-                    && dispatcher_set.contains(&s.ip))
-            })
+            .map(|s| !(cfg.collapse_dispatchers && s.is_indirect_branch && dispatcher_set.contains(&s.ip)))
             .collect()
     };
 
@@ -765,8 +753,7 @@ pub fn simplify_trace(
     };
 
     for (idx, step) in steps.iter().enumerate() {
-        if cfg.collapse_dispatchers && step.is_indirect_branch && dispatcher_set.contains(&step.ip)
-        {
+        if cfg.collapse_dispatchers && step.is_indirect_branch && dispatcher_set.contains(&step.ip) {
             if emitted_disp.insert(step.ip) {
                 let hits = dispatcher_ips
                     .iter()
@@ -792,16 +779,10 @@ pub fn simplify_trace(
             if let Some((ref dst, op, imm)) = step.pure_alu {
                 if !step.is_api_or_sys && step.mem_writes.is_empty() {
                     let prev_val = const_regs.get(dst).map(|&(v, _, _)| v);
-                    let evaluated = eval_pure_alu(prev_val, op, imm).or_else(|| {
-                        step.concrete_dst
-                            .as_ref()
-                            .filter(|(r, _)| r == dst)
-                            .map(|&(_, v)| v)
-                    });
+                    let evaluated = eval_pure_alu(prev_val, op, imm)
+                        .or_else(|| step.concrete_dst.as_ref().filter(|(r, _)| r == dst).map(|&(_, v)| v));
                     if let Some(val) = evaluated {
-                        let entry = const_regs
-                            .entry(dst.clone())
-                            .or_insert((val, step.index, step.ip));
+                        let entry = const_regs.entry(dst.clone()).or_insert((val, step.index, step.ip));
                         entry.0 = val;
                         kept_insn_count += 1;
                         continue;
@@ -855,11 +836,7 @@ pub fn simplify_trace(
                         .map(|b| format!("{b:02x}"))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    let scope = if is_stack_addr(w.addr) {
-                        "stack"
-                    } else {
-                        "mem"
-                    };
+                    let scope = if is_stack_addr(w.addr) { "stack" } else { "mem" };
                     format!("{scope}[{:#x}] <- [{}]", w.addr, hx)
                 })
                 .collect::<Vec<_>>()
@@ -908,9 +885,7 @@ pub fn simplify_trace(
         }
     }
 
-    let kept_output_ops = simplified_ops
-        .len()
-        .min(kept_insn_count.max(simplified_ops.len()));
+    let kept_output_ops = simplified_ops.len().min(kept_insn_count.max(simplified_ops.len()));
     let effective_kept = simplified_ops.len();
     let _ = kept_output_ops;
     let reduction_pct = if raw_insn_count > 0 {
@@ -983,19 +958,14 @@ impl UnpackerEngine {
 
             let cap_mem = Rc::clone(&capture);
             let mem_hook = uc
-                .add_mem_hook(
-                    UcHookType::MEM_WRITE,
-                    0,
-                    u64::MAX,
-                    move |_uc, _t, addr, size, value| {
-                        if let Ok(mut c) = cap_mem.try_borrow_mut() {
-                            let byte_len = size.clamp(1, 8);
-                            let bytes = value.to_le_bytes()[..byte_len].to_vec();
-                            c.pending_writes.push(MemWriteEvent { addr, bytes });
-                        }
-                        true
-                    },
-                )
+                .add_mem_hook(UcHookType::MEM_WRITE, 0, u64::MAX, move |_uc, _t, addr, size, value| {
+                    if let Ok(mut c) = cap_mem.try_borrow_mut() {
+                        let byte_len = size.clamp(1, 8);
+                        let bytes = value.to_le_bytes()[..byte_len].to_vec();
+                        c.pending_writes.push(MemWriteEvent { addr, bytes });
+                    }
+                    true
+                })
                 .map_err(|e| UnpackerError::EmulatorError(format!("devirt mem hook: {e:?}")))?;
 
             let cap_code = Rc::clone(&capture);
@@ -1036,7 +1006,8 @@ impl UnpackerEngine {
                     }
 
                     if addr >= c.hook_addr && addr < c.hook_addr + HOOK_REGION_SIZE {
-                        let (api_opt, _dll_opt) = apicalls::resolve_api_and_dll(addr, &c.dll_map);
+                        let (api_opt, _dll_opt) =
+                            apicalls::resolve_api_and_dll(addr, &c.dll_map);
                         let api_name = api_opt.unwrap_or_else(|| format!("stub_{addr:#x}"));
                         let step_idx = c.steps.len();
                         c.steps.push(TraceStep {
@@ -1065,8 +1036,7 @@ impl UnpackerEngine {
                     if uc.mem_read(addr, &mut buf[..read_len]).is_err() {
                         return;
                     }
-                    let mut dec =
-                        Decoder::with_ip(c.bitness, &buf[..read_len], addr, DecoderOptions::NONE);
+                    let mut dec = Decoder::with_ip(c.bitness, &buf[..read_len], addr, DecoderOptions::NONE);
                     let ins = dec.decode();
                     if ins.is_invalid() {
                         return;
@@ -1101,10 +1071,7 @@ impl UnpackerEngine {
                     let reads_flags = ins.rflags_read() != 0;
                     let writes_flags = ins.rflags_modified() != 0;
                     let flow = ins.flow_control();
-                    let is_indirect_branch = matches!(
-                        flow,
-                        FlowControl::IndirectBranch | FlowControl::IndirectCall
-                    );
+                    let is_indirect_branch = matches!(flow, FlowControl::IndirectBranch | FlowControl::IndirectCall);
                     let is_call = matches!(flow, FlowControl::Call | FlowControl::IndirectCall);
                     let is_ret = flow == FlowControl::Return;
                     let is_api_or_sys = matches!(
@@ -1146,7 +1113,11 @@ impl UnpackerEngine {
         };
 
         let prev_limits = self.swap_run_limits(u64::MAX, false, false);
-        let run_res = self.emu_from(start, cfg.timeout_ms.saturating_mul(1000), cfg.max_insns);
+        let run_res = self.emu_from(
+            start,
+            cfg.timeout_ms.saturating_mul(1000),
+            cfg.max_insns,
+        );
         self.swap_run_limits(prev_limits.0, prev_limits.1, prev_limits.2);
 
         // Always remove temporary hooks and finalize trailing captured step
@@ -1156,11 +1127,7 @@ impl UnpackerEngine {
 
             let mut c = capture.borrow_mut();
             let exit_ip = uc
-                .reg_read(if is_64 {
-                    RegisterX86::RIP
-                } else {
-                    RegisterX86::EIP
-                } as i32)
+                .reg_read(if is_64 { RegisterX86::RIP } else { RegisterX86::EIP } as i32)
                 .unwrap_or(start);
             if let Some((prev_idx, reg, reg_name)) = c.pending_dst.take() {
                 let val = read_canon_reg_val(uc, reg);
@@ -1189,11 +1156,7 @@ impl UnpackerEngine {
         }
 
         let exit_ip = self.ip().unwrap_or(start);
-        let harvested_pes = self
-            .harvest_written_payloads()
-            .iter()
-            .filter(|p| p.is_pe)
-            .count();
+        let harvested_pes = self.harvest_written_payloads().iter().filter(|p| p.is_pe).count();
         let api_calls = self.api_trace().to_vec();
         let steps = capture.borrow().steps.clone();
 
@@ -1280,18 +1243,15 @@ mod tests {
         pe[s1 + 36..s1 + 40].copy_from_slice(&0x60000020u32.to_le_bytes());
 
         pe[0x400..0x400 + sec0.len().min(0x1000)].copy_from_slice(&sec0[..sec0.len().min(0x1000)]);
-        pe[0x1400..0x1400 + sec1.len().min(0x1000)]
-            .copy_from_slice(&sec1[..sec1.len().min(0x1000)]);
+        pe[0x1400..0x1400 + sec1.len().min(0x1000)].copy_from_slice(&sec1[..sec1.len().min(0x1000)]);
         pe
     }
 
     #[test]
     fn static_classifier_distinguishes_vm_section_from_linear_code() {
         // Normal linear code: repeated `xor eax, eax; add eax, 1; cmp eax, 2; je +0; ret`
-        let linear: Vec<u8> = [
-            0x31, 0xC0, 0x83, 0xC0, 0x01, 0x83, 0xF8, 0x02, 0x74, 0x00, 0xC3,
-        ]
-        .repeat(64);
+        let linear: Vec<u8> = [0x31, 0xC0, 0x83, 0xC0, 0x01, 0x83, 0xF8, 0x02, 0x74, 0x00, 0xC3]
+            .repeat(64);
         // VM-like section: `pushfq; push rbx; push rcx; push rdx; push rsi; jmp rax` repeated
         let vm_like: Vec<u8> = [0x9C, 0x53, 0x51, 0x52, 0x56, 0xFF, 0xE0].repeat(64);
 
@@ -1307,39 +1267,34 @@ mod tests {
 
     #[test]
     fn mba_constant_folding_and_dead_store_elimination_collapse_noise() {
-        let step =
-            |idx: usize, dst: &str, op: PureAluOp, imm: u64, reads: &[&str], disasm: &str| {
-                TraceStep {
-                    index: idx,
-                    ip: 0x1000 + (idx as u64 * 4),
-                    mnemonic: "alu".to_string(),
-                    disasm: disasm.to_string(),
-                    reads_regs: reads.iter().map(|s| s.to_string()).collect(),
-                    writes_regs: vec![(dst.to_string(), true)],
-                    reads_flags: false,
-                    writes_flags: true,
-                    mem_writes: Vec::new(),
-                    concrete_dst: None,
-                    next_ip: None,
-                    is_indirect_branch: false,
-                    is_call: false,
-                    is_ret: false,
-                    is_api_or_sys: false,
-                    pure_alu: Some((dst.to_string(), op, imm)),
-                }
-            };
+        let step = |idx: usize,
+                    dst: &str,
+                    op: PureAluOp,
+                    imm: u64,
+                    reads: &[&str],
+                    disasm: &str| TraceStep {
+            index: idx,
+            ip: 0x1000 + (idx as u64 * 4),
+            mnemonic: "alu".to_string(),
+            disasm: disasm.to_string(),
+            reads_regs: reads.iter().map(|s| s.to_string()).collect(),
+            writes_regs: vec![(dst.to_string(), true)],
+            reads_flags: false,
+            writes_flags: true,
+            mem_writes: Vec::new(),
+            concrete_dst: None,
+            next_ip: None,
+            is_indirect_branch: false,
+            is_call: false,
+            is_ret: false,
+            is_api_or_sys: false,
+            pure_alu: Some((dst.to_string(), op, imm)),
+        };
 
         let trace = vec![
             // Dead scratch assignments to RCX that never reach RAX or memory
             step(0, "RCX", PureAluOp::MovImm, 0x1111, &[], "mov rcx, 0x1111"),
-            step(
-                1,
-                "RCX",
-                PureAluOp::XorImm,
-                0x2222,
-                &["RCX"],
-                "xor rcx, 0x2222",
-            ),
+            step(1, "RCX", PureAluOp::XorImm, 0x2222, &["RCX"], "xor rcx, 0x2222"),
             // Obfuscated constant computation into RAX: (((0x10 ^ 0x42) + 0x5) - 0x2) = 0x55
             step(2, "RAX", PureAluOp::MovImm, 0x10, &[], "mov rax, 0x10"),
             step(3, "RAX", PureAluOp::XorImm, 0x42, &["RAX"], "xor rax, 0x42"),
@@ -1366,23 +1321,10 @@ mod tests {
             },
         ];
 
-        let report = simplify_trace(
-            &trace,
-            &[],
-            true,
-            0x1000,
-            0x1018,
-            0,
-            &DevirtConfig::default(),
-        );
+        let report = simplify_trace(&trace, &[], true, 0x1000, 0x1018, 0, &DevirtConfig::default());
         assert_eq!(report.raw_insn_count, 7);
         assert_eq!(report.kept_insn_count, 2); // `RAX = 0x55` + `ret`
-        assert!(
-            report
-                .simplified_ops
-                .iter()
-                .any(|o| o.kind == OpKind::AssignConst && o.text == "RAX = 0x55")
-        );
+        assert!(report.simplified_ops.iter().any(|o| o.kind == OpKind::AssignConst && o.text == "RAX = 0x55"));
     }
 
     #[test]
@@ -1421,45 +1363,41 @@ mod tests {
         //   ret
         let mut sec0 = vec![0x90u8; 0x200];
         let entry: &[u8] = &[
-            0x53, 0x56, 0x57, 0x41, 0x54, // push rbx; rsi; rdi; r12 (5 bytes @ 0x00)
-            0x48, 0x8D, 0x35, 0xF4, 0x10, 0x00,
-            0x00, // lea rsi, [rip + 0x10f4] -> 0x1000+12+0x10f4 = 0x2100 (7 bytes @ 0x05..0x0C)
-            0x48, 0x8D, 0x3D, 0xED, 0x11, 0x00,
-            0x00, // lea rdi, [rip + 0x11ed] -> 0x1000+19+0x11ed = 0x2200 (7 bytes @ 0x0C..0x13)
-            0x48, 0x8D, 0x1D, 0xE6, 0x0F, 0x00,
-            0x00, // lea rbx, [rip + 0x0fe6] -> 0x1000+26+0x0fe6 = 0x2000 (7 bytes @ 0x13..0x1A)
-            0x45, 0x31, 0xE4, // xor r12d, r12d (3 bytes @ 0x1A..0x1D)
-            0xEB, 0x01, // jmp +1 -> 0x20 (2 bytes @ 0x1D..0x1F)
+            0x53, 0x56, 0x57, 0x41, 0x54,             // push rbx; rsi; rdi; r12 (5 bytes @ 0x00)
+            0x48, 0x8D, 0x35, 0xF4, 0x10, 0x00, 0x00, // lea rsi, [rip + 0x10f4] -> 0x1000+12+0x10f4 = 0x2100 (7 bytes @ 0x05..0x0C)
+            0x48, 0x8D, 0x3D, 0xED, 0x11, 0x00, 0x00, // lea rdi, [rip + 0x11ed] -> 0x1000+19+0x11ed = 0x2200 (7 bytes @ 0x0C..0x13)
+            0x48, 0x8D, 0x1D, 0xE6, 0x0F, 0x00, 0x00, // lea rbx, [rip + 0x0fe6] -> 0x1000+26+0x0fe6 = 0x2000 (7 bytes @ 0x13..0x1A)
+            0x45, 0x31, 0xE4,                         // xor r12d, r12d (3 bytes @ 0x1A..0x1D)
+            0xEB, 0x01,                               // jmp +1 -> 0x20 (2 bytes @ 0x1D..0x1F)
         ];
         sec0[0..entry.len()].copy_from_slice(entry);
 
         let dispatch: &[u8] = &[
-            0x0F, 0xB6, 0x06, // movzx eax, byte ptr [rsi]
-            0x85, 0xC0, // test eax, eax
-            0x41, 0x0F, 0x94, 0xC4, // sete r12b
-            0x41, 0x0F, 0xB6, 0xD4, // movzx edx, r12b
-            0x48, 0x8B, 0x04, 0xD3, // mov rax, [rbx + rdx*8]
-            0xFF, 0xE0, // jmp rax (@ RVA 0x1031)
+            0x0F, 0xB6, 0x06,                         // movzx eax, byte ptr [rsi]
+            0x85, 0xC0,                               // test eax, eax
+            0x41, 0x0F, 0x94, 0xC4,                   // sete r12b
+            0x41, 0x0F, 0xB6, 0xD4,                   // movzx edx, r12b
+            0x48, 0x8B, 0x04, 0xD3,                   // mov rax, [rbx + rdx*8]
+            0xFF, 0xE0,                               // jmp rax (@ RVA 0x1031)
         ];
         sec0[0x20..0x20 + dispatch.len()].copy_from_slice(dispatch);
 
         let h_xor_store: &[u8] = &[
-            0x0F, 0xB6, 0x0E, // movzx ecx, byte ptr [rsi]
-            0x83, 0xF1, 0x5A, // xor ecx, 0x5A
-            0x31, 0xD2, // xor edx, edx (dead scratch)
-            0x81, 0xC2, 0x34, 0x12, 0x00, 0x00, // add edx, 0x1234 (dead scratch)
-            0x88, 0x0F, // mov byte ptr [rdi], cl
-            0x48, 0xFF, 0xC6, // inc rsi
-            0x48, 0xFF, 0xC7, // inc rdi
-            0xEB,
-            0xC8, // jmp 0x20: target = 0x40+24-56 = 0x20! (0x40+24=0x58; 0x20 - 0x58 = -0x38 = 0xC8)
+            0x0F, 0xB6, 0x0E,                         // movzx ecx, byte ptr [rsi]
+            0x83, 0xF1, 0x5A,                         // xor ecx, 0x5A
+            0x31, 0xD2,                               // xor edx, edx (dead scratch)
+            0x81, 0xC2, 0x34, 0x12, 0x00, 0x00,       // add edx, 0x1234 (dead scratch)
+            0x88, 0x0F,                               // mov byte ptr [rdi], cl
+            0x48, 0xFF, 0xC6,                         // inc rsi
+            0x48, 0xFF, 0xC7,                         // inc rdi
+            0xEB, 0xC8,                               // jmp 0x20: target = 0x40+24-56 = 0x20! (0x40+24=0x58; 0x20 - 0x58 = -0x38 = 0xC8)
         ];
         sec0[0x40..0x40 + h_xor_store.len()].copy_from_slice(h_xor_store);
 
         let h_done: &[u8] = &[
-            0x41, 0x5C, 0x5F, 0x5E, 0x5B, // pop r12; rdi; rsi; rbx
-            0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
-            0xC3, // ret
+            0x41, 0x5C, 0x5F, 0x5E, 0x5B,             // pop r12; rdi; rsi; rbx
+            0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
+            0xC3,                                     // ret
         ];
         sec0[0x60..0x60 + h_done.len()].copy_from_slice(h_done);
 
@@ -1495,10 +1433,7 @@ mod tests {
             .unwrap();
 
         assert!(
-            report
-                .dispatcher_ips
-                .iter()
-                .any(|&(ip, c)| ip == base + 0x1031 && c == secret.len() + 1),
+            report.dispatcher_ips.iter().any(|&(ip, c)| ip == base + 0x1031 && c == secret.len() + 1),
             "expected VM dispatcher at {:#x} with {} hits, got {:?}",
             base + 0x1031,
             secret.len() + 1,
@@ -1512,18 +1447,12 @@ mod tests {
             report.reduction_pct
         );
         assert!(
-            report
-                .decrypted_strings
-                .iter()
-                .any(|s| s == "https://c2.example/payload"),
+            report.decrypted_strings.iter().any(|s| s == "https://c2.example/payload"),
             "expected decrypted URL in {:?}",
             report.decrypted_strings
         );
         assert!(
-            report
-                .mem_writes
-                .iter()
-                .any(|w| w.addr == base + 0x2200 && w.bytes == secret),
+            report.mem_writes.iter().any(|w| w.addr == base + 0x2200 && w.bytes == secret),
             "expected coalesced write of decrypted payload at {:#x}, got {:?}",
             base + 0x2200,
             report.mem_writes

@@ -24,7 +24,10 @@ pub enum Remediation {
     },
     /// Remove every line matching `pattern` (case-insensitive substring or
     /// glob) from `path`.
-    TextDeleteLine { path: String, pattern: String },
+    TextDeleteLine {
+        path: String,
+        pattern: String,
+    },
     /// Replace `pattern` (substring or line glob) with `replacement` in `path`.
     TextReplace {
         path: String,
@@ -33,11 +36,19 @@ pub enum Remediation {
         replacement: String,
     },
     /// Strip every occurrence of `pattern` from `path`.
-    TextDeleteString { path: String, pattern: String },
+    TextDeleteString {
+        path: String,
+        pattern: String,
+    },
     /// Delete a single registry value under `key` (`reg.exe DELETE <key> /v <value> /f`).
-    RegistryDeleteValue { key: String, value: String },
+    RegistryDeleteValue {
+        key: String,
+        value: String,
+    },
     /// Delete an entire registry key (`reg.exe DELETE <key> /f`).
-    RegistryDeleteKey { key: String },
+    RegistryDeleteKey {
+        key: String,
+    },
     /// Execute an external remediation command.
     /// Gated behind `--remediate-allow-commands`.
     Command {
@@ -190,9 +201,7 @@ pub fn resolve_target_paths(spec: &str) -> Vec<PathBuf> {
         let mut next = Vec::new();
         if has_glob_wildcards(comp) {
             for base in &frontier {
-                let Ok(entries) = std::fs::read_dir(base) else {
-                    continue;
-                };
+                let Ok(entries) = std::fs::read_dir(base) else { continue };
                 for entry in entries.flatten().take(256) {
                     let name = entry.file_name().to_string_lossy().to_string();
                     if glob_match(comp, &name) {
@@ -242,9 +251,7 @@ pub fn run_remediation(
         Remediation::FileDelete { path } => {
             let targets: Vec<PathBuf> = match path.as_deref().filter(|s| !s.trim().is_empty()) {
                 Some(spec) => resolve_target_paths(spec),
-                None => scanned_path
-                    .map(|p| vec![p.to_path_buf()])
-                    .unwrap_or_default(),
+                None => scanned_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default(),
             };
             if targets.is_empty() {
                 return RemediationOutcome {
@@ -282,11 +289,7 @@ pub fn run_remediation(
             let detail = if errors.is_empty() {
                 format!("deleted {}", deleted.join(", "))
             } else {
-                format!(
-                    "deleted [{}]; errors: {}",
-                    deleted.join(", "),
-                    errors.join("; ")
-                )
+                format!("deleted [{}]; errors: {}", deleted.join(", "), errors.join("; "))
             };
             RemediationOutcome {
                 rule_id: rule_id.to_string(),
@@ -321,9 +324,7 @@ pub fn run_remediation(
                     action: "registry_delete_value".into(),
                     applied: false,
                     success: true,
-                    detail: format!(
-                        "dry-run: would delete registry value `{expanded_key}` `{value}`"
-                    ),
+                    detail: format!("dry-run: would delete registry value `{expanded_key}` `{value}`"),
                 };
             }
             run_reg_delete(rule_id, "registry_delete_value", &expanded_key, Some(value))
@@ -365,10 +366,7 @@ pub fn run_remediation(
                     ),
                 };
             }
-            match std::process::Command::new(&prog)
-                .args(&expanded_args)
-                .output()
-            {
+            match std::process::Command::new(&prog).args(&expanded_args).output() {
                 Ok(out) => {
                     let ok = out.status.success();
                     RemediationOutcome {
@@ -376,11 +374,7 @@ pub fn run_remediation(
                         action: "command".into(),
                         applied: true,
                         success: ok,
-                        detail: format!(
-                            "ran `{prog} {}` (status: {})",
-                            expanded_args.join(" "),
-                            out.status
-                        ),
+                        detail: format!("ran `{prog} {}` (status: {})", expanded_args.join(" "), out.status),
                     }
                 }
                 Err(e) => RemediationOutcome {

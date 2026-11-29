@@ -11,15 +11,22 @@ pub mod pe;
 pub mod stub_emulator;
 pub mod transfers;
 
-use std::{collections::HashSet, error::Error, fmt, num::NonZeroUsize, ops::Range, str::FromStr};
+use std::{
+    collections::HashSet,
+    error::Error,
+    fmt,
+    num::NonZeroUsize,
+    ops::Range,
+    str::FromStr,
+};
 
 use serde::Serialize;
 
 use crate::unpacker::engine::UnpackerEngine;
 
 pub use emulator_source::{
-    Architecture, EmulatorMemory, MemoryError, MemorySource, Module, SliceMemory, VidDump,
-    VidEmulationConfig, dump_from_engine, emulate_and_dump,
+    dump_from_engine, emulate_and_dump, Architecture, EmulatorMemory, MemoryError, MemorySource,
+    Module, SliceMemory, VidDump, VidEmulationConfig,
 };
 pub use exports::{ExportError, ExportIndex, ExportSymbol};
 pub use import_layout::{ImportLayoutError, ImportSectionLayout, RebuiltImportPointer};
@@ -266,14 +273,13 @@ pub fn validate_section_name(raw: &str) -> Result<String, String> {
 
 pub fn parse_rva(raw: &str) -> Result<u32, String> {
     let trimmed = raw.trim();
-    let parsed_rva = if let Some(hex_digits) = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-    {
-        u32::from_str_radix(hex_digits, 16)
-    } else {
-        trimmed.parse()
-    };
+    let parsed_rva =
+        if let Some(hex_digits) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))
+        {
+            u32::from_str_radix(hex_digits, 16)
+        } else {
+            trimmed.parse()
+        };
     parsed_rva.map_err(|_| format!("`{raw}` is not a 32-bit RVA"))
 }
 
@@ -385,8 +391,11 @@ pub fn rebuild_imports_from_dump(
     let mut module_snapshot = dump.module_snapshot.clone();
     let mut warnings = dump.warnings.clone();
 
-    let snapshot_mem =
-        SliceMemory::from_single_module(architecture, module.base_address, module_snapshot.clone());
+    let snapshot_mem = SliceMemory::from_single_module(
+        architecture,
+        module.base_address,
+        module_snapshot.clone(),
+    );
     let sections = pe::read_sections(&snapshot_mem, module)?;
     let entropies = sections
         .iter()
@@ -437,11 +446,8 @@ pub fn rebuild_imports_from_dump(
     let pe_file_metadata = pe::PeFileMetadata::parse(architecture, &module_snapshot)?;
     let effective_entry_rva = config.new_entry_rva.or(dump.detected_oep_rva);
     let extra_roots: Vec<u32> = effective_entry_rva.into_iter().collect();
-    let code_root_rvas = pe_file_metadata.code_roots_with_extra(
-        &module_snapshot,
-        module.base_address,
-        &extra_roots,
-    )?;
+    let code_root_rvas =
+        pe_file_metadata.code_roots_with_extra(&module_snapshot, module.base_address, &extra_roots)?;
 
     let vm_transfers = transfers::find(
         architecture,
@@ -457,8 +463,12 @@ pub fn rebuild_imports_from_dump(
     );
 
     let export_index = &dump.export_index;
-    let resolved_import_pointers =
-        imports::find_resolved_pointers(architecture, &module_snapshot, &sections, export_index)?;
+    let resolved_import_pointers = imports::find_resolved_pointers(
+        architecture,
+        &module_snapshot,
+        &sections,
+        export_index,
+    )?;
     let pointer_references = imports::find_pointer_references(
         architecture,
         module.base_address,
@@ -918,7 +928,8 @@ fn select_vm_sections(
             .enumerate()
             .filter_map(|(ordinal, (section, entropy))| {
                 (section.is_executable()
-                    && entropy.is_some_and(|section_entropy| section_entropy > entropy_threshold))
+                    && entropy
+                        .is_some_and(|section_entropy| section_entropy > entropy_threshold))
                 .then_some(ordinal)
             })
             .collect::<Vec<_>>();
@@ -1205,10 +1216,7 @@ mod tests {
 
         let (_, _, opt, secs) = parse_pe_bytes(&rebuilt_pe).expect("valid rebuilt PE64");
         assert!(secs.iter().any(|s| s.name == ".vid"));
-        assert_eq!(
-            opt.data_directory[1].virtual_address,
-            report.import_directory_rva
-        );
+        assert_eq!(opt.data_directory[1].virtual_address, report.import_directory_rva);
 
         // Verify .text bytes on disk decoded cleanly
         let text_raw = secs[0].pointer_to_raw_data as usize;
@@ -1356,13 +1364,7 @@ mod tests {
         let disp_iat = (0x2100_i32) - (0x1006_i32);
         let disp_bytes = disp_iat.to_le_bytes();
         let unpacked_payload: [u8; 7] = [
-            0xff,
-            0x15,
-            disp_bytes[0],
-            disp_bytes[1],
-            disp_bytes[2],
-            disp_bytes[3],
-            0xc3,
+            0xff, 0x15, disp_bytes[0], disp_bytes[1], disp_bytes[2], disp_bytes[3], 0xc3,
         ];
         let payload_qword = u64::from_le_bytes([
             unpacked_payload[0],
@@ -1447,36 +1449,9 @@ mod tests {
         buf[opt_off + 108..opt_off + 112].copy_from_slice(&16_u32.to_le_bytes());
 
         let secs_off = opt_off + 0xf0;
-        write_sec_hdr(
-            &mut buf,
-            secs_off,
-            ".text",
-            0x1000,
-            0x1000,
-            0x200,
-            0x400,
-            0x6000_0020,
-        );
-        write_sec_hdr(
-            &mut buf,
-            secs_off + 40,
-            ".rdata",
-            0x1000,
-            0x2000,
-            0x200,
-            0x600,
-            0x4000_0040,
-        );
-        write_sec_hdr(
-            &mut buf,
-            secs_off + 80,
-            ".vmp0",
-            0x1000,
-            0x3000,
-            0x200,
-            0x800,
-            0x6000_0020,
-        );
+        write_sec_hdr(&mut buf, secs_off, ".text", 0x1000, 0x1000, 0x200, 0x400, 0x6000_0020);
+        write_sec_hdr(&mut buf, secs_off + 40, ".rdata", 0x1000, 0x2000, 0x200, 0x600, 0x4000_0040);
+        write_sec_hdr(&mut buf, secs_off + 80, ".vmp0", 0x1000, 0x3000, 0x200, 0x800, 0x6000_0020);
         buf
     }
 
@@ -1518,8 +1493,7 @@ mod tests {
         rdata[dll_off..dll_off + dll_name.len()].copy_from_slice(dll_name.as_bytes());
         // Import descriptor
         rdata[desc_off..desc_off + 4].copy_from_slice(&(rdata_rva + ilt_off as u32).to_le_bytes());
-        rdata[desc_off + 12..desc_off + 16]
-            .copy_from_slice(&(rdata_rva + dll_off as u32).to_le_bytes());
+        rdata[desc_off + 12..desc_off + 16].copy_from_slice(&(rdata_rva + dll_off as u32).to_le_bytes());
         rdata[desc_off + 16..desc_off + 20].copy_from_slice(&iat_rva.to_le_bytes());
 
         for (i, func) in funcs.iter().enumerate() {
@@ -1547,8 +1521,7 @@ mod tests {
         funcs: &[&str],
         iat_rva: u32,
     ) -> Vec<u8> {
-        let (rdata, imp_rva, imp_size) =
-            build_rdata_imports(true, 0x2000, iat_rva, dll_name, funcs);
+        let (rdata, imp_rva, imp_size) = build_rdata_imports(true, 0x2000, iat_rva, dll_name, funcs);
         let mut secs: Vec<(&str, u32, u32, Vec<u8>)> = vec![(
             exec_sections[0].0,
             exec_sections[0].1,
@@ -1591,16 +1564,7 @@ mod tests {
         let secs_hdr = opt_off + 0xf0;
         for (i, (name, va, ch, bytes)) in secs.iter().enumerate() {
             let roff = (header_size + i * sec_raw_size) as u32;
-            write_sec_hdr(
-                &mut pe,
-                secs_hdr + i * 40,
-                name,
-                0x1000,
-                *va,
-                sec_raw_size as u32,
-                roff,
-                *ch,
-            );
+            write_sec_hdr(&mut pe, secs_hdr + i * 40, name, 0x1000, *va, sec_raw_size as u32, roff, *ch);
             let copy_len = bytes.len().min(sec_raw_size);
             pe[roff as usize..roff as usize + copy_len].copy_from_slice(&bytes[..copy_len]);
         }
@@ -1615,8 +1579,7 @@ mod tests {
         funcs: &[&str],
         iat_rva: u32,
     ) -> Vec<u8> {
-        let (rdata, imp_rva, imp_size) =
-            build_rdata_imports(false, 0x2000, iat_rva, dll_name, funcs);
+        let (rdata, imp_rva, imp_size) = build_rdata_imports(false, 0x2000, iat_rva, dll_name, funcs);
         let mut secs: Vec<(&str, u32, u32, Vec<u8>)> = vec![(
             exec_sections[0].0,
             exec_sections[0].1,
@@ -1659,16 +1622,7 @@ mod tests {
         let secs_hdr = opt_off + 0xe0;
         for (i, (name, va, ch, bytes)) in secs.iter().enumerate() {
             let roff = (header_size + i * sec_raw_size) as u32;
-            write_sec_hdr(
-                &mut pe,
-                secs_hdr + i * 40,
-                name,
-                0x1000,
-                *va,
-                sec_raw_size as u32,
-                roff,
-                *ch,
-            );
+            write_sec_hdr(&mut pe, secs_hdr + i * 40, name, 0x1000, *va, sec_raw_size as u32, roff, *ch);
             let copy_len = bytes.len().min(sec_raw_size);
             pe[roff as usize..roff as usize + copy_len].copy_from_slice(&bytes[..copy_len]);
         }
@@ -1683,8 +1637,7 @@ mod tests {
         func_name: &str,
         iat_rva: u32,
     ) -> Vec<u8> {
-        let (rdata, imp_rva, imp_size) =
-            build_rdata_imports(true, 0x2000, iat_rva, dll_name, &[func_name]);
+        let (rdata, imp_rva, imp_size) = build_rdata_imports(true, 0x2000, iat_rva, dll_name, &[func_name]);
         let header_size = 0x400usize;
         let sec_raw_size = 0x200usize;
         // .text has SizeOfRawData = 0; .rdata at 0x400; .packer at 0x600
@@ -1713,38 +1666,10 @@ mod tests {
         pe[dd_off + 12..dd_off + 16].copy_from_slice(&imp_size.to_le_bytes());
 
         let secs_hdr = opt_off + 0xf0;
-        write_sec_hdr(
-            &mut pe,
-            secs_hdr,
-            ".text",
-            0x1000,
-            0x1000,
-            0,
-            0,
-            0xE000_0020,
-        );
-        write_sec_hdr(
-            &mut pe,
-            secs_hdr + 40,
-            ".rdata",
-            0x1000,
-            0x2000,
-            sec_raw_size as u32,
-            0x400,
-            0x4000_0040,
-        );
-        write_sec_hdr(
-            &mut pe,
-            secs_hdr + 80,
-            ".packer",
-            0x1000,
-            0x3000,
-            sec_raw_size as u32,
-            0x600,
-            0x6000_0020,
-        );
-        pe[0x400..0x400 + rdata.len().min(sec_raw_size)]
-            .copy_from_slice(&rdata[..rdata.len().min(sec_raw_size)]);
+        write_sec_hdr(&mut pe, secs_hdr, ".text", 0x1000, 0x1000, 0, 0, 0xE000_0020);
+        write_sec_hdr(&mut pe, secs_hdr + 40, ".rdata", 0x1000, 0x2000, sec_raw_size as u32, 0x400, 0x4000_0040);
+        write_sec_hdr(&mut pe, secs_hdr + 80, ".packer", 0x1000, 0x3000, sec_raw_size as u32, 0x600, 0x6000_0020);
+        pe[0x400..0x400 + rdata.len().min(sec_raw_size)].copy_from_slice(&rdata[..rdata.len().min(sec_raw_size)]);
         pe[0x600..0x600 + packer_code.len().min(sec_raw_size)]
             .copy_from_slice(&packer_code[..packer_code.len().min(sec_raw_size)]);
         pe

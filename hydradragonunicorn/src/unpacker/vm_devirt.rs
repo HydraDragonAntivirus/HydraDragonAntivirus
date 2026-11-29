@@ -15,10 +15,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use iced_x86::code_asm::registers::{gpr8, gpr16, gpr32, gpr64, xmm};
+use iced_x86::code_asm::registers::{gpr16, gpr32, gpr64, gpr8, xmm};
 use iced_x86::code_asm::{
-    AsmMemoryOperand, AsmRegister8, AsmRegister16, AsmRegister32, AsmRegister64, AsmRegisterXmm,
-    CodeAssembler, CodeLabel, byte_ptr, dword_ptr, ptr, qword_ptr, word_ptr,
+    byte_ptr, dword_ptr, ptr, qword_ptr, word_ptr, AsmMemoryOperand, AsmRegister16,
+    AsmRegister32, AsmRegister64, AsmRegister8, AsmRegisterXmm, CodeAssembler, CodeLabel,
 };
 use iced_x86::{
     BlockEncoderOptions, ConditionCode, Decoder, DecoderOptions, FlowControl, Formatter,
@@ -26,12 +26,12 @@ use iced_x86::{
 };
 use serde::Serialize;
 
-use crate::unpacker::engine::{Section as PeSection, parse_pe_bytes};
+use crate::unpacker::engine::{parse_pe_bytes, Section as PeSection};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 use crate::unpacker::imagedump;
-use crate::unpacker::vm::{SectionVmKind, detect_vm_sections};
+use crate::unpacker::vm::{detect_vm_sections, SectionVmKind};
 use crate::unpacker::vm_ir::{
-    ArchReg, CondPred, ExprArena, ExprId, ExprNode, RegSlice, StackSpace, SymStack, width_mask,
+    width_mask, ArchReg, CondPred, ExprArena, ExprId, ExprNode, RegSlice, StackSpace, SymStack,
 };
 
 // ---------------------------------------------------------------------------
@@ -195,21 +195,15 @@ impl PeImageView {
         let sec_align = opt.section_alignment.max(0x1000);
         let max_va_end = raw_secs
             .iter()
-            .map(|s| {
-                s.virtual_address
-                    .saturating_add(s.virtual_size.max(s.size_of_raw_data))
-            })
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)))
             .max()
             .unwrap_or(opt.size_of_image)
             .max(opt.size_of_image);
-        let mapped_len = ((max_va_end as usize + sec_align as usize - 1)
-            & !(sec_align as usize - 1))
+        let mapped_len = ((max_va_end as usize + sec_align as usize - 1) & !(sec_align as usize - 1))
             .max(0x2000);
 
         let mut image_mem = vec![0u8; mapped_len];
-        let hdr_copy = (opt.size_of_headers as usize)
-            .min(pe_bytes.len())
-            .min(mapped_len);
+        let hdr_copy = (opt.size_of_headers as usize).min(pe_bytes.len()).min(mapped_len);
         image_mem[..hdr_copy].copy_from_slice(&pe_bytes[..hdr_copy]);
         for s in &raw_secs {
             if s.size_of_raw_data == 0 || s.pointer_to_raw_data == 0 {
@@ -237,8 +231,7 @@ impl PeImageView {
             (s.characteristics & 0x2000_0000) != 0
                 && opt.address_of_entry_point >= s.virtual_address
                 && opt.address_of_entry_point
-                    < s.virtual_address
-                        .saturating_add(s.virtual_size.max(s.size_of_raw_data))
+                    < s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data))
         });
         let oep_prof_kind = oep_sec.and_then(|s| {
             vm_prof
@@ -252,8 +245,7 @@ impl PeImageView {
             .iter()
             .find(|s| {
                 s.raw_size > 0
-                    && (s.name.eq_ignore_ascii_case(".text")
-                        || s.name.eq_ignore_ascii_case(".code"))
+                    && (s.name.eq_ignore_ascii_case(".text") || s.name.eq_ignore_ascii_case(".code"))
             })
             .map(|s| s.virtual_address);
         let primary_va = match oep_sec {
@@ -266,12 +258,7 @@ impl PeImageView {
             }
             _ => text_sec_va
                 .or_else(|| oep_sec.map(|s| s.virtual_address))
-                .or_else(|| {
-                    vm_prof
-                        .executable_sections
-                        .first()
-                        .map(|s| s.virtual_address)
-                }),
+                .or_else(|| vm_prof.executable_sections.first().map(|s| s.virtual_address)),
         };
 
         let mut total_vm_section_bytes = 0usize;
@@ -285,8 +272,7 @@ impl PeImageView {
                     .executable_sections
                     .iter()
                     .find(|v| v.virtual_address == s.virtual_address);
-                let is_primary_host =
-                    is_exec && Some(s.virtual_address) == primary_va && exec_count > 1;
+                let is_primary_host = is_exec && Some(s.virtual_address) == primary_va && exec_count > 1;
                 let is_vm_section = if exec_count <= 1 {
                     is_exec && prof.is_some_and(|v| v.kind != SectionVmKind::Normal)
                 } else {
@@ -319,25 +305,18 @@ impl PeImageView {
         // Parse .pdata RUNTIME_FUNCTION ranges inside primary host sections (PE64)
         let mut pdata_primary_ranges = Vec::new();
         if is_64 {
-            if let Some(exc) = opt
-                .data_directory
-                .get(3)
-                .filter(|d| d.virtual_address != 0 && d.size >= 12)
-            {
+            if let Some(exc) = opt.data_directory.get(3).filter(|d| d.virtual_address != 0 && d.size >= 12) {
                 let start = exc.virtual_address as usize;
                 let end = start.saturating_add(exc.size as usize).min(image_mem.len());
                 let mut cur = start;
                 while cur + 12 <= end {
                     let beg = u32::from_le_bytes(image_mem[cur..cur + 4].try_into().unwrap());
-                    let func_end =
-                        u32::from_le_bytes(image_mem[cur + 4..cur + 8].try_into().unwrap());
+                    let func_end = u32::from_le_bytes(image_mem[cur + 4..cur + 8].try_into().unwrap());
                     cur += 12;
                     if func_end > beg
-                        && sections.iter().any(|s| {
-                            s.is_primary_host
-                                && beg >= s.va
-                                && func_end <= s.va + s.vsz.max(s.raw_size)
-                        })
+                        && sections
+                            .iter()
+                            .any(|s| s.is_primary_host && beg >= s.va && func_end <= s.va + s.vsz.max(s.raw_size))
                     {
                         pdata_primary_ranges.push((beg, func_end));
                     }
@@ -586,12 +565,7 @@ fn looks_like_vmenter_prologue(insns: &[Instruction], in_vm_calls: usize) -> boo
     }) {
         return true;
     }
-    if insns
-        .iter()
-        .filter(|i| i.mnemonic() == Mnemonic::Push)
-        .count()
-        >= 2
-    {
+    if insns.iter().filter(|i| i.mnemonic() == Mnemonic::Push).count() >= 2 {
         return true;
     }
     if in_vm_calls >= 1
@@ -634,8 +608,7 @@ fn is_safe_trampoline_prefix(ins: &Instruction) -> bool {
             | Mnemonic::Lea
             | Mnemonic::Xor
             | Mnemonic::Nop
-    ) && (0..ins.op_count())
-        .all(|i| ins.op_kind(i) != OpKind::Memory || ins.mnemonic() == Mnemonic::Lea)
+    ) && (0..ins.op_count()).all(|i| ins.op_kind(i) != OpKind::Memory || ins.mnemonic() == Mnemonic::Lea)
 }
 
 fn decode_function_ranges(
@@ -665,9 +638,7 @@ fn decode_function_ranges(
                 covered.insert(rva);
                 if matches!(
                     ins.flow_control(),
-                    FlowControl::ConditionalBranch
-                        | FlowControl::UnconditionalBranch
-                        | FlowControl::Call
+                    FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch | FlowControl::Call
                 ) {
                     let t = ins.near_branch_target();
                     if let Some(trva) = view.va_to_rva(t) {
@@ -734,25 +705,13 @@ fn find_x64_vmenter_key_prefix(
     // Pattern A: `push imm`
     if prev.mnemonic() == Mnemonic::Push
         && prev.op0_kind().is_imm()
-        && insn_chain_contiguous_no_interior_target(
-            insns,
-            w_idx - 1,
-            w_idx,
-            branch_targets,
-            image_base,
-        )
+        && insn_chain_contiguous_no_interior_target(insns, w_idx - 1, w_idx, branch_targets, image_base)
     {
         return Some(w_idx - 1);
     }
     // Pattern B: `mov qword ptr [rsp], imm`
     if is_mov_rsp_disp_imm64(&prev, 0)
-        && insn_chain_contiguous_no_interior_target(
-            insns,
-            w_idx - 1,
-            w_idx,
-            branch_targets,
-            image_base,
-        )
+        && insn_chain_contiguous_no_interior_target(insns, w_idx - 1, w_idx, branch_targets, image_base)
     {
         return Some(w_idx - 1);
     }
@@ -764,13 +723,7 @@ fn find_x64_vmenter_key_prefix(
         && prev.op1_kind() == OpKind::Memory
         && prev.memory_base() == Register::RSP
         && prev.memory_index() == Register::None
-        && insn_chain_contiguous_no_interior_target(
-            insns,
-            w_idx - 1,
-            w_idx,
-            branch_targets,
-            image_base,
-        )
+        && insn_chain_contiguous_no_interior_target(insns, w_idx - 1, w_idx, branch_targets, image_base)
     {
         let k = prev.memory_displacement64();
         if k > 0 && k <= 0x200 && k % 8 == 0 {
@@ -797,10 +750,7 @@ fn find_x64_vmenter_key_prefix(
                             if ins.op0_kind() == OpKind::Memory
                                 && ins.memory_base() == Register::RSP
                                 && ins.memory_index() == Register::None
-                                && matches!(
-                                    ins.segment_prefix(),
-                                    Register::None | Register::SS
-                                ) =>
+                                && matches!(ins.segment_prefix(), Register::None | Register::SS) =>
                         {
                             depth += 1;
                         }
@@ -834,8 +784,11 @@ pub fn discover_vm_entries(view: &PeImageView, cfg: &BinaryDevirtConfig) -> Vec<
     let mut seen_patch_rvas = HashSet::new();
     let mut claimed_ranges: Vec<(u32, u32)> = Vec::new();
 
-    let primary_secs: Vec<&SectionMeta> =
-        view.sections.iter().filter(|s| s.is_primary_host).collect();
+    let primary_secs: Vec<&SectionMeta> = view
+        .sections
+        .iter()
+        .filter(|s| s.is_primary_host)
+        .collect();
 
     for sec in primary_secs {
         let (pdata_insns, covered_starts, branch_targets) = decode_function_ranges(view, sec);
@@ -968,11 +921,8 @@ pub fn discover_vm_entries(view: &PeImageView, cfg: &BinaryDevirtConfig) -> Vec<
                 if op == 0xE8 || op == 0xE9 {
                     let rva = pos as u32;
                     if !covered_starts.contains(&rva) && !seen_patch_rvas.contains(&rva) {
-                        let rel = i32::from_le_bytes(
-                            view.image_mem[pos + 1..pos + 5].try_into().unwrap(),
-                        );
-                        let dst =
-                            (view.image_base + rva as u64 + 5).wrapping_add_signed(rel as i64);
+                        let rel = i32::from_le_bytes(view.image_mem[pos + 1..pos + 5].try_into().unwrap());
+                        let dst = (view.image_base + rva as u64 + 5).wrapping_add_signed(rel as i64);
                         if view.is_in_vm_section(dst) {
                             let target_rva = (dst - view.image_base) as u32;
                             let is_call = op == 0xE8;
@@ -1054,11 +1004,7 @@ pub fn discover_vm_entries(view: &PeImageView, cfg: &BinaryDevirtConfig) -> Vec<
                                             }
                                             cnt += 1;
                                         }
-                                        if all_safe
-                                            && cnt > 0
-                                            && cnt <= 6
-                                            && dec.position() == slice.len()
-                                        {
+                                        if all_safe && cnt > 0 && cnt <= 6 && dec.position() == slice.len() {
                                             best_start = cand_pos;
                                             break;
                                         }
@@ -1379,9 +1325,7 @@ fn expr_brief(arena: &ExprArena, id: ExprId, depth: u8) -> String {
         match arena.get(id) {
             ExprNode::Const(c) => out.push_str(&format!("{c:#x}")),
             ExprNode::RegIn(r) => out.push_str(r.as_str()),
-            ExprNode::XmmIn(idx, hi) => {
-                out.push_str(&format!("xmm{idx}_{}", if *hi { "hi" } else { "lo" }))
-            }
+            ExprNode::XmmIn(idx, hi) => out.push_str(&format!("xmm{idx}_{}", if *hi { "hi" } else { "lo" })),
             ExprNode::StackBase => out.push_str("StackBase"),
             ExprNode::EntryRflags => out.push_str("EntryRflags"),
             ExprNode::AlignedBase(n) => out.push_str(&format!("AlignedBase({n})")),
@@ -1391,14 +1335,8 @@ fn expr_brief(arena: &ExprArena, id: ExprId, depth: u8) -> String {
                 rec(arena, *x, d, out);
                 out.push(')');
             }
-            ExprNode::CallRet { call_id, reg } => {
-                out.push_str(&format!("CallRet({call_id},{})", reg.as_str()))
-            }
-            ExprNode::Load {
-                addr,
-                width,
-                mem_ver,
-            } => {
+            ExprNode::CallRet { call_id, reg } => out.push_str(&format!("CallRet({call_id},{})", reg.as_str())),
+            ExprNode::Load { addr, width, mem_ver } => {
                 out.push_str(&format!("Load{width}@v{mem_ver}("));
                 rec(arena, *addr, d, out);
                 out.push(')');
@@ -1474,11 +1412,7 @@ fn expr_brief(arena: &ExprArena, id: ExprId, depth: u8) -> String {
                 out.push(')');
             }
             ExprNode::MulHiU(a, b) | ExprNode::MulHiS(a, b) => {
-                out.push_str(if matches!(arena.get(id), ExprNode::MulHiS(..)) {
-                    "MulHiS("
-                } else {
-                    "MulHiU("
-                });
+                out.push_str(if matches!(arena.get(id), ExprNode::MulHiS(..)) { "MulHiS(" } else { "MulHiU(" });
                 rec(arena, *a, d, out);
                 out.push(',');
                 rec(arena, *b, d, out);
@@ -1513,11 +1447,7 @@ fn expr_brief(arena: &ExprArena, id: ExprId, depth: u8) -> String {
                 rec(arena, *rhs, d, out);
                 out.push(')');
             }
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => {
+            ExprNode::Select { cond, if_true, if_false } => {
                 out.push_str("Select(");
                 rec(arena, *cond, d, out);
                 out.push(',');
@@ -1606,11 +1536,7 @@ fn expr_flags_tag(arena: &ExprArena, id: ExprId) -> String {
                 ld = true;
                 stack.push(*addr);
             }
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => {
+            ExprNode::Select { cond, if_true, if_false } => {
                 sel = true;
                 stack.push(*cond);
                 stack.push(*if_true);
@@ -1683,11 +1609,7 @@ fn entry_cc_to_u8(cc: ConditionCode) -> Option<u8> {
 fn as_direct_entry_flag(arena: &ExprArena, id: ExprId) -> Option<u8> {
     match arena.get(id) {
         ExprNode::EntryFlag(c) if *c <= 15 => Some(*c),
-        ExprNode::Cmp {
-            pred: CondPred::Ne,
-            lhs,
-            rhs,
-        } if arena.as_const(*rhs) == Some(0) => {
+        ExprNode::Cmp { pred: CondPred::Ne, lhs, rhs } if arena.as_const(*rhs) == Some(0) => {
             if let ExprNode::EntryFlag(c) = arena.get(*lhs) {
                 if *c <= 15 {
                     return Some(*c);
@@ -1695,11 +1617,7 @@ fn as_direct_entry_flag(arena: &ExprArena, id: ExprId) -> Option<u8> {
             }
             None
         }
-        ExprNode::Cmp {
-            pred: CondPred::Eq,
-            lhs,
-            rhs,
-        } if arena.as_const(*rhs) == Some(0) => {
+        ExprNode::Cmp { pred: CondPred::Eq, lhs, rhs } if arena.as_const(*rhs) == Some(0) => {
             if let ExprNode::EntryFlag(c) = arena.get(*lhs) {
                 if *c <= 15 {
                     return Some(*c ^ 1);
@@ -1723,40 +1641,14 @@ fn as_direct_entry_flag(arena: &ExprArena, id: ExprId) -> Option<u8> {
 enum FlagState {
     Entry,
     Unknown,
-    SubCmp {
-        lhs: ExprId,
-        rhs: ExprId,
-        width: u8,
-    },
-    TestBitwise {
-        val: ExprId,
-        width: u8,
-    },
-    Add {
-        lhs: ExprId,
-        rhs: ExprId,
-        res: ExprId,
-        width: u8,
-    },
-    IncDec {
-        res: ExprId,
-        is_inc: bool,
-        cf: Option<ExprId>,
-        width: u8,
-    },
-    Shift {
-        res: ExprId,
-        width: u8,
-        cf: Option<ExprId>,
-        of: Option<ExprId>,
-    },
+    SubCmp { lhs: ExprId, rhs: ExprId, width: u8 },
+    TestBitwise { val: ExprId, width: u8 },
+    Add { lhs: ExprId, rhs: ExprId, res: ExprId, width: u8 },
+    IncDec { res: ExprId, is_inc: bool, cf: Option<ExprId>, width: u8 },
+    Shift { res: ExprId, width: u8, cf: Option<ExprId>, of: Option<ExprId> },
     /// Wraps a base flag state where an instruction (`clc`/`stc`/`cmc`/`rol`/`ror`/`rcl`/`rcr`/`bt*`)
     /// modified CF (and optionally OF) while leaving ZF/SF/PF (and unmodified OF) intact.
-    CarryOverride {
-        base: Box<FlagState>,
-        cf: ExprId,
-        of: Option<Option<ExprId>>,
-    },
+    CarryOverride { base: Box<FlagState>, cf: ExprId, of: Option<Option<ExprId>> },
     /// The flags are the bits of this RFLAGS value (captured at run time after an
     /// atomic operation: `ExprNode::EffectOut`).
     Rflags(ExprId),
@@ -1813,13 +1705,7 @@ fn stack_space_offset_bounds(state: &SymState, space: StackSpace) -> Option<(i64
         match cur {
             StackSpace::CallerStack => return Some((lo, hi)),
             StackSpace::AlignedScratch(id) => {
-                if state
-                    .aligned_dyn
-                    .get(id as usize)
-                    .copied()
-                    .flatten()
-                    .is_some()
-                {
+                if state.aligned_dyn.get(id as usize).copied().flatten().is_some() {
                     return None;
                 }
                 let &(parent, off, mask) = state.aligned_defs.get(id as usize)?;
@@ -2029,30 +1915,26 @@ impl SymState {
         cc: ConditionCode,
     ) -> Option<ExprId> {
         let zero = arena.const_u64(0);
-        let combine_be =
-            |arena: &mut ExprArena, cf: Option<ExprId>, zf_opt: Option<ExprId>| -> Option<ExprId> {
-                if let Some(c) = cf {
-                    if arena.as_const(c) == Some(1) {
-                        return Some(arena.const_u64(1));
-                    }
-                }
-                let zf = zf_opt?;
-                if arena.as_const(zf) == Some(1) {
+        let combine_be = |arena: &mut ExprArena, cf: Option<ExprId>, zf_opt: Option<ExprId>| -> Option<ExprId> {
+            if let Some(c) = cf {
+                if arena.as_const(c) == Some(1) {
                     return Some(arena.const_u64(1));
                 }
-                let c = cf?;
-                if arena.as_const(c) == Some(0) {
-                    Some(zf)
-                } else if arena.as_const(zf) == Some(0) {
-                    Some(arena.and_const(c, 1))
-                } else {
-                    Some(arena.or(c, zf))
-                }
-            };
-        let combine_a = |arena: &mut ExprArena,
-                         cf: Option<ExprId>,
-                         nzf_opt: Option<ExprId>|
-         -> Option<ExprId> {
+            }
+            let zf = zf_opt?;
+            if arena.as_const(zf) == Some(1) {
+                return Some(arena.const_u64(1));
+            }
+            let c = cf?;
+            if arena.as_const(c) == Some(0) {
+                Some(zf)
+            } else if arena.as_const(zf) == Some(0) {
+                Some(arena.and_const(c, 1))
+            } else {
+                Some(arena.or(c, zf))
+            }
+        };
+        let combine_a = |arena: &mut ExprArena, cf: Option<ExprId>, nzf_opt: Option<ExprId>| -> Option<ExprId> {
             if let Some(c) = cf {
                 if arena.as_const(c) == Some(1) {
                     return Some(arena.const_u64(0));
@@ -2117,21 +1999,13 @@ impl SymState {
                         let ov_raw = arena.and(xor_lr, xor_ld);
                         let sign_bit = 1u64 << (w * 8 - 1);
                         let ov = arena.and_const(ov_raw, sign_bit);
-                        let pred = if cc == ConditionCode::o {
-                            CondPred::Ne
-                        } else {
-                            CondPred::Eq
-                        };
+                        let pred = if cc == ConditionCode::o { CondPred::Ne } else { CondPred::Eq };
                         Some(arena.cmp(pred, ov, zero))
                     }
                     ConditionCode::p | ConditionCode::np => {
                         let diff = arena.sub(la, rb);
                         let pf = parity_flag(arena, diff);
-                        Some(if cc == ConditionCode::p {
-                            pf
-                        } else {
-                            arena.xor_const(pf, 1)
-                        })
+                        Some(if cc == ConditionCode::p { pf } else { arena.xor_const(pf, 1) })
                     }
                     _ => None,
                 }
@@ -2143,35 +2017,24 @@ impl SymState {
                 match cc {
                     ConditionCode::e => Some(arena.cmp(CondPred::Eq, zv, zero)),
                     ConditionCode::ne => Some(arena.cmp(CondPred::Ne, zv, zero)),
-                    ConditionCode::b => Some(arena.const_u64(0)), // CF=0
+                    ConditionCode::b => Some(arena.const_u64(0)),  // CF=0
                     ConditionCode::ae => Some(arena.const_u64(1)), // CF=0
                     ConditionCode::be => Some(arena.cmp(CondPred::Eq, zv, zero)), // CF=0
-                    ConditionCode::a => Some(arena.cmp(CondPred::Ne, zv, zero)), // CF=0
+                    ConditionCode::a => Some(arena.cmp(CondPred::Ne, zv, zero)),  // CF=0
                     ConditionCode::l | ConditionCode::s => Some(arena.cmp(CondPred::Slt, sv, zero)),
-                    ConditionCode::ge | ConditionCode::ns => {
-                        Some(arena.cmp(CondPred::Sge, sv, zero))
-                    }
+                    ConditionCode::ge | ConditionCode::ns => Some(arena.cmp(CondPred::Sge, sv, zero)),
                     ConditionCode::le => Some(arena.cmp(CondPred::Sle, sv, zero)),
                     ConditionCode::g => Some(arena.cmp(CondPred::Sgt, sv, zero)),
                     ConditionCode::o => Some(arena.const_u64(0)),
                     ConditionCode::no => Some(arena.const_u64(1)),
                     ConditionCode::p | ConditionCode::np => {
                         let pf = parity_flag(arena, zv);
-                        Some(if cc == ConditionCode::p {
-                            pf
-                        } else {
-                            arena.xor_const(pf, 1)
-                        })
+                        Some(if cc == ConditionCode::p { pf } else { arena.xor_const(pf, 1) })
                     }
                     _ => None,
                 }
             }
-            FlagState::Add {
-                lhs,
-                rhs,
-                res,
-                width,
-            } => {
+            FlagState::Add { lhs, rhs, res, width } => {
                 let w = *width;
                 let zr = arena.zext_mask(*res, w);
                 let sr = arena.sext(*res, w * 8);
@@ -2231,20 +2094,12 @@ impl SymState {
                         let xr = arena.xor(zrhs, zr);
                         let ov_raw = arena.and(xl, xr);
                         let ov = arena.and_const(ov_raw, sign_bit);
-                        let pred = if cc == ConditionCode::o {
-                            CondPred::Ne
-                        } else {
-                            CondPred::Eq
-                        };
+                        let pred = if cc == ConditionCode::o { CondPred::Ne } else { CondPred::Eq };
                         Some(arena.cmp(pred, ov, zero))
                     }
                     ConditionCode::p | ConditionCode::np => {
                         let pf = parity_flag(arena, zr);
-                        Some(if cc == ConditionCode::p {
-                            pf
-                        } else {
-                            arena.xor_const(pf, 1)
-                        })
+                        Some(if cc == ConditionCode::p { pf } else { arena.xor_const(pf, 1) })
                     }
                     ConditionCode::l | ConditionCode::ge | ConditionCode::le | ConditionCode::g => {
                         let sign_bit = 1u64 << (w * 8 - 1);
@@ -2273,12 +2128,7 @@ impl SymState {
                     _ => None,
                 }
             }
-            FlagState::IncDec {
-                res,
-                is_inc,
-                cf,
-                width,
-            } => {
+            FlagState::IncDec { res, is_inc, cf, width } => {
                 let w = *width;
                 let zr = arena.zext_mask(*res, w);
                 let sr = arena.sext(*res, w * 8);
@@ -2321,11 +2171,7 @@ impl SymState {
                     }
                     ConditionCode::p | ConditionCode::np => {
                         let pf = parity_flag(arena, zr);
-                        Some(if cc == ConditionCode::p {
-                            pf
-                        } else {
-                            arena.xor_const(pf, 1)
-                        })
+                        Some(if cc == ConditionCode::p { pf } else { arena.xor_const(pf, 1) })
                     }
                     _ => None,
                 }
@@ -2371,11 +2217,7 @@ impl SymState {
                     }
                     ConditionCode::p | ConditionCode::np => {
                         let pf = parity_flag(arena, zr);
-                        Some(if cc == ConditionCode::p {
-                            pf
-                        } else {
-                            arena.xor_const(pf, 1)
-                        })
+                        Some(if cc == ConditionCode::p { pf } else { arena.xor_const(pf, 1) })
                     }
                     _ => None,
                 }
@@ -2383,12 +2225,9 @@ impl SymState {
             FlagState::CarryOverride { base, cf, of } => match cc {
                 ConditionCode::b => Some(*cf),
                 ConditionCode::ae => Some(arena.xor_const(*cf, 1)),
-                ConditionCode::e
-                | ConditionCode::ne
-                | ConditionCode::s
-                | ConditionCode::ns
-                | ConditionCode::p
-                | ConditionCode::np => self.eval_cond_code_for_flags(base, arena, cc),
+                ConditionCode::e | ConditionCode::ne | ConditionCode::s | ConditionCode::ns | ConditionCode::p | ConditionCode::np => {
+                    self.eval_cond_code_for_flags(base, arena, cc)
+                }
                 ConditionCode::be => {
                     if arena.as_const(*cf) == Some(1) {
                         Some(arena.const_u64(1))
@@ -2408,44 +2247,29 @@ impl SymState {
                 ConditionCode::o | ConditionCode::no => match of {
                     None => self.eval_cond_code_for_flags(base, arena, cc),
                     Some(None) => None,
-                    Some(Some(o)) => Some(if cc == ConditionCode::o {
-                        *o
-                    } else {
-                        arena.xor_const(*o, 1)
-                    }),
+                    Some(Some(o)) => Some(if cc == ConditionCode::o { *o } else { arena.xor_const(*o, 1) }),
                 },
-                ConditionCode::l | ConditionCode::ge | ConditionCode::le | ConditionCode::g => {
-                    match of {
-                        None => self.eval_cond_code_for_flags(base, arena, cc),
-                        Some(None) => None,
-                        Some(Some(o)) => {
-                            let sf =
-                                self.eval_cond_code_for_flags(base, arena, ConditionCode::s)?;
-                            let sl = arena.xor(sf, *o);
-                            match cc {
-                                ConditionCode::l => Some(sl),
-                                ConditionCode::ge => Some(arena.xor_const(sl, 1)),
-                                ConditionCode::le => {
-                                    let zf = self.eval_cond_code_for_flags(
-                                        base,
-                                        arena,
-                                        ConditionCode::e,
-                                    )?;
-                                    Some(arena.or(zf, sl))
-                                }
-                                _ => {
-                                    let nzf = self.eval_cond_code_for_flags(
-                                        base,
-                                        arena,
-                                        ConditionCode::ne,
-                                    )?;
-                                    let sge = arena.xor_const(sl, 1);
-                                    Some(arena.and(nzf, sge))
-                                }
+                ConditionCode::l | ConditionCode::ge | ConditionCode::le | ConditionCode::g => match of {
+                    None => self.eval_cond_code_for_flags(base, arena, cc),
+                    Some(None) => None,
+                    Some(Some(o)) => {
+                        let sf = self.eval_cond_code_for_flags(base, arena, ConditionCode::s)?;
+                        let sl = arena.xor(sf, *o);
+                        match cc {
+                            ConditionCode::l => Some(sl),
+                            ConditionCode::ge => Some(arena.xor_const(sl, 1)),
+                            ConditionCode::le => {
+                                let zf = self.eval_cond_code_for_flags(base, arena, ConditionCode::e)?;
+                                Some(arena.or(zf, sl))
+                            }
+                            _ => {
+                                let nzf = self.eval_cond_code_for_flags(base, arena, ConditionCode::ne)?;
+                                let sge = arena.xor_const(sl, 1);
+                                Some(arena.and(nzf, sge))
                             }
                         }
                     }
-                }
+                },
                 _ => None,
             },
             FlagState::Rflags(v) | FlagState::PoppedRflags(v) => {
@@ -2577,11 +2401,7 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
             let sf = state.eval_cond_code(arena, ConditionCode::s)?;
             let pf = parity_flag(arena, res);
             // CF = OF = 0; AF = 0 (see above).
-            Some(rflags_from_status(
-                arena,
-                sys_base,
-                [None, Some(pf), None, Some(zf), Some(sf), None],
-            ))
+            Some(rflags_from_status(arena, sys_base, [None, Some(pf), None, Some(zf), Some(sf), None]))
         }
         FlagState::SubCmp { .. } | FlagState::Add { .. } => {
             let (l, r, res) = match &state.flags {
@@ -2592,12 +2412,7 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
                     let res = arena.zext_mask(d, *width);
                     (la, rb, res)
                 }
-                FlagState::Add {
-                    lhs,
-                    rhs,
-                    res,
-                    width,
-                } => {
+                FlagState::Add { lhs, rhs, res, width } => {
                     let la = arena.zext_mask(*lhs, *width);
                     let rb = arena.zext_mask(*rhs, *width);
                     let rr = arena.zext_mask(*res, *width);
@@ -2615,11 +2430,7 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
             let x2 = arena.xor(x1, res);
             let x3 = arena.shr_const(x2, 4);
             let af = arena.and_const(x3, 1);
-            Some(rflags_from_status(
-                arena,
-                sys_base,
-                [Some(cf), Some(pf), Some(af), Some(zf), Some(sf), Some(of)],
-            ))
+            Some(rflags_from_status(arena, sys_base, [Some(cf), Some(pf), Some(af), Some(zf), Some(sf), Some(of)]))
         }
         _ => None,
     }
@@ -2639,11 +2450,7 @@ fn parity_flag(arena: &mut ExprArena, res: ExprId) -> ExprId {
 }
 
 /// `base_rflags` with CF, PF, AF, ZF, SF, OF replaced (`None`: 0).
-fn rflags_from_status(
-    arena: &mut ExprArena,
-    base_rflags: ExprId,
-    flags: [Option<ExprId>; 6],
-) -> ExprId {
+fn rflags_from_status(arena: &mut ExprArena, base_rflags: ExprId, flags: [Option<ExprId>; 6]) -> ExprId {
     const STATUS: u64 = 0x8D5; // CF PF AF ZF SF OF
     let mut v = arena.and_const(base_rflags, !STATUS);
     for (bit, f) in [0u64, 2, 4, 6, 7, 11].into_iter().zip(flags) {
@@ -2724,13 +2531,7 @@ fn mul_high_half(arena: &mut ExprArena, a: ExprId, b: ExprId, w: u8, signed: boo
     arena.zext_mask(hi, 4)
 }
 
-fn eval_mem_ea(
-    state: &SymState,
-    arena: &mut ExprArena,
-    bitness: u32,
-    ins: &Instruction,
-    next_ip: u64,
-) -> ExprId {
+fn eval_mem_ea(state: &SymState, arena: &mut ExprArena, bitness: u32, ins: &Instruction, next_ip: u64) -> ExprId {
     if matches!(ins.memory_segment(), Register::FS | Register::GS) {
         return arena.opaque();
     }
@@ -2799,9 +2600,7 @@ fn note_stack_mask_access(state: &mut SymState, arena: &ExprArena, addr: ExprId)
 /// `x & mask` with `x` a stack address and `mask` a negative power of two (at most 256
 /// in size): an aligned frame base, as `and rsp, mask` makes one.
 fn as_stack_mask(arena: &ExprArena, id: ExprId) -> Option<((StackSpace, i64), u64)> {
-    let ExprNode::And(x, m) = arena.get(id) else {
-        return None;
-    };
+    let ExprNode::And(x, m) = arena.get(id) else { return None };
     let mask = arena.as_const(*m)?;
     if !is_frame_mask(mask) {
         return None;
@@ -2817,39 +2616,19 @@ fn is_frame_mask(mask: u64) -> bool {
 /// A stack address plus a run-time value: `(space, off)` and the value. Only a value
 /// that reads no memory and nothing unknown (it is evaluated wherever the frame's base
 /// is, and by a VM exit), on the caller stack or a frame of fixed position.
-fn split_dynamic_stack_addr(
-    state: &SymState,
-    arena: &mut ExprArena,
-    x: ExprId,
-) -> Option<((StackSpace, i64), ExprId)> {
+fn split_dynamic_stack_addr(state: &SymState, arena: &mut ExprArena, x: ExprId) -> Option<((StackSpace, i64), ExprId)> {
     // `x` as a sum: exactly one stack base (added), constants, and the rest.
-    fn terms(
-        arena: &ExprArena,
-        id: ExprId,
-        neg: bool,
-        depth: u8,
-        out: &mut Vec<(bool, ExprId)>,
-        k: &mut i64,
-    ) -> bool {
+    fn terms(arena: &ExprArena, id: ExprId, neg: bool, depth: u8, out: &mut Vec<(bool, ExprId)>, k: &mut i64) -> bool {
         if depth > 16 || out.len() > 32 {
             return false;
         }
         if let Some(c) = arena.as_const(id) {
-            *k = if neg {
-                k.wrapping_sub(c as i64)
-            } else {
-                k.wrapping_add(c as i64)
-            };
+            *k = if neg { k.wrapping_sub(c as i64) } else { k.wrapping_add(c as i64) };
             return true;
         }
         match arena.get(id) {
-            ExprNode::Add(a, b) => {
-                terms(arena, *a, neg, depth + 1, out, k) && terms(arena, *b, neg, depth + 1, out, k)
-            }
-            ExprNode::Sub(a, b) => {
-                terms(arena, *a, neg, depth + 1, out, k)
-                    && terms(arena, *b, !neg, depth + 1, out, k)
-            }
+            ExprNode::Add(a, b) => terms(arena, *a, neg, depth + 1, out, k) && terms(arena, *b, neg, depth + 1, out, k),
+            ExprNode::Sub(a, b) => terms(arena, *a, neg, depth + 1, out, k) && terms(arena, *b, !neg, depth + 1, out, k),
             ExprNode::Neg(a) => terms(arena, *a, !neg, depth + 1, out, k),
             _ => {
                 out.push((neg, id));
@@ -2862,12 +2641,7 @@ fn split_dynamic_stack_addr(
     if !terms(arena, x, false, 0, &mut parts, &mut k) {
         return None;
     }
-    let is_base = |arena: &ExprArena, id: ExprId| {
-        matches!(
-            arena.get(id),
-            ExprNode::StackBase | ExprNode::AlignedBase(_)
-        )
-    };
+    let is_base = |arena: &ExprArena, id: ExprId| matches!(arena.get(id), ExprNode::StackBase | ExprNode::AlignedBase(_));
     let mut bases = parts.iter().filter(|&&(_, id)| is_base(arena, id));
     let &(base_neg, base) = bases.next()?;
     if base_neg || bases.next().is_some() {
@@ -2885,13 +2659,7 @@ fn split_dynamic_stack_addr(
     let (space, off0) = arena.as_stack_offset(base)?;
     let off = off0.wrapping_add(k);
     if let StackSpace::AlignedScratch(p) = space {
-        if state
-            .aligned_dyn
-            .get(p as usize)
-            .copied()
-            .flatten()
-            .is_some()
-        {
+        if state.aligned_dyn.get(p as usize).copied().flatten().is_some() {
             return None;
         }
     }
@@ -2946,21 +2714,13 @@ fn adopt_rsp_alignment(state: &mut SymState, arena: &mut ExprArena) -> bool {
     let (parent, poff, mask, dyn_off) = match as_stack_mask(arena, masked) {
         Some(((p, o), m)) => (p, o, m, None),
         None => {
-            let ExprNode::And(x, m) = arena.get(masked).clone() else {
-                return false;
-            };
-            let Some(mask) = arena.as_const(m).filter(|&mk| is_frame_mask(mk)) else {
-                return false;
-            };
-            let Some(((p, o), d)) = split_dynamic_stack_addr(state, arena, x) else {
-                return false;
-            };
+            let ExprNode::And(x, m) = arena.get(masked).clone() else { return false };
+            let Some(mask) = arena.as_const(m).filter(|&mk| is_frame_mask(mk)) else { return false };
+            let Some(((p, o), d)) = split_dynamic_stack_addr(state, arena, x) else { return false };
             (p, o, mask, Some(d))
         }
     };
-    if state.stack_masks_accessed.contains(&masked)
-        || state.aligned_defs.len() != state.next_aligned_id as usize
-    {
+    if state.stack_masks_accessed.contains(&masked) || state.aligned_defs.len() != state.next_aligned_id as usize {
         return false;
     }
     if let StackSpace::AlignedScratch(p) = parent {
@@ -3004,9 +2764,7 @@ fn read_memory_expr_depth(
     depth: u8,
 ) -> ExprId {
     if let Some((space, off)) = stack_slot_addr(arena, addr) {
-        return state
-            .stack
-            .read_scalar(arena, space, off, width, state.mem_ver);
+        return state.stack.read_scalar(arena, space, off, width, state.mem_ver);
     }
     note_stack_mask_access(state, arena, addr);
     if let Some(&(cached_w, cached_v)) = state.mem_cache.get(&addr) {
@@ -3038,6 +2796,7 @@ fn read_memory_expr_depth(
     arena.load(addr, width, state.mem_ver)
 }
 
+
 fn write_memory_expr(
     state: &mut SymState,
     arena: &mut ExprArena,
@@ -3052,15 +2811,11 @@ fn write_memory_expr(
             // Visible caller frame write -> update SymStack AND invalidate non-stack alias cache?
             // Keeping it in SymStack AND flushing if it exits prevents redundant stores if later popped/overwritten,
             // UNLESS non-stack symbolic pointer aliases `[rsp+...]`. Simply recording in SymStack AND bumping mem_ver:
-            state
-                .stack
-                .write_scalar(arena, space, off, width, masked, state.mem_ver);
+            state.stack.write_scalar(arena, space, off, width, masked, state.mem_ver);
             state.mem_ver += 1;
             return;
         }
-        state
-            .stack
-            .write_scalar(arena, space, off, width, masked, state.mem_ver);
+        state.stack.write_scalar(arena, space, off, width, masked, state.mem_ver);
         return;
     }
     if arena.as_const(addr).is_none() {
@@ -3072,25 +2827,15 @@ fn write_memory_expr(
                 // A caller-frame slot is written like an unconditional one (above).
                 let visible = is_caller_frame_slot(sp1, off1) || is_caller_frame_slot(sp0, off0);
                 if (sp1, off1) == (sp0, off0) {
-                    state
-                        .stack
-                        .write_scalar(arena, sp1, off1, width, masked, state.mem_ver);
+                    state.stack.write_scalar(arena, sp1, off1, width, masked, state.mem_ver);
                 } else {
                     // Each arm keeps its old value where the other one is written.
-                    let old1 = state
-                        .stack
-                        .read_scalar(arena, sp1, off1, width, state.mem_ver);
-                    let old0 = state
-                        .stack
-                        .read_scalar(arena, sp0, off0, width, state.mem_ver);
+                    let old1 = state.stack.read_scalar(arena, sp1, off1, width, state.mem_ver);
+                    let old0 = state.stack.read_scalar(arena, sp0, off0, width, state.mem_ver);
                     let new1 = arena.select(cond, masked, old1);
                     let new0 = arena.select(cond, old0, masked);
-                    state
-                        .stack
-                        .write_scalar(arena, sp1, off1, width, new1, state.mem_ver);
-                    state
-                        .stack
-                        .write_scalar(arena, sp0, off0, width, new0, state.mem_ver);
+                    state.stack.write_scalar(arena, sp1, off1, width, new1, state.mem_ver);
+                    state.stack.write_scalar(arena, sp0, off0, width, new0, state.mem_ver);
                 }
                 if visible {
                     state.mem_ver += 1;
@@ -3255,12 +3000,7 @@ fn eval_cond_for_mnemonic(state: &SymState, arena: &mut ExprArena, m: Mnemonic) 
 }
 
 /// `as_value`: the condition is used as a value (`setcc` / `cmov`), see `SymState::cond_value`.
-fn eval_cond_for_mnemonic_as(
-    state: &SymState,
-    arena: &mut ExprArena,
-    m: Mnemonic,
-    as_value: bool,
-) -> Option<ExprId> {
+fn eval_cond_for_mnemonic_as(state: &SymState, arena: &mut ExprArena, m: Mnemonic, as_value: bool) -> Option<ExprId> {
     let cc = match m {
         Mnemonic::Cmova | Mnemonic::Seta | Mnemonic::Ja => ConditionCode::a,
         Mnemonic::Cmovae | Mnemonic::Setae | Mnemonic::Jae => ConditionCode::ae,
@@ -3294,32 +3034,20 @@ fn eval_cond_for_mnemonic_as(
 /// read. `false` when that cannot be shown.
 fn flags_dead_at(view: &PeImageView, mut va: u64) -> bool {
     use iced_x86::RflagsBits;
-    const STATUS: u32 = RflagsBits::OF
-        | RflagsBits::SF
-        | RflagsBits::ZF
-        | RflagsBits::AF
-        | RflagsBits::CF
-        | RflagsBits::PF;
+    const STATUS: u32 = RflagsBits::OF | RflagsBits::SF | RflagsBits::ZF | RflagsBits::AF | RflagsBits::CF | RflagsBits::PF;
     let mut live = STATUS;
     for _ in 0..64 {
-        let Some(ins) = view.decode_insn(va) else {
-            return false;
-        };
+        let Some(ins) = view.decode_insn(va) else { return false };
         if ins.rflags_read() & live != 0 {
             return false;
         }
-        live &= !(ins.rflags_written()
-            | ins.rflags_cleared()
-            | ins.rflags_set()
-            | ins.rflags_undefined());
+        live &= !(ins.rflags_written() | ins.rflags_cleared() | ins.rflags_set() | ins.rflags_undefined());
         if live == 0 {
             return true;
         }
         match ins.flow_control() {
             FlowControl::Next => va += ins.len() as u64,
-            FlowControl::UnconditionalBranch if ins.near_branch_target() != 0 => {
-                va = ins.near_branch_target()
-            }
+            FlowControl::UnconditionalBranch if ins.near_branch_target() != 0 => va = ins.near_branch_target(),
             _ => return false,
         }
     }
@@ -3378,11 +3106,7 @@ fn split_partly_written_slot(arena: &mut ExprArena, val: ExprId) -> Option<(Expr
         }
         match arena.get(id) {
             ExprNode::And(a, b) => {
-                let (x, m) = if let Some(m) = arena.as_const(*b) {
-                    (*a, m)
-                } else {
-                    (*b, arena.as_const(*a)?)
-                };
+                let (x, m) = if let Some(m) = arena.as_const(*b) { (*a, m) } else { (*b, arena.as_const(*a)?) };
                 let bm = byte_mask(m)?;
                 let (rest, keep) = split(arena, x, unknown)?;
                 // Bytes the mask clears are written (as 0); the others stay as they were.
@@ -3423,11 +3147,7 @@ fn split_partly_written_slot(arena: &mut ExprArena, val: ExprId) -> Option<(Expr
             _ => {
                 let mut v = Vec::new();
                 opaques(arena, id, &mut v, &mut HashSet::new());
-                if v.is_empty() {
-                    Some((Some(id), 0))
-                } else {
-                    None
-                }
+                if v.is_empty() { Some((Some(id), 0)) } else { None }
             }
         }
     }
@@ -3500,18 +3220,8 @@ fn unsigned_bound(arena: &ExprArena, id: ExprId, depth: u8) -> Option<u64> {
         return Some(c);
     }
     let (zeros, _) = arena.known_bits(id);
-    let from_bits = if zeros.leading_ones() > 0 {
-        Some(u64::MAX >> zeros.leading_ones())
-    } else {
-        None
-    };
-    let fill = |x: u64| {
-        if x == 0 {
-            0
-        } else {
-            u64::MAX >> x.leading_zeros()
-        }
-    };
+    let from_bits = if zeros.leading_ones() > 0 { Some(u64::MAX >> zeros.leading_ones()) } else { None };
+    let fill = |x: u64| if x == 0 { 0 } else { u64::MAX >> x.leading_zeros() };
     let b = |x: ExprId| unsigned_bound(arena, x, depth + 1);
     let r = match arena.get(id) {
         ExprNode::And(x, y) => match (b(*x), b(*y)) {
@@ -3536,9 +3246,7 @@ fn unsigned_bound(arena: &ExprArena, id: ExprId, depth: u8) -> Option<u64> {
         }
         ExprNode::Mul(x, y) => b(*x)?.checked_mul(b(*y)?),
         ExprNode::Cmp { .. } => Some(1),
-        ExprNode::Select {
-            if_true, if_false, ..
-        } => Some(b(*if_true)?.max(b(*if_false)?)),
+        ExprNode::Select { if_true, if_false, .. } => Some(b(*if_true)?.max(b(*if_false)?)),
         _ => None,
     };
     match (r, from_bits) {
@@ -3547,12 +3255,7 @@ fn unsigned_bound(arena: &ExprArena, id: ExprId, depth: u8) -> Option<u64> {
     }
 }
 
-fn plan_vm_exit(
-    state: &SymState,
-    arena: &mut ExprArena,
-    view: &PeImageView,
-    va: u64,
-) -> Option<VmExit> {
+fn plan_vm_exit(state: &SymState, arena: &mut ExprArena, view: &PeImageView, va: u64) -> Option<VmExit> {
     const GAP: i64 = 64;
     if view.bitness != 64 || !view.is_executable_va(va) {
         return None;
@@ -3562,9 +3265,7 @@ fn plan_vm_exit(
         (StackSpace::AlignedScratch(k), off) => (Some(k), off),
     };
     let bases = state.aligned_defs.clone();
-    if bases.len() != state.next_aligned_id as usize
-        || final_base.is_some_and(|k| k as usize >= bases.len())
-    {
+    if bases.len() != state.next_aligned_id as usize || final_base.is_some_and(|k| k as usize >= bases.len()) {
         return None;
     }
     if state.aligned_dyn.len() != bases.len() {
@@ -3592,12 +3293,7 @@ fn plan_vm_exit(
             }
             None => 0,
         };
-        lower.push(
-            parent_lower
-                .checked_add(off)?
-                .checked_add(dyn_lo)?
-                .checked_sub(align - 1)?,
-        );
+        lower.push(parent_lower.checked_add(off)?.checked_add(dyn_lo)?.checked_sub(align - 1)?);
     }
 
     let mut caller: Vec<(i64, ExprId)> = Vec::new();
@@ -3640,9 +3336,7 @@ fn plan_vm_exit(
                 flag_vals = vec![*val];
                 flags_kind = Some((1, *width));
             }
-            FlagState::Add {
-                lhs, rhs, width, ..
-            } => {
+            FlagState::Add { lhs, rhs, width, .. } => {
                 flag_vals = vec![*lhs, *rhs];
                 flags_kind = Some((2, *width));
             }
@@ -3701,10 +3395,10 @@ fn plan_vm_exit(
                 direct_stores.push((k, o, DirectVal::Imm(c)));
                 continue;
             }
-            let held = ArchReg::ALL[..16].iter().copied().find(|&r| {
-                !matches!(r, ArchReg::Rax | ArchReg::Rcx | ArchReg::Rsp)
-                    && state.regs[r.idx()] == val
-            });
+            let held = ArchReg::ALL[..16]
+                .iter()
+                .copied()
+                .find(|&r| !matches!(r, ArchReg::Rax | ArchReg::Rcx | ArchReg::Rsp) && state.regs[r.idx()] == val);
             if let Some(r) = held {
                 direct_stores.push((k, o, DirectVal::Reg(r)));
                 continue;
@@ -3732,33 +3426,12 @@ fn plan_vm_exit(
         });
     }
     let flags = flags_kind.map(|(kind, width)| match kind {
-        0 => FlagsReplay::Cmp {
-            a: flag_offs[0],
-            b: flag_offs[1],
-            width,
-        },
-        1 => FlagsReplay::Test {
-            a: flag_offs[0],
-            width,
-        },
-        2 => FlagsReplay::Add {
-            a: flag_offs[0],
-            b: flag_offs[1],
-            width,
-        },
+        0 => FlagsReplay::Cmp { a: flag_offs[0], b: flag_offs[1], width },
+        1 => FlagsReplay::Test { a: flag_offs[0], width },
+        2 => FlagsReplay::Add { a: flag_offs[0], b: flag_offs[1], width },
         _ => FlagsReplay::Popf { a: flag_offs[0] },
     });
-    Some(VmExit {
-        rsp_delta,
-        pending,
-        temp_stores,
-        direct_stores,
-        base_dyn,
-        bases,
-        final_base,
-        final_off,
-        flags,
-    })
+    Some(VmExit { rsp_delta, pending, temp_stores, direct_stores, base_dyn, bases, final_base, final_off, flags })
 }
 
 /// `ExitToVm` to `va` when VM exits are on and the state can be rebuilt there,
@@ -3773,12 +3446,7 @@ fn exit_to_vm_or_bailout(
 ) -> IrTerm {
     if cfg.allow_vm_exits {
         if let Some(exit) = plan_vm_exit(state, arena, view, va) {
-            return IrTerm::ExitToVm {
-                va,
-                exit: Box::new(exit),
-                final_regs: state.regs,
-                final_xmms: state.xmms,
-            };
+            return IrTerm::ExitToVm { va, exit: Box::new(exit), final_regs: state.regs, final_xmms: state.xmms };
         }
     }
     IrTerm::Bailout(reason)
@@ -3793,12 +3461,7 @@ fn exit_to_vm_or_bailout(
 /// rewrite walks the arm).
 fn specialize_select_arms(arena: &mut ExprArena, id: ExprId, depth: u8) -> ExprId {
     const MAX_DEPTH: u8 = 4;
-    let ExprNode::Select {
-        cond,
-        if_true,
-        if_false,
-    } = arena.get(id).clone()
-    else {
+    let ExprNode::Select { cond, if_true, if_false } = arena.get(id).clone() else {
         return id;
     };
     if depth > MAX_DEPTH {
@@ -3861,12 +3524,7 @@ fn hoist_bool_product_select(arena: &mut ExprArena, id: ExprId, depth: u8) -> Op
                 Some(sa) => (sa, b),
                 None => (hoist_bool_product_select(arena, b, depth + 1)?, a),
             };
-            let ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } = arena.get(inner).clone()
-            else {
+            let ExprNode::Select { cond, if_true, if_false } = arena.get(inner).clone() else {
                 return None;
             };
             let t = arena.add(if_true, rest);
@@ -3876,12 +3534,7 @@ fn hoist_bool_product_select(arena: &mut ExprArena, id: ExprId, depth: u8) -> Op
         _ => return None,
     };
     // Further boolean products inside the arms become nested selects.
-    let ExprNode::Select {
-        cond,
-        if_true,
-        if_false,
-    } = arena.get(sel).clone()
-    else {
+    let ExprNode::Select { cond, if_true, if_false } = arena.get(sel).clone() else {
         return Some(sel);
     };
     let t = hoist_bool_product_select(arena, if_true, depth + 1).unwrap_or(if_true);
@@ -3934,9 +3587,7 @@ fn try_decompose_bool_mux_target(
         let res = match arena.get(id) {
             ExprNode::Const(_) => Some(Vec::new()),
             ExprNode::Cmp { .. } | ExprNode::EntryFlag(_) => Some(vec![id]),
-            ExprNode::And(a, b)
-                if arena.as_const(*a) == Some(1) || arena.as_const(*b) == Some(1) =>
-            {
+            ExprNode::And(a, b) if arena.as_const(*a) == Some(1) || arena.as_const(*b) == Some(1) => {
                 // `vm_ir::and` already strips `& 1` from known booleans, so remaining `& 1` masks a non-boolean leaf.
                 Some(vec![id])
             }
@@ -3972,26 +3623,24 @@ fn try_decompose_bool_mux_target(
                         None
                     }
                 }),
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => collect_bool_vars(arena, *cond, memo, visits)
-                .and_then(|vc| {
-                    collect_bool_vars(arena, *if_true, memo, visits)
-                        .and_then(|vt| merge_vars(vc, &vt))
-                })
-                .and_then(|vct| {
-                    collect_bool_vars(arena, *if_false, memo, visits)
-                        .and_then(|vf| merge_vars(vct, &vf))
-                })
-                .or_else(|| {
-                    if is_bool_expr(arena, id) {
-                        Some(vec![id])
-                    } else {
-                        None
-                    }
-                }),
+            ExprNode::Select { cond, if_true, if_false } => {
+                collect_bool_vars(arena, *cond, memo, visits)
+                    .and_then(|vc| {
+                        collect_bool_vars(arena, *if_true, memo, visits)
+                            .and_then(|vt| merge_vars(vc, &vt))
+                    })
+                    .and_then(|vct| {
+                        collect_bool_vars(arena, *if_false, memo, visits)
+                            .and_then(|vf| merge_vars(vct, &vf))
+                    })
+                    .or_else(|| {
+                        if is_bool_expr(arena, id) {
+                            Some(vec![id])
+                        } else {
+                            None
+                        }
+                    })
+            }
             _ => {
                 if is_bool_expr(arena, id) {
                     Some(vec![id])
@@ -4082,11 +3731,7 @@ fn try_decompose_bool_mux_target(
                 let vb = eval_poly(arena, *b, vars, mask, memo)?;
                 (((va as i64 as i128) * (vb as i64 as i128)) >> 64) as u64
             }
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => {
+            ExprNode::Select { cond, if_true, if_false } => {
                 let c = eval_poly(arena, *cond, vars, mask, memo)?;
                 if c != 0 {
                     eval_poly(arena, *if_true, vars, mask, memo)?
@@ -4176,15 +3821,8 @@ fn try_decompose_bool_mux_target(
 
 #[derive(Clone, Copy)]
 enum SelectArm {
-    ConstVa {
-        expr: ExprId,
-        va: u64,
-    },
-    RegDisp {
-        expr: ExprId,
-        reg: ArchReg,
-        disp: i64,
-    },
+    ConstVa { expr: ExprId, va: u64 },
+    RegDisp { expr: ExprId, reg: ArchReg, disp: i64 },
 }
 
 enum SelectTree {
@@ -4203,12 +3841,7 @@ fn parse_select_tree(
     depth: u8,
 ) -> Option<SelectTree> {
     if depth < 5 {
-        if let ExprNode::Select {
-            cond,
-            if_true,
-            if_false,
-        } = arena.get(id)
-        {
+        if let ExprNode::Select { cond, if_true, if_false } = arena.get(id) {
             let t = parse_select_tree(arena, *if_true, jmp_arch_reg, depth + 1)?;
             let f = parse_select_tree(arena, *if_false, jmp_arch_reg, depth + 1)?;
             return Some(SelectTree::Branch {
@@ -4245,9 +3878,7 @@ fn all_select_leaves_valid(
             view.is_in_vm_section(*va) || rsp_delta_opt.is_some() || view.is_executable_va(*va)
         }
         SelectTree::Leaf(SelectArm::RegDisp { .. }) => rsp_delta_opt.is_some(),
-        SelectTree::Branch {
-            if_true, if_false, ..
-        } => {
+        SelectTree::Branch { if_true, if_false, .. } => {
             all_select_leaves_valid(if_true, view, rsp_delta_opt)
                 && all_select_leaves_valid(if_false, view, rsp_delta_opt)
         }
@@ -4257,9 +3888,9 @@ fn all_select_leaves_valid(
 fn count_select_tree_blocks(tree: &SelectTree) -> usize {
     match tree {
         SelectTree::Leaf(_) => 1,
-        SelectTree::Branch {
-            if_true, if_false, ..
-        } => 1 + count_select_tree_blocks(if_true) + count_select_tree_blocks(if_false),
+        SelectTree::Branch { if_true, if_false, .. } => {
+            1 + count_select_tree_blocks(if_true) + count_select_tree_blocks(if_false)
+        }
     }
 }
 
@@ -4325,12 +3956,7 @@ fn make_state_dedup_key(s: &SymState) -> StateDedupKey {
         system_flags_changed: s.system_flags_changed,
         system_rflags: s.system_rflags,
         fresh_aligned: {
-            let mut v: Vec<(u32, i64)> = s
-                .stack
-                .fresh_aligned
-                .iter()
-                .map(|(&k, &o)| (k, o))
-                .collect();
+            let mut v: Vec<(u32, i64)> = s.stack.fresh_aligned.iter().map(|(&k, &o)| (k, o)).collect();
             v.sort_unstable();
             v
         },
@@ -4456,18 +4082,18 @@ fn extract_rflags_bit_constraints(
     if let Some(cc) = as_direct_entry_flag(arena, cond) {
         let eff_cc = if taken { cc } else { cc ^ 1 };
         let (kz, ko) = match eff_cc {
-            0 => (0, 1u64 << 6),                 // e: ZF=1
-            1 => (1u64 << 6, 0),                 // ne: ZF=0
-            2 => (0, 1u64 << 0),                 // b: CF=1
-            3 => (1u64 << 0, 0),                 // ae: CF=0
-            5 => ((1u64 << 0) | (1u64 << 6), 0), // a: CF=0 & ZF=0
-            6 => (0, 1u64 << 7),                 // s: SF=1
-            7 => (1u64 << 7, 0),                 // ns: SF=0
-            11 => (1u64 << 6, 0),                // g: ZF=0 & SF==OF
-            12 => (0, 1u64 << 11),               // o: OF=1
-            13 => (1u64 << 11, 0),               // no: OF=0
-            14 => (0, 1u64 << 2),                // p: PF=1
-            15 => (1u64 << 2, 0),                // np: PF=0
+            0 => (0, 1u64 << 6),                   // e: ZF=1
+            1 => (1u64 << 6, 0),                   // ne: ZF=0
+            2 => (0, 1u64 << 0),                   // b: CF=1
+            3 => (1u64 << 0, 0),                   // ae: CF=0
+            5 => ((1u64 << 0) | (1u64 << 6), 0),   // a: CF=0 & ZF=0
+            6 => (0, 1u64 << 7),                   // s: SF=1
+            7 => (1u64 << 7, 0),                   // ns: SF=0
+            11 => (1u64 << 6, 0),                  // g: ZF=0 & SF==OF
+            12 => (0, 1u64 << 11),                 // o: OF=1
+            13 => (1u64 << 11, 0),                 // no: OF=0
+            14 => (0, 1u64 << 2),                  // p: PF=1
+            15 => (1u64 << 2, 0),                  // np: PF=0
             _ => return None,
         };
         return Some((None, kz, ko));
@@ -4481,19 +4107,11 @@ fn extract_rflags_bit_constraints(
                 cur = *x;
                 truth = !truth;
             }
-            ExprNode::Cmp {
-                pred: CondPred::Eq,
-                lhs,
-                rhs,
-            } if arena.as_const(*rhs) == Some(0) => {
+            ExprNode::Cmp { pred: CondPred::Eq, lhs, rhs } if arena.as_const(*rhs) == Some(0) => {
                 cur = *lhs;
                 truth = !truth;
             }
-            ExprNode::Cmp {
-                pred: CondPred::Ne,
-                lhs,
-                rhs,
-            } if arena.as_const(*rhs) == Some(0) => {
+            ExprNode::Cmp { pred: CondPred::Ne, lhs, rhs } if arena.as_const(*rhs) == Some(0) => {
                 cur = *lhs;
             }
             _ => break,
@@ -4502,11 +4120,7 @@ fn extract_rflags_bit_constraints(
 
     if let Some((rf, bit)) = as_rflags_bit(arena, cur) {
         let mask = 1u64 << bit;
-        return Some((
-            Some(rf),
-            if truth { 0 } else { mask },
-            if truth { mask } else { 0 },
-        ));
+        return Some((Some(rf), if truth { 0 } else { mask }, if truth { mask } else { 0 }));
     }
 
     if !truth {
@@ -4527,9 +4141,7 @@ fn extract_rflags_bit_constraints(
 
 fn specialize_sym_state(arena: &mut ExprArena, state: &mut SymState, cond: ExprId, taken: bool) {
     state.entry_flags_clobbered = true;
-    state
-        .saved_rflags
-        .retain(|(_, fl, _, _)| !matches!(fl, FlagState::Entry));
+    state.saved_rflags.retain(|(_, fl, _, _)| !matches!(fl, FlagState::Entry));
     if let Some((rf_opt, kz, ko)) = extract_rflags_bit_constraints(arena, cond, taken) {
         if (kz | ko) != 0 {
             let entry_rf = arena.entry_rflags();
@@ -4567,43 +4179,27 @@ fn specialize_sym_state(arena: &mut ExprArena, state: &mut SymState, cond: ExprI
         pairs.push((ef_neg, f_val));
     }
     match arena.get(cond).clone() {
-        ExprNode::Cmp {
-            pred: CondPred::Eq,
-            lhs,
-            rhs,
-        } if taken => {
+        ExprNode::Cmp { pred: CondPred::Eq, lhs, rhs } if taken => {
             if arena.as_const(rhs).is_some() {
                 pairs.push((lhs, rhs));
             } else if arena.as_const(lhs).is_some() {
                 pairs.push((rhs, lhs));
             }
         }
-        ExprNode::Cmp {
-            pred: CondPred::Ne,
-            lhs,
-            rhs,
-        } if !taken => {
+        ExprNode::Cmp { pred: CondPred::Ne, lhs, rhs } if !taken => {
             if arena.as_const(rhs).is_some() {
                 pairs.push((lhs, rhs));
             } else if arena.as_const(lhs).is_some() {
                 pairs.push((rhs, lhs));
             }
         }
-        ExprNode::Cmp {
-            pred: CondPred::Eq,
-            lhs,
-            rhs,
-        } if !taken && arena.as_const(rhs) == Some(0) => {
+        ExprNode::Cmp { pred: CondPred::Eq, lhs, rhs } if !taken && arena.as_const(rhs) == Some(0) => {
             if (arena.known_bits(lhs).0 & !1u64) == !1u64 {
                 let one = arena.const_u64(1);
                 pairs.push((lhs, one));
             }
         }
-        ExprNode::Cmp {
-            pred: CondPred::Ne,
-            lhs,
-            rhs,
-        } if taken && arena.as_const(rhs) == Some(0) => {
+        ExprNode::Cmp { pred: CondPred::Ne, lhs, rhs } if taken && arena.as_const(rhs) == Some(0) => {
             if (arena.known_bits(lhs).0 & !1u64) == !1u64 {
                 let one = arena.const_u64(1);
                 pairs.push((lhs, one));
@@ -4656,12 +4252,7 @@ fn substitute_in_state(arena: &mut ExprArena, state: &mut SymState, from: ExprId
 }
 
 fn try_split_select_mem_addr(arena: &mut ExprArena, ea: ExprId) -> Option<ExprId> {
-    if let ExprNode::Select {
-        cond,
-        if_true,
-        if_false,
-    } = arena.get(ea)
-    {
+    if let ExprNode::Select { cond, if_true, if_false } = arena.get(ea) {
         if arena.as_stack_offset(*if_true).is_some()
             || arena.as_stack_offset(*if_false).is_some()
             || (arena.as_const(*if_true).is_some() && arena.as_const(*if_false).is_some())
@@ -4727,16 +4318,8 @@ fn try_split_select_mem_addr(arena: &mut ExprArena, ea: ExprId) -> Option<ExprId
     None
 }
 
-fn try_resolve_select_mem_pair(
-    arena: &mut ExprArena,
-    ea: ExprId,
-) -> Option<(ExprId, ExprId, ExprId)> {
-    if let ExprNode::Select {
-        cond,
-        if_true,
-        if_false,
-    } = arena.get(ea).clone()
-    {
+fn try_resolve_select_mem_pair(arena: &mut ExprArena, ea: ExprId) -> Option<(ExprId, ExprId, ExprId)> {
+    if let ExprNode::Select { cond, if_true, if_false } = arena.get(ea).clone() {
         return Some((cond, if_true, if_false));
     }
     if let Some(c) = try_split_select_mem_addr(arena, ea) {
@@ -4752,28 +4335,15 @@ fn try_resolve_select_mem_pair(
 }
 
 #[inline]
-fn is_pure_nonfaulting_read_addr(
-    arena: &ExprArena,
-    view: &PeImageView,
-    addr: ExprId,
-    width: u8,
-) -> bool {
+fn is_pure_nonfaulting_read_addr(arena: &ExprArena, view: &PeImageView, addr: ExprId, width: u8) -> bool {
     arena.as_stack_offset(addr).is_some()
-        || arena
-            .as_const(addr)
-            .is_some_and(|va| view.read_ro_scalar(va, width).is_some())
+        || arena.as_const(addr).is_some_and(|va| view.read_ro_scalar(va, width).is_some())
 }
 
 /// A two-way address the lifter resolves without a branch (see the memory-operand
 /// handling of `FlowControl::Next`): a read of two plain slots / read-only constants, or
 /// a write to two stack slots.
-fn select_access_stays_on_stack(
-    arena: &mut ExprArena,
-    view: &PeImageView,
-    ea: ExprId,
-    ins: &Instruction,
-    m: Mnemonic,
-) -> bool {
+fn select_access_stays_on_stack(arena: &mut ExprArena, view: &PeImageView, ea: ExprId, ins: &Instruction, m: Mnemonic) -> bool {
     let w = ins.memory_size().size() as u8;
     if !(1..=8).contains(&w) {
         return false;
@@ -4781,10 +4351,8 @@ fn select_access_stays_on_stack(
     let Some((_, ea1, ea0)) = try_resolve_select_mem_pair(arena, ea) else {
         return false;
     };
-    let mem_writes = ins.op0_kind() == OpKind::Memory
-        && !matches!(m, Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt);
-    let reads_ok = is_pure_nonfaulting_read_addr(arena, view, ea1, w)
-        && is_pure_nonfaulting_read_addr(arena, view, ea0, w);
+    let mem_writes = ins.op0_kind() == OpKind::Memory && !matches!(m, Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt);
+    let reads_ok = is_pure_nonfaulting_read_addr(arena, view, ea1, w) && is_pure_nonfaulting_read_addr(arena, view, ea0, w);
     if mem_writes {
         // read-modify-write too: both arms must be slots.
         is_internal_stack_addr(arena, ea1).is_some() && is_internal_stack_addr(arena, ea0).is_some()
@@ -4808,9 +4376,7 @@ const MAX_STACK_SLOT_OFFSET: i64 = 1 << 20;
 
 /// `as_stack_offset`, for the addresses the symbolic stack models as slots.
 fn stack_slot_addr(arena: &ExprArena, addr: ExprId) -> Option<(StackSpace, i64)> {
-    arena
-        .as_stack_offset(addr)
-        .filter(|&(_, off)| off.abs() < MAX_STACK_SLOT_OFFSET)
+    arena.as_stack_offset(addr).filter(|&(_, off)| off.abs() < MAX_STACK_SLOT_OFFSET)
 }
 
 /// A write there is visible to the caller (and to pointers into its frame).
@@ -4833,11 +4399,7 @@ fn materialize_select_node(
     state_block_cache: &mut HashMap<StateDedupKey, usize>,
 ) -> usize {
     match node {
-        SelectTree::Branch {
-            cond,
-            if_true,
-            if_false,
-        } => {
+        SelectTree::Branch { cond, if_true, if_false } => {
             let bid = blocks.len();
             blocks.push(None);
             let mut s_t = state.clone();
@@ -5052,18 +4614,9 @@ fn lift_vm_entry_cfg_inner(
             if view.bitness == 64 && adopt_rsp_alignment(&mut state, &mut arena) {
                 block_aligned = state.aligned_defs.clone();
             }
-            if block_insns >= cfg.max_insns_per_block
-                || raw_vm_insns >= cfg.max_total_insns_per_entry
-            {
+            if block_insns >= cfg.max_insns_per_block || raw_vm_insns >= cfg.max_total_insns_per_entry {
                 last_ins = None;
-                break exit_to_vm_or_bailout(
-                    cfg,
-                    &state,
-                    &mut arena,
-                    view,
-                    state.ip,
-                    "insn_budget_exceeded".into(),
-                );
+                break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, state.ip, "insn_budget_exceeded".into());
             }
 
             let cur_ip = state.ip;
@@ -5071,14 +4624,7 @@ fn lift_vm_entry_cfg_inner(
             *count += 1;
             if *count > 96 {
                 last_ins = None;
-                break exit_to_vm_or_bailout(
-                    cfg,
-                    &state,
-                    &mut arena,
-                    view,
-                    cur_ip,
-                    "loop_iteration_limit".into(),
-                );
+                break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "loop_iteration_limit".into());
             }
 
             let Some(ins) = view.decode_insn(cur_ip) else {
@@ -5109,29 +4655,15 @@ fn lift_vm_entry_cfg_inner(
             if ins.has_lock_prefix() {
                 let w = ins.memory_size().size() as u8;
                 if w == 0 || w > 8 || ins.op0_kind() != OpKind::Memory {
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_lock_{m:?}"),
-                    );
+                    break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_lock_{m:?}"));
                 }
                 let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
                 match m {
                     Mnemonic::Cmpxchg => {
-                        let Some(src) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                        else {
+                        let Some(src) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                             break IrTerm::Bailout("lock_cmpxchg_src".into());
                         };
-                        let expected_rax = state.read_reg(
-                            &mut arena,
-                            view.bitness,
-                            ArchReg::Rax,
-                            RegSlice::Full64,
-                        );
+                        let expected_rax = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Full64);
                         state.mem_ver += 1;
                         state.mem_cache.clear();
                         let out_id = arena.new_effect_id();
@@ -5146,11 +4678,7 @@ fn lift_vm_entry_cfg_inner(
                         });
                         // RAX and the flags as the instruction left them, taken from it
                         // (a separate read of the memory could see another value).
-                        let new_rax = if view.bitness == 64 {
-                            arena.effect_out(out_id, 1)
-                        } else {
-                            arena.opaque()
-                        };
+                        let new_rax = if view.bitness == 64 { arena.effect_out(out_id, 1) } else { arena.opaque() };
                         state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Full64, new_rax);
                         if view.bitness == 64 {
                             let rf = arena.effect_out(out_id, 0);
@@ -5192,14 +4720,8 @@ fn lift_vm_entry_cfg_inner(
                         });
                         continue;
                     }
-                    Mnemonic::Add
-                    | Mnemonic::Sub
-                    | Mnemonic::And
-                    | Mnemonic::Or
-                    | Mnemonic::Xor => {
-                        let Some(src) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                        else {
+                    Mnemonic::Add | Mnemonic::Sub | Mnemonic::And | Mnemonic::Or | Mnemonic::Xor => {
+                        let Some(src) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                             break IrTerm::Bailout(format!("lock_{m:?}_src"));
                         };
                         let aop = match m {
@@ -5228,16 +4750,7 @@ fn lift_vm_entry_cfg_inner(
                         });
                         continue;
                     }
-                    _ => {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            format!("unsupported_lock_{m:?}"),
-                        );
-                    }
+                    _ => break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_lock_{m:?}")),
                 }
             }
 
@@ -5252,9 +4765,7 @@ fn lift_vm_entry_cfg_inner(
                         state.ip = t;
                         continue;
                     }
-                    if let Some(rsp_delta) =
-                        check_pure_rsp_delta(&arena, state.reg_full(ArchReg::Rsp))
-                    {
+                    if let Some(rsp_delta) = check_pure_rsp_delta(&arena, state.reg_full(ArchReg::Rsp)) {
                         let pending = state.collect_pending_caller_stores(rsp_delta);
                         break IrTerm::ExitJmp {
                             target_va: t,
@@ -5283,14 +4794,7 @@ fn lift_vm_entry_cfg_inner(
                         continue;
                     }
                     let Some(cond) = eval_cond_for_mnemonic(&state, &mut arena, m) else {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            format!("unsupported_jcc_{m:?}"),
-                        );
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_jcc_{m:?}"));
                     };
                     if let Some(c) = arena.as_const(cond) {
                         opaque_branches_folded += 1;
@@ -5302,58 +4806,47 @@ fn lift_vm_entry_cfg_inner(
                     let fall_in_vm = view.is_in_vm_section(next_ip);
                     let rsp_delta_opt = check_pure_rsp_delta(&arena, state.reg_full(ArchReg::Rsp));
                     let can_route = |va: u64, in_vm: bool| -> bool {
-                        in_vm || rsp_delta_opt.is_some() || view.is_executable_va(va)
+                        in_vm
+                            || rsp_delta_opt.is_some()
+                            || view.is_executable_va(va)
                     };
                     if !can_route(taken_va, taken_in_vm) || !can_route(next_ip, fall_in_vm) {
                         break IrTerm::Bailout("branch_exit_dirty_rsp".into());
                     }
 
                     if blocks.len() + 2 > cfg.max_blocks_per_entry {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            "max_blocks_exceeded".into(),
-                        );
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "max_blocks_exceeded".into());
                     }
 
                     folded_vm_qword_set.extend(state.folded_vm_qword_addrs.drain());
                     let taken_state = state.clone();
                     let fall_state = state.clone();
 
-                    let mut spawn_branch_arm =
-                        |mut b_state: SymState, bva: u64, in_vm: bool, is_taken: bool| -> usize {
-                            b_state.ip = bva;
-                            specialize_sym_state(&mut arena, &mut b_state, cond, is_taken);
-                            if in_vm || (rsp_delta_opt.is_none() && view.is_executable_va(bva)) {
-                                enqueue_vm_block(
-                                    b_state,
-                                    &mut blocks,
-                                    &mut queue,
-                                    &mut state_block_cache,
-                                )
-                            } else {
-                                let bid = blocks.len();
-                                let rsp_delta = rsp_delta_opt.unwrap();
-                                let pending = b_state.collect_pending_caller_stores(rsp_delta);
-                                blocks.push(Some(LiftedBlock {
-                                    id: bid,
-                                    entry_va: bva,
-                                    effects: Vec::new(),
-                                    aligned_defs: b_state.aligned_defs.clone(),
-                                    term: IrTerm::ExitJmp {
-                                        target_va: bva,
-                                        rsp_delta,
-                                        final_regs: b_state.regs,
-                                        final_xmms: b_state.xmms,
-                                        pending_caller_stores: pending,
-                                    },
-                                }));
-                                bid
-                            }
-                        };
+                    let mut spawn_branch_arm = |mut b_state: SymState, bva: u64, in_vm: bool, is_taken: bool| -> usize {
+                        b_state.ip = bva;
+                        specialize_sym_state(&mut arena, &mut b_state, cond, is_taken);
+                        if in_vm || (rsp_delta_opt.is_none() && view.is_executable_va(bva)) {
+                            enqueue_vm_block(b_state, &mut blocks, &mut queue, &mut state_block_cache)
+                        } else {
+                            let bid = blocks.len();
+                            let rsp_delta = rsp_delta_opt.unwrap();
+                            let pending = b_state.collect_pending_caller_stores(rsp_delta);
+                            blocks.push(Some(LiftedBlock {
+                                id: bid,
+                                entry_va: bva,
+                                effects: Vec::new(),
+                                aligned_defs: b_state.aligned_defs.clone(),
+                                term: IrTerm::ExitJmp {
+                                    target_va: bva,
+                                    rsp_delta,
+                                    final_regs: b_state.regs,
+                                    final_xmms: b_state.xmms,
+                                    pending_caller_stores: pending,
+                                },
+                            }));
+                            bid
+                        }
+                    };
                     let taken_id = spawn_branch_arm(taken_state, taken_va, taken_in_vm, true);
                     let fall_id = spawn_branch_arm(fall_state, next_ip, fall_in_vm, false);
 
@@ -5364,9 +4857,7 @@ fn lift_vm_entry_cfg_inner(
                     };
                 }
                 FlowControl::IndirectBranch => {
-                    let Some(mut target_expr) =
-                        read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(mut target_expr) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("indirect_jmp_operand".into());
                     };
                     let rsp_delta_opt = check_pure_rsp_delta(&arena, state.reg_full(ArchReg::Rsp));
@@ -5398,9 +4889,8 @@ fn lift_vm_entry_cfg_inner(
                     };
                     // Decompose multi-boolean polynomial muxes into reduced `Select` BDDs before splitting
                     if !matches!(arena.get(target_expr), ExprNode::Select { .. }) {
-                        let rewritten =
-                            try_decompose_bool_mux_target(&mut arena, view, target_expr)
-                                .or_else(|| hoist_bool_product_select(&mut arena, target_expr, 0));
+                        let rewritten = try_decompose_bool_mux_target(&mut arena, view, target_expr)
+                            .or_else(|| hoist_bool_product_select(&mut arena, target_expr, 0));
                         if let Some(decomposed) = rewritten {
                             target_expr = decomposed;
                             if let Some(jr) = jmp_arch_reg {
@@ -5439,28 +4929,17 @@ fn lift_vm_entry_cfg_inner(
                         }
                     }
                     // Recursively split nested `Select` trees (up to depth 4) into CFG conditional branches
-                    if let Some(SelectTree::Branch {
-                        cond,
-                        if_true,
-                        if_false,
-                    }) = parse_select_tree(&arena, target_expr, jmp_arch_reg, 0)
+                    if let Some(SelectTree::Branch { cond, if_true, if_false }) =
+                        parse_select_tree(&arena, target_expr, jmp_arch_reg, 0)
                     {
                         if !all_select_leaves_valid(&if_true, view, rsp_delta_opt)
                             || !all_select_leaves_valid(&if_false, view, rsp_delta_opt)
                         {
                             break IrTerm::Bailout("select_exit_dirty_rsp".into());
                         }
-                        let needed = count_select_tree_blocks(&if_true)
-                            + count_select_tree_blocks(&if_false);
+                        let needed = count_select_tree_blocks(&if_true) + count_select_tree_blocks(&if_false);
                         if blocks.len() + needed > cfg.max_blocks_per_entry {
-                            break exit_to_vm_or_bailout(
-                                cfg,
-                                &state,
-                                &mut arena,
-                                view,
-                                cur_ip,
-                                "max_blocks_exceeded".into(),
-                            );
+                            break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "max_blocks_exceeded".into());
                         }
                         let mut s_t = state.clone();
                         specialize_sym_state(&mut arena, &mut s_t, cond, true);
@@ -5498,11 +4977,9 @@ fn lift_vm_entry_cfg_inner(
                     }
                     // Check `Add(RegIn(r), Const(disp))` relative indirect trampoline
                     if let ExprNode::Add(base_id, disp_id) = arena.get(target_expr).clone() {
-                        if let (ExprNode::RegIn(_), Some(disp), Some(jr)) = (
-                            arena.get(base_id).clone(),
-                            arena.as_const(disp_id),
-                            jmp_arch_reg,
-                        ) {
+                        if let (ExprNode::RegIn(_), Some(disp), Some(jr)) =
+                            (arena.get(base_id).clone(), arena.as_const(disp_id), jmp_arch_reg)
+                        {
                             if let Some(rsp_delta) = rsp_delta_opt {
                                 break IrTerm::ExitAddJmp {
                                     reg: jr,
@@ -5518,9 +4995,7 @@ fn lift_vm_entry_cfg_inner(
                     if ins.op0_kind() == OpKind::Memory {
                         if let Some(rsp_delta) = rsp_delta_opt {
                             let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                            if let Some((StackSpace::CallerStack, slot_off)) =
-                                arena.as_stack_offset(ea)
-                            {
+                            if let Some((StackSpace::CallerStack, slot_off)) = arena.as_stack_offset(ea) {
                                 if slot_off >= rsp_delta {
                                     let pending = state.collect_pending_caller_stores(rsp_delta);
                                     break IrTerm::ExitIndirectMem {
@@ -5571,18 +5046,10 @@ fn lift_vm_entry_cfg_inner(
                             if state.inline_depth >= cfg.max_inline_depth {
                                 break IrTerm::Bailout("max_inline_depth".into());
                             }
-                            let new_rsp =
-                                arena.sub_const(state.reg_full(ArchReg::Rsp), word_bytes as u64);
+                            let new_rsp = arena.sub_const(state.reg_full(ArchReg::Rsp), word_bytes as u64);
                             state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
                             let ret_const = arena.const_u64(next_ip);
-                            write_memory_expr(
-                                &mut state,
-                                &mut arena,
-                                &mut effects,
-                                new_rsp,
-                                word_bytes,
-                                ret_const,
-                            );
+                            write_memory_expr(&mut state, &mut arena, &mut effects, new_rsp, word_bytes, ret_const);
                             state.inline_depth += 1;
                             state.ip = target_va;
                             continue;
@@ -5595,20 +5062,10 @@ fn lift_vm_entry_cfg_inner(
                                 let mid_target = if let Some(va) = arena.as_const(target_expr) {
                                     Some(MidCallTarget::DirectVa(va))
                                 } else if ins.op0_kind() == OpKind::Memory {
-                                    let ea = eval_mem_ea(
-                                        &state,
-                                        &mut arena,
-                                        view.bitness,
-                                        &ins,
-                                        next_ip,
-                                    );
-                                    if let Some((StackSpace::CallerStack, slot_off)) =
-                                        arena.as_stack_offset(ea)
-                                    {
+                                    let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
+                                    if let Some((StackSpace::CallerStack, slot_off)) = arena.as_stack_offset(ea) {
                                         if slot_off >= rsp_delta {
-                                            Some(MidCallTarget::CallerStackSlot(
-                                                slot_off - rsp_delta,
-                                            ))
+                                            Some(MidCallTarget::CallerStackSlot(slot_off - rsp_delta))
                                         } else {
                                             None
                                         }
@@ -5616,27 +5073,18 @@ fn lift_vm_entry_cfg_inner(
                                         arena.as_const(ea).map(MidCallTarget::IndirectRipMem)
                                     }
                                 } else if ins.op0_kind() == OpKind::Register {
-                                    ArchReg::from_iced(ins.op0_register())
-                                        .map(|(r, _)| MidCallTarget::IndirectReg(r))
+                                    ArchReg::from_iced(ins.op0_register()).map(|(r, _)| MidCallTarget::IndirectReg(r))
                                 } else {
                                     None
                                 };
 
                                 if let Some(target) = mid_target {
                                     if blocks.len() + 1 > cfg.max_blocks_per_entry {
-                                        break exit_to_vm_or_bailout(
-                                            cfg,
-                                            &state,
-                                            &mut arena,
-                                            view,
-                                            cur_ip,
-                                            "max_blocks_exceeded".into(),
-                                        );
+                                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "max_blocks_exceeded".into());
                                     }
                                     let cont_id = blocks.len();
                                     blocks.push(None);
-                                    let mut cont_state =
-                                        SymState::new(&mut arena, next_ip, false, fake_ret_va);
+                                    let mut cont_state = SymState::new(&mut arena, next_ip, false, fake_ret_va);
                                     cont_state.cum_rsp_offset = state.cum_rsp_offset + rsp_delta;
                                     cont_state.entry_flags_clobbered = true;
                                     queue.push_back((cont_id, cont_state));
@@ -5741,16 +5189,9 @@ fn lift_vm_entry_cfg_inner(
                             let hi_slot = (ret_off + (word_bytes as i64) - 1) & !7;
                             if *width == word_bytes
                                 && ret_off >= 0
-                                && arena.as_stack_offset(*addr)
-                                    == Some((StackSpace::CallerStack, ret_off))
-                                && !state
-                                    .stack
-                                    .slots
-                                    .contains_key(&(StackSpace::CallerStack, lo_slot))
-                                && !state
-                                    .stack
-                                    .slots
-                                    .contains_key(&(StackSpace::CallerStack, hi_slot))
+                                && arena.as_stack_offset(*addr) == Some((StackSpace::CallerStack, ret_off))
+                                && !state.stack.slots.contains_key(&(StackSpace::CallerStack, lo_slot))
+                                && !state.stack.slots.contains_key(&(StackSpace::CallerStack, hi_slot))
                             {
                                 let pending = state.collect_pending_caller_stores(rsp_delta);
                                 break IrTerm::ExitRet {
@@ -5783,14 +5224,7 @@ fn lift_vm_entry_cfg_inner(
                     // Restore pre-ret RSP so jumping back to `cur_ip` (`ret` / `ret imm16`)
                     // executes the original return with the exact pre-ret stack pointer.
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, rsp);
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        "unresolved_ret".into(),
-                    );
+                    break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "unresolved_ret".into());
                 }
                 FlowControl::Next => {
                     let is_non_access = matches!(
@@ -5806,8 +5240,7 @@ fn lift_vm_entry_cfg_inner(
                             | Mnemonic::Prefetchwt1
                     );
                     let has_mem_op = (0..ins.op_count()).any(|i| ins.op_kind(i) == OpKind::Memory);
-                    if has_mem_op && !is_non_access && blocks.len() + 2 <= cfg.max_blocks_per_entry
-                    {
+                    if has_mem_op && !is_non_access && blocks.len() + 2 <= cfg.max_blocks_per_entry {
                         let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
                         if arena.as_stack_offset(ea).is_none() && arena.as_const(ea).is_none() {
                             let is_xmm_mem = matches!(
@@ -5821,16 +5254,11 @@ fn lift_vm_entry_cfg_inner(
                                     | Mnemonic::Pshufd
                             );
                             let mem_writes = ins.op0_kind() == OpKind::Memory
-                                && !matches!(
-                                    m,
-                                    Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt | Mnemonic::Push
-                                );
+                                && !matches!(m, Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Bt | Mnemonic::Push);
                             let w = ins.memory_size().size() as u8;
                             let mut handled_branchlessly = false;
                             if !is_xmm_mem && (1..=8).contains(&w) {
-                                if let Some((_, ea1, ea0)) =
-                                    try_resolve_select_mem_pair(&mut arena, ea)
-                                {
+                                if let Some((_, ea1, ea0)) = try_resolve_select_mem_pair(&mut arena, ea) {
                                     handled_branchlessly = if !mem_writes {
                                         is_pure_nonfaulting_read_addr(&arena, view, ea1, w)
                                             && is_pure_nonfaulting_read_addr(&arena, view, ea0, w)
@@ -5848,10 +5276,8 @@ fn lift_vm_entry_cfg_inner(
                                     let mut s_f = state.clone();
                                     s_f.ip = cur_ip;
                                     specialize_sym_state(&mut arena, &mut s_f, cond, false);
-                                    let ea_t =
-                                        eval_mem_ea(&s_t, &mut arena, view.bitness, &ins, next_ip);
-                                    let ea_f =
-                                        eval_mem_ea(&s_f, &mut arena, view.bitness, &ins, next_ip);
+                                    let ea_t = eval_mem_ea(&s_t, &mut arena, view.bitness, &ins, next_ip);
+                                    let ea_f = eval_mem_ea(&s_f, &mut arena, view.bitness, &ins, next_ip);
                                     if ea_t != ea && ea_f != ea {
                                         let taken_id = enqueue_vm_block(
                                             s_t,
@@ -5878,8 +5304,7 @@ fn lift_vm_entry_cfg_inner(
                     // Still an address in an aligned frame but no fixed slot (the block
                     // budget is spent, or it is no two-way choice): the frame's memory is
                     // only symbolic here, so hand this instruction back to the VM.
-                    if has_mem_op && !is_non_access && !matches!(m, Mnemonic::Push | Mnemonic::Pop)
-                    {
+                    if has_mem_op && !is_non_access && !matches!(m, Mnemonic::Push | Mnemonic::Pop) {
                         let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
                         if arena.as_stack_offset(ea).is_none()
                             && expr_contains_aligned_base(&arena, ea)
@@ -5896,16 +5321,7 @@ fn lift_vm_entry_cfg_inner(
                         }
                     }
                 }
-                other => {
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_flow_{other:?}_{m:?}"),
-                    );
-                }
+                other => break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_flow_{other:?}_{m:?}")),
             }
 
             // Regular instructions (FlowControl::Next)
@@ -5960,9 +5376,7 @@ fn lift_vm_entry_cfg_inner(
                         && ins.op0_kind() == OpKind::Register
                         && ins.op0_register() == Register::CR8
                     {
-                        let Some(val) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                        else {
+                        let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                             break IrTerm::Bailout("mov_cr8_src".into());
                         };
                         state.cr8_ver += 1;
@@ -5973,145 +5387,66 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         // An operand it does not model (a control or debug register, ...):
                         // nothing is changed yet, so the original runs this instruction.
-                        let Some(val) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                        else {
-                            break exit_to_vm_or_bailout(
-                                cfg,
-                                &state,
-                                &mut arena,
-                                view,
-                                cur_ip,
-                                "mov_src".into(),
-                            );
+                        let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
+                            break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "mov_src".into());
                         };
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            val,
-                        ) {
-                            break exit_to_vm_or_bailout(
-                                cfg,
-                                &state,
-                                &mut arena,
-                                view,
-                                cur_ip,
-                                "mov_dst".into(),
-                            );
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, val) {
+                            break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "mov_dst".into());
                         }
                     }
                 }
                 Mnemonic::Movzx => {
                     let src_w = op_width_bytes(&ins, view.bitness, 1);
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            "movzx_src".into(),
-                        );
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "movzx_src".into());
                     };
                     let masked = arena.zext_mask(val, src_w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        masked,
-                    ) {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            "movzx_dst".into(),
-                        );
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, masked) {
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "movzx_dst".into());
                     }
                 }
                 Mnemonic::Movsx | Mnemonic::Movsxd => {
                     let src_w = op_width_bytes(&ins, view.bitness, 1);
                     let dst_w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            "movsx_src".into(),
-                        );
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "movsx_src".into());
                     };
                     let ext = arena.sext(val, src_w * 8);
                     let final_v = arena.zext_mask(ext, dst_w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        final_v,
-                    ) {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            "movsx_dst".into(),
-                        );
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, final_v) {
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, "movsx_dst".into());
                     }
                 }
                 Mnemonic::Cdqe => {
-                    let eax =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low32);
+                    let eax = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low32);
                     let r = arena.sext(eax, 32);
                     state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Full64, r);
                 }
                 Mnemonic::Cwde => {
-                    let ax_v =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low16);
+                    let ax_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low16);
                     let r = arena.sext(ax_v, 16);
                     state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Low32, r);
                 }
                 Mnemonic::Cbw => {
-                    let al_v =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low8);
+                    let al_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low8);
                     let r = arena.sext(al_v, 8);
                     state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Low16, r);
                 }
                 Mnemonic::Cwd => {
-                    let ax_v =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low16);
+                    let ax_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low16);
                     let s = arena.sext(ax_v, 16);
                     let sign = arena.shr_const(s, 16);
                     let mask = arena.zext_mask(sign, 2);
                     state.write_reg(&mut arena, ArchReg::Rdx, RegSlice::Low16, mask);
                 }
                 Mnemonic::Cdq => {
-                    let eax =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low32);
+                    let eax = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Low32);
                     let s = arena.sext(eax, 32);
                     let sign = arena.shr_const(s, 32);
                     state.write_reg(&mut arena, ArchReg::Rdx, RegSlice::Low32, sign);
                 }
                 Mnemonic::Cqo => {
-                    let rax_v =
-                        state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Full64);
+                    let rax_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, RegSlice::Full64);
                     let sh = arena.const_u64(63);
                     let sign = arena.sar(rax_v, sh);
                     state.write_reg(&mut arena, ArchReg::Rdx, RegSlice::Full64, sign);
@@ -6125,9 +5460,7 @@ fn lift_vm_entry_cfg_inner(
                     };
                     let v = state.read_reg(&mut arena, view.bitness, ar, sl);
                     let res = match (arena.as_const(v), sl) {
-                        (Some(c), RegSlice::Low32) => {
-                            arena.const_u64((c as u32).swap_bytes() as u64)
-                        }
+                        (Some(c), RegSlice::Low32) => arena.const_u64((c as u32).swap_bytes() as u64),
                         (Some(c), RegSlice::Full64) => arena.const_u64(c.swap_bytes()),
                         (None, RegSlice::Low32) => symbolic_bswap(&mut arena, v, 4),
                         (None, RegSlice::Full64) => symbolic_bswap(&mut arena, v, 8),
@@ -6137,61 +5470,32 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Lea => {
                     let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        ea,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, ea) {
                         break IrTerm::Bailout("lea_dst".into());
                     }
                 }
                 Mnemonic::Xchg => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("xchg_op0".into());
                     };
-                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("xchg_op1".into());
                     };
                     let m0 = arena.zext_mask(v0, w);
                     let m1 = arena.zext_mask(v1, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        m1,
-                    ) || !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        1,
-                        m0,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, m1)
+                        || !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 1, m0)
+                    {
                         break IrTerm::Bailout("xchg_write".into());
                     }
                 }
                 Mnemonic::Xadd => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("xadd_op0".into());
                     };
-                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("xadd_op1".into());
                     };
                     let m0 = arena.zext_mask(v0, w);
@@ -6203,46 +5507,16 @@ fn lift_vm_entry_cfg_inner(
                     // and computing a memory op0's EA beforehand prevents op1 writes from shifting the EA.
                     if ins.op0_kind() == OpKind::Memory {
                         let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            1,
-                            m0,
-                        ) {
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 1, m0) {
                             break IrTerm::Bailout("xadd_write".into());
                         }
                         write_memory_expr(&mut state, &mut arena, &mut effects, ea, w, res);
-                    } else if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        1,
-                        m0,
-                    ) || !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    } else if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 1, m0)
+                        || !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res)
+                    {
                         break IrTerm::Bailout("xadd_write".into());
                     }
-                    state.set_flags(FlagState::Add {
-                        lhs: m0,
-                        rhs: m1,
-                        res,
-                        width: w,
-                    });
+                    state.set_flags(FlagState::Add { lhs: m0, rhs: m1, res, width: w });
                 }
                 Mnemonic::Push => {
                     let w = if ins.op0_kind() == OpKind::Register {
@@ -6250,8 +5524,7 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         word_bytes
                     };
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("push_op".into());
                     };
                     let new_rsp = arena.sub_const(state.reg_full(ArchReg::Rsp), w as u64);
@@ -6264,16 +5537,7 @@ fn lift_vm_entry_cfg_inner(
                     let val = read_memory_expr(view, &mut state, &mut arena, old_rsp, w);
                     let new_rsp = arena.add_const(old_rsp, w as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        val,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, val) {
                         break IrTerm::Bailout("pop_dst".into());
                     }
                 }
@@ -6284,22 +5548,15 @@ fn lift_vm_entry_cfg_inner(
                     // unknown value, every exit that writes the VM context was rejected).
                     // `entry_flags_clobbered` is about the hardware flags in later blocks,
                     // not about the value, so it does not matter here.
-                    let rfl = if view.bitness == 64
-                        && matches!(state.flags, FlagState::Entry)
-                        && !state.system_flags_changed
-                    {
+                    let rfl = if view.bitness == 64 && matches!(state.flags, FlagState::Entry) && !state.system_flags_changed {
                         arena.entry_rflags()
-                    } else if let Some(v) = (view.bitness == 64)
-                        .then(|| composed_rflags(&state, &mut arena))
-                        .flatten()
-                    {
+                    } else if let Some(v) = (view.bitness == 64).then(|| composed_rflags(&state, &mut arena)).flatten() {
                         v
                     } else {
                         arena.opaque()
                     };
                     if !matches!(state.flags, FlagState::Unknown)
-                        && (!matches!(state.flags, FlagState::Entry)
-                            || !state.entry_flags_clobbered)
+                        && (!matches!(state.flags, FlagState::Entry) || !state.entry_flags_clobbered)
                     {
                         if state.saved_rflags.len() >= 8 {
                             state.saved_rflags.remove(0);
@@ -6313,14 +5570,7 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let new_rsp = arena.sub_const(state.reg_full(ArchReg::Rsp), word_bytes as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
-                    write_memory_expr(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        new_rsp,
-                        word_bytes,
-                        rfl,
-                    );
+                    write_memory_expr(&mut state, &mut arena, &mut effects, new_rsp, word_bytes, rfl);
                 }
                 Mnemonic::Popfq | Mnemonic::Popfd => {
                     let old_rsp = state.reg_full(ArchReg::Rsp);
@@ -6400,35 +5650,22 @@ fn lift_vm_entry_cfg_inner(
                 | Mnemonic::Cmovp
                 | Mnemonic::Cmovnp => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("cmov_dst_read".into());
                     };
-                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("cmov_src_read".into());
                     };
                     let m_src = arena.zext_mask(src_v, w);
                     let m_dst = arena.zext_mask(dst_v, w);
-                    let sel = if let Some(cond) =
-                        eval_cond_for_mnemonic_as(&state, &mut arena, m, true)
-                    {
+                    let sel = if let Some(cond) = eval_cond_for_mnemonic_as(&state, &mut arena, m, true) {
                         arena.select(cond, m_src, m_dst)
                     } else if m_src == m_dst {
                         m_dst
                     } else {
                         arena.opaque()
                     };
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        sel,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, sel) {
                         break IrTerm::Bailout("cmov_write".into());
                     }
                 }
@@ -6450,16 +5687,7 @@ fn lift_vm_entry_cfg_inner(
                 | Mnemonic::Setnp => {
                     let cond = eval_cond_for_mnemonic_as(&state, &mut arena, m, true)
                         .unwrap_or_else(|| arena.opaque());
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        cond,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, cond) {
                         break IrTerm::Bailout("setcc_write".into());
                     }
                 }
@@ -6467,12 +5695,10 @@ fn lift_vm_entry_cfg_inner(
                 // Comparisons
                 Mnemonic::Cmp => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("cmp_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("cmp_rhs".into());
                     };
                     let mrhs = if ins.op1_kind().is_imm() && w < 8 {
@@ -6480,20 +5706,14 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         rhs
                     };
-                    state.set_flags(FlagState::SubCmp {
-                        lhs,
-                        rhs: mrhs,
-                        width: w,
-                    });
+                    state.set_flags(FlagState::SubCmp { lhs, rhs: mrhs, width: w });
                 }
                 Mnemonic::Test => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("test_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("test_rhs".into());
                     };
                     let ml = arena.zext_mask(lhs, w);
@@ -6505,12 +5725,10 @@ fn lift_vm_entry_cfg_inner(
                 // ALU binary / unary
                 Mnemonic::Add | Mnemonic::Adc => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("add_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("add_rhs".into());
                     };
                     let mut sum_rhs = rhs;
@@ -6523,19 +5741,9 @@ fn lift_vm_entry_cfg_inner(
                                 // the saved entry RFLAGS): lhs + rhs + CF, and the carry out
                                 // exactly - not the `Add` flags, whose CF would be wrong
                                 // for a carry-in of 1 and r == lhs.
-                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
-                                else {
+                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b) else {
                                     let res = arena.opaque();
-                                    if !write_operand(
-                                        &mut state,
-                                        &mut arena,
-                                        &mut effects,
-                                        view.bitness,
-                                        &ins,
-                                        next_ip,
-                                        0,
-                                        res,
-                                    ) {
+                                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                         break IrTerm::Bailout("adc_write".into());
                                     }
                                     state.set_flags(FlagState::Unknown);
@@ -6546,16 +5754,7 @@ fn lift_vm_entry_cfg_inner(
                                 let s1 = arena.add(zl, zrh);
                                 let s2 = arena.add(s1, cf_in);
                                 let res = arena.zext_mask(s2, w);
-                                if !write_operand(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    view.bitness,
-                                    &ins,
-                                    next_ip,
-                                    0,
-                                    res,
-                                ) {
+                                if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                     break IrTerm::Bailout("adc_write".into());
                                 }
                                 // CF' = r < lhs  |  (CF & r == lhs)
@@ -6570,33 +5769,17 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let sum = arena.add(lhs, sum_rhs);
                     let res = arena.zext_mask(sum, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("add_write".into());
                     }
-                    state.set_flags(FlagState::Add {
-                        lhs,
-                        rhs: sum_rhs,
-                        res,
-                        width: w,
-                    });
+                    state.set_flags(FlagState::Add { lhs, rhs: sum_rhs, res, width: w });
                 }
                 Mnemonic::Sub | Mnemonic::Sbb => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("sub_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("sub_rhs".into());
                     };
                     let mut sub_rhs = rhs;
@@ -6605,9 +5788,7 @@ fn lift_vm_entry_cfg_inner(
                             Some(false) => {}
                             Some(true) => sub_rhs = arena.add_const(rhs, 1),
                             None => {
-                                if let Some(cf_expr) =
-                                    state.cond_value(&mut arena, ConditionCode::b)
-                                {
+                                if let Some(cf_expr) = state.cond_value(&mut arena, ConditionCode::b) {
                                     if ins.op0_kind() == OpKind::Register
                                         && ins.op1_kind() == OpKind::Register
                                         && ins.op0_register() == ins.op1_register()
@@ -6615,35 +5796,16 @@ fn lift_vm_entry_cfg_inner(
                                         // sbb reg, reg -> -CF
                                         let neg_cf = arena.neg(cf_expr);
                                         let res = arena.zext_mask(neg_cf, w);
-                                        let _ = write_operand(
-                                            &mut state,
-                                            &mut arena,
-                                            &mut effects,
-                                            view.bitness,
-                                            &ins,
-                                            next_ip,
-                                            0,
-                                            res,
-                                        );
+                                        let _ = write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res);
                                         state.set_flags(FlagState::Unknown);
                                         continue;
                                     }
                                 }
                                 // Borrow known only as an expression: lhs - rhs - CF, and the
                                 // borrow out exactly.
-                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
-                                else {
+                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b) else {
                                     let res = arena.opaque();
-                                    if !write_operand(
-                                        &mut state,
-                                        &mut arena,
-                                        &mut effects,
-                                        view.bitness,
-                                        &ins,
-                                        next_ip,
-                                        0,
-                                        res,
-                                    ) {
+                                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                         break IrTerm::Bailout("sbb_write".into());
                                     }
                                     state.set_flags(FlagState::Unknown);
@@ -6654,16 +5816,7 @@ fn lift_vm_entry_cfg_inner(
                                 let d1 = arena.sub(zl, zrh);
                                 let d2 = arena.sub(d1, cf_in);
                                 let res = arena.zext_mask(d2, w);
-                                if !write_operand(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    view.bitness,
-                                    &ins,
-                                    next_ip,
-                                    0,
-                                    res,
-                                ) {
+                                if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                     break IrTerm::Bailout("sbb_write".into());
                                 }
                                 // CF' = lhs < rhs  |  (CF & lhs == rhs)
@@ -6678,28 +5831,14 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let diff = arena.sub(lhs, sub_rhs);
                     let res = arena.zext_mask(diff, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("sub_write".into());
                     }
-                    state.set_flags(FlagState::SubCmp {
-                        lhs,
-                        rhs: sub_rhs,
-                        width: w,
-                    });
+                    state.set_flags(FlagState::SubCmp { lhs, rhs: sub_rhs, width: w });
                 }
                 Mnemonic::Inc | Mnemonic::Dec => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("incdec_op".into());
                     };
                     let res_full = if m == Mnemonic::Inc {
@@ -6709,16 +5848,7 @@ fn lift_vm_entry_cfg_inner(
                     };
                     let res = arena.zext_mask(res_full, w);
                     let prev_cf = state.cond_value(&mut arena, ConditionCode::b);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("incdec_write".into());
                     }
                     state.set_flags(FlagState::IncDec {
@@ -6730,67 +5860,40 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Neg => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("neg_op".into());
                     };
                     let zero = arena.const_u64(0);
                     let neg_v = arena.neg(lhs);
                     let res = arena.zext_mask(neg_v, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("neg_write".into());
                     }
-                    state.set_flags(FlagState::SubCmp {
-                        lhs: zero,
-                        rhs: lhs,
-                        width: w,
-                    });
+                    state.set_flags(FlagState::SubCmp { lhs: zero, rhs: lhs, width: w });
                 }
                 Mnemonic::Not => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("not_op".into());
                     };
                     let not_v = arena.not(lhs);
                     let res = arena.zext_mask(not_v, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("not_write".into());
                     }
                 }
                 Mnemonic::And => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("and_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("and_rhs".into());
                     };
                     // Detect `and rsp, -16` stack frame alignment! (Done on a copy that
                     // becomes RSP later: `adopt_rsp_alignment`.)
                     if ins.op0_kind() == OpKind::Register
-                        && ArchReg::from_iced(ins.op0_register())
-                            .is_some_and(|(r, _)| r == ArchReg::Rsp)
+                        && ArchReg::from_iced(ins.op0_register()).is_some_and(|(r, _)| r == ArchReg::Rsp)
                         && arena.as_const(rhs).is_some_and(|m_val| {
                             let s = m_val as i64;
                             s < 0 && s >= -256 && s.abs().count_ones() == 1
@@ -6804,14 +5907,8 @@ fn lift_vm_entry_cfg_inner(
                         if let (Some((StackSpace::AlignedScratch(p), poff)), Some(mask)) =
                             (arena.as_stack_offset(lhs), arena.as_const(rhs))
                         {
-                            let parent_mask =
-                                state.aligned_defs.get(p as usize).map(|d| d.2 as i64);
-                            let parent_fixed = state
-                                .aligned_dyn
-                                .get(p as usize)
-                                .copied()
-                                .flatten()
-                                .is_none();
+                            let parent_mask = state.aligned_defs.get(p as usize).map(|d| d.2 as i64);
+                            let parent_fixed = state.aligned_dyn.get(p as usize).copied().flatten().is_none();
                             if parent_fixed && parent_mask.is_some_and(|pm| pm <= mask as i64) {
                                 let pb = arena.aligned_base(p);
                                 let off = arena.const_u64((poff & mask as i64) as u64);
@@ -6823,9 +5920,7 @@ fn lift_vm_entry_cfg_inner(
                         }
                         let aid = state.next_aligned_id;
                         state.next_aligned_id += 1;
-                        if let (Some((parent, poff)), Some(mask)) =
-                            (arena.as_stack_offset(lhs), arena.as_const(rhs))
-                        {
+                        if let (Some((parent, poff)), Some(mask)) = (arena.as_stack_offset(lhs), arena.as_const(rhs)) {
                             debug_assert_eq!(state.aligned_defs.len(), aid as usize);
                             state.aligned_defs.push((parent, poff, mask));
                             state.aligned_dyn.push(None);
@@ -6841,42 +5936,22 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let and_v = arena.and(lhs, rhs);
                     let res = arena.zext_mask(and_v, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("and_write".into());
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
                 Mnemonic::Or => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("or_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("or_rhs".into());
                     };
                     let or_v = arena.or(lhs, rhs);
                     let res = arena.zext_mask(or_v, w);
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("or_write".into());
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
@@ -6889,29 +5964,16 @@ fn lift_vm_entry_cfg_inner(
                     {
                         arena.const_u64(0)
                     } else {
-                        let Some(lhs) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                        else {
+                        let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                             break IrTerm::Bailout("xor_lhs".into());
                         };
-                        let Some(rhs) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                        else {
+                        let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                             break IrTerm::Bailout("xor_rhs".into());
                         };
                         let xor_v = arena.xor(lhs, rhs);
                         arena.zext_mask(xor_v, w)
                     };
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("xor_write".into());
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
@@ -6920,23 +5982,11 @@ fn lift_vm_entry_cfg_inner(
                     let w = op_width_bytes(&ins, view.bitness, 0);
                     match ins.op_count() {
                         1 => {
-                            let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                            else {
+                            let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                                 break IrTerm::Bailout("imul1_op".into());
                             };
-                            let rax_v = state.read_reg(
-                                &mut arena,
-                                view.bitness,
-                                ArchReg::Rax,
-                                if w == 8 {
-                                    RegSlice::Full64
-                                } else {
-                                    RegSlice::Low32
-                                },
-                            );
-                            if let (Some(a), Some(b)) = (arena.as_const(rax_v), arena.as_const(rhs))
-                            {
+                            let rax_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, if w == 8 { RegSlice::Full64 } else { RegSlice::Low32 });
+                            if let (Some(a), Some(b)) = (arena.as_const(rax_v), arena.as_const(rhs)) {
                                 if w == 8 {
                                     let prod = (a as i64 as i128).wrapping_mul(b as i64 as i128);
                                     let lo = arena.const_u64(prod as u64);
@@ -6954,64 +6004,34 @@ fn lift_vm_entry_cfg_inner(
                                 let mv = arena.mul(rax_v, rhs);
                                 let lo = arena.zext_mask(mv, w);
                                 let hi = mul_high_half(&mut arena, rax_v, rhs, w, true);
-                                let sl = if w == 8 {
-                                    RegSlice::Full64
-                                } else {
-                                    RegSlice::Low32
-                                };
+                                let sl = if w == 8 { RegSlice::Full64 } else { RegSlice::Low32 };
                                 state.write_reg(&mut arena, ArchReg::Rax, sl, lo);
                                 state.write_reg(&mut arena, ArchReg::Rdx, sl, hi);
                             }
                         }
                         2 => {
-                            let Some(lhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                            else {
+                            let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                                 break IrTerm::Bailout("imul2_lhs".into());
                             };
-                            let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                            else {
+                            let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                                 break IrTerm::Bailout("imul2_rhs".into());
                             };
                             let mv = arena.mul(lhs, rhs);
                             let res = arena.zext_mask(mv, w);
-                            if !write_operand(
-                                &mut state,
-                                &mut arena,
-                                &mut effects,
-                                view.bitness,
-                                &ins,
-                                next_ip,
-                                0,
-                                res,
-                            ) {
+                            if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                 break IrTerm::Bailout("imul2_write".into());
                             }
                         }
                         3 => {
-                            let Some(lhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                            else {
+                            let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                                 break IrTerm::Bailout("imul3_lhs".into());
                             };
-                            let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 2)
-                            else {
+                            let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 2) else {
                                 break IrTerm::Bailout("imul3_rhs".into());
                             };
                             let mv = arena.mul(lhs, rhs);
                             let res = arena.zext_mask(mv, w);
-                            if !write_operand(
-                                &mut state,
-                                &mut arena,
-                                &mut effects,
-                                view.bitness,
-                                &ins,
-                                next_ip,
-                                0,
-                                res,
-                            ) {
+                            if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                                 break IrTerm::Bailout("imul3_write".into());
                             }
                         }
@@ -7021,15 +6041,10 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Mul => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("mul_op".into());
                     };
-                    let sl = if w == 8 {
-                        RegSlice::Full64
-                    } else {
-                        RegSlice::Low32
-                    };
+                    let sl = if w == 8 { RegSlice::Full64 } else { RegSlice::Low32 };
                     let rax_v = state.read_reg(&mut arena, view.bitness, ArchReg::Rax, sl);
                     if let (Some(a), Some(b)) = (arena.as_const(rax_v), arena.as_const(rhs)) {
                         if w == 8 {
@@ -7054,17 +6069,11 @@ fn lift_vm_entry_cfg_inner(
                     }
                     state.set_flags(FlagState::Unknown);
                 }
-                Mnemonic::Shl
-                | Mnemonic::Sal
-                | Mnemonic::Shr
-                | Mnemonic::Sar
-                | Mnemonic::Rol
-                | Mnemonic::Ror => {
+                Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar | Mnemonic::Rol | Mnemonic::Ror => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
                     let bits = (w as u32) * 8;
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("shift_lhs".into());
                     };
                     let cnt_raw = if ins.op_count() == 1 {
@@ -7084,41 +6093,21 @@ fn lift_vm_entry_cfg_inner(
                             Mnemonic::Rol => arena.rol(lhs, cnt_masked),
                             _ => arena.ror(lhs, cnt_masked),
                         }
-                    } else if let (Some(lv), Some(cv)) =
-                        (arena.as_const(lhs), arena.as_const(cnt_masked))
-                    {
+                    } else if let (Some(lv), Some(cv)) = (arena.as_const(lhs), arena.as_const(cnt_masked)) {
                         let c = (cv & 31) as u32;
                         let r = match (m, w) {
                             (Mnemonic::Shl | Mnemonic::Sal, 1) => {
-                                if c >= 8 {
-                                    0
-                                } else {
-                                    ((lv as u8) << c) as u64
-                                }
+                                if c >= 8 { 0 } else { ((lv as u8) << c) as u64 }
                             }
                             (Mnemonic::Shl | Mnemonic::Sal, 2) => {
-                                if c >= 16 {
-                                    0
-                                } else {
-                                    ((lv as u16) << c) as u64
-                                }
+                                if c >= 16 { 0 } else { ((lv as u16) << c) as u64 }
                             }
-                            (Mnemonic::Shl | Mnemonic::Sal, _) => {
-                                ((lv as u32).wrapping_shl(c)) as u64
-                            }
+                            (Mnemonic::Shl | Mnemonic::Sal, _) => ((lv as u32).wrapping_shl(c)) as u64,
                             (Mnemonic::Shr, 1) => {
-                                if c >= 8 {
-                                    0
-                                } else {
-                                    ((lv as u8) >> c) as u64
-                                }
+                                if c >= 8 { 0 } else { ((lv as u8) >> c) as u64 }
                             }
                             (Mnemonic::Shr, 2) => {
-                                if c >= 16 {
-                                    0
-                                } else {
-                                    ((lv as u16) >> c) as u64
-                                }
+                                if c >= 16 { 0 } else { ((lv as u16) >> c) as u64 }
                             }
                             (Mnemonic::Shr, 4) => ((lv as u32).wrapping_shr(c)) as u64,
                             (Mnemonic::Sar, 1) => ((lv as i8) >> c.min(7)) as u8 as u64,
@@ -7188,16 +6177,7 @@ fn lift_vm_entry_cfg_inner(
                             _ => arena.opaque(),
                         }
                     };
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("shift_write".into());
                     }
                     match arena.as_const(cnt_masked) {
@@ -7271,12 +6251,7 @@ fn lift_vm_entry_cfg_inner(
                             } else {
                                 None
                             };
-                            state.set_flags(FlagState::Shift {
-                                res,
-                                width: w,
-                                cf,
-                                of,
-                            });
+                            state.set_flags(FlagState::Shift { res, width: w, cf, of });
                         }
                         None => state.set_flags(FlagState::Unknown),
                     }
@@ -7284,8 +6259,7 @@ fn lift_vm_entry_cfg_inner(
                 Mnemonic::Rcl | Mnemonic::Rcr => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("rc_lhs".into());
                     };
                     let cnt_raw = if ins.op_count() == 1 {
@@ -7308,16 +6282,7 @@ fn lift_vm_entry_cfg_inner(
                         let (res_u64, cf_out) =
                             eval_rotate_through_carry(m == Mnemonic::Rcl, w, lv, cv, cf_in);
                         let res = arena.const_u64(res_u64);
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            res,
-                        ) {
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                             break IrTerm::Bailout("rc_write".into());
                         }
                         state.set_carry_override(arena.const_u64(u64::from(cf_out)), Some(None));
@@ -7358,31 +6323,13 @@ fn lift_vm_entry_cfg_inner(
                             }
                             (arena.zext_mask(acc, w), cf_out)
                         };
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            res,
-                        ) {
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                             break IrTerm::Bailout("rc_write".into());
                         }
                         state.set_carry_override(cf_out, Some(None));
                     } else {
                         let opq = arena.opaque();
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            opq,
-                        ) {
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, opq) {
                             break IrTerm::Bailout("rc_write".into());
                         }
                         state.set_flags(FlagState::Unknown);
@@ -7392,12 +6339,10 @@ fn lift_vm_entry_cfg_inner(
                 // Bit test/scan & modify
                 Mnemonic::Bt => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("bt_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("bt_rhs".into());
                     };
                     let bit_idx = if ins.op0_kind() == OpKind::Memory {
@@ -7416,8 +6361,7 @@ fn lift_vm_entry_cfg_inner(
                         break IrTerm::Bailout("bt_width".into());
                     }
                     let bits = (w as u64) * 8;
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("bt_rhs".into());
                     };
                     let idx_expr = if ins.op0_kind() == OpKind::Memory {
@@ -7434,8 +6378,7 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         arena.and_const(rhs, bits - 1)
                     };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("bt_lhs".into());
                     };
                     let lhs_m = arena.zext_mask(lhs, w);
@@ -7460,16 +6403,7 @@ fn lift_vm_entry_cfg_inner(
                             arena.zext_mask(tog, w)
                         }
                     };
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        new_val,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, new_val) {
                         break IrTerm::Bailout("bt_write".into());
                     }
                     let shifted = if let Some(b) = arena.as_const(idx_expr) {
@@ -7487,9 +6421,7 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let bits = (w as u64) * 8;
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
-                    let Some(cnt_raw) =
-                        read_operand(view, &mut state, &mut arena, &ins, next_ip, 2)
-                    else {
+                    let Some(cnt_raw) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 2) else {
                         break IrTerm::Bailout("shld_cnt".into());
                     };
                     let Some(cnt_v) = arena.as_const(cnt_raw) else {
@@ -7503,27 +6435,16 @@ fn lift_vm_entry_cfg_inner(
                         // Architecturally undefined on 16-bit operands when count > 16; emit opaque so dead
                         // VMProtect junk vanishes while any live use is still rejected by soundness validation.
                         let opq = arena.opaque();
-                        if !write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            opq,
-                        ) {
+                        if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, opq) {
                             break IrTerm::Bailout("shld_write".into());
                         }
                         state.set_flags(FlagState::Unknown);
                         continue;
                     }
-                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
-                    else {
+                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) else {
                         break IrTerm::Bailout("shld_dst".into());
                     };
-                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("shld_src".into());
                     };
                     let dm = arena.zext_mask(dst_v, w);
@@ -7541,33 +6462,20 @@ fn lift_vm_entry_cfg_inner(
                         let comb = arena.or(lo, hi);
                         arena.zext_mask(comb, w)
                     };
-                    if !write_operand(
-                        &mut state,
-                        &mut arena,
-                        &mut effects,
-                        view.bitness,
-                        &ins,
-                        next_ip,
-                        0,
-                        res,
-                    ) {
+                    if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, res) {
                         break IrTerm::Bailout("shld_write".into());
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
                 Mnemonic::Bsf | Mnemonic::Bsr => {
                     let w = op_width_bytes(&ins, view.bitness, 1);
-                    let Some(src) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
-                    else {
+                    let Some(src) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                         break IrTerm::Bailout("bitscan_src".into());
                     };
                     let masked = arena.zext_mask(src, w);
                     if let Some(v) = arena.as_const(masked) {
                         if v == 0 {
-                            state.set_flags(FlagState::TestBitwise {
-                                val: arena.const_u64(0),
-                                width: w,
-                            });
+                            state.set_flags(FlagState::TestBitwise { val: arena.const_u64(0), width: w });
                         } else {
                             let bit = if m == Mnemonic::Bsf {
                                 v.trailing_zeros() as u64
@@ -7575,33 +6483,12 @@ fn lift_vm_entry_cfg_inner(
                                 63 - v.leading_zeros() as u64
                             };
                             let b = arena.const_u64(bit);
-                            let _ = write_operand(
-                                &mut state,
-                                &mut arena,
-                                &mut effects,
-                                view.bitness,
-                                &ins,
-                                next_ip,
-                                0,
-                                b,
-                            );
-                            state.set_flags(FlagState::TestBitwise {
-                                val: masked,
-                                width: w,
-                            });
+                            let _ = write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, b);
+                            state.set_flags(FlagState::TestBitwise { val: masked, width: w });
                         }
                     } else {
                         let o = arena.opaque();
-                        let _ = write_operand(
-                            &mut state,
-                            &mut arena,
-                            &mut effects,
-                            view.bitness,
-                            &ins,
-                            next_ip,
-                            0,
-                            o,
-                        );
+                        let _ = write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, o);
                         state.set_flags(FlagState::Unknown);
                     }
                 }
@@ -7613,9 +6500,7 @@ fn lift_vm_entry_cfg_inner(
                             let Some(d) = ArchReg::xmm_index(ins.op0_register()) else {
                                 break IrTerm::Bailout("xmm_load_dst".into());
                             };
-                            let Some(pair) =
-                                read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1)
-                            else {
+                            let Some(pair) = read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1) else {
                                 break IrTerm::Bailout("xmm_load_src".into());
                             };
                             state.xmms[d as usize] = pair;
@@ -7627,30 +6512,14 @@ fn lift_vm_entry_cfg_inner(
                             let xval = state.xmms[s as usize];
                             let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
                             if let Some((space, off)) = stack_slot_addr(&arena, ea) {
-                                state
-                                    .stack
-                                    .write_xmm(&mut arena, space, off, xval, state.mem_ver);
+                                state.stack.write_xmm(&mut arena, space, off, xval, state.mem_ver);
                                 if space == StackSpace::CallerStack && off >= 0 {
                                     state.mem_ver += 1;
                                 }
                             } else {
-                                write_memory_expr(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    ea,
-                                    8,
-                                    xval.0,
-                                );
+                                write_memory_expr(&mut state, &mut arena, &mut effects, ea, 8, xval.0);
                                 let ea8 = arena.add_const(ea, 8);
-                                write_memory_expr(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    ea8,
-                                    8,
-                                    xval.1,
-                                );
+                                write_memory_expr(&mut state, &mut arena, &mut effects, ea8, 8, xval.1);
                             }
                         }
                         _ => break IrTerm::Bailout("xmm_mov_ops".into()),
@@ -7663,14 +6532,7 @@ fn lift_vm_entry_cfg_inner(
                             .flatten(),
                         read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1),
                     ) else {
-                        break exit_to_vm_or_bailout(
-                            cfg,
-                            &state,
-                            &mut arena,
-                            view,
-                            cur_ip,
-                            format!("unsupported_{m:?}"),
-                        );
+                        break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_{m:?}"));
                     };
                     if m == Mnemonic::Punpcklqdq {
                         state.xmms[d as usize].1 = src.0;
@@ -7743,37 +6605,39 @@ fn lift_vm_entry_cfg_inner(
                         _ => break IrTerm::Bailout("unsupported_Movsd".into()),
                     }
                 }
-                Mnemonic::Movss => match (ins.op0_kind(), ins.op1_kind()) {
-                    (OpKind::Register, OpKind::Register) => {
-                        let (Some(d), Some(s)) = (
-                            ArchReg::xmm_index(ins.op0_register()),
-                            ArchReg::xmm_index(ins.op1_register()),
-                        ) else {
-                            break IrTerm::Bailout("unsupported_Movss".into());
-                        };
-                        let s_lo32 = arena.and_const(state.xmms[s as usize].0, 0xFFFF_FFFF);
-                        let d_hi32 = arena.and_const(state.xmms[d as usize].0, !0xFFFF_FFFFu64);
-                        state.xmms[d as usize].0 = arena.or(d_hi32, s_lo32);
+                Mnemonic::Movss => {
+                    match (ins.op0_kind(), ins.op1_kind()) {
+                        (OpKind::Register, OpKind::Register) => {
+                            let (Some(d), Some(s)) = (
+                                ArchReg::xmm_index(ins.op0_register()),
+                                ArchReg::xmm_index(ins.op1_register()),
+                            ) else {
+                                break IrTerm::Bailout("unsupported_Movss".into());
+                            };
+                            let s_lo32 = arena.and_const(state.xmms[s as usize].0, 0xFFFF_FFFF);
+                            let d_hi32 = arena.and_const(state.xmms[d as usize].0, !0xFFFF_FFFFu64);
+                            state.xmms[d as usize].0 = arena.or(d_hi32, s_lo32);
+                        }
+                        (OpKind::Register, OpKind::Memory) => {
+                            let Some(d) = ArchReg::xmm_index(ins.op0_register()) else {
+                                break IrTerm::Bailout("unsupported_Movss".into());
+                            };
+                            let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
+                            let v = read_memory_expr(view, &mut state, &mut arena, ea, 4);
+                            let z = arena.const_u64(0);
+                            state.xmms[d as usize] = (arena.zext_mask(v, 4), z);
+                        }
+                        (OpKind::Memory, OpKind::Register) => {
+                            let Some(s) = ArchReg::xmm_index(ins.op1_register()) else {
+                                break IrTerm::Bailout("unsupported_Movss".into());
+                            };
+                            let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
+                            let v = arena.zext_mask(state.xmms[s as usize].0, 4);
+                            write_memory_expr(&mut state, &mut arena, &mut effects, ea, 4, v);
+                        }
+                        _ => break IrTerm::Bailout("unsupported_Movss".into()),
                     }
-                    (OpKind::Register, OpKind::Memory) => {
-                        let Some(d) = ArchReg::xmm_index(ins.op0_register()) else {
-                            break IrTerm::Bailout("unsupported_Movss".into());
-                        };
-                        let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                        let v = read_memory_expr(view, &mut state, &mut arena, ea, 4);
-                        let z = arena.const_u64(0);
-                        state.xmms[d as usize] = (arena.zext_mask(v, 4), z);
-                    }
-                    (OpKind::Memory, OpKind::Register) => {
-                        let Some(s) = ArchReg::xmm_index(ins.op1_register()) else {
-                            break IrTerm::Bailout("unsupported_Movss".into());
-                        };
-                        let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                        let v = arena.zext_mask(state.xmms[s as usize].0, 4);
-                        write_memory_expr(&mut state, &mut arena, &mut effects, ea, 4, v);
-                    }
-                    _ => break IrTerm::Bailout("unsupported_Movss".into()),
-                },
+                }
                 Mnemonic::Movlhps | Mnemonic::Movhlps => {
                     if ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Register {
                         if let (Some(d), Some(s)) = (
@@ -7788,21 +6652,11 @@ fn lift_vm_entry_cfg_inner(
                             continue;
                         }
                     }
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_{m:?}"),
-                    );
+                    break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_{m:?}"));
                 }
                 Mnemonic::Pxor | Mnemonic::Xorps | Mnemonic::Xorpd => {
                     if ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Register {
-                        if let (Some(d), Some(s)) = (
-                            ArchReg::xmm_index(ins.op0_register()),
-                            ArchReg::xmm_index(ins.op1_register()),
-                        ) {
+                        if let (Some(d), Some(s)) = (ArchReg::xmm_index(ins.op0_register()), ArchReg::xmm_index(ins.op1_register())) {
                             if d == s {
                                 let z = arena.const_u64(0);
                                 state.xmms[d as usize] = (z, z);
@@ -7814,14 +6668,7 @@ fn lift_vm_entry_cfg_inner(
                             continue;
                         }
                     }
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_{m:?}"),
-                    );
+                    break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_{m:?}"));
                 }
                 Mnemonic::Movq | Mnemonic::Movd => {
                     let w = if m == Mnemonic::Movq { 8u8 } else { 4u8 };
@@ -7847,41 +6694,16 @@ fn lift_vm_entry_cfg_inner(
                     if ins.op1_kind() == OpKind::Register {
                         if let Some(s) = ArchReg::xmm_index(ins.op1_register()) {
                             let lo = arena.zext_mask(state.xmms[s as usize].0, w);
-                            if !write_operand(
-                                &mut state,
-                                &mut arena,
-                                &mut effects,
-                                view.bitness,
-                                &ins,
-                                next_ip,
-                                0,
-                                lo,
-                            ) {
+                            if !write_operand(&mut state, &mut arena, &mut effects, view.bitness, &ins, next_ip, 0, lo) {
                                 break IrTerm::Bailout("movq_dst".into());
                             }
                             continue;
                         }
                     }
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_{m:?}"),
-                    );
+                    break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_{m:?}"));
                 }
 
-                _ => {
-                    break exit_to_vm_or_bailout(
-                        cfg,
-                        &state,
-                        &mut arena,
-                        view,
-                        cur_ip,
-                        format!("unsupported_{m:?}"),
-                    );
-                }
+                _ => break exit_to_vm_or_bailout(cfg, &state, &mut arena, view, cur_ip, format!("unsupported_{m:?}")),
             }
         };
 
@@ -8093,85 +6915,32 @@ fn block_root_exprs(b: &LiftedBlock) -> Vec<ExprId> {
         for e in &b.effects {
             match e {
                 IrEffect::Store { addr, value, .. } => roots.extend([*addr, *value]),
-                IrEffect::AtomicCmpXchg {
-                    addr,
-                    expected_rax,
-                    desired,
-                    ..
-                } => roots.extend([*addr, *expected_rax, *desired]),
+                IrEffect::AtomicCmpXchg { addr, expected_rax, desired, .. } => roots.extend([*addr, *expected_rax, *desired]),
                 IrEffect::AtomicRmw { addr, src, .. } => roots.extend([*addr, *src]),
                 IrEffect::WriteCr8 { val, .. } => roots.push(*val),
                 IrEffect::CallNative { .. } => {}
             }
         }
-        let (regs, xmms, pending): (
-            Option<&[ExprId; 16]>,
-            Option<&[(ExprId, ExprId); 16]>,
-            &[(i64, ExprId)],
-        ) = match &b.term {
+        let (regs, xmms, pending): (Option<&[ExprId; 16]>, Option<&[(ExprId, ExprId); 16]>, &[(i64, ExprId)]) = match &b.term {
             IrTerm::CondBranch { cond, .. } => {
                 roots.push(*cond);
                 (None, None, &[])
             }
-            IrTerm::MidCall {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
+            IrTerm::MidCall { final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitRet { final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitJmp { final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitCall { final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitIndirectMem { final_regs, final_xmms, pending_caller_stores, .. } => {
+                (Some(final_regs), Some(final_xmms), pending_caller_stores.as_slice())
             }
-            | IrTerm::ExitRet {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            }
-            | IrTerm::ExitJmp {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            }
-            | IrTerm::ExitCall {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            }
-            | IrTerm::ExitIndirectMem {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => (
-                Some(final_regs),
-                Some(final_xmms),
-                pending_caller_stores.as_slice(),
-            ),
-            IrTerm::ExitComputedJmp {
-                target,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitComputedJmp { target, final_regs, final_xmms, pending_caller_stores, .. } => {
                 roots.push(*target);
-                (
-                    Some(final_regs),
-                    Some(final_xmms),
-                    pending_caller_stores.as_slice(),
-                )
+                (Some(final_regs), Some(final_xmms), pending_caller_stores.as_slice())
             }
-            IrTerm::ExitAddJmp {
-                final_regs,
-                final_xmms,
-                ..
-            } => (Some(final_regs), Some(final_xmms), &[]),
-            IrTerm::ExitToVm {
-                exit,
-                final_regs,
-                final_xmms,
-                ..
-            } => (Some(final_regs), Some(final_xmms), exit.pending.as_slice()),
+            IrTerm::ExitAddJmp { final_regs, final_xmms, .. } => (Some(final_regs), Some(final_xmms), &[]),
+            IrTerm::ExitToVm { exit, final_regs, final_xmms, .. } => {
+                (Some(final_regs), Some(final_xmms), exit.pending.as_slice())
+            }
             IrTerm::Bailout(_) => (None, None, &[]),
         };
         if let Some(r) = regs {
@@ -8311,33 +7080,10 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
         let block = &func.blocks[bi];
         for eff in &block.effects {
             match eff {
-                IrEffect::Store {
-                    addr,
-                    width,
-                    value,
-                    mem_ver_after,
-                } => {
-                    check_expr_clean(
-                        *addr,
-                        "store_addr",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    check_expr_clean(
-                        *value,
-                        "store_val",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    let sr = StoreRecord {
-                        addr: *addr,
-                        width: *width,
-                        ver_after: *mem_ver_after,
-                    };
+                IrEffect::Store { addr, width, value, mem_ver_after } => {
+                    check_expr_clean(*addr, "store_addr", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    check_expr_clean(*value, "store_val", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    let sr = StoreRecord { addr: *addr, width: *width, ver_after: *mem_ver_after };
                     cur_max_ver = cur_max_ver.max(*mem_ver_after);
                     if !cur_all_aliasing && !cur_stores.contains(&sr) {
                         if cur_stores.len() >= 64 {
@@ -8348,43 +7094,11 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                         }
                     }
                 }
-                IrEffect::AtomicCmpXchg {
-                    addr,
-                    width,
-                    expected_rax,
-                    desired,
-                    mem_ver_after,
-                    ..
-                } => {
-                    check_expr_clean(
-                        *addr,
-                        "cmpxchg_addr",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    check_expr_clean(
-                        *expected_rax,
-                        "cmpxchg_expected",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    check_expr_clean(
-                        *desired,
-                        "cmpxchg_desired",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    let sr = StoreRecord {
-                        addr: *addr,
-                        width: *width,
-                        ver_after: *mem_ver_after,
-                    };
+                IrEffect::AtomicCmpXchg { addr, width, expected_rax, desired, mem_ver_after, .. } => {
+                    check_expr_clean(*addr, "cmpxchg_addr", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    check_expr_clean(*expected_rax, "cmpxchg_expected", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    check_expr_clean(*desired, "cmpxchg_desired", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    let sr = StoreRecord { addr: *addr, width: *width, ver_after: *mem_ver_after };
                     cur_max_ver = cur_max_ver.max(*mem_ver_after);
                     if !cur_all_aliasing && !cur_stores.contains(&sr) {
                         if cur_stores.len() >= 64 {
@@ -8395,34 +7109,10 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                         }
                     }
                 }
-                IrEffect::AtomicRmw {
-                    addr,
-                    width,
-                    src,
-                    mem_ver_after,
-                    ..
-                } => {
-                    check_expr_clean(
-                        *addr,
-                        "atomic_addr",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    check_expr_clean(
-                        *src,
-                        "atomic_src",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
-                    let sr = StoreRecord {
-                        addr: *addr,
-                        width: *width,
-                        ver_after: *mem_ver_after,
-                    };
+                IrEffect::AtomicRmw { addr, width, src, mem_ver_after, .. } => {
+                    check_expr_clean(*addr, "atomic_addr", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    check_expr_clean(*src, "atomic_src", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
+                    let sr = StoreRecord { addr: *addr, width: *width, ver_after: *mem_ver_after };
                     cur_max_ver = cur_max_ver.max(*mem_ver_after);
                     if !cur_all_aliasing && !cur_stores.contains(&sr) {
                         if cur_stores.len() >= 64 {
@@ -8434,14 +7124,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     }
                 }
                 IrEffect::WriteCr8 { val, cr8_ver_after } => {
-                    check_expr_clean(
-                        *val,
-                        "write_cr8",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
+                    check_expr_clean(*val, "write_cr8", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
                     cur_cr8_ver = cur_cr8_ver.max(*cr8_ver_after);
                 }
                 IrEffect::CallNative { .. } => {
@@ -8461,14 +7144,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
          -> Result<(), String> {
             check_xmms(final_xmms, stores, all_aliasing, max_ver, max_cr8_ver)?;
             for &(_, val) in pending {
-                check_expr_clean(
-                    val,
-                    "caller_store",
-                    stores,
-                    all_aliasing,
-                    max_ver,
-                    max_cr8_ver,
-                )?;
+                check_expr_clean(val, "caller_store", stores, all_aliasing, max_ver, max_cr8_ver)?;
             }
             for r in &ArchReg::ALL[..reg_limit] {
                 if *r == ArchReg::Rsp {
@@ -8482,23 +7158,9 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
 
         match &block.term {
             IrTerm::Bailout(r) => return Err(r.clone()),
-            IrTerm::CondBranch {
-                cond,
-                taken_block,
-                fallthrough_block,
-            } => {
-                if !(bi == 0
-                    && block.effects.is_empty()
-                    && as_direct_entry_flag(&func.arena, *cond).is_some())
-                {
-                    check_expr_clean(
-                        *cond,
-                        "branch_cond",
-                        &cur_stores,
-                        cur_all_aliasing,
-                        cur_max_ver,
-                        cur_cr8_ver,
-                    )?;
+            IrTerm::CondBranch { cond, taken_block, fallthrough_block } => {
+                if !(bi == 0 && block.effects.is_empty() && as_direct_entry_flag(&func.arena, *cond).is_some()) {
+                    check_expr_clean(*cond, "branch_cond", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
                 }
                 for &succ in &[*taken_block, *fallthrough_block] {
                     let mut changed = visited_ver.insert(succ);
@@ -8535,18 +7197,8 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     }
                 }
             }
-            IrTerm::ExitRet {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            }
-            | IrTerm::ExitIndirectMem {
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitRet { final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitIndirectMem { final_regs, final_xmms, pending_caller_stores, .. } => {
                 check_exit_state(
                     final_xmms,
                     pending_caller_stores,
@@ -8557,21 +7209,8 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_cr8_ver,
                 )?;
             }
-            IrTerm::ExitComputedJmp {
-                target,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
-                check_expr_clean(
-                    *target,
-                    "jmp_target",
-                    &cur_stores,
-                    cur_all_aliasing,
-                    cur_max_ver,
-                    cur_cr8_ver,
-                )?;
+            IrTerm::ExitComputedJmp { target, final_regs, final_xmms, pending_caller_stores, .. } => {
+                check_expr_clean(*target, "jmp_target", &cur_stores, cur_all_aliasing, cur_max_ver, cur_cr8_ver)?;
                 check_exit_state(
                     final_xmms,
                     pending_caller_stores,
@@ -8582,20 +7221,8 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_cr8_ver,
                 )?;
             }
-            IrTerm::ExitJmp {
-                target_va,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            }
-            | IrTerm::ExitCall {
-                target_va,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitJmp { target_va, final_regs, final_xmms, pending_caller_stores, .. }
+            | IrTerm::ExitCall { target_va, final_regs, final_xmms, pending_caller_stores, .. } => {
                 if !view.is_executable_va(*target_va) {
                     return Err("exit_target_not_executable".into());
                 }
@@ -8609,11 +7236,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_cr8_ver,
                 )?;
             }
-            IrTerm::ExitAddJmp {
-                final_regs,
-                final_xmms,
-                ..
-            } => {
+            IrTerm::ExitAddJmp { final_regs, final_xmms, .. } => {
                 check_exit_state(
                     final_xmms,
                     &[],
@@ -8624,12 +7247,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_cr8_ver,
                 )?;
             }
-            IrTerm::ExitToVm {
-                va,
-                exit,
-                final_regs,
-                final_xmms,
-            } => {
+            IrTerm::ExitToVm { va, exit, final_regs, final_xmms } => {
                 if bitness != 64 {
                     return Err("vm_exit_32bit".into());
                 }
@@ -8648,14 +7266,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                 // Values reading slots the pending stores overwrite are read before
                 // them (`emit_block_outputs_and_jump`).
             }
-            IrTerm::MidCall {
-                target,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                cont_block,
-                ..
-            } => {
+            IrTerm::MidCall { target, final_regs, final_xmms, pending_caller_stores, cont_block, .. } => {
                 if let MidCallTarget::DirectVa(va) = target {
                     if !view.is_executable_va(*va) {
                         return Err("exit_target_not_executable".into());
@@ -8691,16 +7302,16 @@ fn split_sym_base_off(arena: &ExprArena, id: ExprId) -> (ExprId, i128) {
     match arena.get(id) {
         ExprNode::Add(lhs, rhs) => {
             if let Some(c) = arena.as_const(*rhs) {
-                (*lhs, (c as i64) as i128)
+                ( *lhs, (c as i64) as i128 )
             } else if let Some(c) = arena.as_const(*lhs) {
-                (*rhs, (c as i64) as i128)
+                ( *rhs, (c as i64) as i128 )
             } else {
                 (id, 0)
             }
         }
         ExprNode::Sub(lhs, rhs) => {
             if let Some(c) = arena.as_const(*rhs) {
-                (*lhs, -((c as i64) as i128))
+                ( *lhs, -((c as i64) as i128) )
             } else {
                 (id, 0)
             }
@@ -8709,14 +7320,7 @@ fn split_sym_base_off(arena: &ExprArena, id: ExprId) -> (ExprId, i128) {
     }
 }
 
-fn addrs_may_alias(
-    arena: &ExprArena,
-    view: &PeImageView,
-    a: ExprId,
-    aw: u8,
-    b: ExprId,
-    bw: u8,
-) -> bool {
+fn addrs_may_alias(arena: &ExprArena, view: &PeImageView, a: ExprId, aw: u8, b: ExprId, bw: u8) -> bool {
     if let (Some(va), Some(vb)) = (arena.as_const(a), arena.as_const(b)) {
         return (va as u128) < (vb as u128) + (bw as u128)
             && (vb as u128) < (va as u128) + (aw as u128);
@@ -8758,11 +7362,7 @@ fn addrs_may_alias(
 
 fn push_expr_children(node: &ExprNode, st: &mut Vec<ExprId>) {
     match node {
-        ExprNode::Load { addr, .. }
-        | ExprNode::Not(addr)
-        | ExprNode::Neg(addr)
-        | ExprNode::SExt { val: addr, .. }
-        | ExprNode::AlignedDyn(_, addr) => {
+        ExprNode::Load { addr, .. } | ExprNode::Not(addr) | ExprNode::Neg(addr) | ExprNode::SExt { val: addr, .. } | ExprNode::AlignedDyn(_, addr) => {
             st.push(*addr);
         }
         ExprNode::Add(a, b)
@@ -8782,11 +7382,7 @@ fn push_expr_children(node: &ExprNode, st: &mut Vec<ExprId>) {
             st.push(*a);
             st.push(*b);
         }
-        ExprNode::Select {
-            cond,
-            if_true,
-            if_false,
-        } => {
+        ExprNode::Select { cond, if_true, if_false } => {
             st.push(*cond);
             st.push(*if_true);
             st.push(*if_false);
@@ -8878,21 +7474,14 @@ impl<'a> CodegenCtx<'a> {
         }
     }
 
-    fn emit_mov_reg(
-        &self,
-        a: &mut CodeAssembler,
-        dst: ArchReg,
-        src: ArchReg,
-    ) -> Result<(), String> {
+    fn emit_mov_reg(&self, a: &mut CodeAssembler, dst: ArchReg, src: ArchReg) -> Result<(), String> {
         if dst == src {
             return Ok(());
         }
         if self.bitness == 64 {
-            a.mov(to_asm64(dst), to_asm64(src))
-                .map_err(|e| e.to_string())
+            a.mov(to_asm64(dst), to_asm64(src)).map_err(|e| e.to_string())
         } else {
-            a.mov(to_asm32(dst), to_asm32(src))
-                .map_err(|e| e.to_string())
+            a.mov(to_asm32(dst), to_asm32(src)).map_err(|e| e.to_string())
         }
     }
 
@@ -8916,11 +7505,7 @@ impl<'a> CodegenCtx<'a> {
         Ok(())
     }
 
-    fn emit_rsp_adjust(
-        &mut self,
-        a: &mut CodeAssembler,
-        target_delta_from_base: i64,
-    ) -> Result<(), String> {
+    fn emit_rsp_adjust(&mut self, a: &mut CodeAssembler, target_delta_from_base: i64) -> Result<(), String> {
         // Currently HW RSP = StackBase - rsp_depth. Desired HW RSP = StackBase + target_delta_from_base.
         let diff = target_delta_from_base + self.rsp_depth;
         if diff == 0 {
@@ -9089,13 +7674,7 @@ impl<'a> CodegenCtx<'a> {
         self.emit_alu_reg(a, op, dst, t)
     }
 
-    fn emit_alu_reg(
-        &self,
-        a: &mut CodeAssembler,
-        op: AluOp,
-        dst: ArchReg,
-        rhs: ArchReg,
-    ) -> Result<(), String> {
+    fn emit_alu_reg(&self, a: &mut CodeAssembler, op: AluOp, dst: ArchReg, rhs: ArchReg) -> Result<(), String> {
         if self.bitness == 64 {
             match op {
                 AluOp::Add => a.add(to_asm64(dst), to_asm64(rhs)),
@@ -9129,11 +7708,7 @@ impl<'a> CodegenCtx<'a> {
         spill_reg: ArchReg,
     ) -> Result<(), String> {
         if self.bitness == 64 {
-            let at = self
-                .spills
-                .get(&leaf)
-                .or_else(|| self.pinned.get(&leaf))
-                .map(|&d| self.rsp_depth - d);
+            let at = self.spills.get(&leaf).or_else(|| self.pinned.get(&leaf)).map(|&d| self.rsp_depth - d);
             let slot = at.or_else(|| match self.arena.get(leaf) {
                 ExprNode::Load { addr, width: 8, .. } => match self.arena.as_stack_offset(*addr) {
                     Some((StackSpace::CallerStack, off)) => Some(self.rsp_depth + off),
@@ -9193,10 +7768,8 @@ impl<'a> CodegenCtx<'a> {
                 if self.bitness != 64 {
                     return Err("entry_rflags_32bit".into());
                 }
-                let rel = i32::try_from(self.rsp_depth - 8)
-                    .map_err(|_| "entry_rflags_disp".to_string())?;
-                a.mov(to_asm64(dst), qword_ptr(gpr64::rsp + rel))
-                    .map_err(|e| e.to_string())
+                let rel = i32::try_from(self.rsp_depth - 8).map_err(|_| "entry_rflags_disp".to_string())?;
+                a.mov(to_asm64(dst), qword_ptr(gpr64::rsp + rel)).map_err(|e| e.to_string())
             }
             ExprNode::Not(x) => {
                 self.eval_expr_into(a, x, dst, spill_reg)?;
@@ -9217,29 +7790,31 @@ impl<'a> CodegenCtx<'a> {
             ExprNode::SExt { val, from_bits } => {
                 self.eval_expr_into(a, val, dst, spill_reg)?;
                 match from_bits {
-                    8 => if self.bitness == 64 {
-                        a.movsx(to_asm64(dst), to_asm8_lo(dst))
-                    } else {
-                        a.movsx(to_asm32(dst), to_asm8_lo(dst))
+                    8 => {
+                        if self.bitness == 64 {
+                            a.movsx(to_asm64(dst), to_asm8_lo(dst))
+                        } else {
+                            a.movsx(to_asm32(dst), to_asm8_lo(dst))
+                        }
+                        .map_err(|e| e.to_string())
                     }
-                    .map_err(|e| e.to_string()),
-                    16 => if self.bitness == 64 {
-                        a.movsx(to_asm64(dst), to_asm16(dst))
-                    } else {
-                        a.movsx(to_asm32(dst), to_asm16(dst))
+                    16 => {
+                        if self.bitness == 64 {
+                            a.movsx(to_asm64(dst), to_asm16(dst))
+                        } else {
+                            a.movsx(to_asm32(dst), to_asm16(dst))
+                        }
+                        .map_err(|e| e.to_string())
                     }
-                    .map_err(|e| e.to_string()),
-                    32 if self.bitness == 64 => a
-                        .movsxd(to_asm64(dst), to_asm32(dst))
-                        .map_err(|e| e.to_string()),
+                    32 if self.bitness == 64 => {
+                        a.movsxd(to_asm64(dst), to_asm32(dst)).map_err(|e| e.to_string())
+                    }
                     _ => Ok(()),
                 }
             }
             ExprNode::Load { addr, width, .. } => {
                 let near = match self.arena.as_stack_offset(addr) {
-                    Some((StackSpace::CallerStack, off)) => {
-                        i32::try_from(self.rsp_depth + off).ok()
-                    }
+                    Some((StackSpace::CallerStack, off)) => i32::try_from(self.rsp_depth + off).ok(),
                     _ => None,
                 };
                 if let Some(rel) = near {
@@ -9274,15 +7849,8 @@ impl<'a> CodegenCtx<'a> {
                 }
                 if let Some(imm) = self.arena.as_const(rhs) {
                     self.eval_expr_into(a, lhs, dst, spill_reg)?;
-                    if op == AluOp::Add && (imm as i64) < 0 && i32::try_from(-(imm as i64)).is_ok()
-                    {
-                        return self.emit_alu_imm(
-                            a,
-                            AluOp::Sub,
-                            dst,
-                            imm.wrapping_neg(),
-                            Some(spill_reg),
-                        );
+                    if op == AluOp::Add && (imm as i64) < 0 && i32::try_from(-(imm as i64)).is_ok() {
+                        return self.emit_alu_imm(a, AluOp::Sub, dst, imm.wrapping_neg(), Some(spill_reg));
                     }
                     return self.emit_alu_imm(a, op, dst, imm, Some(spill_reg));
                 }
@@ -9340,27 +7908,26 @@ impl<'a> CodegenCtx<'a> {
             | ExprNode::Ror(lhs, rhs) => {
                 let node = self.arena.get(expr).clone();
                 let bitness = self.bitness;
-                let emit_shift_cl =
-                    |a: &mut CodeAssembler, target: ArchReg| -> Result<(), String> {
-                        if bitness == 64 {
-                            match node {
-                                ExprNode::Shl(..) => a.shl(to_asm64(target), gpr8::cl),
-                                ExprNode::Shr(..) => a.shr(to_asm64(target), gpr8::cl),
-                                ExprNode::Sar(..) => a.sar(to_asm64(target), gpr8::cl),
-                                ExprNode::Rol(..) => a.rol(to_asm64(target), gpr8::cl),
-                                _ => a.ror(to_asm64(target), gpr8::cl),
-                            }
-                        } else {
-                            match node {
-                                ExprNode::Shl(..) => a.shl(to_asm32(target), gpr8::cl),
-                                ExprNode::Shr(..) => a.shr(to_asm32(target), gpr8::cl),
-                                ExprNode::Sar(..) => a.sar(to_asm32(target), gpr8::cl),
-                                ExprNode::Rol(..) => a.rol(to_asm32(target), gpr8::cl),
-                                _ => a.ror(to_asm32(target), gpr8::cl),
-                            }
+                let emit_shift_cl = |a: &mut CodeAssembler, target: ArchReg| -> Result<(), String> {
+                    if bitness == 64 {
+                        match node {
+                            ExprNode::Shl(..) => a.shl(to_asm64(target), gpr8::cl),
+                            ExprNode::Shr(..) => a.shr(to_asm64(target), gpr8::cl),
+                            ExprNode::Sar(..) => a.sar(to_asm64(target), gpr8::cl),
+                            ExprNode::Rol(..) => a.rol(to_asm64(target), gpr8::cl),
+                            _ => a.ror(to_asm64(target), gpr8::cl),
                         }
-                        .map_err(|e| e.to_string())
-                    };
+                    } else {
+                        match node {
+                            ExprNode::Shl(..) => a.shl(to_asm32(target), gpr8::cl),
+                            ExprNode::Shr(..) => a.shr(to_asm32(target), gpr8::cl),
+                            ExprNode::Sar(..) => a.sar(to_asm32(target), gpr8::cl),
+                            ExprNode::Rol(..) => a.rol(to_asm32(target), gpr8::cl),
+                            _ => a.ror(to_asm32(target), gpr8::cl),
+                        }
+                    }
+                    .map_err(|e| e.to_string())
+                };
                 if let Some(cnt) = self.arena.as_const(rhs) {
                     let c = (cnt & 63) as u32;
                     self.eval_expr_into(a, lhs, dst, spill_reg)?;
@@ -9419,11 +7986,7 @@ impl<'a> CodegenCtx<'a> {
                 a.zero_bytes().map_err(|e| e.to_string())?;
                 Ok(())
             }
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => {
+            ExprNode::Select { cond, if_true, if_false } => {
                 let mut l_true = a.create_label();
                 let mut l_done = a.create_label();
                 self.emit_branch_on_cond(a, cond, &mut l_true, dst, spill_reg)?;
@@ -9452,13 +8015,10 @@ impl<'a> CodegenCtx<'a> {
                 if !hi {
                     a.movq(to_asm64(dst), x).map_err(|e| e.to_string())
                 } else {
-                    a.lea(gpr64::rsp, ptr(gpr64::rsp) - 16)
-                        .map_err(|e| e.to_string())?;
+                    a.lea(gpr64::rsp, ptr(gpr64::rsp) - 16).map_err(|e| e.to_string())?;
                     a.movdqu(ptr(gpr64::rsp), x).map_err(|e| e.to_string())?;
-                    a.mov(to_asm64(dst), qword_ptr(gpr64::rsp + 8))
-                        .map_err(|e| e.to_string())?;
-                    a.lea(gpr64::rsp, ptr(gpr64::rsp) + 16)
-                        .map_err(|e| e.to_string())
+                    a.mov(to_asm64(dst), qword_ptr(gpr64::rsp + 8)).map_err(|e| e.to_string())?;
+                    a.lea(gpr64::rsp, ptr(gpr64::rsp) + 16).map_err(|e| e.to_string())
                 }
             }
             ExprNode::Opaque(_) => Err("unlowerable_opaque".into()),
@@ -9523,11 +8083,9 @@ impl<'a> CodegenCtx<'a> {
             self.eval_expr_into(a, lhs, tmp0, tmp1)?;
             if imm == 0 && matches!(pred, CondPred::Eq | CondPred::Ne) {
                 if self.bitness == 64 {
-                    a.test(to_asm64(tmp0), to_asm64(tmp0))
-                        .map_err(|e| e.to_string())?;
+                    a.test(to_asm64(tmp0), to_asm64(tmp0)).map_err(|e| e.to_string())?;
                 } else {
-                    a.test(to_asm32(tmp0), to_asm32(tmp0))
-                        .map_err(|e| e.to_string())?;
+                    a.test(to_asm32(tmp0), to_asm32(tmp0)).map_err(|e| e.to_string())?;
                 }
             } else if let Ok(v32) = i32::try_from(imm as i64) {
                 if self.bitness == 64 {
@@ -9537,8 +8095,7 @@ impl<'a> CodegenCtx<'a> {
                 }
             } else {
                 self.emit_mov_imm(a, tmp1, imm)?;
-                a.cmp(to_asm64(tmp0), to_asm64(tmp1))
-                    .map_err(|e| e.to_string())?;
+                a.cmp(to_asm64(tmp0), to_asm64(tmp1)).map_err(|e| e.to_string())?;
             }
         } else {
             self.eval_expr_into(a, lhs, tmp0, tmp1)?;
@@ -9546,11 +8103,9 @@ impl<'a> CodegenCtx<'a> {
             self.eval_expr_into(a, rhs, tmp1, tmp0)?;
             self.emit_pop(a, tmp0)?;
             if self.bitness == 64 {
-                a.cmp(to_asm64(tmp0), to_asm64(tmp1))
-                    .map_err(|e| e.to_string())?;
+                a.cmp(to_asm64(tmp0), to_asm64(tmp1)).map_err(|e| e.to_string())?;
             } else {
-                a.cmp(to_asm32(tmp0), to_asm32(tmp1))
-                    .map_err(|e| e.to_string())?;
+                a.cmp(to_asm32(tmp0), to_asm32(tmp1)).map_err(|e| e.to_string())?;
             }
         }
 
@@ -9587,11 +8142,9 @@ impl<'a> CodegenCtx<'a> {
         }
         self.eval_expr_into(a, cond, tmp0, tmp1)?;
         if self.bitness == 64 {
-            a.test(to_asm64(tmp0), to_asm64(tmp0))
-                .map_err(|e| e.to_string())?;
+            a.test(to_asm64(tmp0), to_asm64(tmp0)).map_err(|e| e.to_string())?;
         } else {
-            a.test(to_asm32(tmp0), to_asm32(tmp0))
-                .map_err(|e| e.to_string())?;
+            a.test(to_asm32(tmp0), to_asm32(tmp0)).map_err(|e| e.to_string())?;
         }
         a.jne(*target_lbl).map_err(|e| e.to_string())
     }
@@ -9618,11 +8171,7 @@ fn collect_read_regs_into(arena: &ExprArena, expr: ExprId, out: &mut HashSet<Arc
             ExprNode::RegIn(r) => {
                 out.insert(*r);
             }
-            ExprNode::Load { addr, .. }
-            | ExprNode::Not(addr)
-            | ExprNode::Neg(addr)
-            | ExprNode::SExt { val: addr, .. }
-            | ExprNode::AlignedDyn(_, addr) => {
+            ExprNode::Load { addr, .. } | ExprNode::Not(addr) | ExprNode::Neg(addr) | ExprNode::SExt { val: addr, .. } | ExprNode::AlignedDyn(_, addr) => {
                 st.push(*addr);
             }
             ExprNode::Add(a, b)
@@ -9642,11 +8191,7 @@ fn collect_read_regs_into(arena: &ExprArena, expr: ExprId, out: &mut HashSet<Arc
                 st.push(*a);
                 st.push(*b);
             }
-            ExprNode::Select {
-                cond,
-                if_true,
-                if_false,
-            } => {
+            ExprNode::Select { cond, if_true, if_false } => {
                 st.push(*cond);
                 st.push(*if_true);
                 st.push(*if_false);
@@ -9659,30 +8204,13 @@ fn collect_read_regs_into(arena: &ExprArena, expr: ExprId, out: &mut HashSet<Arc
 fn pick_three_scratch_regs(bitness: u32, avoid: &HashSet<ArchReg>) -> [ArchReg; 3] {
     let pool = if bitness == 64 {
         &[
-            ArchReg::R10,
-            ArchReg::R11,
-            ArchReg::R9,
-            ArchReg::R8,
-            ArchReg::Rax,
-            ArchReg::Rcx,
-            ArchReg::Rdx,
-            ArchReg::Rbx,
-            ArchReg::Rbp,
-            ArchReg::Rsi,
-            ArchReg::Rdi,
-            ArchReg::R12,
-            ArchReg::R13,
-            ArchReg::R14,
-            ArchReg::R15,
+            ArchReg::R10, ArchReg::R11, ArchReg::R9, ArchReg::R8, ArchReg::Rax, ArchReg::Rcx,
+            ArchReg::Rdx, ArchReg::Rbx, ArchReg::Rbp, ArchReg::Rsi, ArchReg::Rdi, ArchReg::R12,
+            ArchReg::R13, ArchReg::R14, ArchReg::R15,
         ][..]
     } else {
         &[
-            ArchReg::Rax,
-            ArchReg::Rcx,
-            ArchReg::Rdx,
-            ArchReg::Rbx,
-            ArchReg::Rsi,
-            ArchReg::Rdi,
+            ArchReg::Rax, ArchReg::Rcx, ArchReg::Rdx, ArchReg::Rbx, ArchReg::Rsi, ArchReg::Rdi,
             ArchReg::Rbp,
         ][..]
     };
@@ -9746,12 +8274,7 @@ fn store_effect_outputs(
 fn effect_exprs(e: &IrEffect) -> Vec<ExprId> {
     match e {
         IrEffect::Store { addr, value, .. } => vec![*addr, *value],
-        IrEffect::AtomicCmpXchg {
-            addr,
-            expected_rax,
-            desired,
-            ..
-        } => vec![*addr, *expected_rax, *desired],
+        IrEffect::AtomicCmpXchg { addr, expected_rax, desired, .. } => vec![*addr, *expected_rax, *desired],
         IrEffect::AtomicRmw { addr, src, .. } => vec![*addr, *src],
         IrEffect::WriteCr8 { val, .. } => vec![*val],
         IrEffect::CallNative { .. } => Vec::new(),
@@ -9849,19 +8372,11 @@ const MAX_EVAL_STEPS: usize = 32_768;
 /// `mem_ver < w`. At a block's start the captured ones are the pinned loads with
 /// `mem_ver` below the version after the last store before it (`start_ver`); a block
 /// reached with two different such versions is rejected.
-fn plan_pinned_loads(
-    func: &LiftedFunction,
-    view: &PeImageView,
-    base0: i64,
-) -> Result<PinPlan, String> {
+fn plan_pinned_loads(func: &LiftedFunction, view: &PeImageView, base0: i64) -> Result<PinPlan, String> {
     let n = func.blocks.len();
     let succs = |b: &LiftedBlock| -> Vec<usize> {
         match &b.term {
-            IrTerm::CondBranch {
-                taken_block,
-                fallthrough_block,
-                ..
-            } => vec![*taken_block, *fallthrough_block],
+            IrTerm::CondBranch { taken_block, fallthrough_block, .. } => vec![*taken_block, *fallthrough_block],
             _ => Vec::new(),
         }
     };
@@ -9916,14 +8431,7 @@ fn plan_pinned_loads(
         for eff in &b.effects {
             if let (Some(w), Some((saddr, sw))) = (effect_store_ver(eff), store_of(eff)) {
                 for &l in &succ_loads[bi] {
-                    let ExprNode::Load {
-                        addr,
-                        width,
-                        mem_ver,
-                    } = func.arena.get(l)
-                    else {
-                        continue;
-                    };
+                    let ExprNode::Load { addr, width, mem_ver } = func.arena.get(l) else { continue };
                     if *mem_ver < w
                         && !is_pinned.contains(&l)
                         && addrs_may_alias(&func.arena, view, *addr, *width, saddr, sw)
@@ -9940,9 +8448,7 @@ fn plan_pinned_loads(
         for eff in &b.effects {
             if let IrEffect::WriteCr8 { cr8_ver_after, .. } = eff {
                 for &l in &succ_loads[bi] {
-                    if matches!(func.arena.get(l), ExprNode::Cr8Read(v) if *v < *cr8_ver_after)
-                        && is_pinned.insert(l)
-                    {
+                    if matches!(func.arena.get(l), ExprNode::Cr8Read(v) if *v < *cr8_ver_after) && is_pinned.insert(l) {
                         pinned.push(l);
                     }
                 }
@@ -9992,9 +8498,7 @@ fn plan_pinned_loads(
     for (bi, b) in func.blocks.iter().enumerate() {
         for eff in &b.effects {
             let out_id = match eff {
-                IrEffect::AtomicCmpXchg { out_id, .. } | IrEffect::AtomicRmw { out_id, .. } => {
-                    *out_id
-                }
+                IrEffect::AtomicCmpXchg { out_id, .. } | IrEffect::AtomicRmw { out_id, .. } => *out_id,
                 _ => continue,
             };
             for what in [0u8, 1] {
@@ -10047,11 +8551,7 @@ fn dominator_sets(func: &LiftedFunction) -> Vec<HashSet<usize>> {
     let n = func.blocks.len();
     let succs = |b: &LiftedBlock| -> Vec<usize> {
         match &b.term {
-            IrTerm::CondBranch {
-                taken_block,
-                fallthrough_block,
-                ..
-            } => vec![*taken_block, *fallthrough_block],
+            IrTerm::CondBranch { taken_block, fallthrough_block, .. } => vec![*taken_block, *fallthrough_block],
             _ => Vec::new(),
         }
     };
@@ -10103,19 +8603,11 @@ fn dominator_sets(func: &LiftedFunction) -> Vec<HashSet<usize>> {
 /// aligned-frame addresses either: blocks further down may give an id another frame.
 /// Per block: the version `write` gives after the last such effect on the way to it
 /// (0 at a frame's start); `strict`: different versions on two ways are an error.
-fn start_versions(
-    func: &LiftedFunction,
-    write: impl Fn(&IrEffect) -> Option<u32>,
-    strict: bool,
-) -> Result<Vec<u32>, String> {
+fn start_versions(func: &LiftedFunction, write: impl Fn(&IrEffect) -> Option<u32>, strict: bool) -> Result<Vec<u32>, String> {
     let n = func.blocks.len();
     let succs = |b: &LiftedBlock| -> Vec<usize> {
         match &b.term {
-            IrTerm::CondBranch {
-                taken_block,
-                fallthrough_block,
-                ..
-            } => vec![*taken_block, *fallthrough_block],
+            IrTerm::CondBranch { taken_block, fallthrough_block, .. } => vec![*taken_block, *fallthrough_block],
             _ => Vec::new(),
         }
     };
@@ -10151,11 +8643,7 @@ fn start_versions(
     Ok(start.into_iter().map(|v| v.unwrap_or(0)).collect())
 }
 
-fn plan_hoisted(
-    func: &LiftedFunction,
-    base0: i64,
-    slots: &mut HashMap<ExprId, i64>,
-) -> (Vec<Vec<ExprId>>, Vec<Vec<ExprId>>) {
+fn plan_hoisted(func: &LiftedFunction, base0: i64, slots: &mut HashMap<ExprId, i64>) -> (Vec<Vec<ExprId>>, Vec<Vec<ExprId>>) {
     const MIN_COST: u32 = 4;
     let n = func.blocks.len();
     let empty = || (vec![Vec::new(); n], vec![Vec::new(); n]);
@@ -10212,9 +8700,7 @@ fn plan_hoisted(
     for &id in &ids {
         let mut ch = Vec::new();
         push_expr_children(arena.get(id), &mut ch);
-        let c = ch.iter().fold(1u32, |acc, x| {
-            acc.saturating_add(cost.get(x).copied().unwrap_or(1))
-        });
+        let c = ch.iter().fold(1u32, |acc, x| acc.saturating_add(cost.get(x).copied().unwrap_or(1)));
         cost.insert(id, c);
     }
     // (benefit, node, block): the nearest common dominator must be a branch block.
@@ -10222,29 +8708,18 @@ fn plan_hoisted(
     for &id in &ids {
         let us = &users[&id];
         let c = cost[&id];
-        if us.len() < 2
-            || c < MIN_COST
-            || arena.as_stack_offset(id).is_some()
-            || !pure(arena, id, &mut pure_memo)
-        {
+        if us.len() < 2 || c < MIN_COST || arena.as_stack_offset(id).is_some() || !pure(arena, id, &mut pure_memo) {
             continue;
         }
         let mut common: HashSet<usize> = dom[us[0]].clone();
         for &u in &us[1..] {
             common = common.intersection(&dom[u]).copied().collect();
         }
-        let Some(&at) = common.iter().max_by_key(|&&x| dom[x].len()) else {
-            continue;
-        };
-        let IrTerm::CondBranch { cond, .. } = &func.blocks[at].term else {
-            continue;
-        };
+        let Some(&at) = common.iter().max_by_key(|&&x| dom[x].len()) else { continue };
+        let IrTerm::CondBranch { cond, .. } = &func.blocks[at].term else { continue };
         // Block 0 branching on the hardware entry flags directly computes nothing
         // (`compile_function_into_asm`): no room for values there.
-        if at == 0
-            && func.blocks[0].effects.is_empty()
-            && as_direct_entry_flag(arena, *cond).is_some()
-        {
+        if at == 0 && func.blocks[0].effects.is_empty() && as_direct_entry_flag(arena, *cond).is_some() {
             continue;
         }
         cands.push(((c as u64) * (us.len() as u64 - 1), id, at));
@@ -10282,17 +8757,11 @@ fn plan_hoisted(
 /// reached through arms alone is taken only when it reads no memory (a load there may
 /// be guarded by the condition).
 fn shared_subexprs(ctx: &CodegenCtx<'_>, roots: &[ExprId]) -> Vec<(ExprId, u64)> {
-    shared_subexprs_in(ctx.arena, roots, |id| {
-        ctx.spills.contains_key(&id) || ctx.pinned.contains_key(&id)
-    })
+    shared_subexprs_in(ctx.arena, roots, |id| ctx.spills.contains_key(&id) || ctx.pinned.contains_key(&id))
 }
 
 /// `shared_subexprs`, with `done` the values already on the stack.
-fn shared_subexprs_in(
-    arena: &ExprArena,
-    roots: &[ExprId],
-    done: impl Fn(ExprId) -> bool,
-) -> Vec<(ExprId, u64)> {
+fn shared_subexprs_in(arena: &ExprArena, roots: &[ExprId], done: impl Fn(ExprId) -> bool) -> Vec<(ExprId, u64)> {
     let children = |id: ExprId, out: &mut Vec<ExprId>| push_expr_children(arena.get(id), out);
     // References (over every path, arms included) and unconditional reach.
     let mut refs: HashMap<ExprId, u32> = HashMap::new();
@@ -10306,12 +8775,7 @@ fn shared_subexprs_in(
         if done(id) || !(first || newly_uncond) {
             continue;
         }
-        if let ExprNode::Select {
-            cond,
-            if_true,
-            if_false,
-        } = arena.get(id)
-        {
+        if let ExprNode::Select { cond, if_true, if_false } = arena.get(id) {
             if first {
                 st.push((*cond, u));
             } else if !uncond.contains(cond) {
@@ -10358,22 +8822,14 @@ fn shared_subexprs_in(
         let mut c: u32 = 1;
         let mut m = matches!(node, ExprNode::Load { .. });
         for x in &ch {
-            c = c.saturating_add(if chosen_set.contains(x) {
-                1
-            } else {
-                cost.get(x).copied().unwrap_or(1)
-            });
+            c = c.saturating_add(if chosen_set.contains(x) { 1 } else { cost.get(x).copied().unwrap_or(1) });
             m |= reads_mem.get(x).copied().unwrap_or(true);
         }
         cost.insert(id, c);
         reads_mem.insert(id, m);
         let trivial = matches!(
             node,
-            ExprNode::Const(_)
-                | ExprNode::RegIn(_)
-                | ExprNode::StackBase
-                | ExprNode::XmmIn(..)
-                | ExprNode::EntryRflags
+            ExprNode::Const(_) | ExprNode::RegIn(_) | ExprNode::StackBase | ExprNode::XmmIn(..) | ExprNode::EntryRflags
         ) || arena.as_stack_offset(id).is_some();
         let r = refs.get(&id).copied().unwrap_or(0);
         if r >= 2 && c >= 3 && !trivial && (uncond.contains(&id) || !m) {
@@ -10388,18 +8844,12 @@ fn shared_subexprs_in(
 /// Computes `shared_subexprs(roots)` once each and pushes them (`CodegenCtx::spills`),
 /// as far as the spill budget goes. Only where every load the roots read is already
 /// safe to read: its block's earlier stores have captured the older ones.
-fn precompute_shared(
-    a: &mut CodeAssembler,
-    ctx: &mut CodegenCtx<'_>,
-    roots: &[ExprId],
-) -> Result<(), String> {
+fn precompute_shared(a: &mut CodeAssembler, ctx: &mut CodegenCtx<'_>, roots: &[ExprId]) -> Result<(), String> {
     let [w0, _, w2] = ctx.scratch;
     // The block's spill budget (a kernel thread has 24 KiB of stack), less a reserve
     // for the loads later stores make it read early (`emit_block_effects`): the
     // subexpressions that save the most evaluation get it.
-    let room = MAX_BLOCK_SPILLS
-        .saturating_sub(SPILL_RESERVE_FOR_LOADS)
-        .saturating_sub(ctx.spills.len());
+    let room = MAX_BLOCK_SPILLS.saturating_sub(SPILL_RESERVE_FOR_LOADS).saturating_sub(ctx.spills.len());
     let mut picked: Vec<(ExprId, u64)> = shared_subexprs(ctx, roots)
         .into_iter()
         .filter(|&(id, _)| ctx.spill_free || !expr_uses_spill(ctx.arena, ctx.bitness, id))
@@ -10457,10 +8907,7 @@ fn emit_block_effects(
             let mut loads: Vec<ExprId> = Vec::new();
             // Reads of the blocks this one can reach that this write may change.
             for &l in frame.succ_loads {
-                if frame.pin_slots.contains_key(&l)
-                    && !ctx.pinned.contains_key(&l)
-                    && !ctx.spills.contains_key(&l)
-                {
+                if frame.pin_slots.contains_key(&l) && !ctx.pinned.contains_key(&l) && !ctx.spills.contains_key(&l) {
                     if stale(ctx.arena.get(l)) {
                         loads.push(l);
                     }
@@ -10468,8 +8915,7 @@ fn emit_block_effects(
             }
             let mut seen = HashSet::new();
             while let Some(id) = roots.pop() {
-                if !seen.insert(id) || ctx.spills.contains_key(&id) || ctx.pinned.contains_key(&id)
-                {
+                if !seen.insert(id) || ctx.spills.contains_key(&id) || ctx.pinned.contains_key(&id) {
                     continue;
                 }
                 let node = ctx.arena.get(id);
@@ -10485,12 +8931,7 @@ fn emit_block_effects(
                 if let Some(&depth) = frame.pin_slots.get(&l) {
                     // Read again by a later block: into its pinned slot.
                     ctx.eval_expr_into(a, l, w0, w2)?;
-                    let m = mem_disp(
-                        ctx.bitness,
-                        ArchReg::Rsp,
-                        ctx.rsp_depth - depth,
-                        ctx.word_bytes as u8,
-                    );
+                    let m = mem_disp(ctx.bitness, ArchReg::Rsp, ctx.rsp_depth - depth, ctx.word_bytes as u8);
                     ctx.emit_store_to_mem(a, m, w0, ctx.word_bytes as u8)?;
                     ctx.pinned.insert(l, depth);
                     continue;
@@ -10505,9 +8946,7 @@ fn emit_block_effects(
         }
         precompute_shared(a, ctx, &effect_exprs(eff))?;
         match eff {
-            IrEffect::Store {
-                addr, width, value, ..
-            } => {
+            IrEffect::Store { addr, width, value, .. } => {
                 ctx.eval_expr_into(a, *value, w0, w2)?;
                 let near = match ctx.arena.as_stack_offset(*addr) {
                     Some((StackSpace::CallerStack, off)) => i32::try_from(ctx.rsp_depth + off).ok(),
@@ -10524,15 +8963,7 @@ fn emit_block_effects(
                     ctx.emit_store_to_mem(a, m, w0, *width)?;
                 }
             }
-            IrEffect::AtomicCmpXchg {
-                lock,
-                addr,
-                width,
-                expected_rax,
-                desired,
-                out_id,
-                ..
-            } => {
+            IrEffect::AtomicCmpXchg { lock, addr, width, expected_rax, desired, out_id, .. } => {
                 // `RAX` must hold `expected_rax` for `cmpxchg [w1], w0`
                 let need_save_rax = w0 == ArchReg::Rax || w1 == ArchReg::Rax || w2 == ArchReg::Rax;
                 if need_save_rax {
@@ -10580,15 +9011,7 @@ fn emit_block_effects(
                 }
                 ctx.rsp_depth -= ctx.word_bytes;
             }
-            IrEffect::AtomicRmw {
-                lock,
-                op,
-                addr,
-                width,
-                src,
-                out_id,
-                ..
-            } => {
+            IrEffect::AtomicRmw { lock, op, addr, width, src, out_id, .. } => {
                 if !matches!((ctx.bitness, *width), (64, 8) | (_, 4) | (_, 2) | (_, 1)) {
                     return Err("atomic_width".into());
                 }
@@ -10699,8 +9122,7 @@ fn expr_uses_spill(arena: &ExprArena, bitness: u32, expr: ExprId) -> bool {
         }
         ExprNode::Load { addr, .. } => {
             // A caller-stack slot within a displacement is read straight off RSP.
-            if matches!(arena.as_stack_offset(*addr), Some((StackSpace::CallerStack, off)) if off.abs() < 1 << 30)
-            {
+            if matches!(arena.as_stack_offset(*addr), Some((StackSpace::CallerStack, off)) if off.abs() < 1 << 30) {
                 false
             } else {
                 expr_uses_spill(arena, bitness, *addr)
@@ -10758,8 +9180,7 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
         match parent {
             StackSpace::CallerStack => {
                 // entry + off == rsp + depth + (off - rsp_delta)
-                a.lea(rax, ptr(rsp) + d32(depth + off - exit.rsp_delta)?)
-                    .map_err(err)?;
+                a.lea(rax, ptr(rsp) + d32(depth + off - exit.rsp_delta)?).map_err(err)?;
             }
             StackSpace::AlignedScratch(p) => {
                 // base p was pushed (k - 1 - p) slots above the top
@@ -10773,8 +9194,7 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
         }
         // The run-time part, computed with the other values (`VmExit::base_dyn`).
         if let Some(t) = exit.base_dyn.get(k).copied().flatten() {
-            a.add(rax, qword_ptr(rsp + d32(depth + t - exit.rsp_delta)?))
-                .map_err(err)?;
+            a.add(rax, qword_ptr(rsp + d32(depth + t - exit.rsp_delta)?)).map_err(err)?;
         }
         let m32 = i32::try_from(mask as i64).map_err(|_| "vm_exit_mask".to_string())?;
         a.and(rax, m32).map_err(err)?;
@@ -10786,14 +9206,13 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
     // Copy the temporary values into the aligned slots (RAX = the slot's base, loaded
     // when it changes), then the direct ones.
     let mut in_rax: Option<u32> = None;
-    let load_base =
-        |a: &mut CodeAssembler, k: u32, in_rax: &mut Option<u32>| -> Result<(), String> {
-            if *in_rax != Some(k) {
-                a.mov(rax, qword_ptr(rsp + d32(base_at(k))?)).map_err(err)?;
-                *in_rax = Some(k);
-            }
-            Ok(())
-        };
+    let load_base = |a: &mut CodeAssembler, k: u32, in_rax: &mut Option<u32>| -> Result<(), String> {
+        if *in_rax != Some(k) {
+            a.mov(rax, qword_ptr(rsp + d32(base_at(k))?)).map_err(err)?;
+            *in_rax = Some(k);
+        }
+        Ok(())
+    };
     for &(k, o, v) in &exit.direct_stores {
         load_base(a, k, &mut in_rax)?;
         match v {
@@ -10829,9 +9248,7 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
         a.popfq().map_err(err)?;
     } else if let Some(f) = exit.flags {
         let (a_off, b_off, width) = match f {
-            FlagsReplay::Cmp { a, b, width } | FlagsReplay::Add { a, b, width } => {
-                (a, Some(b), width)
-            }
+            FlagsReplay::Cmp { a, b, width } | FlagsReplay::Add { a, b, width } => (a, Some(b), width),
             FlagsReplay::Test { a, width } => (a, None, width),
             FlagsReplay::Popf { .. } => unreachable!("handled above"),
         };
@@ -10863,11 +9280,7 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
             a.lea(rax, ptr(rax) + d32(exit.final_off)?).map_err(err)?;
         }
         None => {
-            a.lea(
-                rax,
-                ptr(rsp) + d32(depth + exit.final_off - exit.rsp_delta)?,
-            )
-            .map_err(err)?;
+            a.lea(rax, ptr(rsp) + d32(depth + exit.final_off - exit.rsp_delta)?).map_err(err)?;
         }
     }
     a.mov(rcx, qword_ptr(rsp + d32(8 * nb + 8)?)).map_err(err)?; // final RAX
@@ -10930,12 +9343,7 @@ fn emit_block_outputs_and_jump(
                 collect_read_regs_into(arena, *addr, &mut read_inputs);
                 collect_read_regs_into(arena, *value, &mut read_inputs);
             }
-            IrEffect::AtomicCmpXchg {
-                addr,
-                expected_rax,
-                desired,
-                ..
-            } => {
+            IrEffect::AtomicCmpXchg { addr, expected_rax, desired, .. } => {
                 collect_read_regs_into(arena, *addr, &mut read_inputs);
                 collect_read_regs_into(arena, *expected_rax, &mut read_inputs);
                 collect_read_regs_into(arena, *desired, &mut read_inputs);
@@ -10959,10 +9367,7 @@ fn emit_block_outputs_and_jump(
         avoid.insert(r);
     }
     // For AtomicCmpXchg avoid using Rax as w0/w1
-    if effects
-        .iter()
-        .any(|e| matches!(e, IrEffect::AtomicCmpXchg { .. }))
-    {
+    if effects.iter().any(|e| matches!(e, IrEffect::AtomicCmpXchg { .. })) {
         avoid.insert(ArchReg::Rax);
     }
     let scratch = pick_three_scratch_regs(bitness, &avoid);
@@ -10987,10 +9392,9 @@ fn emit_block_outputs_and_jump(
         || !modified_xmms.is_empty()
         || direct_plan.iter().any(|&d| !d);
     let need_w1 = effects.iter().any(|e| match e {
-        IrEffect::Store { addr, .. } => !matches!(
-            arena.as_stack_offset(*addr),
-            Some((StackSpace::CallerStack, _))
-        ),
+        IrEffect::Store { addr, .. } => {
+            !matches!(arena.as_stack_offset(*addr), Some((StackSpace::CallerStack, _)))
+        }
         IrEffect::AtomicCmpXchg { .. } | IrEffect::AtomicRmw { .. } => true,
         _ => false,
     });
@@ -11000,10 +9404,8 @@ fn emit_block_outputs_and_jump(
         || effects.iter().any(|e| match e {
             IrEffect::Store { addr, value, .. } => {
                 expr_uses_spill(arena, bitness, *value)
-                    || (!matches!(
-                        arena.as_stack_offset(*addr),
-                        Some((StackSpace::CallerStack, _))
-                    ) && expr_uses_spill(arena, bitness, *addr))
+                    || (!matches!(arena.as_stack_offset(*addr), Some((StackSpace::CallerStack, _)))
+                        && expr_uses_spill(arena, bitness, *addr))
             }
             IrEffect::AtomicCmpXchg { .. } => true,
             IrEffect::AtomicRmw { addr, src, .. } => {
@@ -11015,9 +9417,9 @@ fn emit_block_outputs_and_jump(
         || modified
             .iter()
             .any(|&(_, expr)| expr_uses_spill(arena, bitness, expr))
-        || modified_xmms.iter().any(|&(_, (lo, hi))| {
-            expr_uses_spill(arena, bitness, lo) || expr_uses_spill(arena, bitness, hi)
-        });
+        || modified_xmms
+            .iter()
+            .any(|&(_, (lo, hi))| expr_uses_spill(arena, bitness, lo) || expr_uses_spill(arena, bitness, hi));
     // Shared subexpressions are computed into `scratch[0]` with `scratch[2]` spare.
     let has_shared = {
         let mut roots: Vec<ExprId> = pending_caller_stores.iter().map(|&(_, v)| v).collect();
@@ -11109,11 +9511,7 @@ fn emit_block_outputs_and_jump(
     }
     // The frame's saved entry RFLAGS (`StackBase - 8`) under a pending store: read
     // them now for every value still to be computed.
-    if frame.rflags_saved
-        && pending_caller_stores
-            .iter()
-            .any(|&(o, _)| o > -16 - word_bytes && o < 0)
-    {
+    if frame.rflags_saved && pending_caller_stores.iter().any(|&(o, _)| o > -16 - word_bytes && o < 0) {
         let mut st: Vec<ExprId> = later.clone();
         let mut seen = HashSet::new();
         let mut found = None;
@@ -11188,18 +9586,11 @@ fn emit_block_outputs_and_jump(
         .iter()
         .copied()
         .filter(|&(o, _)| !over_saved(o))
-        .chain(
-            pending_caller_stores
-                .iter()
-                .copied()
-                .filter(|&(o, _)| over_saved(o)),
-        )
+        .chain(pending_caller_stores.iter().copied().filter(|&(o, _)| over_saved(o)))
         .collect();
     for &(off, val) in &ordered {
         let [w0, _, w2] = ctx.scratch;
-        let rel = i64::from(
-            i32::try_from(ctx.rsp_depth + off).map_err(|_| "caller_slot_disp".to_string())?,
-        );
+        let rel = i64::from(i32::try_from(ctx.rsp_depth + off).map_err(|_| "caller_slot_disp".to_string())?);
         let m = mem_disp(ctx.bitness, ArchReg::Rsp, rel, word_bytes as u8);
         if ctx.bitness == 64 && !ctx.spills.contains_key(&val) && !ctx.pinned.contains_key(&val) {
             // A constant, or an input register that still holds it: one store.
@@ -11209,9 +9600,7 @@ fn emit_block_outputs_and_jump(
                     continue;
                 }
                 ExprNode::RegIn(r)
-                    if *r != ArchReg::Rsp
-                        && !ctx.saved_regs.contains_key(r)
-                        && !ctx.scratch.contains(r) =>
+                    if *r != ArchReg::Rsp && !ctx.saved_regs.contains_key(r) && !ctx.scratch.contains(r) =>
                 {
                     ctx.emit_store_to_mem(a, m, *r, 8)?;
                     continue;
@@ -11263,11 +9652,9 @@ fn emit_block_outputs_and_jump(
         let bytes = ctx.spills.len() as i64 * ctx.word_bytes;
         let d = i32::try_from(bytes).map_err(|_| "spill_disp".to_string())?;
         if ctx.bitness == 64 {
-            a.lea(gpr64::rsp, ptr(gpr64::rsp) + d)
-                .map_err(|e| e.to_string())?;
+            a.lea(gpr64::rsp, ptr(gpr64::rsp) + d).map_err(|e| e.to_string())?;
         } else {
-            a.lea(gpr32::esp, ptr(gpr32::esp) + d)
-                .map_err(|e| e.to_string())?;
+            a.lea(gpr32::esp, ptr(gpr32::esp) + d).map_err(|e| e.to_string())?;
         }
         ctx.rsp_depth -= bytes;
         ctx.spills.clear();
@@ -11313,8 +9700,7 @@ fn compile_function_into_asm(
     let saves_rflags = bitness == 64 && function_uses_entry_rflags(func);
     if saves_rflags {
         a.pushfq().map_err(|e| e.to_string())?;
-        a.lea(gpr64::rsp, ptr(gpr64::rsp) - 8)
-            .map_err(|e| e.to_string())?;
+        a.lea(gpr64::rsp, ptr(gpr64::rsp) - 8).map_err(|e| e.to_string())?;
     }
     // Below them, each frame keeps the pinned loads (`plan_pinned_loads`).
     let base0: i64 = if saves_rflags { 16 } else { 0 };
@@ -11325,16 +9711,16 @@ fn compile_function_into_asm(
     let pin_bytes = 8 * plan.slots.len() as i64;
     let pin_d = i32::try_from(pin_bytes).map_err(|_| "pinned_disp".to_string())?;
     if pin_bytes > 0 {
-        a.lea(gpr64::rsp, ptr(gpr64::rsp) - pin_d)
-            .map_err(|e| e.to_string())?;
+        a.lea(gpr64::rsp, ptr(gpr64::rsp) - pin_d).map_err(|e| e.to_string())?;
     }
 
-    let mut block_lbls: Vec<CodeLabel> = (0..func.blocks.len()).map(|_| a.create_label()).collect();
+    let mut block_lbls: Vec<CodeLabel> = (0..func.blocks.len())
+        .map(|_| a.create_label())
+        .collect();
 
     for (bi, block) in func.blocks.iter().enumerate() {
         if bi > 0 {
-            a.set_label(&mut block_lbls[bi])
-                .map_err(|e| e.to_string())?;
+            a.set_label(&mut block_lbls[bi]).map_err(|e| e.to_string())?;
             a.zero_bytes().map_err(|e| e.to_string())?;
         }
         let base_depth: i64 = base0 + pin_bytes;
@@ -11351,11 +9737,7 @@ fn compile_function_into_asm(
         };
 
         match &block.term {
-            IrTerm::CondBranch {
-                cond,
-                taken_block,
-                fallthrough_block,
-            } => {
+            IrTerm::CondBranch { cond, taken_block, fallthrough_block } => {
                 if bi == 0 && block.effects.is_empty() {
                     if let Some(cc_u8) = as_direct_entry_flag(&func.arena, *cond) {
                         let t_lbl = block_lbls[*taken_block];
@@ -11392,12 +9774,7 @@ fn compile_function_into_asm(
                             collect_read_regs_into(&func.arena, *addr, &mut avoid);
                             collect_read_regs_into(&func.arena, *value, &mut avoid);
                         }
-                        IrEffect::AtomicCmpXchg {
-                            addr,
-                            expected_rax,
-                            desired,
-                            ..
-                        } => {
+                        IrEffect::AtomicCmpXchg { addr, expected_rax, desired, .. } => {
                             collect_read_regs_into(&func.arena, *addr, &mut avoid);
                             collect_read_regs_into(&func.arena, *expected_rax, &mut avoid);
                             collect_read_regs_into(&func.arena, *desired, &mut avoid);
@@ -11434,11 +9811,7 @@ fn compile_function_into_asm(
                 ctx.spill_free = want_w2;
                 // Save scratch registers used by `cond`/`effects`
                 let mut pushed_sc = Vec::new();
-                let sc_slice = if want_w2 {
-                    &scratch[..3]
-                } else {
-                    &scratch[..2]
-                };
+                let sc_slice = if want_w2 { &scratch[..3] } else { &scratch[..2] };
                 for &s in sc_slice {
                     ctx.emit_push(a, s)?;
                     ctx.saved_regs.insert(s, ctx.rsp_depth);
@@ -11453,12 +9826,7 @@ fn compile_function_into_asm(
                     }
                     let depth = frame.pin_slots[&h];
                     ctx.eval_expr_into(a, h, scratch[0], scratch[2])?;
-                    let m = mem_disp(
-                        ctx.bitness,
-                        ArchReg::Rsp,
-                        ctx.rsp_depth - depth,
-                        ctx.word_bytes as u8,
-                    );
+                    let m = mem_disp(ctx.bitness, ArchReg::Rsp, ctx.rsp_depth - depth, ctx.word_bytes as u8);
                     ctx.emit_store_to_mem(a, m, scratch[0], ctx.word_bytes as u8)?;
                     ctx.pinned.insert(h, depth);
                 }
@@ -11474,11 +9842,9 @@ fn compile_function_into_asm(
                         return Ok(());
                     }
                     if bitness == 64 {
-                        a.lea(gpr64::rsp, ptr(gpr64::rsp) + spill_d)
-                            .map_err(|e| e.to_string())
+                        a.lea(gpr64::rsp, ptr(gpr64::rsp) + spill_d).map_err(|e| e.to_string())
                     } else {
-                        a.lea(gpr32::esp, ptr(gpr32::esp) + spill_d)
-                            .map_err(|e| e.to_string())
+                        a.lea(gpr32::esp, ptr(gpr32::esp) + spill_d).map_err(|e| e.to_string())
                     }
                 };
                 // Fallthrough path: restore scratch & jump to fallthrough block
@@ -11505,13 +9871,7 @@ fn compile_function_into_asm(
                 let t_lbl = block_lbls[*taken_block];
                 a.jmp(t_lbl).map_err(|e| e.to_string())?;
             }
-            IrTerm::ExitRet {
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitRet { rsp_delta, final_regs, final_xmms, pending_caller_stores, .. } => {
                 emit_block_outputs_and_jump(
                     a,
                     bitness,
@@ -11527,14 +9887,7 @@ fn compile_function_into_asm(
                     |asm, _| asm.ret().map_err(|e| e.to_string()),
                 )?;
             }
-            IrTerm::ExitJmp {
-                target_va,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitJmp { target_va, rsp_delta, final_regs, final_xmms, pending_caller_stores, .. } => {
                 let tva = *target_va;
                 emit_block_outputs_and_jump(
                     a,
@@ -11551,15 +9904,7 @@ fn compile_function_into_asm(
                     |asm, _| asm.jmp(tva).map_err(|e| e.to_string()),
                 )?;
             }
-            IrTerm::ExitCall {
-                target_va,
-                ret_va,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
+            IrTerm::ExitCall { target_va, ret_va, rsp_delta, final_regs, final_xmms, pending_caller_stores, .. } => {
                 let tva = *target_va;
                 let rva = *ret_va;
                 emit_block_outputs_and_jump(
@@ -11583,10 +9928,8 @@ fn compile_function_into_asm(
                                 let hi = (rva >> 32) as u32 as i32;
                                 let lo = rva as u32 as i32;
                                 asm.sub(gpr64::rsp, 8).map_err(|e| e.to_string())?;
-                                asm.mov(dword_ptr(gpr64::rsp), lo)
-                                    .map_err(|e| e.to_string())?;
-                                asm.mov(dword_ptr(gpr64::rsp + 4), hi)
-                                    .map_err(|e| e.to_string())?;
+                                asm.mov(dword_ptr(gpr64::rsp), lo).map_err(|e| e.to_string())?;
+                                asm.mov(dword_ptr(gpr64::rsp + 4), hi).map_err(|e| e.to_string())?;
                             }
                         } else {
                             asm.push(rva as i32).map_err(|e| e.to_string())?;
@@ -11595,13 +9938,7 @@ fn compile_function_into_asm(
                     },
                 )?;
             }
-            IrTerm::ExitAddJmp {
-                reg,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                ..
-            } => {
+            IrTerm::ExitAddJmp { reg, rsp_delta, final_regs, final_xmms, .. } => {
                 let dst_reg = *reg;
                 emit_block_outputs_and_jump(
                     a,
@@ -11625,12 +9962,7 @@ fn compile_function_into_asm(
                     },
                 )?;
             }
-            IrTerm::ExitToVm {
-                va,
-                exit,
-                final_regs,
-                final_xmms,
-            } => {
+            IrTerm::ExitToVm { va, exit, final_regs, final_xmms } => {
                 if bitness != 64 {
                     return Err("vm_exit_32bit".into());
                 }
@@ -11651,16 +9983,8 @@ fn compile_function_into_asm(
                     |asm, _| emit_vm_exit(asm, &exit, target),
                 )?;
             }
-            IrTerm::ExitIndirectMem {
-                rsp_disp,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                ..
-            } => {
-                let d32 =
-                    i32::try_from(*rsp_disp).map_err(|_| "exit_ind_mem_disp_i32".to_string())?;
+            IrTerm::ExitIndirectMem { rsp_disp, rsp_delta, final_regs, final_xmms, pending_caller_stores, .. } => {
+                let d32 = i32::try_from(*rsp_disp).map_err(|_| "exit_ind_mem_disp_i32".to_string())?;
                 emit_block_outputs_and_jump(
                     a,
                     bitness,
@@ -11674,19 +9998,12 @@ fn compile_function_into_asm(
                     false,
                     None,
                     |asm, ctx| {
-                        let m =
-                            mem_disp(ctx.bitness, ArchReg::Rsp, d32 as i64, ctx.word_bytes as u8);
+                        let m = mem_disp(ctx.bitness, ArchReg::Rsp, d32 as i64, ctx.word_bytes as u8);
                         asm.jmp(m).map_err(|e| e.to_string())
                     },
                 )?;
             }
-            IrTerm::ExitComputedJmp {
-                target,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-            } => {
+            IrTerm::ExitComputedJmp { target, rsp_delta, final_regs, final_xmms, pending_caller_stores } => {
                 let word_bytes = if bitness == 64 { 8i64 } else { 4i64 };
                 let mut pending_with_target = Vec::with_capacity(pending_caller_stores.len() + 1);
                 pending_with_target.push((*rsp_delta - word_bytes, *target));
@@ -11706,15 +10023,7 @@ fn compile_function_into_asm(
                     |asm, _| asm.ret().map_err(|e| e.to_string()),
                 )?;
             }
-            IrTerm::MidCall {
-                target,
-                rsp_delta,
-                final_regs,
-                final_xmms,
-                pending_caller_stores,
-                cont_block,
-                ..
-            } => {
+            IrTerm::MidCall { target, rsp_delta, final_regs, final_xmms, pending_caller_stores, cont_block, .. } => {
                 let target = *target;
                 let c_lbl = block_lbls[*cont_block];
                 let extra_read = match target {
@@ -11737,14 +10046,8 @@ fn compile_function_into_asm(
                         match target {
                             MidCallTarget::DirectVa(va) => asm.call(va),
                             MidCallTarget::CallerStackSlot(disp) => {
-                                let d32 = i32::try_from(disp)
-                                    .map_err(|_| "midcall_disp_i32".to_string())?;
-                                let m = mem_disp(
-                                    ctx.bitness,
-                                    ArchReg::Rsp,
-                                    d32 as i64,
-                                    ctx.word_bytes as u8,
-                                );
+                                let d32 = i32::try_from(disp).map_err(|_| "midcall_disp_i32".to_string())?;
+                                let m = mem_disp(ctx.bitness, ArchReg::Rsp, d32 as i64, ctx.word_bytes as u8);
                                 asm.call(m)
                             }
                             MidCallTarget::IndirectRipMem(mem_va) => {
@@ -11766,12 +10069,10 @@ fn compile_function_into_asm(
                         if saves_rflags {
                             // The continuation is a new frame: save its entry RFLAGS.
                             asm.pushfq().map_err(|e| e.to_string())?;
-                            asm.lea(gpr64::rsp, ptr(gpr64::rsp) - 8)
-                                .map_err(|e| e.to_string())?;
+                            asm.lea(gpr64::rsp, ptr(gpr64::rsp) - 8).map_err(|e| e.to_string())?;
                         }
                         if pin_bytes > 0 {
-                            asm.lea(gpr64::rsp, ptr(gpr64::rsp) - pin_d)
-                                .map_err(|e| e.to_string())?;
+                            asm.lea(gpr64::rsp, ptr(gpr64::rsp) - pin_d).map_err(|e| e.to_string())?;
                         }
                         asm.jmp(c_lbl).map_err(|e| e.to_string())
                     },
@@ -11796,15 +10097,10 @@ fn test_compile_entry(
     let mut test_asm = CodeAssembler::new(view.bitness)
         .map_err(|e| UnpackerError::General(format!("CodeAssembler: {e}")))?;
     let mut test_lbl = test_asm.create_label();
-    if let Err(err) =
-        compile_function_into_asm(&mut test_asm, view.bitness, lifted, view, &mut test_lbl)
-    {
+    if let Err(err) = compile_function_into_asm(&mut test_asm, view.bitness, lifted, view, &mut test_lbl) {
         return Ok(Err(format!("codegen_{err}")));
     }
-    let Ok(test_res) = test_asm.assemble_options(
-        devirt_base_va,
-        BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
-    ) else {
+    let Ok(test_res) = test_asm.assemble_options(devirt_base_va, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS) else {
         return Ok(Err("asm_encode_failed".into()));
     };
 
@@ -11824,19 +10120,12 @@ fn test_compile_entry(
         return Ok(Err("invalid_emitted_insn".into()));
     }
 
-    let has_vm_exit = lifted
-        .blocks
-        .iter()
-        .any(|b| matches!(b.term, IrTerm::ExitToVm { .. }));
+    let has_vm_exit = lifted.blocks.iter().any(|b| matches!(b.term, IrTerm::ExitToVm { .. }));
     if lifted.entry.kind == VmEntryKind::CrossSectionVmEnter || has_vm_exit {
         if lifted.raw_vm_insns < cfg.min_vm_insns_replaced {
             return Ok(Err("too_little_vm_code".into()));
         }
-        if native_insns.saturating_mul(100)
-            > lifted
-                .raw_vm_insns
-                .saturating_mul(cfg.max_code_growth_percent)
-        {
+        if native_insns.saturating_mul(100) > lifted.raw_vm_insns.saturating_mul(cfg.max_code_growth_percent) {
             return Ok(Err("code_growth_limit".into()));
         }
     }
@@ -11886,20 +10175,14 @@ pub fn devirtualize_pe_bytes(
     let devirt_base_va = view.image_base + next_rva as u64;
     let collect_diagnostics = cfg.collect_diagnostics;
 
-    let mut record_bailout = |entry: &DiscoveredEntry,
-                              reason: String,
-                              lifted_ref: &LiftedFunction,
-                              post_lift: bool,
-                              image_base: u64| {
+    let mut record_bailout = |entry: &DiscoveredEntry, reason: String, lifted_ref: &LiftedFunction, post_lift: bool, image_base: u64| {
         if post_lift || lifted_ref.raw_vm_insns > 0 {
             partially_lifted += 1;
         } else {
             failed += 1;
         }
         *bailout_counts.entry(reason.clone()).or_insert(0) += 1;
-        *bailout_kind_counts
-            .entry((entry.kind, reason.clone()))
-            .or_insert(0) += 1;
+        *bailout_kind_counts.entry((entry.kind, reason.clone())).or_insert(0) += 1;
         if collect_diagnostics {
             let (bip, detail) = lifted_ref.bailout_detail.as_ref().map_or_else(
                 || {
@@ -11923,13 +10206,9 @@ pub fn devirtualize_pe_bytes(
                 } else {
                     format!("{p0} | {p1}")
                 };
-                *ij_clusters
-                    .entry((entry.kind, bip, tag_and_insn))
-                    .or_insert(0) += 1;
+                *ij_clusters.entry((entry.kind, bip, tag_and_insn)).or_insert(0) += 1;
             }
-            let sc = bailout_sample_counts
-                .entry((entry.kind, reason.clone()))
-                .or_insert(0);
+            let sc = bailout_sample_counts.entry((entry.kind, reason.clone())).or_insert(0);
             if *sc < 4 && bailout_samples.len() < 60 {
                 *sc += 1;
                 bailout_samples.push((entry.kind, entry.patch_rva, bip, reason, detail));
@@ -11950,9 +10229,7 @@ pub fn devirtualize_pe_bytes(
         for _ in 0..8 {
             if !matches!(
                 sound.as_ref().err().map(String::as_str),
-                Some(
-                    "exit_target_not_executable" | "ret_exit_dirty_rsp" | "indirect_exit_dirty_rsp"
-                )
+                Some("exit_target_not_executable" | "ret_exit_dirty_rsp" | "indirect_exit_dirty_rsp")
             ) || lifted.folded_vm_qword_addrs.is_empty()
             {
                 break;
@@ -11982,12 +10259,7 @@ pub fn devirtualize_pe_bytes(
     };
 
     for entry in &discovered {
-        let (lifted, sound) = lift_with_dynamic_slots(
-            &mut view,
-            entry,
-            &mut dynamic_vm_slots,
-            &mut visited_vm_bytes,
-        );
+        let (lifted, sound) = lift_with_dynamic_slots(&mut view, entry, &mut dynamic_vm_slots, &mut visited_vm_bytes);
         if let Err(reason) = sound {
             record_bailout(entry, reason, &lifted, false, view.image_base);
             continue;
@@ -12000,21 +10272,12 @@ pub fn devirtualize_pe_bytes(
 
     if !dynamic_vm_slots.is_empty() {
         for (lifted, buf) in std::mem::take(&mut compiled_funcs) {
-            if !lifted
-                .folded_vm_qword_addrs
-                .iter()
-                .any(|va| dynamic_vm_slots.contains(va))
-            {
+            if !lifted.folded_vm_qword_addrs.iter().any(|va| dynamic_vm_slots.contains(va)) {
                 compiled_funcs.push((lifted, buf));
                 continue;
             }
             let entry = lifted.entry.clone();
-            let (relifted, sound) = lift_with_dynamic_slots(
-                &mut view,
-                &entry,
-                &mut dynamic_vm_slots,
-                &mut visited_vm_bytes,
-            );
+            let (relifted, sound) = lift_with_dynamic_slots(&mut view, &entry, &mut dynamic_vm_slots, &mut visited_vm_bytes);
             if let Err(reason) = sound {
                 record_bailout(&entry, reason, &relifted, false, view.image_base);
                 continue;
@@ -12049,12 +10312,7 @@ pub fn devirtualize_pe_bytes(
         let mut stub_native_counts = Vec::with_capacity(compiled_funcs.len());
 
         for (lifted, buf_preview) in &compiled_funcs {
-            let mut dec = Decoder::with_ip(
-                view.bitness,
-                buf_preview,
-                devirt_base_va,
-                DecoderOptions::NONE,
-            );
+            let mut dec = Decoder::with_ip(view.bitness, buf_preview, devirt_base_va, DecoderOptions::NONE);
             let mut n_cnt = 0usize;
             while dec.can_decode() {
                 let _ = dec.decode();
@@ -12069,10 +10327,7 @@ pub fn devirtualize_pe_bytes(
         }
 
         let asm_res = master_asm
-            .assemble_options(
-                devirt_base_va,
-                BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
-            )
+            .assemble_options(devirt_base_va, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)
             .map_err(|e| UnpackerError::General(format!("master assemble failed: {e}")))?;
         let section_bytes = asm_res.inner.code_buffer.clone();
         devirt_section_size = section_bytes.len();
@@ -12112,11 +10367,7 @@ pub fn devirtualize_pe_bytes(
             raw_vm_insns_eliminated += lifted.raw_vm_insns;
             recompiled_native_insns += n_insns;
             opaque_branches_folded += lifted.opaque_branches_folded;
-            if lifted
-                .blocks
-                .iter()
-                .any(|b| matches!(b.term, IrTerm::ExitToVm { .. }))
-            {
+            if lifted.blocks.iter().any(|b| matches!(b.term, IrTerm::ExitToVm { .. })) {
                 hybrid_vm_exits += 1;
             }
             match e.kind {
@@ -12138,9 +10389,7 @@ pub fn devirtualize_pe_bytes(
         imagedump::fix_checksum(&mut out_pe)?;
     }
 
-    let vmp_rebuild = if cfg.rebuild_runnable_pe
-        && (unpacked_owned.is_some() || cfg.oep_rva.is_some())
-    {
+    let vmp_rebuild = if cfg.rebuild_runnable_pe && (unpacked_owned.is_some() || cfg.oep_rva.is_some()) {
         let rep = crate::unpacker::vmp_rebuild::rebuild_vmp_pe(&mut out_pe, pe_bytes, cfg.oep_rva)?;
         imagedump::fix_checksum(&mut out_pe)?;
         Some(rep)
@@ -12173,21 +10422,13 @@ pub fn devirtualize_pe_bytes(
         .into_iter()
         .map(|((k, r), c)| (k, r, c))
         .collect();
-    bailouts_by_kind.sort_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
+    bailouts_by_kind.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
 
     let mut indirect_jmp_ip_clusters: Vec<(VmEntryKind, u64, String, usize)> = ij_clusters
         .into_iter()
         .map(|((k, ip, tag), c)| (k, ip, tag, c))
         .collect();
-    indirect_jmp_ip_clusters.sort_by(|a, b| {
-        b.3.cmp(&a.3)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.cmp(&b.1))
-    });
+    indirect_jmp_ip_clusters.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(&b.0)).then_with(|| a.1.cmp(&b.1)));
     indirect_jmp_ip_clusters.truncate(30);
 
     Ok((
@@ -12234,11 +10475,7 @@ mod tests {
     use crate::unpacker::engine::{Sample, UnpackerEngine};
     use unicorn_engine::RegisterX86;
 
-    fn assemble_at(
-        bitness: u32,
-        va: u64,
-        build: impl FnOnce(&mut CodeAssembler) -> Result<(), iced_x86::IcedError>,
-    ) -> Vec<u8> {
+    fn assemble_at(bitness: u32, va: u64, build: impl FnOnce(&mut CodeAssembler) -> Result<(), iced_x86::IcedError>) -> Vec<u8> {
         let mut a = CodeAssembler::new(bitness).unwrap();
         build(&mut a).unwrap();
         a.assemble(va).unwrap()
@@ -12285,10 +10522,8 @@ mod tests {
             pe[o + 36..o + 40].copy_from_slice(&sec_chars.to_le_bytes());
         }
 
-        pe[0x400..0x400 + text_code.len().min(0x1000)]
-            .copy_from_slice(&text_code[..text_code.len().min(0x1000)]);
-        pe[0x1400..0x1400 + vmp_code.len().min(0x1000)]
-            .copy_from_slice(&vmp_code[..vmp_code.len().min(0x1000)]);
+        pe[0x400..0x400 + text_code.len().min(0x1000)].copy_from_slice(&text_code[..text_code.len().min(0x1000)]);
+        pe[0x1400..0x1400 + vmp_code.len().min(0x1000)].copy_from_slice(&vmp_code[..vmp_code.len().min(0x1000)]);
         pe
     }
 
@@ -12309,7 +10544,9 @@ mod tests {
         // 0x1050: mov eax, 0x1111; ret
         // 0x1060: mov eax, 0x2222; ret
         let mut text_sec = vec![0xCCu8; 0x200];
-        let fn1 = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
+        let fn1 = assemble_at(64, base + 0x1000, |a| {
+            a.jmp(base + 0x2000)
+        });
         text_sec[0..fn1.len()].copy_from_slice(&fn1);
 
         let fn2 = assemble_at(64, base + 0x1020, |a| {
@@ -12458,13 +10695,9 @@ mod tests {
         vmp_sec[0x200..0x200 + tr_bytes.len()].copy_from_slice(&tr_bytes);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
 
-        assert_eq!(
-            report.discovered_total, 2,
-            "expected 1 vmenter + 1 trampoline, got {report:?}"
-        );
+        assert_eq!(report.discovered_total, 2, "expected 1 vmenter + 1 trampoline, got {report:?}");
         assert_eq!(
             report.devirtualized_total, 2,
             "expected both sites devirtualized, bailouts: {:?}",
@@ -12475,49 +10708,32 @@ mod tests {
         assert!(report.opaque_branches_folded == 0 || report.raw_vm_insns_eliminated > 15);
 
         // Verify semantic equivalence in Unicorn between original PE and devirtualized PE!
-        let run_case =
-            |pe_bytes: &[u8], rva: u32, rcx_in: u64, rax_in: u64| -> (u64, u64, u64, u32, u64) {
-                let s = Sample::from_bytes(pe_bytes).unwrap();
-                let mut eng = UnpackerEngine::new(s, "mem");
-                eng.init_uc().unwrap();
-                let rsp_before = {
-                    let uc = eng.unicorn_mut().unwrap();
-                    uc.reg_write(RegisterX86::RBX as i32, 0x1122_3344_5566_7788)
-                        .unwrap();
-                    uc.reg_write(RegisterX86::R12 as i32, 0x8877_6655_4433_2211)
-                        .unwrap();
-                    uc.reg_write(RegisterX86::RCX as i32, rcx_in).unwrap();
-                    uc.reg_write(RegisterX86::RAX as i32, rax_in).unwrap();
-                    uc.reg_read(RegisterX86::RSP as i32).unwrap()
-                };
-                let ret = eng
-                    .call_function(base + rva as u64, &[rcx_in], 100_000, 2_000)
-                    .unwrap();
+        let run_case = |pe_bytes: &[u8], rva: u32, rcx_in: u64, rax_in: u64| -> (u64, u64, u64, u32, u64) {
+            let s = Sample::from_bytes(pe_bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            let rsp_before = {
                 let uc = eng.unicorn_mut().unwrap();
-                let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
-                let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
-                let r12_after = uc.reg_read(RegisterX86::R12 as i32).unwrap();
-                let mut mem_buf = [0u8; 4];
-                uc.mem_read(base + 0x3000, &mut mem_buf).unwrap();
-                (
-                    ret,
-                    rbx_after,
-                    r12_after,
-                    u32::from_le_bytes(mem_buf),
-                    rsp_after.wrapping_sub(rsp_before),
-                )
+                uc.reg_write(RegisterX86::RBX as i32, 0x1122_3344_5566_7788).unwrap();
+                uc.reg_write(RegisterX86::R12 as i32, 0x8877_6655_4433_2211).unwrap();
+                uc.reg_write(RegisterX86::RCX as i32, rcx_in).unwrap();
+                uc.reg_write(RegisterX86::RAX as i32, rax_in).unwrap();
+                uc.reg_read(RegisterX86::RSP as i32).unwrap()
             };
+            let ret = eng.call_function(base + rva as u64, &[rcx_in], 100_000, 2_000).unwrap();
+            let uc = eng.unicorn_mut().unwrap();
+            let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
+            let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
+            let r12_after = uc.reg_read(RegisterX86::R12 as i32).unwrap();
+            let mut mem_buf = [0u8; 4];
+            uc.mem_read(base + 0x3000, &mut mem_buf).unwrap();
+            (ret, rbx_after, r12_after, u32::from_le_bytes(mem_buf), rsp_after.wrapping_sub(rsp_before))
+        };
 
         // Branch 1: RCX = 5 (<= 10) -> RAX = 5 + 0x42 + 100, global = 0xBEEF
-        assert_eq!(
-            run_case(&orig_pe, 0x1000, 5, 0),
-            run_case(&devirt_pe, 0x1000, 5, 0)
-        );
+        assert_eq!(run_case(&orig_pe, 0x1000, 5, 0), run_case(&devirt_pe, 0x1000, 5, 0));
         // Branch 2: RCX = 25 (> 10) -> RAX = 25 + 0x42 + 200, global = 0xCAFE
-        assert_eq!(
-            run_case(&orig_pe, 0x1000, 25, 0),
-            run_case(&devirt_pe, 0x1000, 25, 0)
-        );
+        assert_eq!(run_case(&orig_pe, 0x1000, 25, 0), run_case(&devirt_pe, 0x1000, 25, 0));
 
         // Check trampolines (fn2 uses EAX=0 vs EAX=1 via raw RIP run)
         let run_tramp = |pe_bytes: &[u8], eax_in: u64| -> u64 {
@@ -12528,12 +10744,8 @@ mod tests {
                 let uc = eng.unicorn_mut().unwrap();
                 uc.reg_write(RegisterX86::RAX as i32, eax_in).unwrap();
             }
-            eng.call_function(base + 0x1020, &[], 100_000, 2_000)
-                .unwrap();
-            eng.unicorn_mut()
-                .unwrap()
-                .reg_read(RegisterX86::RAX as i32)
-                .unwrap()
+            eng.call_function(base + 0x1020, &[], 100_000, 2_000).unwrap();
+            eng.unicorn_mut().unwrap().reg_read(RegisterX86::RAX as i32).unwrap()
         };
         assert_eq!(run_tramp(&orig_pe, 0), 0x1111);
         assert_eq!(run_tramp(&devirt_pe, 0), 0x1111);
@@ -12646,10 +10858,7 @@ mod tests {
             vm_asm.ret().unwrap();
         }
         let vm_res = vm_asm
-            .assemble_options(
-                base + 0x2100,
-                BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS,
-            )
+            .assemble_options(base + 0x2100, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)
             .unwrap();
         let mid_va = vm_res.label_ip(&lbl_mid).unwrap();
         let vm_bytes = vm_res.inner.code_buffer;
@@ -12665,8 +10874,7 @@ mod tests {
         text_sec[0x80..0x80 + cont_text.len()].copy_from_slice(&cont_text);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1060);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
 
         assert_eq!(report.discovered_total, 2, "got {report:?}");
         assert_eq!(
@@ -12680,8 +10888,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[], 100_000, 2_000).unwrap()
         };
         assert_eq!(run_fn1(&orig_pe), 0x7777);
         assert_eq!(run_fn1(&devirt_pe), 0x7777);
@@ -12692,25 +10899,16 @@ mod tests {
             eng.init_uc().unwrap();
             let rsp_before = {
                 let uc = eng.unicorn_mut().unwrap();
-                uc.reg_write(RegisterX86::RBX as i32, 0x1234_5678_9ABC_DEF0)
-                    .unwrap();
-                uc.reg_write(RegisterX86::R12 as i32, 0x0FED_CBA9_8765_4321)
-                    .unwrap();
+                uc.reg_write(RegisterX86::RBX as i32, 0x1234_5678_9ABC_DEF0).unwrap();
+                uc.reg_write(RegisterX86::R12 as i32, 0x0FED_CBA9_8765_4321).unwrap();
                 uc.reg_read(RegisterX86::RSP as i32).unwrap()
             };
-            let ret = eng
-                .call_function(base + 0x1060, &[rcx_in], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1060, &[rcx_in], 100_000, 2_000).unwrap();
             let uc = eng.unicorn_mut().unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
             let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
             let r12_after = uc.reg_read(RegisterX86::R12 as i32).unwrap();
-            (
-                ret,
-                rbx_after,
-                r12_after,
-                rsp_after.wrapping_sub(rsp_before),
-            )
+            (ret, rbx_after, r12_after, rsp_after.wrapping_sub(rsp_before))
         };
         let orig_res = run_fn2(&orig_pe, 42);
         assert_eq!(orig_res.0, 42 + 5 + 0x10 + 0x100);
@@ -12733,14 +10931,8 @@ mod tests {
         let f = arena.add_const(vk, base + 0x200);
         let sel = arena.select(c, t, f);
         let spec = specialize_select_arms(&mut arena, sel, 0);
-        let ExprNode::Select { if_true, .. } = arena.get(spec).clone() else {
-            panic!("still a Select")
-        };
-        assert_eq!(
-            arena.as_const(if_true),
-            Some(base + 0x100),
-            "v == 0 in the true arm makes it a constant"
-        );
+        let ExprNode::Select { if_true, .. } = arena.get(spec).clone() else { panic!("still a Select") };
+        assert_eq!(arena.as_const(if_true), Some(base + 0x100), "v == 0 in the true arm makes it a constant");
     }
 
     #[test]
@@ -12766,12 +10958,7 @@ mod tests {
         );
 
         let hoisted = hoist_bool_product_select(&mut arena, target, 0).expect("x + b*k must hoist");
-        let ExprNode::Select {
-            cond,
-            if_true,
-            if_false,
-        } = arena.get(hoisted).clone()
-        else {
+        let ExprNode::Select { cond, if_true, if_false } = arena.get(hoisted).clone() else {
             panic!("expected a Select, got {:?}", arena.get(hoisted));
         };
         assert_eq!(cond, c);
@@ -12820,9 +11007,7 @@ mod tests {
             match t {
                 SelectTree::Leaf(SelectArm::ConstVa { va, .. }) => out.push(*va),
                 SelectTree::Leaf(SelectArm::RegDisp { .. }) => {}
-                SelectTree::Branch {
-                    if_true, if_false, ..
-                } => {
+                SelectTree::Branch { if_true, if_false, .. } => {
                     collect_leaf_vas(if_true, out);
                     collect_leaf_vas(if_false, out);
                 }
@@ -12918,8 +11103,7 @@ mod tests {
         vmp_sec[..vm_stub.len()].copy_from_slice(&vm_stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -12931,8 +11115,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[a0, a1, a2], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[a0, a1, a2], 100_000, 2_000).unwrap()
         };
 
         for (rcx_in, rdx_in, r8_in, expected) in [
@@ -12995,8 +11178,7 @@ mod tests {
         vmp_sec[..tramp.len()].copy_from_slice(&tramp);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 2, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 2,
@@ -13008,8 +11190,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + rva as u64, &[rcx_in], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + rva as u64, &[rcx_in], 100_000, 2_000).unwrap()
         };
 
         for rva in [0x1000u32, 0x1070u32] {
@@ -13065,15 +11246,11 @@ mod tests {
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
 
         // Without VM exits the jump stays unresolved and nothing is patched.
-        let strict = BinaryDevirtConfig {
-            allow_vm_exits: false,
-            ..BinaryDevirtConfig::default()
-        };
+        let strict = BinaryDevirtConfig { allow_vm_exits: false, ..BinaryDevirtConfig::default() };
         let (_, strict_rep) = devirtualize_pe_bytes(&orig_pe, strict).unwrap();
         assert_eq!(strict_rep.devirtualized_total, 0, "got {strict_rep:?}");
 
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -13086,35 +11263,16 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            let rsp_before = eng
-                .unicorn_mut()
-                .unwrap()
-                .reg_read(RegisterX86::RSP as i32)
-                .unwrap();
-            let ret = eng
-                .call_function(base + 0x1000, &[rcx_in, rdx_in], 100_000, 2_000)
-                .unwrap();
-            let rsp_after = eng
-                .unicorn_mut()
-                .unwrap()
-                .reg_read(RegisterX86::RSP as i32)
-                .unwrap();
+            let rsp_before = eng.unicorn_mut().unwrap().reg_read(RegisterX86::RSP as i32).unwrap();
+            let ret = eng.call_function(base + 0x1000, &[rcx_in, rdx_in], 100_000, 2_000).unwrap();
+            let rsp_after = eng.unicorn_mut().unwrap().reg_read(RegisterX86::RSP as i32).unwrap();
             (ret, rsp_after.wrapping_sub(rsp_before))
         };
-        for (rcx_in, rdx_in) in [
-            (5u64, 0u64),
-            (5, 0x20),
-            (100, 0xffff_ffdf),
-            (100, 0xffff_ffff),
-        ] {
+        for (rcx_in, rdx_in) in [(5u64, 0u64), (5, 0x20), (100, 0xffff_ffdf), (100, 0xffff_ffff)] {
             let orig = run_case(&orig_pe, rcx_in, rdx_in);
             let want = rcx_in + 0x10 + if rdx_in & 0x20 != 0 { 2 } else { 1 };
             assert_eq!(orig.0, want, "original, rdx={rdx_in:#x}");
-            assert_eq!(
-                run_case(&devirt_pe, rcx_in, rdx_in),
-                orig,
-                "devirtualized, rdx={rdx_in:#x}"
-            );
+            assert_eq!(run_case(&devirt_pe, rcx_in, rdx_in), orig, "devirtualized, rdx={rdx_in:#x}");
         }
     }
 
@@ -13170,13 +11328,8 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for entry in [base + 0x1000, base + 0x1080] {
             for (c, d) in [(5u64, 0u64), (5, 0x20), (0xdead_beef_0000_0001, 0x20)] {
@@ -13186,15 +11339,9 @@ mod tests {
                     eng.init_uc().unwrap();
                     eng.call_function(entry, &[c, d], 100_000, 2_000).unwrap()
                 };
-                let want = c
-                    .wrapping_add(0x77)
-                    .wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
+                let want = c.wrapping_add(0x77).wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
                 assert_eq!(run(&orig_pe), want, "original {entry:#x} {c:#x} {d:#x}");
-                assert_eq!(
-                    run(&devirt_pe),
-                    want,
-                    "devirtualized {entry:#x} {c:#x} {d:#x}"
-                );
+                assert_eq!(run(&devirt_pe), want, "devirtualized {entry:#x} {c:#x} {d:#x}");
             }
         }
     }
@@ -13247,27 +11394,14 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for (c, d) in [(7u64, 1u64), (7, 0), (0xdead_beef, 3), (0xdead_beef, 2)] {
             // dl odd: the aligned slot gets rcx (rax = rcx + 0x500); even: the home slot
             // does (rax = 3 + rcx).
             let want = if d & 1 != 0 { c + 0x500 } else { 3 + c };
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -13309,26 +11443,13 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for (c, d) in [(7u64, 0u64), (7, 1), (0xdead_beef, 2), (1, 7)] {
             let want = ((d & 3) + 1) * 100 + c;
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -13389,35 +11510,19 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for entry in [base + 0x1000, base + 0x1080] {
-            for (c, d) in [
-                (5u64, 0u64),
-                (5, 2),
-                (9, 0x20),
-                (0xdead_beef_0000_0001, 0x22),
-            ] {
+            for (c, d) in [(5u64, 0u64), (5, 2), (9, 0x20), (0xdead_beef_0000_0001, 0x22)] {
                 let run = |pe: &[u8]| {
                     let s = Sample::from_bytes(pe).unwrap();
                     let mut eng = UnpackerEngine::new(s, "mem");
                     eng.init_uc().unwrap();
                     eng.call_function(entry, &[c, d], 100_000, 2_000).unwrap()
                 };
-                let want = c
-                    .wrapping_add(0x77)
-                    .wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
+                let want = c.wrapping_add(0x77).wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
                 assert_eq!(run(&orig_pe), want, "original {entry:#x} {c:#x} {d:#x}");
-                assert_eq!(
-                    run(&devirt_pe),
-                    want,
-                    "devirtualized {entry:#x} {c:#x} {d:#x}"
-                );
+                assert_eq!(run(&devirt_pe), want, "devirtualized {entry:#x} {c:#x} {d:#x}");
             }
         }
     }
@@ -13457,10 +11562,7 @@ mod tests {
         let (_, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.devirtualized_total, 0);
         assert!(
-            report
-                .bailout_reasons
-                .iter()
-                .any(|(r, _)| r.contains("aligned_frame_escapes")),
+            report.bailout_reasons.iter().any(|(r, _)| r.contains("aligned_frame_escapes")),
             "bailouts: {:?}",
             report.bailout_reasons
         );
@@ -13522,8 +11624,7 @@ mod tests {
         }
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -13538,27 +11639,18 @@ mod tests {
             eng.init_uc().unwrap();
             let (rsp_before, _) = {
                 let uc = eng.unicorn_mut().unwrap();
-                uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
-                    .unwrap();
-                uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
-                    .unwrap();
+                uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111).unwrap();
+                uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222).unwrap();
                 (uc.reg_read(RegisterX86::RSP as i32).unwrap(), ())
             };
-            let ret = eng
-                .call_function(entry, &[rcx_in, rdx_in], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(entry, &[rcx_in, rdx_in], 100_000, 2_000).unwrap();
             let uc = eng.unicorn_mut().unwrap();
             let rbp_after = uc.reg_read(RegisterX86::RBP as i32).unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
             (ret, rbp_after, rsp_after.wrapping_sub(rsp_before))
         };
         for entry in [base + 0x1000, base + 0x1080] {
-            for (rcx_in, rdx_in) in [
-                (5u64, 0u64),
-                (5, 0x20),
-                (0x1234, 0xffff_ffdf),
-                (0x1234, 0xffff_ffff),
-            ] {
+            for (rcx_in, rdx_in) in [(5u64, 0u64), (5, 0x20), (0x1234, 0xffff_ffdf), (0x1234, 0xffff_ffff)] {
                 let orig = run_case(&orig_pe, entry, rcx_in, rdx_in);
                 let want = rcx_in + 0x77 + if rdx_in & 0x20 != 0 { 2 } else { 1 };
                 assert_eq!(orig.0, want, "original, entry={entry:#x} rdx={rdx_in:#x}");
@@ -13625,10 +11717,8 @@ mod tests {
         eng.init_uc().unwrap();
         let rsp_before = {
             let uc = eng.unicorn_mut().unwrap();
-            uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
-                .unwrap();
-            uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
-                .unwrap();
+            uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111).unwrap();
+            uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222).unwrap();
             uc.reg_read(RegisterX86::RSP as i32).unwrap()
         };
         let ret = eng.call_function(entry, &[rcx_in], 200_000, 2_000).unwrap();
@@ -13637,9 +11727,7 @@ mod tests {
             ret,
             uc.reg_read(RegisterX86::RBP as i32).unwrap(),
             uc.reg_read(RegisterX86::RBX as i32).unwrap(),
-            uc.reg_read(RegisterX86::RSP as i32)
-                .unwrap()
-                .wrapping_sub(rsp_before),
+            uc.reg_read(RegisterX86::RSP as i32).unwrap().wrapping_sub(rsp_before),
         )
     }
 
@@ -13648,31 +11736,19 @@ mod tests {
         let base = 0x1_4000_0000u64;
         let orig_pe = build_cpuid_flags_stub(base, 30);
 
-        let strict = BinaryDevirtConfig {
-            allow_vm_exits: false,
-            ..BinaryDevirtConfig::default()
-        };
+        let strict = BinaryDevirtConfig { allow_vm_exits: false, ..BinaryDevirtConfig::default() };
         let (_, strict_rep) = devirtualize_pe_bytes(&orig_pe, strict).unwrap();
         assert_eq!(strict_rep.devirtualized_total, 0, "got {strict_rep:?}");
 
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for rcx_in in [0u64, 4, 5, 6, 0x1234, u64::MAX] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, rcx_in);
             let want = rcx_in.wrapping_add(if rcx_in < 5 { 200 } else { 100 });
             assert_eq!(orig.0, want, "original, rcx={rcx_in:#x}");
-            assert_eq!(
-                run_rcx_case(&devirt_pe, base + 0x1000, rcx_in),
-                orig,
-                "devirtualized, rcx={rcx_in:#x}"
-            );
+            assert_eq!(run_rcx_case(&devirt_pe, base + 0x1000, rcx_in), orig, "devirtualized, rcx={rcx_in:#x}");
         }
     }
 
@@ -13681,24 +11757,13 @@ mod tests {
         let base = 0x1_4000_0000u64;
         // 200 folding pairs, budget 300: the exit lands inside the junk.
         let orig_pe = build_cpuid_flags_stub(base, 200);
-        let cfg = BinaryDevirtConfig {
-            max_total_insns_per_entry: 300,
-            ..BinaryDevirtConfig::default()
-        };
+        let cfg = BinaryDevirtConfig { max_total_insns_per_entry: 300, ..BinaryDevirtConfig::default() };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, cfg).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for rcx_in in [3u64, 9] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, rcx_in);
-            assert_eq!(
-                run_rcx_case(&devirt_pe, base + 0x1000, rcx_in),
-                orig,
-                "rcx={rcx_in}"
-            );
+            assert_eq!(run_rcx_case(&devirt_pe, base + 0x1000, rcx_in), orig, "rcx={rcx_in}");
         }
     }
 
@@ -13748,21 +11813,15 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for (rcx_in, rdx_in) in [(7u64, 0u64), (7, 0x20), (0xdead_beef_1234_5678, 0x20)] {
             let run = |pe: &[u8]| {
                 let s = Sample::from_bytes(pe).unwrap();
                 let mut eng = UnpackerEngine::new(s, "mem");
                 eng.init_uc().unwrap();
-                eng.call_function(base + 0x1000, &[rcx_in, rdx_in], 100_000, 2_000)
-                    .unwrap()
+                eng.call_function(base + 0x1000, &[rcx_in, rdx_in], 100_000, 2_000).unwrap()
             };
             let want = (rcx_in & 0xffff_ffff) + if rdx_in & 0x20 != 0 { 2 } else { 1 };
             assert_eq!(run(&orig_pe), want);
@@ -13805,13 +11864,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 0);
         for (c, d) in [(7u64, 1u64), (0xdead_beef_1234_5678, 0x20), (u64::MAX, 0)] {
             let want = (c & 0xffff_ffff) + d;
@@ -13859,13 +11913,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for (c, d) in [(7u64, 1u64), (0xdead_beef_1234_5678, 0x20)] {
             let want = (c & 0xffff_ffff) + d;
             assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want);
@@ -13875,41 +11924,25 @@ mod tests {
 
     /// Runs `entry` with `rcx`/`rdx` and the given entry CF; returns rax, rbx, rbp, the
     /// RSP difference and the final CF.
-    fn run_with_cf(
-        pe_bytes: &[u8],
-        entry: u64,
-        rcx_in: u64,
-        rdx_in: u64,
-        cf: bool,
-    ) -> (u64, u64, u64, u64, u64) {
+    fn run_with_cf(pe_bytes: &[u8], entry: u64, rcx_in: u64, rdx_in: u64, cf: bool) -> (u64, u64, u64, u64, u64) {
         let s = Sample::from_bytes(pe_bytes).unwrap();
         let mut eng = UnpackerEngine::new(s, "mem");
         eng.init_uc().unwrap();
         let rsp_before = {
             let uc = eng.unicorn_mut().unwrap();
-            uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
-                .unwrap();
-            uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
-                .unwrap();
+            uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111).unwrap();
+            uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222).unwrap();
             let fl = uc.reg_read(RegisterX86::EFLAGS as i32).unwrap();
-            uc.reg_write(
-                RegisterX86::EFLAGS as i32,
-                if cf { fl | 1 } else { fl & !1 },
-            )
-            .unwrap();
+            uc.reg_write(RegisterX86::EFLAGS as i32, if cf { fl | 1 } else { fl & !1 }).unwrap();
             uc.reg_read(RegisterX86::RSP as i32).unwrap()
         };
-        let ret = eng
-            .call_function(entry, &[rcx_in, rdx_in], 200_000, 2_000)
-            .unwrap();
+        let ret = eng.call_function(entry, &[rcx_in, rdx_in], 200_000, 2_000).unwrap();
         let uc = eng.unicorn_mut().unwrap();
         (
             ret,
             uc.reg_read(RegisterX86::RBX as i32).unwrap(),
             uc.reg_read(RegisterX86::RBP as i32).unwrap(),
-            uc.reg_read(RegisterX86::RSP as i32)
-                .unwrap()
-                .wrapping_sub(rsp_before),
+            uc.reg_read(RegisterX86::RSP as i32).unwrap().wrapping_sub(rsp_before),
             uc.reg_read(RegisterX86::EFLAGS as i32).unwrap() & 1,
         )
     }
@@ -13962,24 +11995,15 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for cf in [false, true] {
             for (rcx_in, rdx_in) in [(7u64, 0u64), (7, 0x20)] {
                 let orig = run_with_cf(&orig_pe, base + 0x1000, rcx_in, rdx_in, cf);
                 let want = rcx_in + if rdx_in & 0x20 != 0 { 2 } else { 1 } + cf as u64;
                 assert_eq!(orig.0, want, "original cf={cf} rdx={rdx_in:#x}");
-                assert_eq!(
-                    run_with_cf(&devirt_pe, base + 0x1000, rcx_in, rdx_in, cf),
-                    orig,
-                    "devirtualized cf={cf} rdx={rdx_in:#x}"
-                );
+                assert_eq!(run_with_cf(&devirt_pe, base + 0x1000, rcx_in, rdx_in, cf), orig, "devirtualized cf={cf} rdx={rdx_in:#x}");
             }
         }
     }
@@ -14022,24 +12046,15 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for cf in [false, true] {
             let orig = run_with_cf(&orig_pe, base + 0x1000, 100, 0, cf);
             assert_eq!(orig.0, 100 + if cf { 20 } else { 10 }, "original cf={cf}");
             let dev = run_with_cf(&devirt_pe, base + 0x1000, 100, 0, cf);
             // cpuid clobbers rbx/rcx/rdx in both; compare rax, rbx, rsp and CF.
-            assert_eq!(
-                (dev.0, dev.1, dev.3, dev.4),
-                (orig.0, orig.1, orig.3, orig.4),
-                "devirtualized cf={cf}"
-            );
+            assert_eq!((dev.0, dev.1, dev.3, dev.4), (orig.0, orig.1, orig.3, orig.4), "devirtualized cf={cf}");
         }
     }
 
@@ -14079,23 +12094,14 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for cf in [false, true] {
             for rcx_in in [2u64, 1000] {
                 let orig = run_with_cf(&orig_pe, base + 0x1000, rcx_in, 0, cf);
                 assert_eq!(orig.0, rcx_in * 4 + 1, "original");
                 let dev = run_with_cf(&devirt_pe, base + 0x1000, rcx_in, 0, cf);
-                assert_eq!(
-                    (dev.0, dev.1, dev.2, dev.3),
-                    (orig.0, orig.1, orig.2, orig.3),
-                    "devirtualized cf={cf} rcx={rcx_in}"
-                );
+                assert_eq!((dev.0, dev.1, dev.2, dev.3), (orig.0, orig.1, orig.2, orig.3), "devirtualized cf={cf} rcx={rcx_in}");
             }
         }
     }
@@ -14149,52 +12155,30 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for cf in [false, true] {
             for rcx_in in [10u64, 90] {
                 let orig = run_with_cf(&orig_pe, base + 0x1000, rcx_in, 0, cf);
-                assert_eq!(
-                    orig.0,
-                    rcx_in + if rcx_in < 50 { 2000 } else { 1000 },
-                    "original"
-                );
+                assert_eq!(orig.0, rcx_in + if rcx_in < 50 { 2000 } else { 1000 }, "original");
                 let dev = run_with_cf(&devirt_pe, base + 0x1000, rcx_in, 0, cf);
                 // cpuid clobbers rbx inside, but rbx is restored from the stack.
-                assert_eq!(
-                    (dev.0, dev.1, dev.2, dev.3, dev.4),
-                    orig,
-                    "devirtualized cf={cf} rcx={rcx_in}"
-                );
+                assert_eq!((dev.0, dev.1, dev.2, dev.3, dev.4), orig, "devirtualized cf={cf} rcx={rcx_in}");
             }
         }
     }
 
-    fn run_with_flags(
-        pe_bytes: &[u8],
-        entry: u64,
-        rcx_in: u64,
-        rdx_in: u64,
-        set: u64,
-        clear: u64,
-    ) -> u64 {
+    fn run_with_flags(pe_bytes: &[u8], entry: u64, rcx_in: u64, rdx_in: u64, set: u64, clear: u64) -> u64 {
         let s = Sample::from_bytes(pe_bytes).unwrap();
         let mut eng = UnpackerEngine::new(s, "mem");
         eng.init_uc().unwrap();
         {
             let uc = eng.unicorn_mut().unwrap();
             let fl = uc.reg_read(RegisterX86::EFLAGS as i32).unwrap();
-            uc.reg_write(RegisterX86::EFLAGS as i32, (fl | set) & !clear)
-                .unwrap();
+            uc.reg_write(RegisterX86::EFLAGS as i32, (fl | set) & !clear).unwrap();
         }
-        eng.call_function(entry, &[rcx_in, rdx_in], 200_000, 2_000)
-            .unwrap()
+        eng.call_function(entry, &[rcx_in, rdx_in], 200_000, 2_000).unwrap()
     }
 
     #[test]
@@ -14232,32 +12216,12 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
-        for (c, d) in [
-            (1u64, 2u64),
-            (u64::MAX, 1),
-            (5, 9),
-            (u64::MAX, u64::MAX),
-            (0, 0),
-            (1 << 63, 1 << 63),
-        ] {
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
+        for (c, d) in [(1u64, 2u64), (u64::MAX, 1), (5, 9), (u64::MAX, u64::MAX), (0, 0), (1 << 63, 1 << 63)] {
             let want = (c.checked_add(d).is_none() as u64) * 10 + (c < d) as u64;
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -14307,13 +12271,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 0);
         for (c, d) in [
             (1u64, 2u64),
@@ -14329,16 +12288,8 @@ mod tests {
             let h32u = ((c as u32 as u64 * d as u32 as u64) >> 32) as u32 as u64;
             let h32s = (((c as u32 as i32 as i64) * (d as u32 as i32 as i64)) >> 32) as u32 as u64;
             let want = hu.wrapping_mul(3).wrapping_add(hs) ^ (h32u << 32) ^ h32s;
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -14376,29 +12327,16 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         const CF: u64 = 1;
         const ZF: u64 = 1 << 6;
         for (cf, zf) in [(false, false), (true, false), (false, true), (true, true)] {
             let set = if cf { CF } else { 0 } | if zf { ZF } else { 0 };
             let clear = (CF | ZF) & !set;
             let want = 1000 + cf as u64 + if zf { 200 } else { 100 };
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, 1000, 0, set, clear),
-                want,
-                "original cf={cf} zf={zf}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, 1000, 0, set, clear),
-                want,
-                "devirtualized cf={cf} zf={zf}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, 1000, 0, set, clear), want, "original cf={cf} zf={zf}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, 1000, 0, set, clear), want, "devirtualized cf={cf} zf={zf}");
         }
     }
 
@@ -14429,13 +12367,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let run = |pe: &[u8], p_load: u64, p_store: u64| -> (u64, u64) {
             let s = Sample::from_bytes(pe).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
@@ -14445,21 +12378,13 @@ mod tests {
                 uc.mem_write(base + 0x3000, &5u64.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3010, &9u64.to_le_bytes()).unwrap();
             }
-            let ret = eng
-                .call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000).unwrap();
             let mut b = [0u8; 8];
-            eng.unicorn_mut()
-                .unwrap()
-                .mem_read(p_store, &mut b)
-                .unwrap();
+            eng.unicorn_mut().unwrap().mem_read(p_store, &mut b).unwrap();
             (ret, u64::from_le_bytes(b))
         };
         // Aliasing: 5 + 77 * 2; disjoint: 5 + 5 * 2.
-        for (pl, ps, want) in [
-            (base + 0x3000, base + 0x3000, 159u64),
-            (base + 0x3000, base + 0x3010, 15),
-        ] {
+        for (pl, ps, want) in [(base + 0x3000, base + 0x3000, 159u64), (base + 0x3000, base + 0x3010, 15)] {
             assert_eq!(run(&orig_pe, pl, ps), (want, 77), "original");
             assert_eq!(run(&devirt_pe, pl, ps), (want, 77), "devirtualized");
         }
@@ -14511,13 +12436,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let run = |pe: &[u8], p_load: u64, p_store: u64| -> (u64, u64) {
             let s = Sample::from_bytes(pe).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
@@ -14527,14 +12447,9 @@ mod tests {
                 uc.mem_write(base + 0x3000, &5u64.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3010, &9u64.to_le_bytes()).unwrap();
             }
-            let ret = eng
-                .call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000).unwrap();
             let mut b = [0u8; 8];
-            eng.unicorn_mut()
-                .unwrap()
-                .mem_read(p_store, &mut b)
-                .unwrap();
+            eng.unicorn_mut().unwrap().mem_read(p_store, &mut b).unwrap();
             (ret, u64::from_le_bytes(b))
         };
         for (pl, ps, want) in [
@@ -14548,11 +12463,7 @@ mod tests {
             (base + 0x3008, base + 0x3008, (2176, 88)),
         ] {
             assert_eq!(run(&orig_pe, pl, ps), want, "original {pl:#x} {ps:#x}");
-            assert_eq!(
-                run(&devirt_pe, pl, ps),
-                want,
-                "devirtualized {pl:#x} {ps:#x}"
-            );
+            assert_eq!(run(&devirt_pe, pl, ps), want, "devirtualized {pl:#x} {ps:#x}");
         }
     }
 
@@ -14599,23 +12510,14 @@ mod tests {
         assert!(stub.len() <= vmp_sec.len());
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let run = |pe: &[u8], c: u64, m: u64| -> u64 {
             let s = Sample::from_bytes(pe).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.unicorn_mut()
-                .unwrap()
-                .mem_write(base + 0x3000, &m.to_le_bytes())
-                .unwrap();
-            eng.call_function(base + 0x1000, &[c, base + 0x3000], 200_000, 2_000)
-                .unwrap()
+            eng.unicorn_mut().unwrap().mem_write(base + 0x3000, &m.to_le_bytes()).unwrap();
+            eng.call_function(base + 0x1000, &[c, base + 0x3000], 200_000, 2_000).unwrap()
         };
         for (c, m) in [(0u64, 0u64), (1, 2), (3, 0xdead_beef), (u64::MAX, 7)] {
             let mut x = c;
@@ -14675,20 +12577,9 @@ mod tests {
         assert!(stub.len() <= vmp_sec.len());
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
-        for (c, d) in [
-            (3u64, 0u64),
-            (3, 1),
-            (0, u64::MAX),
-            (0x1234_5678, 0xffff_ffff_ffff_fff1),
-            (u64::MAX, 7),
-        ] {
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
+        for (c, d) in [(3u64, 0u64), (3, 1), (0, u64::MAX), (0x1234_5678, 0xffff_ffff_ffff_fff1), (u64::MAX, 7)] {
             let mut x = c;
             for k in 0..6u64 {
                 x = x.wrapping_mul(x) ^ c;
@@ -14701,16 +12592,8 @@ mod tests {
             } else {
                 x.wrapping_add(20)
             };
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -14756,26 +12639,13 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for c in [7u64, 123] {
             // rax = 0x500, home 1 = rcx, home 2 = 0x501.
             let want = (((0x500 << 16) + c) << 16) + 0x501;
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, 0, 0, 0),
-                want,
-                "original {c}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, 0, 0, 0),
-                want,
-                "devirtualized {c}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, 0, 0, 0), want, "original {c}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, 0, 0, 0), want, "devirtualized {c}");
         }
     }
 
@@ -14827,35 +12697,17 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let h1 = 0x1234_5678_9abc_def0u64;
         let h2 = 0x77u64;
-        for (c, d) in [
-            (5u64, 3u64),
-            (u64::MAX, 0x8000_0000_0000_0001),
-            (0, 0),
-            (0xdead_beef, 0x1_0000_0001),
-        ] {
+        for (c, d) in [(5u64, 3u64), (u64::MAX, 0x8000_0000_0000_0001), (0, 0), (0xdead_beef, 0x1_0000_0001)] {
             let mut r = c.wrapping_sub(h1.wrapping_mul(d));
             r = r.wrapping_add((c ^ d) & h1);
             r ^= h2.wrapping_sub(c) | d;
             r = r.wrapping_sub(h2);
-            assert_eq!(
-                run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0),
-                r,
-                "original {c:#x} {d:#x}"
-            );
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                r,
-                "devirtualized {c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), r, "original {c:#x} {d:#x}");
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), r, "devirtualized {c:#x} {d:#x}");
         }
     }
 
@@ -14902,57 +12754,25 @@ mod tests {
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
         // Default: accepted although larger than the VM path.
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let f = &report.patched_sites[0];
-        assert!(
-            f.native_insns > f.raw_vm_insns,
-            "not a growth case: {} vs {}",
-            f.native_insns,
-            f.raw_vm_insns
-        );
+        assert!(f.native_insns > f.raw_vm_insns, "not a growth case: {} vs {}", f.native_insns, f.raw_vm_insns);
         for (c, d) in [(5u64, 0u64), (5, 0x20), (0xdead_beef, 0x20)] {
             // Slot 5 holds rcx + 1 + 2 + 3 + 4 + 5.
-            let want = c
-                .wrapping_add(15)
-                .wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
+            let want = c.wrapping_add(15).wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
             assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0), want);
             assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want);
         }
         // A tighter cap rejects it, and so does a minimum it does not reach.
-        let tight = BinaryDevirtConfig {
-            max_code_growth_percent: 100,
-            ..BinaryDevirtConfig::default()
-        };
+        let tight = BinaryDevirtConfig { max_code_growth_percent: 100, ..BinaryDevirtConfig::default() };
         let (_, report) = devirtualize_pe_bytes(&orig_pe, tight).unwrap();
         assert_eq!(report.devirtualized_total, 0);
-        assert!(
-            report
-                .bailout_reasons
-                .iter()
-                .any(|(r, _)| r.contains("code_growth_limit")),
-            "{:?}",
-            report.bailout_reasons
-        );
-        let big_min = BinaryDevirtConfig {
-            min_vm_insns_replaced: 10_000,
-            ..BinaryDevirtConfig::default()
-        };
+        assert!(report.bailout_reasons.iter().any(|(r, _)| r.contains("code_growth_limit")), "{:?}", report.bailout_reasons);
+        let big_min = BinaryDevirtConfig { min_vm_insns_replaced: 10_000, ..BinaryDevirtConfig::default() };
         let (_, report) = devirtualize_pe_bytes(&orig_pe, big_min).unwrap();
         assert_eq!(report.devirtualized_total, 0);
-        assert!(
-            report
-                .bailout_reasons
-                .iter()
-                .any(|(r, _)| r.contains("too_little_vm_code")),
-            "{:?}",
-            report.bailout_reasons
-        );
+        assert!(report.bailout_reasons.iter().any(|(r, _)| r.contains("too_little_vm_code")), "{:?}", report.bailout_reasons);
     }
 
     #[test]
@@ -14988,13 +12808,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for c in [5u64, 0xdead_beef] {
             assert_eq!(run_with_flags(&orig_pe, base + 0x1000, c, 0, 0, 0), c);
             assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, 0, 0, 0), c);
@@ -15053,13 +12868,8 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for entry in [base + 0x1000, base + 0x1080] {
             for (c, d) in [(5u64, 0u64), (5, 0x20), (0xdead_beef_0000_0001, 0x20)] {
@@ -15069,15 +12879,9 @@ mod tests {
                     eng.init_uc().unwrap();
                     eng.call_function(entry, &[c, d], 100_000, 2_000).unwrap()
                 };
-                let want = c
-                    .wrapping_add(0x77)
-                    .wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
+                let want = c.wrapping_add(0x77).wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
                 assert_eq!(run(&orig_pe), want, "original {entry:#x} {c:#x} {d:#x}");
-                assert_eq!(
-                    run(&devirt_pe),
-                    want,
-                    "devirtualized {entry:#x} {c:#x} {d:#x}"
-                );
+                assert_eq!(run(&devirt_pe), want, "devirtualized {entry:#x} {c:#x} {d:#x}");
             }
         }
     }
@@ -15117,13 +12921,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for (c, d) in [
             (5u64, 5u64),
             (5, 6),
@@ -15136,11 +12935,7 @@ mod tests {
             (0x80, 0x80),
         ] {
             let want = run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0);
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "{c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "{c:#x} {d:#x}");
         }
     }
 
@@ -15200,36 +12995,20 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for entry in [base + 0x1000, base + 0x1080] {
-            for (c, d) in [
-                (5u64, 0u64),
-                (5, 0x20),
-                (9, 0xf0),
-                (0xdead_beef_0000_0001, 0x7f),
-            ] {
+            for (c, d) in [(5u64, 0u64), (5, 0x20), (9, 0xf0), (0xdead_beef_0000_0001, 0x7f)] {
                 let run = |pe: &[u8]| {
                     let s = Sample::from_bytes(pe).unwrap();
                     let mut eng = UnpackerEngine::new(s, "mem");
                     eng.init_uc().unwrap();
                     eng.call_function(entry, &[c, d], 100_000, 2_000).unwrap()
                 };
-                let want = c
-                    .wrapping_add(0x77)
-                    .wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
+                let want = c.wrapping_add(0x77).wrapping_add(if d & 0x20 != 0 { 2 } else { 1 });
                 assert_eq!(run(&orig_pe), want, "original {entry:#x} {c:#x} {d:#x}");
-                assert_eq!(
-                    run(&devirt_pe),
-                    want,
-                    "devirtualized {entry:#x} {c:#x} {d:#x}"
-                );
+                assert_eq!(run(&devirt_pe), want, "devirtualized {entry:#x} {c:#x} {d:#x}");
             }
         }
     }
@@ -15268,27 +13047,11 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
-        for (c, d) in [
-            (5u64, 5u64),
-            (5, 2),
-            (0x8000_0000_0000_0000, u64::MAX),
-            (0, 7),
-            (0x81, 0x80),
-            (0xff, 0x0f),
-        ] {
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
+        for (c, d) in [(5u64, 5u64), (5, 2), (0x8000_0000_0000_0000, u64::MAX), (0, 7), (0x81, 0x80), (0xff, 0x0f)] {
             let want = run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0);
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0),
-                want,
-                "{c:#x} {d:#x}"
-            );
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, c, d, 0, 0), want, "{c:#x} {d:#x}");
         }
     }
 
@@ -15338,23 +13101,14 @@ mod tests {
             vmp_sec[off..off + h.len()].copy_from_slice(&h);
         }
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         const CF: u64 = 1;
         const ZF: u64 = 1 << 6;
         for (set, clear) in [(CF, ZF), (ZF, CF), (CF | ZF, 0), (0, CF | ZF)] {
             for d in [0u64, 0x20] {
                 let want = run_with_flags(&orig_pe, base + 0x1000, 7, d, set, clear);
-                assert_eq!(
-                    run_with_flags(&devirt_pe, base + 0x1000, 7, d, set, clear),
-                    want,
-                    "{set:#x} {clear:#x} {d:#x}"
-                );
+                assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, 7, d, set, clear), want, "{set:#x} {clear:#x} {d:#x}");
             }
         }
     }
@@ -15417,13 +13171,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         let run = |pe: &[u8], c: u64, lock_word: u64, counter: u32, bits: u64| -> (u64, [u8; 24]) {
             let s = Sample::from_bytes(pe).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
@@ -15432,14 +13181,11 @@ mod tests {
             {
                 let uc = eng.unicorn_mut().unwrap();
                 uc.mem_write(p, &lock_word.to_le_bytes()).unwrap();
-                uc.mem_write(p + 8, &(counter as u64).to_le_bytes())
-                    .unwrap();
+                uc.mem_write(p + 8, &(counter as u64).to_le_bytes()).unwrap();
                 uc.mem_write(p + 16, &bits.to_le_bytes()).unwrap();
                 uc.reg_write(RegisterX86::RAX as i32, 0x5555).unwrap();
             }
-            let r = eng
-                .call_function(base + 0x1000, &[c, p], 100_000, 2_000)
-                .unwrap();
+            let r = eng.call_function(base + 0x1000, &[c, p], 100_000, 2_000).unwrap();
             let mut m = [0u8; 24];
             eng.unicorn_mut().unwrap().mem_read(p, &mut m).unwrap();
             (r, m)
@@ -15451,11 +13197,7 @@ mod tests {
             (9, 5, 0x0f, 0),
         ] {
             let want = run(&orig_pe, c, lock_word, counter, bits);
-            assert_eq!(
-                run(&devirt_pe, c, lock_word, counter, bits),
-                want,
-                "{c:#x} {lock_word:#x} {counter:#x} {bits:#x}"
-            );
+            assert_eq!(run(&devirt_pe, c, lock_word, counter, bits), want, "{c:#x} {lock_word:#x} {counter:#x} {bits:#x}");
         }
     }
 
@@ -15490,13 +13232,8 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1);
         for (c, d) in [(5u64, 7u64), (u64::MAX, 2)] {
             let want = run_with_flags(&orig_pe, base + 0x1000, c, d, 0, 0);
@@ -15544,20 +13281,11 @@ mod tests {
         });
         vmp_sec[..stub.len()].copy_from_slice(&stub);
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts: {:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts: {:?}", report.bailout_reasons);
         for d in [0u64, 1] {
             let want = run_with_flags(&orig_pe, base + 0x1000, 7, d, 0, 0);
-            assert_eq!(
-                run_with_flags(&devirt_pe, base + 0x1000, 7, d, 0, 0),
-                want,
-                "{d}"
-            );
+            assert_eq!(run_with_flags(&devirt_pe, base + 0x1000, 7, d, 0, 0), want, "{d}");
         }
         // The emulator does not keep CR8 (reads give 0), so check the order in the code
         // itself: the old value is read before the first write.
@@ -15568,30 +13296,18 @@ mod tests {
         // As much of the stub as is mapped.
         let mut len = 0x2000usize;
         let mut code = vec![0u8; len];
-        while eng
-            .unicorn_mut()
-            .unwrap()
-            .mem_read(base + site.stub_rva as u64, &mut code[..len])
-            .is_err()
-        {
+        while eng.unicorn_mut().unwrap().mem_read(base + site.stub_rva as u64, &mut code[..len]).is_err() {
             len /= 2;
             assert!(len >= 0x40, "stub not mapped");
         }
         code.truncate(len);
-        let mut dec =
-            Decoder::with_ip(64, &code, base + site.stub_rva as u64, DecoderOptions::NONE);
+        let mut dec = Decoder::with_ip(64, &code, base + site.stub_rva as u64, DecoderOptions::NONE);
         let (mut first_read, mut first_write) = (None, None);
         for (i, ins) in (&mut dec).into_iter().take(2000).enumerate() {
-            if ins.mnemonic() == Mnemonic::Mov
-                && ins.op1_kind() == OpKind::Register
-                && ins.op1_register() == Register::CR8
-            {
+            if ins.mnemonic() == Mnemonic::Mov && ins.op1_kind() == OpKind::Register && ins.op1_register() == Register::CR8 {
                 first_read.get_or_insert(i);
             }
-            if ins.mnemonic() == Mnemonic::Mov
-                && ins.op0_kind() == OpKind::Register
-                && ins.op0_register() == Register::CR8
-            {
+            if ins.mnemonic() == Mnemonic::Mov && ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::CR8 {
                 first_write.get_or_insert(i);
             }
         }
@@ -15630,8 +13346,7 @@ mod tests {
         vmp_sec[..tramp.len()].copy_from_slice(&tramp);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -15645,13 +13360,10 @@ mod tests {
             eng.init_uc().unwrap();
             let rsp_before = {
                 let uc = eng.unicorn_mut().unwrap();
-                uc.reg_write(RegisterX86::RBX as i32, 0xCAFE_BABE_1234_5678)
-                    .unwrap();
+                uc.reg_write(RegisterX86::RBX as i32, 0xCAFE_BABE_1234_5678).unwrap();
                 uc.reg_read(RegisterX86::RSP as i32).unwrap()
             };
-            let ret = eng
-                .call_function(base + 0x1000, &[rcx_in], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1000, &[rcx_in], 100_000, 2_000).unwrap();
             let uc = eng.unicorn_mut().unwrap();
             let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
@@ -15704,8 +13416,7 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -15720,17 +13431,11 @@ mod tests {
             {
                 let uc = eng.unicorn_mut().unwrap();
                 uc.mem_write(base + 0x3000, &0u64.to_le_bytes()).unwrap();
-                uc.mem_write(base + 0x3010, &0x5555u64.to_le_bytes())
-                    .unwrap();
+                uc.mem_write(base + 0x3010, &0x5555u64.to_le_bytes()).unwrap();
             }
-            let ret = eng
-                .call_function(base + 0x1000, &[rcx_in], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1000, &[rcx_in], 100_000, 2_000).unwrap();
             let mut g1 = [0u8; 8];
-            eng.unicorn_mut()
-                .unwrap()
-                .mem_read(base + 0x3000, &mut g1)
-                .unwrap();
+            eng.unicorn_mut().unwrap().mem_read(base + 0x3000, &mut g1).unwrap();
             (ret, u64::from_le_bytes(g1))
         };
 
@@ -15742,9 +13447,9 @@ mod tests {
 
     #[test]
     fn lock_inc_dec_and_sub_seto_e2e() {
-        use gpr8::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -15775,8 +13480,7 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -15794,12 +13498,7 @@ mod tests {
                 uc.mem_write(base + 0x3008, &100u64.to_le_bytes()).unwrap();
             }
             let ret = eng
-                .call_function(
-                    base + 0x1000,
-                    &[base + 0x3000, base + 0x3008, x, y],
-                    100_000,
-                    2_000,
-                )
+                .call_function(base + 0x1000, &[base + 0x3000, base + 0x3008, x, y], 100_000, 2_000)
                 .unwrap();
             let uc = eng.unicorn_mut().unwrap();
             let mut m32 = [0u8; 4];
@@ -15911,8 +13610,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[rcx_in], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[rcx_in], 100_000, 2_000).unwrap()
         };
 
         for mask in [0b00_0000u64, 0b10_1010, 0b01_0101, 0b11_1111] {
@@ -15975,8 +13673,7 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_total, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_total, 1,
@@ -15985,12 +13682,12 @@ mod tests {
         );
 
         let x0_bytes: [u8; 16] = [
-            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89, 0x9A, 0xAB, 0xBC, 0xCD, 0xDE,
-            0xEF, 0xF0,
+            0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78,
+            0x89, 0x9A, 0xAB, 0xBC, 0xCD, 0xDE, 0xEF, 0xF0,
         ];
         let x1_bytes: [u8; 16] = [
-            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
-            0xFF, 0x10,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x10,
         ];
         let expected_rax = u64::from_le_bytes(x1_bytes[8..16].try_into().unwrap());
 
@@ -16004,9 +13701,7 @@ mod tests {
                 uc.mem_write(base + 0x3010, &x1_bytes).unwrap();
                 uc.mem_write(base + 0x3020, &[0xAAu8; 48]).unwrap();
             }
-            let ret = eng
-                .call_function(base + 0x1000, &[42], 100_000, 2_000)
-                .unwrap();
+            let ret = eng.call_function(base + 0x1000, &[42], 100_000, 2_000).unwrap();
             let uc = eng.unicorn_mut().unwrap();
             let mut o0 = [0u8; 16];
             let mut o1 = [0u8; 16];
@@ -16073,22 +13768,12 @@ mod tests {
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x2400);
         let view = PeImageView::from_pe_bytes(&orig_pe).unwrap();
-        assert!(
-            view.is_in_primary_host(base + 0x1000),
-            ".text must be primary host even when OEP is in .vmp0"
-        );
-        assert!(
-            view.is_in_vm_section(base + 0x2000),
-            ".vmp0 must be VM section"
-        );
+        assert!(view.is_in_primary_host(base + 0x1000), ".text must be primary host even when OEP is in .vmp0");
+        assert!(view.is_in_vm_section(base + 0x2000), ".vmp0 must be VM section");
 
         let cfg = BinaryDevirtConfig::default();
         let entries = discover_vm_entries(&view, &cfg);
-        assert_eq!(
-            entries.len(),
-            1,
-            "expected 1 chained-call VM entry, got {entries:?}"
-        );
+        assert_eq!(entries.len(), 1, "expected 1 chained-call VM entry, got {entries:?}");
         assert_eq!(entries[0].kind, VmEntryKind::CrossSectionVmEnter);
 
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, cfg).unwrap();
@@ -16103,8 +13788,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[arg], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[arg], 100_000, 2_000).unwrap()
         };
 
         for x in [0u64, 7, 123, 0xdead_beef] {
@@ -16162,8 +13846,7 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_vmenters, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_vmenters, 1,
@@ -16186,11 +13869,7 @@ mod tests {
             let ret = eng
                 .call_function(base + 0x1000, &[arg, sentinel_rdx], 100_000, 2_000)
                 .unwrap();
-            let rdx_after = eng
-                .unicorn_mut()
-                .unwrap()
-                .reg_read(RegisterX86::RDX as i32)
-                .unwrap();
+            let rdx_after = eng.unicorn_mut().unwrap().reg_read(RegisterX86::RDX as i32).unwrap();
             (ret, rdx_after)
         };
 
@@ -16203,10 +13882,10 @@ mod tests {
 
     #[test]
     fn dead_setcc_cmov_cmc_rcr_junk_eliminated_e2e() {
-        use gpr8::*;
         use gpr16::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -16240,8 +13919,7 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_vmenters, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_vmenters, 1,
@@ -16253,8 +13931,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[arg], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[arg], 100_000, 2_000).unwrap()
         };
 
         for x in [0u64, 1, 7, 42] {
@@ -16338,11 +14015,7 @@ mod tests {
             "expected Stage 3 patterns stub devirtualized, bailouts: {:?}",
             report.bailout_reasons
         );
-        assert!(
-            report.bailout_reasons.is_empty(),
-            "{:?}",
-            report.bailout_reasons
-        );
+        assert!(report.bailout_reasons.is_empty(), "{:?}", report.bailout_reasons);
 
         let run_case = |pe_bytes: &[u8], x: u64, r8_seed: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
@@ -16409,19 +14082,14 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_vmenters, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_vmenters, 1,
             "expected xadd stub devirtualized, bailouts: {:?}",
             report.bailout_reasons
         );
-        assert!(
-            report.bailout_reasons.is_empty(),
-            "{:?}",
-            report.bailout_reasons
-        );
+        assert!(report.bailout_reasons.is_empty(), "{:?}", report.bailout_reasons);
 
         let run_case = |pe_bytes: &[u8], x: u64, y: u64, z: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
@@ -16499,28 +14167,19 @@ mod tests {
             "expected popfq+add+pushfq stub devirtualized, bailouts: {:?}",
             report.bailout_reasons
         );
-        assert!(
-            report.bailout_reasons.is_empty(),
-            "{:?}",
-            report.bailout_reasons
-        );
+        assert!(report.bailout_reasons.is_empty(), "{:?}", report.bailout_reasons);
 
         let run_case = |pe_bytes: &[u8], x: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[x], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[x], 100_000, 2_000).unwrap()
         };
 
         for x in [5u64, 10, 0xDB, 0xFFFF_FFFF] {
             let want = run_case(&orig_pe, x);
             let got = run_case(&devirt_pe, x);
-            assert_ne!(
-                want & 0x400,
-                0,
-                "expected DF=1 in composed RFLAGS for x={x:#x}"
-            );
+            assert_ne!(want & 0x400, 0, "expected DF=1 in composed RFLAGS for x={x:#x}");
             assert_eq!(got, want, "mismatch for x={x:#x}");
         }
     }
@@ -16577,18 +14236,14 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
         assert_eq!(report.discovered_vmenters, 1, "got {report:?}");
         assert_eq!(
             report.devirtualized_vmenters, 1,
             "expected dead nonexec-ret stub devirtualized with ExitToVm fallback, bailouts: {:?}",
             report.bailout_reasons
         );
-        assert_eq!(
-            report.hybrid_vm_exits, 1,
-            "expected 1 hybrid VM exit arm, got {report:?}"
-        );
+        assert_eq!(report.hybrid_vm_exits, 1, "expected 1 hybrid VM exit arm, got {report:?}");
 
         let patched_slot = api_va.wrapping_sub(import_key);
         let sentinel_rdx = 0x55AA_1234_5678_9ABCu64;
@@ -16604,11 +14259,7 @@ mod tests {
             let ret = eng
                 .call_function(base + 0x1000, &[arg, sentinel_rdx], 100_000, 2_000)
                 .unwrap();
-            let rdx_after = eng
-                .unicorn_mut()
-                .unwrap()
-                .reg_read(RegisterX86::RDX as i32)
-                .unwrap();
+            let rdx_after = eng.unicorn_mut().unwrap().reg_read(RegisterX86::RDX as i32).unwrap();
             (ret, rdx_after)
         };
 
@@ -16701,13 +14352,10 @@ mod tests {
         assert_eq!(
             report.devirtualized_vmenters, 1,
             "expected repeated entry-flag branch stub devirtualized, bailouts: {:?}, samples: {:?}",
-            report.bailout_reasons, report.bailout_samples
+            report.bailout_reasons,
+            report.bailout_samples
         );
-        assert!(
-            report.bailout_reasons.is_empty(),
-            "{:?}",
-            report.bailout_reasons
-        );
+        assert!(report.bailout_reasons.is_empty(), "{:?}", report.bailout_reasons);
         assert!(
             report.opaque_branches_folded >= 1,
             "expected redundant je folded, got {:?}",
@@ -16728,25 +14376,17 @@ mod tests {
             (5u64, 0x282u64, 0x205u64), // SF=1, ZF=0
             (5u64, 0x2C2u64, 0x305u64), // SF=1, ZF=1
         ] {
-            assert_eq!(
-                run_case(&orig_pe, x, rflags),
-                want,
-                "orig mismatch for rflags={rflags:#x}"
-            );
-            assert_eq!(
-                run_case(&devirt_pe, x, rflags),
-                want,
-                "devirt mismatch for rflags={rflags:#x}"
-            );
+            assert_eq!(run_case(&orig_pe, x, rflags), want, "orig mismatch for rflags={rflags:#x}");
+            assert_eq!(run_case(&devirt_pe, x, rflags), want, "devirt mismatch for rflags={rflags:#x}");
         }
     }
 
     #[test]
     fn shift_narrow_oversized_counts_e2e() {
-        use gpr8::*;
         use gpr16::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -16787,18 +14427,13 @@ mod tests {
             ..BinaryDevirtConfig::default()
         };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, dcfg).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
 
         let run = |pe_bytes: &[u8]| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[0], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[0], 100_000, 2_000).unwrap()
         };
         assert_eq!(run(&orig_pe), 0xFFFF_FF00);
         assert_eq!(run(&devirt_pe), 0xFFFF_FF00);
@@ -16806,10 +14441,10 @@ mod tests {
 
     #[test]
     fn rotate_preserves_zf_sf_pf_e2e() {
-        use gpr8::*;
         use gpr16::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -16853,18 +14488,13 @@ mod tests {
             ..BinaryDevirtConfig::default()
         };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, dcfg).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
 
         let run = |pe_bytes: &[u8], c: u64, d: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000).unwrap()
         };
         for (c, d, want) in [
             (0u64, 1u64, 0x101u64),
@@ -16879,10 +14509,10 @@ mod tests {
 
     #[test]
     fn sar_carry_propagation_e2e() {
-        use gpr8::*;
         use gpr16::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -16915,39 +14545,25 @@ mod tests {
             ..BinaryDevirtConfig::default()
         };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, dcfg).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
 
         let run = |pe_bytes: &[u8], c: u64, d: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000).unwrap()
         };
-        for (c, d) in [
-            (0x1234u64, 0xA0u64),
-            (0x1235, 0xA0),
-            (0x8001, 0x05),
-            (0x8000, 0x05),
-        ] {
-            assert_eq!(
-                run(&devirt_pe, c, d),
-                run(&orig_pe, c, d),
-                "c={c:#x} d={d:#x}"
-            );
+        for (c, d) in [(0x1234u64, 0xA0u64), (0x1235, 0xA0), (0x8001, 0x05), (0x8000, 0x05)] {
+            assert_eq!(run(&devirt_pe, c, d), run(&orig_pe, c, d), "c={c:#x} d={d:#x}");
         }
     }
 
     #[test]
     fn inc_dec_signed_and_preserved_cf_e2e() {
-        use gpr8::*;
         use gpr16::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -16988,39 +14604,24 @@ mod tests {
             ..BinaryDevirtConfig::default()
         };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, dcfg).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
 
         let run = |pe_bytes: &[u8], c: u64, d: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[c, d], 100_000, 2_000).unwrap()
         };
-        for (c, d) in [
-            (0x80u64, 0u64),
-            (0x80, 5),
-            (0x02, 0),
-            (0x02, 1),
-            (0x00, 0x10000),
-        ] {
-            assert_eq!(
-                run(&devirt_pe, c, d),
-                run(&orig_pe, c, d),
-                "c={c:#x} d={d:#x}"
-            );
+        for (c, d) in [(0x80u64, 0u64), (0x80, 5), (0x02, 0), (0x02, 1), (0x00, 0x10000)] {
+            assert_eq!(run(&devirt_pe, c, d), run(&orig_pe, c, d), "c={c:#x} d={d:#x}");
         }
     }
 
     #[test]
     fn jbe_zero_disp_folds_without_flags_e2e() {
-        use gpr8::*;
         use gpr32::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -17054,19 +14655,14 @@ mod tests {
             ..BinaryDevirtConfig::default()
         };
         let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, dcfg).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
         assert!(report.opaque_branches_folded >= 1);
 
         let run = |pe_bytes: &[u8], c: u64| -> u64 {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.call_function(base + 0x1000, &[c], 100_000, 2_000)
-                .unwrap()
+            eng.call_function(base + 0x1000, &[c], 100_000, 2_000).unwrap()
         };
         for c in [0u64, 1, 5, 65] {
             assert_eq!(run(&devirt_pe, c), run(&orig_pe, c));
@@ -17121,10 +14717,8 @@ mod tests {
             pe[o + 36..o + 40].copy_from_slice(&sec_chars.to_le_bytes());
         }
 
-        pe[0x400..0x400 + text_code.len().min(0x1000)]
-            .copy_from_slice(&text_code[..text_code.len().min(0x1000)]);
-        pe[0x1400..0x1400 + vmp_code.len().min(0x1000)]
-            .copy_from_slice(&vmp_code[..vmp_code.len().min(0x1000)]);
+        pe[0x400..0x400 + text_code.len().min(0x1000)].copy_from_slice(&text_code[..text_code.len().min(0x1000)]);
+        pe[0x1400..0x1400 + vmp_code.len().min(0x1000)].copy_from_slice(&vmp_code[..vmp_code.len().min(0x1000)]);
         for (idx, &(beg, end, unwind)) in pdata_entries.iter().enumerate() {
             let off = 0x3400 + idx * 12;
             pe[off..off + 4].copy_from_slice(&beg.to_le_bytes());
@@ -17188,24 +14782,15 @@ mod tests {
         orig_pe[0x2400..0x2408].copy_from_slice(&(base + 0x2200).to_le_bytes());
         orig_pe[0x2408..0x2410].copy_from_slice(&(base + 0x2240).to_le_bytes());
 
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
         assert_eq!(report.hybrid_vm_exits, 1, "report={report:?}");
 
         for rcx_in in [0u64, 1, 2, 7] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, rcx_in);
             let want = rcx_in + 10 + if (rcx_in & 1) == 0 { 100 } else { 200 };
             assert_eq!(orig.0, want, "orig rcx={rcx_in}");
-            assert_eq!(
-                run_rcx_case(&devirt_pe, base + 0x1000, rcx_in),
-                orig,
-                "devirt rcx={rcx_in}"
-            );
+            assert_eq!(run_rcx_case(&devirt_pe, base + 0x1000, rcx_in), orig, "devirt rcx={rcx_in}");
         }
     }
 
@@ -17252,32 +14837,20 @@ mod tests {
         orig_pe[0x2400..0x2408].copy_from_slice(&(base + 0x1040).to_le_bytes());
         orig_pe[0x2408..0x2410].copy_from_slice(&(base + 0x1060).to_le_bytes());
 
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
-        assert_eq!(
-            report.hybrid_vm_exits, 0,
-            "expected native ExitComputedJmp, got {report:?}"
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts={:?}", report.bailout_reasons);
+        assert_eq!(report.hybrid_vm_exits, 0, "expected native ExitComputedJmp, got {report:?}");
 
         for rcx_in in [0u64, 1, 8, 9] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, rcx_in);
-            assert_eq!(
-                run_rcx_case(&devirt_pe, base + 0x1000, rcx_in),
-                orig,
-                "rcx={rcx_in}"
-            );
+            assert_eq!(run_rcx_case(&devirt_pe, base + 0x1000, rcx_in), orig, "rcx={rcx_in}");
         }
     }
 
     #[test]
     fn cbw_sign_extends_al_preserving_upper_rax_e2e() {
-        use gpr8::*;
         use gpr64::*;
+        use gpr8::*;
         let base = 0x1_4000_0000u64;
 
         let mut text_sec = vec![0xCCu8; 0x200];
@@ -17305,27 +14878,15 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
-        assert_eq!(
-            report.hybrid_vm_exits, 0,
-            "expected native cbw without ExitToVm, got {report:?}"
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts={:?}", report.bailout_reasons);
+        assert_eq!(report.hybrid_vm_exits, 0, "expected native cbw without ExitToVm, got {report:?}");
 
         for c in [0x00u64, 0x7f, 0x80, 0xff] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, c);
             let dev = run_rcx_case(&devirt_pe, base + 0x1000, c);
             assert_eq!(dev, orig, "c={c:#x}");
-            assert_eq!(
-                dev.0 >> 16,
-                0x1122_3344_5566u64,
-                "upper RAX clobbered for c={c:#x}"
-            );
+            assert_eq!(dev.0 >> 16, 0x1122_3344_5566u64, "upper RAX clobbered for c={c:#x}");
         }
     }
 
@@ -17385,26 +14946,14 @@ mod tests {
         vmp_sec[..stub.len()].copy_from_slice(&stub);
 
         let orig_pe = build_two_exec_pe64(&text_sec, &vmp_sec, 0x1000);
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_total, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
-        assert_eq!(
-            report.hybrid_vm_exits, 0,
-            "expected dead rep movsb folded, got {report:?}"
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_total, 1, "bailouts={:?}", report.bailout_reasons);
+        assert_eq!(report.hybrid_vm_exits, 0, "expected dead rep movsb folded, got {report:?}");
 
         for entry in [base + 0x1000, base + 0x1020] {
             for rcx_in in [0u64, 5, 123] {
                 let orig = run_rcx_case(&orig_pe, entry, rcx_in);
-                assert_eq!(
-                    run_rcx_case(&devirt_pe, entry, rcx_in),
-                    orig,
-                    "entry={entry:#x} rcx={rcx_in}"
-                );
+                assert_eq!(run_rcx_case(&devirt_pe, entry, rcx_in), orig, "entry={entry:#x} rcx={rcx_in}");
             }
         }
     }
@@ -17460,33 +15009,17 @@ mod tests {
         let view = PeImageView::from_pe_bytes(&orig_pe).unwrap();
         let discovered = discover_vm_entries(&view, &BinaryDevirtConfig::default());
         assert_eq!(discovered.len(), 1);
-        assert_eq!(
-            discovered[0].patch_rva, 0x1004,
-            "expected Pattern C prefix start, got {:?}",
-            discovered[0]
-        );
+        assert_eq!(discovered[0].patch_rva, 0x1004, "expected Pattern C prefix start, got {:?}", discovered[0]);
         assert!(!discovered[0].is_call);
 
-        let (devirt_pe, report) =
-            devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
-        assert_eq!(
-            report.devirtualized_vmenters, 1,
-            "bailouts={:?}",
-            report.bailout_reasons
-        );
-        assert_eq!(
-            report.hybrid_vm_exits, 0,
-            "expected full static resolution of Pattern C key, got {report:?}"
-        );
+        let (devirt_pe, report) = devirtualize_pe_bytes(&orig_pe, BinaryDevirtConfig::default()).unwrap();
+        assert_eq!(report.devirtualized_vmenters, 1, "bailouts={:?}", report.bailout_reasons);
+        assert_eq!(report.hybrid_vm_exits, 0, "expected full static resolution of Pattern C key, got {report:?}");
 
         for rcx_in in [0u64, 10, 0x1234] {
             let orig = run_rcx_case(&orig_pe, base + 0x1000, rcx_in);
             assert_eq!(orig.0, rcx_in + 0x55);
-            assert_eq!(
-                run_rcx_case(&devirt_pe, base + 0x1000, rcx_in),
-                orig,
-                "rcx={rcx_in}"
-            );
+            assert_eq!(run_rcx_case(&devirt_pe, base + 0x1000, rcx_in), orig, "rcx={rcx_in}");
         }
     }
 }

@@ -68,7 +68,11 @@ pub(crate) fn read_resource_data_entry(raw: &[u8], off: usize) -> Option<Resourc
 
 /// Read an `IMAGE_RESOURCE_DIR_STRING_U`: a 16-bit character count followed by
 /// that many UTF-16LE code units. `offset` is relative to `base`.
-pub(crate) fn read_resource_dir_string(raw: &[u8], base: usize, offset: u32) -> Option<String> {
+pub(crate) fn read_resource_dir_string(
+    raw: &[u8],
+    base: usize,
+    offset: u32,
+) -> Option<String> {
     let file_off = (offset as usize).checked_add(base)?;
     let len_bytes = raw.get(file_off..file_off + 2)?;
     let chars = u16::from_le_bytes([len_bytes[0], len_bytes[1]]) as usize;

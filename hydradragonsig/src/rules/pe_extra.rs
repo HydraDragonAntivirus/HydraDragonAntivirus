@@ -67,9 +67,7 @@ const RT_NAMES: &[(u32, &str)] = &[
 ];
 
 fn type_label(id: u32, custom: Option<&str>) -> String {
-    if let Some(name) = custom
-        && !name.is_empty()
-    {
+    if let Some(name) = custom && !name.is_empty() {
         return name.to_string();
     }
     RT_NAMES
@@ -87,7 +85,9 @@ pub fn rva_file_offset(pe: &PeInfo, bytes: &[u8], rva: u64) -> Option<usize> {
     for s in &pe.sections {
         let vs = s.virtual_size.max(s.raw_size);
         if rva >= s.virtual_address && rva < s.virtual_address.saturating_add(vs) {
-            let raw = s.raw_offset.saturating_add(rva - s.virtual_address);
+            let raw = s
+                .raw_offset
+                .saturating_add(rva - s.virtual_address);
             if raw < bytes.len() as u64 {
                 return Some(raw as usize);
             }
@@ -112,16 +112,7 @@ pub fn resource_blobs(
                         pefile_rs::ResourceEntry::Directory(langs) => {
                             for (lang_id, _, child) in langs.entries.iter().take(64) {
                                 if let pefile_rs::ResourceEntry::Data(data) = child
-                                    && let Some(blob) = blob_from(
-                                        pe,
-                                        bytes,
-                                        data,
-                                        *type_id,
-                                        type_name.as_deref(),
-                                        *name_id,
-                                        name.as_deref(),
-                                        *lang_id,
-                                    )
+                                    && let Some(blob) = blob_from(pe, bytes, data, *type_id, type_name.as_deref(), *name_id, name.as_deref(), *lang_id)
                                 {
                                     out.push(blob);
                                 }
@@ -130,16 +121,7 @@ pub fn resource_blobs(
                         pefile_rs::ResourceEntry::Data(data) => {
                             // Language level moved into the name level
                             // (degenerate trees exist in the wild).
-                            if let Some(blob) = blob_from(
-                                pe,
-                                bytes,
-                                data,
-                                *type_id,
-                                type_name.as_deref(),
-                                *name_id,
-                                name.as_deref(),
-                                0,
-                            ) {
+                            if let Some(blob) = blob_from(pe, bytes, data, *type_id, type_name.as_deref(), *name_id, name.as_deref(), 0) {
                                 out.push(blob);
                             }
                         }
@@ -151,9 +133,7 @@ pub fn resource_blobs(
             }
             pefile_rs::ResourceEntry::Data(data) => {
                 // Degenerate tree with no type level at all.
-                if let Some(blob) =
-                    blob_from(pe, bytes, data, *type_id, type_name.as_deref(), 0, None, 0)
-                {
+                if let Some(blob) = blob_from(pe, bytes, data, *type_id, type_name.as_deref(), 0, None, 0) {
                     out.push(blob);
                 }
             }
@@ -254,20 +234,12 @@ pub fn version_from_text(s: &str) -> Option<Version4> {
 impl VersionInfo {
     /// File version: the numeric `VS_FIXEDFILEINFO` one, else the string table's.
     pub fn file_version4(&self) -> Option<Version4> {
-        self.file_version.or_else(|| {
-            self.fields
-                .get("fileversion")
-                .and_then(|s| version_from_text(s))
-        })
+        self.file_version.or_else(|| self.fields.get("fileversion").and_then(|s| version_from_text(s)))
     }
 
     /// Product version, same sources as `file_version4`.
     pub fn product_version4(&self) -> Option<Version4> {
-        self.product_version.or_else(|| {
-            self.fields
-                .get("productversion")
-                .and_then(|s| version_from_text(s))
-        })
+        self.product_version.or_else(|| self.fields.get("productversion").and_then(|s| version_from_text(s)))
     }
 }
 
@@ -338,15 +310,15 @@ pub fn parse_version_blob(data: &[u8]) -> VersionInfo {
                         break;
                     }
                     // Value: UTF-16 until the NUL or the field's end, aligned.
-                    let value =
-                        r.read_utf16z_bounded(field.value_len, lang_end.saturating_sub(r.pos));
+                    let value = r.read_utf16z_bounded(
+                        field.value_len,
+                        lang_end.saturating_sub(r.pos),
+                    );
                     r.align();
                     let field = field.key.to_ascii_lowercase();
                     if !field.is_empty()
                         && !info.fields.contains_key(&field)
-                        && !field
-                            .chars()
-                            .all(|c| c.is_ascii_punctuation() || c.is_whitespace())
+                        && !field.chars().all(|c| c.is_ascii_punctuation() || c.is_whitespace())
                     {
                         info.fields.insert(field, value);
                     }
@@ -365,10 +337,7 @@ pub fn parse_version_blob(data: &[u8]) -> VersionInfo {
 fn read_fixed_info(info: &mut VersionInfo, bytes: &[u8]) {
     // The signature sits first in a conforming file, but also tolerate writers
     // that shrank the header (skip-probe a little).
-    let where_sig = bytes
-        .windows(4)
-        .take(128)
-        .position(|w| w == [0xBD, 0x04, 0xEF, 0xFE]);
+    let where_sig = bytes.windows(4).take(128).position(|w| w == [0xBD, 0x04, 0xEF, 0xFE]);
     let Some(at) = where_sig else { return };
     let rest = &bytes[at..];
     if rest.len() < 24 {
@@ -377,12 +346,7 @@ fn read_fixed_info(info: &mut VersionInfo, bytes: &[u8]) {
     let quad = |lo: usize| -> (u16, u16, u16, u16) {
         let ms = u32::from_le_bytes(rest[lo..lo + 4].try_into().unwrap());
         let ls = u32::from_le_bytes(rest[lo + 4..lo + 8].try_into().unwrap());
-        (
-            (ms >> 16) as u16,
-            (ms & 0xFFFF) as u16,
-            (ls >> 16) as u16,
-            (ls & 0xFFFF) as u16,
-        )
+        ((ms >> 16) as u16, (ms & 0xFFFF) as u16, (ls >> 16) as u16, (ls & 0xFFFF) as u16)
     };
     info.file_version = Some(quad(8));
     info.product_version = Some(quad(16));
@@ -455,9 +419,7 @@ impl<'a> Reader<'a> {
     /// length in words and ones that store bytes (padding NUL ignored either
     /// way).
     fn read_utf16z_bounded(&mut self, value_len: u16, bytes_avail: usize) -> String {
-        let limit = (value_len as usize)
-            .saturating_mul(2)
-            .min(bytes_avail.min(4096));
+        let limit = (value_len as usize).saturating_mul(2).min(bytes_avail.min(4096));
         let mut units = Vec::new();
         while units.len() * 2 + 2 <= limit {
             let w = self.u16();
@@ -541,10 +503,7 @@ pub fn pkcs7_subjects(blob: &[u8]) -> Vec<String> {
         return subjects;
     };
     let ci_bytes = &blob[ci_span.start..ci_span.end];
-    let mut ci = Der {
-        data: ci_bytes,
-        pos: 0,
-    };
+    let mut ci = Der { data: ci_bytes, pos: 0 };
     // ContentInfo: OID + [0] explicit content.
     let Some((_, _oid)) = ci.tlv() else {
         return subjects;
@@ -556,18 +515,12 @@ pub fn pkcs7_subjects(blob: &[u8]) -> Vec<String> {
         return subjects;
     }
     let content = &ci_bytes[inner.start..inner.end];
-    let mut signed_data_outer = Der {
-        data: content,
-        pos: 0,
-    };
+    let mut signed_data_outer = Der { data: content, pos: 0 };
     let Some((0x30, sd_span)) = signed_data_outer.tlv() else {
         return subjects;
     };
     let sd_bytes = &content[sd_span.start..sd_span.end];
-    let mut signed_data = Der {
-        data: sd_bytes,
-        pos: 0,
-    };
+    let mut signed_data = Der { data: sd_bytes, pos: 0 };
     // SignedData: version INTEGER, digestAlgs SET, contentInfo SEQ,
     // [0] certificates, [1] crls, signerInfos SET.
     let _ = signed_data.tlv(); // version
@@ -582,10 +535,7 @@ pub fn pkcs7_subjects(blob: &[u8]) -> Vec<String> {
         match tag {
             0xA0 => {
                 let certs = &sd_bytes[inner.start..inner.end];
-                let mut list = Der {
-                    data: certs,
-                    pos: 0,
-                };
+                let mut list = Der { data: certs, pos: 0 };
                 let mut cap = 0;
                 while let Some((_, cert)) = list.tlv() {
                     cap += 1;
@@ -631,13 +581,7 @@ impl<'a> Der<'a> {
             return None;
         }
         self.pos = content_end;
-        Some((
-            tag,
-            Span {
-                start: content_start,
-                end: content_end,
-            },
-        ))
+        Some((tag, Span { start: content_start, end: content_end }))
     }
 }
 
@@ -664,14 +608,9 @@ fn read_length(data: &[u8], at: &mut usize) -> Option<usize> {
 /// SEQUENCE (`tbsCertificate, signatureAlgorithm, signatureValue`).
 fn collect_name_strings_inner(cert_body: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut walk = Der {
-        data: cert_body,
-        pos: 0,
-    };
+    let mut walk = Der { data: cert_body, pos: 0 };
     // Certificate body starts with tbsCertificate SEQUENCE (0x30)
-    let Some((tag, tbs_span)) = walk.tlv() else {
-        return out;
-    };
+    let Some((tag, tbs_span)) = walk.tlv() else { return out };
     if tag != 0x30 {
         return out;
     }
@@ -681,9 +620,7 @@ fn collect_name_strings_inner(cert_body: &[u8]) -> Vec<String> {
     let mut guard = 0;
     while guard < 16 {
         guard += 1;
-        let Some((tag, span)) = tbs_walk.tlv() else {
-            break;
-        };
+        let Some((tag, span)) = tbs_walk.tlv() else { break };
         match tag {
             0x30 => names.push(span), // Name issuer/validity/spki; validity is a SEQ of two times
             0xA0 => continue,         // version
@@ -716,10 +653,7 @@ fn x509_name_values(name: &[u8]) -> Option<Vec<String>> {
     let mut saw_attr = false;
     while let Some((_, rdn)) = rdn_seq.tlv() {
         let attrs = &name[rdn.start..rdn.end];
-        let mut attr_set = Der {
-            data: attrs,
-            pos: 0,
-        };
+        let mut attr_set = Der { data: attrs, pos: 0 };
         while let Some((_, attr)) = attr_set.tlv() {
             let attr = &attrs[attr.start..attr.end];
             let mut pair = Der { data: attr, pos: 0 };
@@ -734,9 +668,7 @@ fn x509_name_values(name: &[u8]) -> Option<Vec<String>> {
                     0x13 => Some(String::from_utf8_lossy(raw).to_string()),
                     0x0C => Some(String::from_utf8_lossy(raw).to_string()),
                     0x1E => Some(String::from_utf16_lossy(
-                        &raw.as_chunks::<2>()
-                            .0
-                            .iter()
+                        &raw.as_chunks::<2>().0.iter()
                             .map(|c| u16::from_be_bytes([c[0], c[1]]))
                             .collect::<Vec<_>>(),
                     )),
@@ -757,10 +689,7 @@ fn x509_name_values(name: &[u8]) -> Option<Vec<String>> {
 fn is_name_oid(oid: &[u8]) -> bool {
     // DER-encoded 2.5.4.3 = 55 04 03 (CN), 2.5.4.10 = 55 04 0A (O),
     // 2.5.4.11 = 55 04 0B (OU).
-    matches!(
-        oid,
-        [0x55, 0x04, 0x03] | [0x55, 0x04, 0x0A] | [0x55, 0x04, 0x0B]
-    )
+    matches!(oid, [0x55, 0x04, 0x03] | [0x55, 0x04, 0x0A] | [0x55, 0x04, 0x0B])
 }
 
 // ---------------------------------------------------------------------------
@@ -796,15 +725,11 @@ struct PeDigestLayout {
 }
 
 fn rd_u16(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        b.get(at..at.checked_add(2)?)?.try_into().ok()?,
-    ))
+    Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
 fn rd_u32(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        b.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
+    Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn pe_digest_layout(bytes: &[u8]) -> Option<PeDigestLayout> {
@@ -837,13 +762,7 @@ fn pe_digest_layout(bytes: &[u8]) -> Option<PeDigestLayout> {
     if checksum + 4 > image_end || security_entry.is_some_and(|se| se + 8 > image_end) {
         return None;
     }
-    Some(PeDigestLayout {
-        checksum,
-        security_entry,
-        size_of_headers,
-        image_end,
-        subsystem,
-    })
+    Some(PeDigestLayout { checksum, security_entry, size_of_headers, image_end, subsystem })
 }
 
 /// Feed `bytes[..end]` without the checksum and the security directory entry.
@@ -931,27 +850,19 @@ struct CertView<'a> {
 
 /// DER-encoded OIDs (content bytes).
 const OID_SPC_SP_OPUS_INFO: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0C];
-const OID_SPC_NESTED_SIGNATURE: &[u8] =
-    &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x04, 0x01];
+const OID_SPC_NESTED_SIGNATURE: &[u8] = &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x04, 0x01];
 
 impl<'a> Der<'a> {
     /// Like [`Der::tlv`], also returning the whole element (header included).
     fn tlv_full(&mut self) -> Option<(u8, &'a [u8], &'a [u8])> {
         let start = self.pos;
         let (tag, span) = self.tlv()?;
-        Some((
-            tag,
-            &self.data[start..span.end],
-            &self.data[span.start..span.end],
-        ))
+        Some((tag, &self.data[start..span.end], &self.data[span.start..span.end]))
     }
 }
 
 fn der_children(content: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
-    let mut walk = Der {
-        data: content,
-        pos: 0,
-    };
+    let mut walk = Der { data: content, pos: 0 };
     let mut out = Vec::new();
     while out.len() < 256 {
         let Some(item) = walk.tlv_full() else { break };
@@ -986,11 +897,7 @@ fn decode_der_string(tag: u8, raw: &[u8]) -> Option<String> {
         0x14 => raw.iter().map(|&b| b as char).collect(),
         // BMPString
         0x1E => String::from_utf16_lossy(
-            &raw.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_be_bytes(*c))
-                .collect::<Vec<_>>(),
+            &raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect::<Vec<_>>(),
         ),
         _ => return None,
     };
@@ -1036,16 +943,10 @@ fn collect_ci_signatures(content_info: &[u8], depth: usize, out: &mut Vec<CiSign
     if depth > 3 || out.len() >= 16 {
         return;
     }
-    let Some(&(0x30, _, ci)) = der_children(content_info).first() else {
-        return;
-    };
+    let Some(&(0x30, _, ci)) = der_children(content_info).first() else { return };
     let ci = der_children(ci);
-    let Some(&(0xA0, _, explicit)) = ci.get(1) else {
-        return;
-    };
-    let Some(&(0x30, _, signed_data)) = der_children(explicit).first() else {
-        return;
-    };
+    let Some(&(0xA0, _, explicit)) = ci.get(1) else { return };
+    let Some(&(0x30, _, signed_data)) = der_children(explicit).first() else { return };
     let mut certs = Vec::new();
     let mut signer_infos: &[u8] = &[];
     for (tag, _, content) in der_children(signed_data) {
@@ -1078,9 +979,7 @@ fn collect_ci_signatures(content_info: &[u8], depth: usize, out: &mut Vec<CiSign
         let leaf = fields.get(1).filter(|f| f.0 == 0x30).and_then(|sid| {
             let parts = der_children(sid.2);
             let (issuer, serial) = (parts.first()?, parts.get(1)?);
-            certs
-                .iter()
-                .position(|c| c.issuer == issuer.1 && c.serial == serial.2)
+            certs.iter().position(|c| c.issuer == issuer.1 && c.serial == serial.2)
         });
         match leaf {
             Some(mut at) => {
@@ -1112,9 +1011,7 @@ fn collect_ci_signatures(content_info: &[u8], depth: usize, out: &mut Vec<CiSign
             }
             for (_, _, attr) in der_children(content) {
                 let parts = der_children(attr);
-                let [(0x06, _, oid), (0x31, _, values), ..] = parts[..] else {
-                    continue;
-                };
+                let [(0x06, _, oid), (0x31, _, values), ..] = parts[..] else { continue };
                 if *ftag == 0xA0 && oid == OID_SPC_SP_OPUS_INFO {
                     sig.oem_id = opus_program_name(values);
                 } else if *ftag == 0xA1 && oid == OID_SPC_NESTED_SIGNATURE {
@@ -1134,9 +1031,7 @@ fn collect_ci_signatures(content_info: &[u8], depth: usize, out: &mut Vec<CiSign
 pub fn ci_signatures(bytes: &[u8]) -> Option<Vec<CiSignature>> {
     let l = pe_digest_layout(bytes)?;
     let mut out = Vec::new();
-    let Some(se) = l.security_entry else {
-        return Some(out);
-    };
+    let Some(se) = l.security_entry else { return Some(out) };
     let (off, size) = (rd_u32(bytes, se)? as usize, rd_u32(bytes, se + 4)? as usize);
     if size == 0 || off >= bytes.len() {
         return Some(out);
@@ -1207,7 +1102,8 @@ pub fn inspect_pe_extras(
             let ver = blobs
                 .iter()
                 .find(|b| {
-                    b.type_id & 0x7fff_ffff == 14 || b.type_label.eq_ignore_ascii_case("RT_VERSION")
+                    b.type_id & 0x7fff_ffff == 14
+                        || b.type_label.eq_ignore_ascii_case("RT_VERSION")
                 })
                 .map(|b| {
                     let mut info = parse_version_blob(b.data(bytes));
@@ -1248,10 +1144,7 @@ mod tests {
         assert_eq!(parse_version_bound("1.2.x"), None);
         assert_eq!(parse_version_bound("1.2.3.4.5"), None);
         assert_eq!(parse_version_bound("70000"), None);
-        assert_eq!(
-            version_from_text("10.0.19041.1 (WinBuild.160101.0800)"),
-            Some((10, 0, 19041, 1))
-        );
+        assert_eq!(version_from_text("10.0.19041.1 (WinBuild.160101.0800)"), Some((10, 0, 19041, 1)));
         assert_eq!(version_from_text("1, 2, 3, 4"), Some((1, 2, 3, 4)));
         assert_eq!(version_from_text("2.5beta"), Some((2, 5, 0, 0)));
         assert_eq!(version_from_text("beta"), None);
@@ -1286,25 +1179,13 @@ mod tests {
         use sha2::{Digest, Sha256};
         let pe = tiny_pe64(0x1800, Some((0x1600, 0x200)));
         let (checksum, sec) = (0x80 + 24 + 64, 0x80 + 24 + 144);
-        let image: Vec<u8> = [
-            &pe[..checksum],
-            &pe[checksum + 4..sec],
-            &pe[sec + 8..0x1600],
-        ]
-        .concat();
+        let image: Vec<u8> = [&pe[..checksum], &pe[checksum + 4..sec], &pe[sec + 8..0x1600]].concat();
         let h = ci_image_hashes(&pe).expect("pe");
         assert_eq!(h.authentihash_sha256, hex::encode(Sha256::digest(&image)));
-        assert_eq!(
-            h.authentihash_sha1,
-            hex::encode(crate::utils::hash::sha1(&image))
-        );
-        let mut page: Vec<u8> =
-            [&pe[..checksum], &pe[checksum + 4..sec], &pe[sec + 8..0x400]].concat();
+        assert_eq!(h.authentihash_sha1, hex::encode(crate::utils::hash::sha1(&image)));
+        let mut page: Vec<u8> = [&pe[..checksum], &pe[checksum + 4..sec], &pe[sec + 8..0x400]].concat();
         page.resize(4096 - 12, 0);
-        assert_eq!(
-            h.page_sha256.as_deref(),
-            Some(hex::encode(Sha256::digest(&page)).as_str())
-        );
+        assert_eq!(h.page_sha256.as_deref(), Some(hex::encode(Sha256::digest(&page)).as_str()));
         // The checksum and the certificate table do not change the digests.
         let mut resigned = pe.clone();
         resigned[checksum] ^= 0xFF;
@@ -1313,16 +1194,8 @@ mod tests {
         assert_eq!(pe_subsystem(&pe), Some(1));
         // Unsigned: everything up to the end of the file.
         let unsigned = tiny_pe64(0x1234, None);
-        let image: Vec<u8> = [
-            &unsigned[..checksum],
-            &unsigned[checksum + 4..sec],
-            &unsigned[sec + 8..],
-        ]
-        .concat();
-        assert_eq!(
-            ci_image_hashes(&unsigned).unwrap().authentihash_sha256,
-            hex::encode(Sha256::digest(&image))
-        );
+        let image: Vec<u8> = [&unsigned[..checksum], &unsigned[checksum + 4..sec], &unsigned[sec + 8..]].concat();
+        assert_eq!(ci_image_hashes(&unsigned).unwrap().authentihash_sha256, hex::encode(Sha256::digest(&image)));
         assert_eq!(ci_signatures(&unsigned), Some(Vec::new()));
         assert!(ci_image_hashes(b"MZ not a pe").is_none());
     }
