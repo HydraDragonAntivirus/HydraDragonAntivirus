@@ -134,6 +134,9 @@ pub struct BinaryDevirtReport {
     /// Of the devirtualized functions: those that hand control back to the original
     /// code somewhere (`IrTerm::ExitToVm`); the rest are fully native.
     pub hybrid_vm_exits: usize,
+    /// Of `devirtualized_total`: those NOT exiting back to the VM (`devirtualized_total - hybrid_vm_exits`).
+    /// `patched != fully_native`.
+    pub fully_native: usize,
     pub failed: usize,
     pub entry_devirt_pct: f64,
     pub raw_vm_insns_eliminated: usize,
@@ -152,6 +155,7 @@ pub struct BinaryDevirtReport {
     pub patched_sites: Vec<PatchedSiteInfo>,
     pub crc_repair: Option<crate::unpacker::vmp_rebuild::VmpCrcRepairReport>,
     pub vmp_rebuild: Option<crate::unpacker::vmp_rebuild::VmpRebuildReport>,
+    pub vm_ref_validation: VmRefValidation,
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +173,14 @@ struct SectionMeta {
     is_vm_section: bool,
 }
 
+impl SectionMeta {
+    /// Overflow-safe end RVA: `va + max(vsz, raw_size)`.
+    #[inline]
+    fn end(&self) -> u32 {
+        self.va.saturating_add(self.vsz.max(self.raw_size))
+    }
+}
+
 pub struct PeImageView {
     pub image_base: u64,
     pub image_size: u64,
@@ -184,28 +196,36 @@ pub struct PeImageView {
 impl PeImageView {
     pub fn from_pe_bytes(pe_bytes: &[u8]) -> UnpackerResult<Self> {
         let (_dos, pe, opt, raw_secs) = parse_pe_bytes(pe_bytes)?;
-        let is_64 = pe.machine == 0x8664 || opt.magic == 0x20B;
+        // Strict machine + magic pairing: only x86-32 (0x14C/0x10B) or x64 (0x8664/0x20B).
+        // (Previously magic==0x20B alone implied x64, so ARM64 0xAA64 was silently
+        // mis-read as x86-64, and a 0x8664 machine with 0x10B magic was mis-sized.)
+        let is_64 = match (pe.machine, opt.magic) {
+            (0x8664, 0x20B) => true,
+            (0x14C, 0x10B) => false,
+            (m, g) => {
+                return Err(UnpackerError::InvalidPeFile(format!(
+                    "unsupported machine/magic {m:#x}/{g:#x} for x86/x64 devirtualization"
+                )));
+            }
+        };
         let bitness = if is_64 { 64 } else { 32 };
-        if !is_64 && pe.machine != 0x14C {
-            return Err(UnpackerError::InvalidPeFile(format!(
-                "unsupported architecture machine={:#x} for x86/x64 devirtualization",
-                pe.machine
-            )));
-        }
 
-        let sec_align = opt.section_alignment.max(0x1000);
+        const MAX_IMAGE_BYTES: usize = 512 << 20;
+        // SectionAlignment is a power of two; `.max(0x1000).next_power_of_two()`.
+        let sec_align = (opt.section_alignment as usize).max(0x1000).next_power_of_two();
         let max_va_end = raw_secs
             .iter()
-            .map(|s| {
-                s.virtual_address
-                    .saturating_add(s.virtual_size.max(s.size_of_raw_data))
-            })
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size.max(s.size_of_raw_data)))
             .max()
             .unwrap_or(opt.size_of_image)
-            .max(opt.size_of_image);
-        let mapped_len = ((max_va_end as usize + sec_align as usize - 1)
-            & !(sec_align as usize - 1))
-            .max(0x2000);
+            .max(opt.size_of_image) as usize;
+        // checked add + align; cap total to avoid ~4 GB attacker-controlled alloc.
+        let mapped_len = max_va_end
+            .checked_add(sec_align - 1)
+            .map(|v| v & !(sec_align - 1))
+            .map(|v| v.max(0x2000))
+            .filter(|&v| v <= MAX_IMAGE_BYTES)
+            .ok_or_else(|| UnpackerError::InvalidPeFile("image size over the limit".into()))?;
 
         let mut image_mem = vec![0u8; mapped_len];
         let hdr_copy = (opt.size_of_headers as usize)
@@ -216,12 +236,23 @@ impl PeImageView {
             if s.size_of_raw_data == 0 || s.pointer_to_raw_data == 0 {
                 continue;
             }
-            let src_start = s.pointer_to_raw_data as usize;
+            // Real loader semantics: copy raw up to the section-aligned virtual span
+            // (NOT min(raw, virtual_size)); page tail stays zero. FileAlignment mask.
+            let vsz_aligned = (s.virtual_size as usize)
+                .checked_add(sec_align - 1)
+                .map(|v| v & !(sec_align - 1))
+                .unwrap_or(usize::MAX);
+            let span = if s.virtual_size != 0 {
+                (s.size_of_raw_data as usize).min(vsz_aligned)
+            } else {
+                s.size_of_raw_data as usize
+            };
+            let src_start = (s.pointer_to_raw_data & !0x1FF) as usize;
             let dst_start = s.virtual_address as usize;
             if src_start >= pe_bytes.len() || dst_start >= mapped_len {
                 continue;
             }
-            let copy_len = (s.size_of_raw_data as usize)
+            let copy_len = span
                 .min(pe_bytes.len() - src_start)
                 .min(mapped_len - dst_start);
             image_mem[dst_start..dst_start + copy_len]
@@ -337,7 +368,7 @@ impl PeImageView {
                         && sections.iter().any(|s| {
                             s.is_primary_host
                                 && beg >= s.va
-                                && func_end <= s.va + s.vsz.max(s.raw_size)
+                                && func_end <= s.end()
                         })
                     {
                         pdata_primary_ranges.push((beg, func_end));
@@ -411,7 +442,7 @@ impl PeImageView {
         }
         let rva = self.va_to_rva(va)?;
         let end = rva.checked_add(len)?;
-        let sec_end = (sec.va + sec.vsz.max(sec.raw_size)) as usize;
+        let sec_end = (sec.end()) as usize;
         if end <= sec_end && end <= self.image_mem.len() {
             if self
                 .mutable_ro_ranges
@@ -448,7 +479,7 @@ impl PeImageView {
             return None;
         }
         let rva = self.va_to_rva(va)?;
-        let sec_end = ((sec.va + sec.vsz.max(sec.raw_size)) as usize).min(self.image_mem.len());
+        let sec_end = ((sec.end()) as usize).min(self.image_mem.len());
         if rva >= sec_end {
             return None;
         }
@@ -663,6 +694,12 @@ fn decode_function_ranges(
                     continue;
                 }
                 let rva = (ins.ip() - view.image_base) as u32;
+                // Byte-granular coverage: mark every byte of the instruction, not
+                // just its start, so a stray 0xE8/0xE9 inside an immediate can't be
+                // mistaken for an uncovered call in the gap scanner.
+                for off in 0..ins.len() as u32 {
+                    covered.insert(rva + off);
+                }
                 covered.insert(rva);
                 if matches!(
                     ins.flow_control(),
@@ -732,6 +769,17 @@ fn find_x64_vmenter_key_prefix(
         return None;
     }
     let prev = insns[w_idx - 1];
+    if std::env::var_os("VMDEVIRT_DEBUG_KEYPREFIX").is_some() {
+        let next_rva = (insns[w_idx].ip() - image_base) as u32;
+        let prev_rva = (prev.ip() - image_base) as u32;
+        let contig = prev_rva + prev.len() as u32 == next_rva;
+        let is_mov0 = is_mov_rsp_disp_imm64(&prev, 0);
+        eprintln!(
+            "STEP1 w_idx={w_idx} prev_ip={:#x} next_ip={:#x} mn={:?} contig={contig} is_mov0={is_mov0} bt_next={} bt_interior={}",
+            prev.ip(), insns[w_idx].ip(), prev.mnemonic(), branch_targets.contains(&next_rva),
+            ((prev_rva + 1)..next_rva).any(|b| branch_targets.contains(&b))
+        );
+    }
     // Pattern A: `push imm`
     if prev.mnemonic() == Mnemonic::Push
         && prev.op0_kind().is_imm()
@@ -746,16 +794,27 @@ fn find_x64_vmenter_key_prefix(
         return Some(w_idx - 1);
     }
     // Pattern B: `mov qword ptr [rsp], imm`
-    if is_mov_rsp_disp_imm64(&prev, 0)
-        && insn_chain_contiguous_no_interior_target(
+    if is_mov_rsp_disp_imm64(&prev, 0) {
+        let chain = insn_chain_contiguous_no_interior_target(
             insns,
             w_idx - 1,
             w_idx,
             branch_targets,
             image_base,
-        )
-    {
-        return Some(w_idx - 1);
+        );
+        if std::env::var_os("VMDEVIRT_DEBUG_KEYPREFIX").is_some() {
+            let cur_rva = (prev.ip() - image_base) as u32;
+            let next_rva = (insns[w_idx].ip() - image_base) as u32;
+            eprintln!(
+                "KEYPREFIX B hit prev_ip={:#x} next_ip={:#x} chain={} branch_targets_contains_next={} mem_size={:?} disp={:#x} op1={:?}",
+                prev.ip(), insns[w_idx].ip(), chain, branch_targets.contains(&next_rva),
+                prev.memory_size(), prev.memory_displacement64(), prev.op1_kind()
+            );
+            let _ = cur_rva;
+        }
+        if chain {
+            return Some(w_idx - 1);
+        }
     }
     // Pattern C: `mov qword ptr [rsp + k], imm; [0..=3 balanced safe insns]; lea rsp, [rsp + k]`
     if w_idx >= 2
@@ -775,7 +834,7 @@ fn find_x64_vmenter_key_prefix(
     {
         let k = prev.memory_displacement64();
         if k > 0 && k <= 0x200 && k % 8 == 0 {
-            for between in 0..=3usize {
+            for between in 0..=5usize {
                 if w_idx < 2 + between {
                     break;
                 }
@@ -794,6 +853,16 @@ fn find_x64_vmenter_key_prefix(
                 for ins in &insns[(mov_idx + 1)..(w_idx - 1)] {
                     match ins.mnemonic() {
                         Mnemonic::Nop => {}
+                        Mnemonic::Mov
+                            if ins.op0_kind() == OpKind::Register
+                                && ins.op0_register() != Register::RSP
+                                && ins.op1_kind() == OpKind::Memory
+                                && ins.memory_base() == Register::RSP
+                                && ins.memory_index() == Register::None
+                                && matches!(
+                                    ins.segment_prefix(),
+                                    Register::None | Register::SS
+                                ) => {}
                         Mnemonic::Push
                             if ins.op0_kind() == OpKind::Memory
                                 && ins.memory_base() == Register::RSP
@@ -823,6 +892,115 @@ fn find_x64_vmenter_key_prefix(
                 }
                 if depth == 0 && is_mov_rsp_disp_imm64(&insns[mov_idx], k) {
                     return Some(mov_idx);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_x64_gap_vmenter_key_prefix(
+    view: &PeImageView,
+    sec_rva_start: usize,
+    pos: usize,
+    covered_starts: &HashSet<u32>,
+    claimed_ranges: &[(u32, u32)],
+    seen_patch_rvas: &HashSet<u32>,
+) -> Option<(u32, usize)> {
+    let max_back = (pos - sec_rva_start).min(40);
+    // Prefer the longest valid chain first (Pattern C), else Pattern B.
+    // NOTE: `mov qword ptr [rsp(+k)], imm32` (0x48 0xC7 ... disp imm32) is 9 bytes
+    // (extra disp8 / disp32), so `back` must start at 1, not 8.
+    for back in (1..=max_back).rev() {
+        let cand_pos = pos - back;
+        let cand_rva = cand_pos as u32;
+        let patch_end = (pos + 5) as u32;
+        if (cand_pos..(pos + 5)).any(|r| covered_starts.contains(&(r as u32)))
+            || ranges_overlap(cand_rva, patch_end, claimed_ranges)
+            || seen_patch_rvas.contains(&cand_rva)
+        {
+            continue;
+        }
+        let slice = &view.image_mem[cand_pos..pos];
+        let mut dec = Decoder::with_ip(
+            view.bitness,
+            slice,
+            view.image_base + cand_pos as u64,
+            DecoderOptions::NONE,
+        );
+        let mut seq = Vec::with_capacity(8);
+        let mut ok = true;
+        while dec.can_decode() {
+            let di = dec.decode();
+            if di.is_invalid() || seq.len() >= 8 {
+                ok = false;
+                break;
+            }
+            seq.push(di);
+        }
+        if !ok || dec.position() != slice.len() || seq.is_empty() {
+            continue;
+        }
+
+        // Pattern B: single instruction `mov qword ptr [rsp], imm`
+        if seq.len() == 1 && is_mov_rsp_disp_imm64(&seq[0], 0) {
+            return Some((cand_rva, back + 5));
+        }
+
+        // Pattern C: `mov qword ptr [rsp + k], imm; ...; lea rsp, [rsp + k]`
+        if seq.len() >= 2 {
+            let last = seq[seq.len() - 1];
+            if last.mnemonic() == Mnemonic::Lea
+                && last.op0_kind() == OpKind::Register
+                && last.op0_register() == Register::RSP
+                && last.op1_kind() == OpKind::Memory
+                && last.memory_base() == Register::RSP
+                && last.memory_index() == Register::None
+            {
+                let k = last.memory_displacement64();
+                if k > 0 && k <= 0x200 && k % 8 == 0 && is_mov_rsp_disp_imm64(&seq[0], k) {
+                    let mut depth = 0i32;
+                    let mut mid_ok = true;
+                    for ins in &seq[1..(seq.len() - 1)] {
+                        match ins.mnemonic() {
+                            Mnemonic::Nop => {}
+                            Mnemonic::Mov
+                                if ins.op0_kind() == OpKind::Register
+                                    && ins.op0_register() != Register::RSP
+                                    && ins.op1_kind() == OpKind::Memory
+                                    && ins.memory_base() == Register::RSP
+                                    && ins.memory_index() == Register::None
+                                    && matches!(
+                                        ins.segment_prefix(),
+                                        Register::None | Register::SS
+                                    ) => {}
+                            Mnemonic::Push
+                                if ins.op0_kind() == OpKind::Memory
+                                    && ins.memory_base() == Register::RSP
+                                    && ins.memory_index() == Register::None
+                                    && matches!(
+                                        ins.segment_prefix(),
+                                        Register::None | Register::SS
+                                    ) =>
+                            {
+                                depth += 1;
+                            }
+                            Mnemonic::Popfq => {
+                                if depth <= 0 {
+                                    mid_ok = false;
+                                    break;
+                                }
+                                depth -= 1;
+                            }
+                            _ => {
+                                mid_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if mid_ok && depth == 0 {
+                        return Some((cand_rva, back + 5));
+                    }
                 }
             }
         }
@@ -1016,35 +1194,18 @@ pub fn discover_vm_entries(view: &PeImageView, cfg: &BinaryDevirtConfig) -> Vec<
                                     let mut lift_start_rva = target_rva;
                                     let mut effective_is_call = is_call;
                                     if view.bitness == 64 && pos >= sec_rva_start + 8 {
-                                        let cand_pos = pos - 8;
-                                        let cand_rva = cand_pos as u32;
-                                        let slice = &view.image_mem[cand_pos..pos];
-                                        let mut dec = Decoder::with_ip(
-                                            view.bitness,
-                                            slice,
-                                            view.image_base + cand_pos as u64,
-                                            DecoderOptions::NONE,
-                                        );
-                                        if dec.can_decode() {
-                                            let di = dec.decode();
-                                            if !di.is_invalid()
-                                                && dec.position() == 8
-                                                && di.len() == 8
-                                                && is_mov_rsp_disp_imm64(&di, 0)
-                                                && !(cand_pos..(pos + 5))
-                                                    .any(|r| covered_starts.contains(&(r as u32)))
-                                                && !ranges_overlap(
-                                                    cand_rva,
-                                                    rva + 5,
-                                                    &claimed_ranges,
-                                                )
-                                                && !seen_patch_rvas.contains(&cand_rva)
-                                            {
-                                                patch_rva = cand_rva;
-                                                patch_size = 13;
-                                                lift_start_rva = cand_rva;
-                                                effective_is_call = false;
-                                            }
+                                        if let Some((pr, ps)) = find_x64_gap_vmenter_key_prefix(
+                                            view,
+                                            sec_rva_start,
+                                            pos,
+                                            &covered_starts,
+                                            &claimed_ranges,
+                                            &seen_patch_rvas,
+                                        ) {
+                                            patch_rva = pr;
+                                            patch_size = ps;
+                                            lift_start_rva = pr;
+                                            effective_is_call = false;
                                         }
                                     }
                                     let patch_end = patch_rva + patch_size as u32;
@@ -1396,6 +1557,37 @@ fn fmt_iced_insn(ins: &Instruction) -> String {
     let mut fmt = IntelFormatter::new();
     let mut s = String::new();
     fmt.format(ins, &mut s);
+    s
+}
+
+/// Fully-recursive, unshortened expression dump (no depth/length truncation).
+fn expr_full(arena: &ExprArena, id: ExprId) -> String {
+    fn rec(arena: &ExprArena, id: ExprId, out: &mut String) {
+        match arena.get(id) {
+            ExprNode::Const(c) => out.push_str(&format!("{c:#x}")),
+            ExprNode::Add(a, b) => { out.push_str("Add("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Sub(a, b) => { out.push_str("Sub("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::And(a, b) => { out.push_str("And("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Or(a, b) => { out.push_str("Or("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Xor(a, b) => { out.push_str("Xor("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Neg(a) => { out.push_str("Neg("); rec(arena, *a, out); out.push(')'); }
+            ExprNode::Not(a) => { out.push_str("Not("); rec(arena, *a, out); out.push(')'); }
+            ExprNode::SExt { val, from_bits } => { out.push_str(&format!("SExt{from_bits}(")); rec(arena, *val, out); out.push(')'); }
+            ExprNode::Cmp { pred, lhs, rhs } => { out.push_str(&format!("Cmp({pred:?},")); rec(arena, *lhs, out); out.push(','); rec(arena, *rhs, out); out.push(')'); }
+            ExprNode::Select { cond, if_true, if_false } => { out.push_str("Select("); rec(arena, *cond, out); out.push(','); rec(arena, *if_true, out); out.push(','); rec(arena, *if_false, out); out.push(')'); }
+            // recurse into Load address + memory version so `ExprId(N)` opens up
+            ExprNode::Load { addr, width, mem_ver } => { out.push_str(&format!("Load{{w{width},v{mem_ver},")); rec(arena, *addr, out); out.push('}'); }
+            ExprNode::Shl(a, b) => { out.push_str("Shl("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Shr(a, b) => { out.push_str("Shr("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Sar(a, b) => { out.push_str("Sar("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Rol(a, b) => { out.push_str("Rol("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Ror(a, b) => { out.push_str("Ror("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            ExprNode::Mul(a, b) => { out.push_str("Mul("); rec(arena, *a, out); out.push(','); rec(arena, *b, out); out.push(')'); }
+            other => out.push_str(&format!("{other:?}")),
+        }
+    }
+    let mut s = String::new();
+    rec(arena, id, &mut s);
     s
 }
 
@@ -5088,6 +5280,21 @@ fn lift_vm_entry_cfg_inner(
             if block_insns >= cfg.max_insns_per_block
                 || raw_vm_insns >= cfg.max_total_insns_per_entry
             {
+                let which = if block_insns >= cfg.max_insns_per_block {
+                    format!("max_insns_per_block={}", cfg.max_insns_per_block)
+                } else {
+                    format!("max_total_insns_per_entry={}", cfg.max_total_insns_per_entry)
+                };
+                if cfg.collect_diagnostics && pending_diag_detail.is_none() {
+                    let mut top: Vec<(u64, usize)> = ip_visit_counts.iter().map(|(k, v)| (*k, *v)).collect();
+                    top.sort_by(|a, b| b.1.cmp(&a.1));
+                    let top5: Vec<String> = top.iter().take(5).map(|(ip, c)| format!("{ip:#x}x{c}")).collect();
+                    pending_diag_detail = Some(format!(
+                        "insn_budget_exceeded {which} block_insns={block_insns} raw_vm_insns={raw_vm_insns} rip={:#x} | top5_rip=[{}]",
+                        state.ip,
+                        top5.join(", ")
+                    ));
+                }
                 last_ins = None;
                 break exit_to_vm_or_bailout(
                     cfg,
@@ -5810,8 +6017,9 @@ fn lift_vm_entry_cfg_inner(
                     if cfg.collect_diagnostics && bailout_detail.is_none() {
                         let ins_str = fmt_iced_insn(&ins);
                         let rv = expr_brief(&arena, ret_val, 0);
+                        let rv_full = expr_full(&arena, ret_val);
                         let rs = expr_brief(&arena, new_rsp, 0);
-                        pending_diag_detail = Some(format!("{ins_str} | ret_val={rv} | rsp={rs}"));
+                        pending_diag_detail = Some(format!("{ins_str} | ret_val={rv} | rsp={rs} | ret_val_full={rv_full}"));
                     }
                     // Restore pre-ret RSP so jumping back to `cur_ip` (`ret` / `ret imm16`)
                     // executes the original return with the exact pre-ret stack pointer.
@@ -6645,20 +6853,22 @@ fn lift_vm_entry_cfg_inner(
                                         && ins.op1_kind() == OpKind::Register
                                         && ins.op0_register() == ins.op1_register()
                                     {
-                                        // sbb reg, reg -> -CF
-                                        let neg_cf = arena.neg(cf_expr);
-                                        let res = arena.zext_mask(neg_cf, w);
-                                        let _ = write_operand(
-                                            &mut state,
-                                            &mut arena,
-                                            &mut effects,
-                                            view.bitness,
-                                            &ins,
-                                            next_ip,
-                                            0,
-                                            res,
-                                        );
-                                        state.set_flags(FlagState::Unknown);
+                                // sbb reg, reg -> -CF
+                                let neg_cf = arena.neg(cf_expr);
+                                let res = arena.zext_mask(neg_cf, w);
+                                if !write_operand(
+                                    &mut state,
+                                    &mut arena,
+                                    &mut effects,
+                                    view.bitness,
+                                    &ins,
+                                    next_ip,
+                                    0,
+                                    res,
+                                ) {
+                                    break IrTerm::Bailout("write_operand_failed".into());
+                                }
+                                state.set_flags(FlagState::Unknown);
                                         continue;
                                     }
                                 }
@@ -7608,7 +7818,7 @@ fn lift_vm_entry_cfg_inner(
                                 63 - v.leading_zeros() as u64
                             };
                             let b = arena.const_u64(bit);
-                            let _ = write_operand(
+                            if !write_operand(
                                 &mut state,
                                 &mut arena,
                                 &mut effects,
@@ -7617,7 +7827,9 @@ fn lift_vm_entry_cfg_inner(
                                 next_ip,
                                 0,
                                 b,
-                            );
+                            ) {
+                                break IrTerm::Bailout("write_operand_failed".into());
+                            }
                             state.set_flags(FlagState::TestBitwise {
                                 val: masked,
                                 width: w,
@@ -7625,7 +7837,7 @@ fn lift_vm_entry_cfg_inner(
                         }
                     } else {
                         let o = arena.opaque();
-                        let _ = write_operand(
+                        if !write_operand(
                             &mut state,
                             &mut arena,
                             &mut effects,
@@ -7634,7 +7846,9 @@ fn lift_vm_entry_cfg_inner(
                             next_ip,
                             0,
                             o,
-                        );
+                        ) {
+                            break IrTerm::Bailout("write_operand_failed".into());
+                        }
                         state.set_flags(FlagState::Unknown);
                     }
                 }
@@ -8493,15 +8707,22 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                                 max_cr8_ver: u32|
          -> Result<(), String> {
             check_xmms(final_xmms, stores, all_aliasing, max_ver, max_cr8_ver)?;
-            for &(_, val) in pending {
-                check_expr_clean(
+            for &(off, val) in pending {
+                if let Err(e) = check_expr_clean(
                     val,
                     "caller_store",
                     stores,
                     all_aliasing,
                     max_ver,
                     max_cr8_ver,
-                )?;
+                ) {
+                    eprintln!(
+                        "opaque_in_caller_store caller_off={off:#x} val={} | err={e} | contains_opaque={} | cond=reject if contains_opaque(val); caller-store off>=final_rsp_delta",
+                        expr_full(&func.arena, val),
+                        func.arena.contains_opaque(val)
+                    );
+                    return Err(e);
+                }
             }
             for r in &ArchReg::ALL[..reg_limit] {
                 if *r == ArchReg::Rsp {
@@ -11877,12 +12098,117 @@ fn test_compile_entry(
     Ok(Ok(buf))
 }
 
+/// Result of scanning a devirtualized PE for leftover references to raw
+/// VMProtect VM entries / VM sections.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct VmRefValidation {
+    pub scanned_insns: u64,
+    pub remaining_vm_section_refs: u64,
+    pub samples: Vec<String>,
+}
+
+/// Raw VMProtect VM-entry stubs that must no longer be referenced after devirt.
+/// Scan executable `.text`/`.devirt` (not raw VM sections) for `call`/`jmp`/`jcc`
+/// targets that still point into raw VM sections. The VM-section boundary is
+/// derived from the binary's own executable non-`.text`/`.devirt` sections.
+pub fn validate_no_vm_refs(pe: &[u8]) -> VmRefValidation {
+    let mut v = VmRefValidation::default();
+    let (_dos, _pe, opt, secs) = match crate::unpacker::engine::parse_pe_bytes(pe) {
+        Ok(t) => t,
+        Err(_) => return v,
+    };
+    let image_base = opt.image_base;
+    // PE bitness (no hardcoded 64): 0x20B => 64, 0x10B => 32.
+    let bitness = if opt.magic == 0x20B { 64 } else { 32 };
+
+    // Section name compared case-insensitively; range = [va, va + max(vsz,raw)).
+    let name_is = |s: &crate::unpacker::engine::Section, n: &str| s.name.trim().eq_ignore_ascii_case(n);
+    let range_of = |s: &crate::unpacker::engine::Section| -> (u64, u64) {
+        let lo = image_base + s.virtual_address as u64;
+        (lo, lo + s.virtual_size.max(s.size_of_raw_data) as u64)
+    };
+
+    // VM sections = executable sections that are NOT real code and NOT `.devirt`.
+    let is_vm_section = |s: &crate::unpacker::engine::Section| -> bool {
+        if (s.characteristics & 0x2000_0000) == 0 {
+            return false;
+        }
+        if name_is(s, ".text") || name_is(s, ".code") || name_is(s, ".devirt") {
+            return false;
+        }
+        true
+    };
+    let vm_ranges: Vec<(u64, u64)> = secs.iter().filter(|s| is_vm_section(s)).map(range_of).collect();
+    let devirt_range: Option<(u64, u64)> = secs.iter().find(|s| name_is(s, ".devirt")).map(range_of);
+
+    // Only scan executable REAL-CODE sections. Exclude raw VM sections AND the
+    // generated `.devirt`, AND non-code sections (.rsrc/.reloc/... that may sit
+    // above VM). `target` must fall inside an actual VM range, not just `>= x`.
+    for sec in &secs {
+        if is_vm_section(sec) || name_is(sec, ".devirt") {
+            continue;
+        }
+        if (sec.characteristics & 0x2000_0000) == 0 {
+            continue;
+        }
+        let raw_off = sec.pointer_to_raw_data as usize;
+        let raw_size = sec.size_of_raw_data as usize;
+        let va = image_base + sec.virtual_address as u64;
+        let end = raw_off.saturating_add(raw_size).min(pe.len());
+        if raw_off >= pe.len() || end <= raw_off {
+            continue;
+        }
+        let code = &pe[raw_off..end];
+        let mut off = 0usize;
+        while off < code.len() {
+            let ip = va + off as u64;
+            let mut dec = iced_x86::Decoder::with_ip(bitness, &code[off..], ip, iced_x86::DecoderOptions::NONE);
+            if !dec.can_decode() {
+                break;
+            }
+            let ins = dec.decode();
+            if ins.is_invalid() {
+                // don't resync byte-by-byte inside data; stop scanning this section tail
+                break;
+            }
+            v.scanned_insns += 1;
+            let fc = ins.flow_control();
+            let is_branch = matches!(
+                fc,
+                iced_x86::FlowControl::Call
+                    | iced_x86::FlowControl::UnconditionalBranch
+                    | iced_x86::FlowControl::ConditionalBranch
+            );
+            if is_branch {
+                let target = ins.near_branch_target();
+                let in_devirt = devirt_range
+                    .map(|(lo, hi)| target >= lo && target < hi)
+                    .unwrap_or(false);
+                let in_vm_section = !in_devirt && vm_ranges.iter().any(|&(lo, hi)| target >= lo && target < hi);
+                if in_vm_section {
+                    v.remaining_vm_section_refs += 1;
+                    if v.samples.len() < 32 {
+                        v.samples.push(format!("{ip:#x} -> {target:#x} ({fc:?})"));
+                    }
+                }
+            }
+            off += ins.len().max(1);
+        }
+    }
+    v
+}
+
 pub fn devirtualize_pe_bytes(
     pe_bytes: &[u8],
     cfg: BinaryDevirtConfig,
 ) -> UnpackerResult<(Vec<u8>, BinaryDevirtReport)> {
     let unpacked_owned: Option<Vec<u8>> = if !pe_bytes.is_empty() && vmpunpacker::detect(pe_bytes) {
-        vmpunpacker::unpack(pe_bytes).ok()
+        // detect() says it's a VMProtect image; don't silently fall back to the
+        // packed bytes if unpacking fails.
+        Some(
+            vmpunpacker::unpack(pe_bytes)
+                .map_err(|e| UnpackerError::General(format!("vmp unpack failed: {e}")))?,
+        )
     } else {
         None
     };
@@ -12135,12 +12461,16 @@ pub fn devirtualize_pe_bytes(
             let e = &lifted.entry;
 
             if e.patch_size >= 5 {
-                let Some(raw_off) = pe_rva_to_raw(&out_secs, e.patch_rva, out_pe.len()) else {
+                // Do NOT silently skip an unmapped/overlong patch site: the stub was
+                // already appended to `.devirt`, but if we can't rewrite the site we
+                // must not count it as devirtualized.
+                let Some(raw_off) = pe_rva_to_raw(&out_secs, e.patch_rva, out_pe.len())
+                    .filter(|&o| o + e.patch_size <= out_pe.len())
+                else {
+                    failed += 1;
+                    *bailout_counts.entry("patch_site_unmapped".into()).or_insert(0) += 1;
                     continue;
                 };
-                if raw_off + e.patch_size > out_pe.len() {
-                    continue;
-                }
                 let rel32 = (stub_rva as i64 - (e.patch_rva as i64 + 5)) as i32;
                 out_pe[raw_off] = if e.is_call { 0xE8 } else { 0xE9 };
                 out_pe[raw_off + 1..raw_off + 5].copy_from_slice(&rel32.to_le_bytes());
@@ -12243,6 +12573,34 @@ pub fn devirtualize_pe_bytes(
     });
     indirect_jmp_ip_clusters.truncate(30);
 
+    // ROOT-CAUSE FIX (stronger): `disable_aslr_and_strip_relocs` is only called
+    // inside `emit_vmpinit_section`, which `rebuild_vmp_pe` reaches ONLY if OEP
+    // is found. `find_oep_rva` failure -> early `rebuilt:false` -> ASLR stays
+    // ON + `.reloc` kept, but `.devirt` was already added with absolute VAs
+    // (image_base=0x140000000; `emit_vm_exit` jmp, `DirectVal::Imm`, `mem_disp`)
+    // and no `.reloc`. Windows rebases -> `.devirt` absolute addrs are stale ->
+    // VM-exit jumps/garbage. Make it UNCONDITIONAL whenever `.devirt` exists,
+    // independent of `rebuild_runnable_pe`/OEP. `disable_aslr_and_strip_relocs`
+    // is idempotent. (No new `.reloc` entries are generated; we disable ASLR.)
+    if devirt_section_rva.is_some() {
+        crate::unpacker::imagedump::disable_aslr_and_strip_relocs(&mut out_pe)?;
+        crate::unpacker::imagedump::fix_checksum(&mut out_pe)?;
+    }
+
+    // ROOT-CAUSE FIX: `repair_vmp_crc_tables` ran BEFORE `rebuild_vmp_pe`, but
+    // `rebuild_vmp_pe` then mutates PE header + section table (adds `.import` /
+    // `.vmpinit`, changes AddressOfEntryPoint/OEP, DllCharacteristics/ASLR,
+    // marks sections writable) which can invalidate VMProtect's own CRC
+    // (it hashes header/OEP/section info + sections). Re-run CRC repair AFTER
+    // rebuild, then re-fix the PE checksum. (CRC scope re: header is not
+    // separately verified here.) Runs whenever `.devirt` was added.
+    if devirt_section_rva.is_some() {
+        let _ = crate::unpacker::vmp_rebuild::repair_vmp_crc_tables(&mut out_pe, working_pe)?;
+        crate::unpacker::imagedump::fix_checksum(&mut out_pe)?;
+    }
+
+    let vm_ref_validation = validate_no_vm_refs(&out_pe);
+
     Ok((
         out_pe,
         BinaryDevirtReport {
@@ -12256,6 +12614,7 @@ pub fn devirtualize_pe_bytes(
             devirtualized_trampolines,
             partially_lifted,
             hybrid_vm_exits,
+            fully_native: devirtualized_total.saturating_sub(hybrid_vm_exits),
             failed,
             entry_devirt_pct,
             raw_vm_insns_eliminated,
@@ -12274,6 +12633,7 @@ pub fn devirtualize_pe_bytes(
             patched_sites,
             crc_repair,
             vmp_rebuild,
+            vm_ref_validation,
         },
     ))
 }
@@ -17464,6 +17824,24 @@ mod tests {
     }
 
     #[test]
+    fn find_x64_vmenter_key_prefix_mov_rsp_imm32_then_call() {
+        // mov qword ptr [rsp], imm32 (0x48C7442400 imm32); call rel32
+        let ip = 0x1_4000_21e4u64;
+        let bytes = [
+            0x48, 0xC7, 0x44, 0x24, 0x00, 0xF0, 0x1F, 0x70, 0x97, // mov qword ptr [rsp], 0xffffffff97701ff0
+            0xE8, 0xAE, 0xA6, 0x0A, 0x00, // call rel32
+        ];
+        let mut dec = Decoder::with_ip(64, &bytes, ip, DecoderOptions::NONE);
+        let mut insns = Vec::new();
+        while dec.can_decode() {
+            insns.push(dec.decode());
+        }
+        let empty = HashSet::new();
+        let got = find_x64_vmenter_key_prefix(&insns, insns.len() - 1, &empty, 0x1_4000_0000);
+        assert_eq!(got, Some(insns.len() - 2));
+    }
+
+    #[test]
     fn x64_vmenter_mov_rsp_imm_lea_rsp_prefix_e2e() {
         use gpr64::*;
         let base = 0x1_4000_0000u64;
@@ -17798,3 +18176,4 @@ mod tests {
         assert_eq!(run_with_slot(&devirt_pe, runtime_slot_val), 0x8888);
     }
 }
+

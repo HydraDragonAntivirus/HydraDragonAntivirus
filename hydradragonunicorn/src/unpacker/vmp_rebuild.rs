@@ -1,4 +1,4 @@
-//! Generic VMProtect 3.x / 3.8+ runnable PE reconstruction.
+//! Generic VMProtect 3.x / 3.11+ runnable PE reconstruction.
 //!
 //! When a VMProtect-packed PE is statically unpacked (`vmpunpacker::unpack`) and
 //! optionally devirtualized (`vm_devirt::devirtualize_pe_bytes`), the unpacked image
@@ -13,7 +13,7 @@
 //!
 //! This module recovers those structures completely generically (no sample-specific
 //! hardcoded constants), rebuilds `.import`, probes `VMProtectRuntime` + `LoaderData`
-//! inside Unicorn across VMP 3.5 and VMP 3.8+ layouts, emits an RWX `.vmpinit`
+//! inside Unicorn across VMP 3.5 and VMP 3.11+ layouts, emits an RWX `.vmpinit`
 //! bootstrap section, clears ASLR + relocations, and updates `AddressOfEntryPoint`.
 
 use std::cell::RefCell;
@@ -349,7 +349,7 @@ fn decode_import_func_name(
     }
 }
 
-/// Primary VMP 3.5 / 3.8+ `IMPORT_INFO` layout:
+/// Primary VMP 3.5 / 3.11+ `IMPORT_INFO` layout:
 /// Repeated DLL blocks `{ dll_rva: u32 }` followed by `{ fn_rva: u32, slot_rva: u32, key_i32: i32 }`
 /// entries terminated by `fn_rva == 0` (4 bytes). There is no trailing `dll_rva == 0`.
 fn parse_import_info_table_v4_12(
@@ -2834,7 +2834,7 @@ fn run_packed_loader_capture(
     let hit_r8 = s.hit_r8;
     let lzma_found = s.lzma_entry_va;
 
-    // Locate LoaderData structure either in R8 (VMP 3.5) or global pointer in non-loader sections (VMP 3.8+).
+    // Locate LoaderData structure either in R8 (VMP 3.5) or global pointer in non-loader sections (VMP 3.11+).
     let alloc_map: HashMap<u64, usize> = s.heap_allocs.iter().copied().collect();
     let mut pass_in_r8 = false;
     let mut g_loader_data_rva = None;
@@ -2923,7 +2923,7 @@ fn run_packed_loader_capture(
     })
 }
 
-/// Generically captures a complete `LoaderDataPlan` across VMP 3.x / 3.8+ by executing
+/// Generically captures a complete `LoaderDataPlan` across VMP 3.x / 3.11+ by executing
 /// the original packed loader twice inside Unicorn under different heap addresses and
 /// `OSBuildNumber` values, then diffing environment-bound fields.
 fn capture_loader_data_via_packed_loader(
@@ -4200,7 +4200,7 @@ fn is_rva_covered(merged: &[(u32, u32)], slot_rva: u32, width: u32) -> bool {
     false
 }
 
-/// Repairs VMProtect 3.8+ 3-layer CRC tables (`Table 1` inline vCrc table, `Table 2`
+/// Repairs VMProtect 3.11+ 3-layer CRC tables (`Table 1` inline vCrc table, `Table 2`
 /// rolling-key bulk CRC table, and `Table 2`'s outer self-CRC slot) after `.text`
 /// devirtualization patches.
 pub fn repair_vmp_crc_tables(
@@ -4481,7 +4481,7 @@ mod tests {
 
         // Block 1: positive key = 0x0010_0000 -> slot 0x2100
         // Block 2 (duplicate KERNEL32.dll!): negative i32 key = 0xB6A8_2B2F (bit 31 set!) -> slot 0x2108
-        // Real VMP 3.5/3.8+ 4B header + 12B entry format, with NO trailing `dll_rva == 0` (unrelated bytes follow)!
+        // Real VMP 3.5/3.11+ 4B header + 12B entry format, with NO trailing `dll_rva == 0` (unrelated bytes follow)!
         let neg_key: u32 = 0xB6A8_2B2F;
         let pos_key: u32 = 0x0010_0000;
         let entries: &[u32] = &[

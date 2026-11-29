@@ -214,7 +214,7 @@ fn score_vm_window(
 /// Statically inspects executable PE sections and scores each one for code mutation
 /// or threaded-VM virtualization. For sections larger than 256 KiB, samples head,
 /// midpoint, and tail windows and takes the highest-scoring window so sections that
-/// start with CRT/data (e.g. VMP 3.8+ `L3G0`) are still classified accurately.
+/// start with CRT/data (e.g. VMP 3.11+ `L3G0`) are still classified accurately.
 pub fn detect_vm_sections(pe_bytes: &[u8]) -> UnpackerResult<VmProfile> {
     const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
     let (_dos, pe, opt, sections) = parse_pe_bytes(pe_bytes)?;

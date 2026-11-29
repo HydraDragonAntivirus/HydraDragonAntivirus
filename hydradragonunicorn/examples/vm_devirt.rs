@@ -28,6 +28,85 @@ fn kind_label(kind: SectionVmKind) -> &'static str {
     }
 }
 
+/// Dump full Intel assembly for every executable section (iced-x86), like the
+/// vm_devirt analysis already uses. Writes raw `db` for
+/// undecodable bytes and resyncs; never pads to virtual_size.
+fn dump_asm(pe: &[u8], out_path: &str) -> Result<(), String> {
+    use std::fmt::Write as _;
+    // Before-devirt input may be a packed VMProtect image; unpack LZMA first
+    // (same as classification + devirtualize_pe_bytes do internally).
+    let unpacked_owned: Option<Vec<u8>> = if !pe.is_empty() && vmpunpacker::detect(pe) {
+        vmpunpacker::unpack(pe).ok()
+    } else {
+        None
+    };
+    let pe: &[u8] = unpacked_owned.as_deref().unwrap_or(pe);
+    let (_dos, _pe, opt, secs) =
+        parse_pe_bytes(pe).map_err(|e| format!("parse_pe_bytes: {e}"))?;
+    let bitness = 64u32;
+    let image_base = opt.image_base;
+
+    let mut formatter = IntelFormatter::new();
+    let mut out = String::new();
+    let _ = writeln!(out, "; bitness={bitness} image_base={image_base:#x} sections={}", secs.len());
+
+    for sec in &secs {
+        let name = if sec.name.is_empty() { "<unnamed>" } else { sec.name.as_str() };
+        let raw_off = sec.pointer_to_raw_data as usize;
+        let raw_size = sec.size_of_raw_data as usize;
+        let va = image_base + sec.virtual_address as u64;
+
+        let _ = writeln!(out, "\n; ===== section {name} VA={va:#x} RVA={:#x} size={raw_size}", sec.virtual_address);
+        // IMAGE_SCN_MEM_EXECUTE = 0x2000_0000
+        if (sec.characteristics & 0x2000_0000) == 0 {
+            let _ = writeln!(out, "; (non-executable, skipped)");
+            continue;
+        }
+        // Skip raw VMProtect VM bytecode sections (L3G*); after devirt these are
+        // lifted into native `.devirt`. Disassembling 36+45 MB of VM junk byte-by-byte
+        // is what blows output past GBs.
+        if name.starts_with("L3G") {
+            let _ = writeln!(out, "; (raw VMProtect VM section, skipped; see .devirt after)");
+            continue;
+        }
+        let end = raw_off.saturating_add(raw_size).min(pe.len());
+        if raw_off >= pe.len() || end <= raw_off {
+            let _ = writeln!(out, "; (no file contents)");
+            continue;
+        }
+        let code = &pe[raw_off..end];
+
+        let mut off = 0usize;
+        while off < code.len() {
+            let ip = va + off as u64;
+            let mut dec = Decoder::with_ip(bitness, &code[off..], ip, DecoderOptions::NONE);
+            if !dec.can_decode() {
+                break;
+            }
+            let ins = dec.decode();
+            if ins.is_invalid() {
+                let _ = writeln!(out, "{ip:016x}  db {:02x}", code[off]);
+                off += 1;
+                continue;
+            }
+            let len = ins.len();
+            let mut hex = String::new();
+            for i in 0..len.min(16) {
+                if off + i < code.len() {
+                    let _ = write!(hex, "{:02x}", code[off + i]);
+                }
+            }
+            let mut text = String::new();
+            formatter.format(&ins, &mut text);
+            let _ = writeln!(out, "{:016x}  {:<24} {}", ins.ip(), hex, text);
+            off += len.max(1);
+        }
+    }
+
+    std::fs::write(out_path, out).map_err(|e| format!("write {out_path}: {e}"))?;
+    Ok(())
+}
+
 fn print_usage(prog: &str) {
     eprintln!(
         "Usage: {prog} <pe_path> [start_rva_hex] [max_insns] [--dump <out_path>] [--devirt-pe <out_path>] [--max-entries <N>] [--max-blocks <N>] [--max-entry-insns <N>] [--max-code-growth <N>] [--min-vm-insns <N>] [--no-rebuild] [--oep <hex>] [--diagnose-bailouts]"
@@ -46,6 +125,7 @@ fn run_binary_devirt(
     min_vm_insns: Option<usize>,
     rebuild_runnable_pe: bool,
     oep_rva: Option<u32>,
+    asm_dir: Option<&str>,
 ) {
     let label = out_path.unwrap_or("<diagnostics-only>");
     println!("\n=== Binary-Wide Symbolic CFG Devirtualization -> {label} ===");
@@ -83,6 +163,24 @@ fn run_binary_devirt(
         }
     }
 
+    // `--asm <dir>`: dump full Intel assembly before & after devirt.
+    if let Some(dir) = asm_dir {
+        if let Err(e) = fs::create_dir_all(dir) {
+            eprintln!("failed to create asm dir {dir}: {e}");
+            process::exit(1);
+        }
+        let before = format!("{dir}/before.asm");
+        let after = format!("{dir}/after.asm");
+        match dump_asm(pe_bytes, &before) {
+            Ok(()) => println!("wrote before-devirt assembly -> {before}"),
+            Err(e) => eprintln!("before asm failed: {e}"),
+        }
+        match dump_asm(&devirt_pe, &after) {
+            Ok(()) => println!("wrote after-devirt assembly -> {after}"),
+            Err(e) => eprintln!("after asm failed: {e}"),
+        }
+    }
+
     println!(
         "Arch: {} | Discovered entries: {} (vmenter={}, trampoline={}, standalone={})",
         if rep.is_64 { "x64" } else { "x86" },
@@ -108,6 +206,16 @@ fn run_binary_devirt(
         rep.code_reduction_pct,
         rep.opaque_branches_folded
     );
+    let vv = &rep.vm_ref_validation;
+    println!(
+        "VM-ref validation: scanned_insns={} remaining_vm_section_refs={}{}",
+        vv.scanned_insns,
+        vv.remaining_vm_section_refs,
+        if vv.remaining_vm_section_refs == 0 { " (OK: zero remaining)" } else { " (LEFTOVER!)" }
+    );
+    for s in vv.samples.iter().take(15) {
+        println!("  leftover {s}");
+    }
     println!(
         "Unique VM bytes visited: {} / {} ({:.3}%) | .devirt section: RVA={:?} size={}",
         rep.unique_vm_bytes_visited,
@@ -232,7 +340,50 @@ fn run_binary_devirt(
     }
 }
 
+#[cfg(windows)]
+fn ensure_unicorn_dll() {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.to_path_buf());
+            for anc in dir.ancestors() {
+                candidates.push(anc.join("OpenMalwareScannerPortable"));
+                candidates.push(anc.join("hydradragonunicorn").join("DLLs"));
+                candidates.push(anc.join("DLLs"));
+            }
+        }
+    }
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    candidates.push(
+        std::path::Path::new(manifest)
+            .join("..")
+            .join("OpenMalwareScannerPortable"),
+    );
+    candidates.push(std::path::Path::new(manifest).join("DLLs"));
+
+    let mut extra: Vec<std::path::PathBuf> = Vec::new();
+    for c in candidates {
+        if c.join("unicorn.dll").is_file() {
+            extra.push(c);
+        }
+    }
+    if extra.is_empty() {
+        return;
+    }
+    let cur = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> = extra;
+    dirs.extend(env::split_paths(&cur));
+    if let Ok(joined) = env::join_paths(dirs) {
+        // SAFETY: called once at startup, before any unicorn calls or threads.
+        unsafe { env::set_var("PATH", joined) };
+    }
+}
+
+#[cfg(not(windows))]
+fn ensure_unicorn_dll() {}
+
 fn main() {
+    ensure_unicorn_dll();
     let args: Vec<String> = env::args().collect();
     let prog = args.first().map(String::as_str).unwrap_or("vm_devirt");
     let mut dump_path: Option<String> = None;
@@ -245,6 +396,7 @@ fn main() {
     let mut min_vm_insns: Option<usize> = None;
     let mut rebuild_runnable_pe = true;
     let mut oep_rva: Option<u32> = None;
+    let mut asm_dir: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -278,6 +430,15 @@ fn main() {
             }
             "--diagnose-bailouts" => {
                 diagnose_bailouts = true;
+            }
+            "--asm" => {
+                i += 1;
+                let Some(out) = args.get(i) else {
+                    eprintln!("--asm requires an output directory");
+                    print_usage(prog);
+                    process::exit(2);
+                };
+                asm_dir = Some(out.clone());
             }
             "--no-rebuild" => {
                 rebuild_runnable_pe = false;
@@ -531,6 +692,7 @@ fn main() {
             min_vm_insns,
             rebuild_runnable_pe,
             oep_rva,
+            asm_dir.as_deref(),
         );
     }
 }
