@@ -8,7 +8,7 @@ use std::fmt;
 use unicorn_engine::Unicorn;
 
 use crate::unpacker::engine::{
-    EmuEnd, PeArch, Sample, Section as EngineSection, StopHit, Stops, UnpackerEngine, entrypoint,
+    entrypoint, EmuEnd, PeArch, Sample, Section as EngineSection, StopHit, Stops, UnpackerEngine,
 };
 
 use super::exports::ExportIndex;
@@ -123,13 +123,11 @@ impl MemorySource for EmulatorMemory<'_> {
         if buffer.is_empty() {
             return Ok(());
         }
-        self.uc
-            .mem_read(address, buffer)
-            .map_err(|err| MemoryError::Unmapped {
-                address,
-                size: buffer.len(),
-                detail: format!("unicorn mem_read failed: {err:?}"),
-            })
+        self.uc.mem_read(address, buffer).map_err(|err| MemoryError::Unmapped {
+            address,
+            size: buffer.len(),
+            detail: format!("unicorn mem_read failed: {err:?}"),
+        })
     }
 }
 
@@ -174,14 +172,13 @@ impl MemorySource for SliceMemory {
         if buffer.is_empty() {
             return Ok(());
         }
-        let requested_end =
-            address
-                .checked_add(buffer.len() as u64)
-                .ok_or_else(|| MemoryError::Unmapped {
-                    address,
-                    size: buffer.len(),
-                    detail: "address overflow".to_owned(),
-                })?;
+        let requested_end = address.checked_add(buffer.len() as u64).ok_or_else(|| {
+            MemoryError::Unmapped {
+                address,
+                size: buffer.len(),
+                detail: "address overflow".to_owned(),
+            }
+        })?;
         for (region_base, region_bytes) in &self.regions {
             let Some(region_end) = region_base.checked_add(region_bytes.len() as u64) else {
                 continue;
@@ -418,9 +415,7 @@ fn configure_emulation_stops(engine: &mut UnpackerEngine, emu_cfg: &VidEmulation
             stops.sections = sections
                 .iter()
                 .enumerate()
-                .filter(|(i, s)| {
-                    *i != entry_idx && is_executable(s) && !looks_like_packer_section(s, &raw_bytes)
-                })
+                .filter(|(i, s)| *i != entry_idx && is_executable(s) && !looks_like_packer_section(s, &raw_bytes))
                 .map(|(_, s)| s.name.clone())
                 .collect();
         }

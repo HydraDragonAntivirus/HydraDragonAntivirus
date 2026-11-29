@@ -44,14 +44,14 @@ static PS_ENCODED_COMMAND_RE: Lazy<Regex> = Lazy::new(|| {
 static PS_FROM_BASE64_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)FromBase64String\s*\(\s*["']([A-Za-z0-9+/=]{12,})["']"#).unwrap()
 });
-static JS_ATOB_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)\batob\s*\(\s*["']([A-Za-z0-9+/=]{12,})["']"#).unwrap());
+static JS_ATOB_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)\batob\s*\(\s*["']([A-Za-z0-9+/=]{12,})["']"#).unwrap()
+});
 /// Whole `Chr(n)&Chr(n)...` run (3+ members).
 static VBS_CHAIN_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"(?i)chrw?\s*\(\s*\d+\s*\)(?:(?:\s*|&|\+|,)+chrw?\s*\(\s*\d+\s*\)){2,}"#).unwrap()
 });
-static CHN_CALL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r#"(?i)chrw?\s*\(\s*(\d+)\s*\)"#).unwrap());
+static CHN_CALL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"(?i)chrw?\s*\(\s*(\d+)\s*\)"#).unwrap());
 
 /// Base64 of a script argument may carry inner whitespace; strip it.
 fn b64_clean(token: &str) -> String {
@@ -84,10 +84,7 @@ fn flag(
 }
 
 /// Runs every script decoder over the extracted strings.
-pub fn script_decoded_strings(
-    strings: &[StringHit],
-    cfg: &ScriptDecodeConfig,
-) -> Vec<DecodedString> {
+pub fn script_decoded_strings(strings: &[StringHit], cfg: &ScriptDecodeConfig) -> Vec<DecodedString> {
     let mut out: Vec<DecodedString> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
@@ -96,28 +93,23 @@ pub fn script_decoded_strings(
 
         for cap in PS_ENCODED_COMMAND_RE.captures_iter(raw) {
             if let Some(token) = cap.get(1)
-                && let Some(text) =
-                    crate::scanner::strings::decode_base64(&b64_clean(token.as_str()))
-                        .as_deref()
-                        .and_then(crate::scanner::strings::readable_text)
-            {
-                flag("ps_encodedcommand", raw, &text, cfg, &mut seen, &mut out);
-            }
+                && let Some(text) = crate::scanner::strings::decode_base64(&b64_clean(token.as_str()))
+                    .as_deref()
+                    .and_then(crate::scanner::strings::readable_text)
+                {
+                    flag("ps_encodedcommand", raw, &text, cfg, &mut seen, &mut out);
+                }
         }
 
-        for (re, method) in [
-            (&*PS_FROM_BASE64_RE, "ps_frombase64string"),
-            (&*JS_ATOB_RE, "js_atob"),
-        ] {
+        for (re, method) in [(&*PS_FROM_BASE64_RE, "ps_frombase64string"), (&*JS_ATOB_RE, "js_atob")] {
             for cap in re.captures_iter(raw) {
                 if let Some(token) = cap.get(1)
-                    && let Some(text) =
-                        crate::scanner::strings::decode_base64(&b64_clean(token.as_str()))
-                            .as_deref()
-                            .and_then(crate::scanner::strings::readable_text)
-                {
-                    flag(method, raw, &text, cfg, &mut seen, &mut out);
-                }
+                    && let Some(text) = crate::scanner::strings::decode_base64(&b64_clean(token.as_str()))
+                        .as_deref()
+                        .and_then(crate::scanner::strings::readable_text)
+                    {
+                        flag(method, raw, &text, cfg, &mut seen, &mut out);
+                    }
             }
         }
 
@@ -130,14 +122,7 @@ pub fn script_decoded_strings(
                     digits.trim().parse::<u32>().ok().and_then(char::from_u32)
                 })
                 .collect();
-            flag(
-                "vbs_chr_chain",
-                chain.as_str(),
-                &chars,
-                cfg,
-                &mut seen,
-                &mut out,
-            );
+            flag("vbs_chr_chain", chain.as_str(), &chars, cfg, &mut seen, &mut out);
         }
 
         if out.len() >= cfg.output_limit {
@@ -164,29 +149,16 @@ mod tests {
     #[test]
     fn decodes_script_payloads() {
         let strings = [
-            hit(
-                "powershell -nop -enc aQBuAHYAbwBpAGMAZQAgAHIAZQBtAGkAbgBkAGUAcgAgAC0ALQB0AGkAbQBlAHMAdABhAG0AcAAgADIAMAAyADYA",
-            ),
+            hit("powershell -nop -enc aQBuAHYAbwBpAGMAZQAgAHIAZQBtAGkAbgBkAGUAcgAgAC0ALQB0AGkAbQBlAHMAdABhAG0AcAAgADIAMAAyADYA"),
             hit("[Convert]::FromBase64String(\"Y2RuLWFsZXJ0LXJ1bm5lciBib290\")"),
-            hit(
-                "(new String(Chr(100)&Chr(111)&Chr(119)&Chr(110)&Chr(108)&Chr(111)&Chr(97)&Chr(100)&Chr(45)&Chr(112)&Chr(97)&Chr(121)&Chr(108)&Chr(111)&Chr(99)))",
-            ),
+            hit("(new String(Chr(100)&Chr(111)&Chr(119)&Chr(110)&Chr(108)&Chr(111)&Chr(97)&Chr(100)&Chr(45)&Chr(112)&Chr(97)&Chr(121)&Chr(108)&Chr(111)&Chr(99)))"),
             hit("no payload here"),
         ];
         let out = script_decoded_strings(&strings, &ScriptDecodeConfig::default());
         assert_eq!(out.len(), 3, "{out:?}");
-        assert!(
-            out.iter().any(|d| d.method == "ps_encodedcommand"
-                && d.decoded == "invoice reminder --timestamp 2026")
-        );
-        assert!(
-            out.iter()
-                .any(|d| d.method == "ps_frombase64string" && d.decoded == "cdn-alert-runner boot")
-        );
-        assert!(
-            out.iter()
-                .any(|d| d.method == "vbs_chr_chain" && d.decoded == "download-payloc")
-        );
+        assert!(out.iter().any(|d| d.method == "ps_encodedcommand" && d.decoded == "invoice reminder --timestamp 2026"));
+        assert!(out.iter().any(|d| d.method == "ps_frombase64string" && d.decoded == "cdn-alert-runner boot"));
+        assert!(out.iter().any(|d| d.method == "vbs_chr_chain" && d.decoded == "download-payloc"));
     }
 
     #[test]

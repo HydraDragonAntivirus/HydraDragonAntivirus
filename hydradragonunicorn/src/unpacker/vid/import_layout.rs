@@ -237,9 +237,7 @@ pub fn build(
                 recovered_import.symbol.clone(),
             )) {
                 for &alias_addr in alias_addrs {
-                    pointer_rva_by_address
-                        .entry(alias_addr)
-                        .or_insert(pointer_rva);
+                    pointer_rva_by_address.entry(alias_addr).or_insert(pointer_rva);
                 }
             }
             rebuilt_pointers.push(RebuiltImportPointer {
@@ -409,8 +407,8 @@ mod tests {
             recovered_name("KERNEL32.dll", "VirtualAlloc", 0x1800_1200),
         ];
 
-        let layout =
-            build(Architecture::X64, 0x7000, &recovered_imports).expect("valid alias collapse");
+        let layout = build(Architecture::X64, 0x7000, &recovered_imports)
+            .expect("valid alias collapse");
 
         assert_eq!(layout.rebuilt_pointers.len(), 1);
         let slot = layout.rebuilt_pointers[0].pointer_rva;

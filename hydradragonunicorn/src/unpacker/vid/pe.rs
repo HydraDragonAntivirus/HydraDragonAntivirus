@@ -521,9 +521,7 @@ impl PeFileMetadata {
                 }
                 let src_start = fs.virtual_address as usize;
                 let src_avail = module_snapshot.len().saturating_sub(src_start);
-                let copy_len = (sec_raw_size as usize)
-                    .min(fs.mapped_size as usize)
-                    .min(src_avail);
+                let copy_len = (sec_raw_size as usize).min(fs.mapped_size as usize).min(src_avail);
                 let dst_start = sec_raw_off as usize;
                 if copy_len > 0 {
                     file_bytes[dst_start..dst_start + copy_len]
@@ -864,10 +862,7 @@ impl From<MemoryError> for PeError {
     }
 }
 
-pub fn read_sections<M: MemorySource>(
-    memory: &M,
-    module: &Module,
-) -> Result<Vec<Section>, PeError> {
+pub fn read_sections<M: MemorySource>(memory: &M, module: &Module) -> Result<Vec<Section>, PeError> {
     if module.image_size < DOS_HEADER_SIZE as u32 {
         return Err(PeError::ImageTooSmall);
     }
@@ -1513,10 +1508,7 @@ mod tests {
         let new_raw_off = read_u32(&file_bytes, section_header_offset + 20) as usize;
         assert!(new_raw_size >= 0x200);
         assert!(new_raw_off >= 0x200);
-        assert_eq!(
-            &file_bytes[new_raw_off..new_raw_off + 4],
-            &[0x90, 0x90, 0x90, 0xc3]
-        );
+        assert_eq!(&file_bytes[new_raw_off..new_raw_off + 4], &[0x90, 0x90, 0x90, 0xc3]);
     }
 
     #[test]

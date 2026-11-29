@@ -45,24 +45,20 @@ pub struct Insn {
 
 /// Every mnemonic the decoder emits (for pattern validation and ids), sorted.
 pub const MNEMONICS: &[&str] = &[
-    "adc", "adcs", "add", "adds", "adr", "adrp", "and", "ands", "asr", "b", "b.al", "b.eq", "b.ge",
-    "b.gt", "b.hi", "b.hs", "b.le", "b.lo", "b.ls", "b.lt", "b.mi", "b.ne", "b.nv", "b.pl", "b.vc",
-    "b.vs", "bfm", "bic", "bics", "bl", "blr", "br", "brk", "cbnz", "cbz", "ccmn", "ccmp", "cls",
-    "clz", "cmn", "cmp", "csel", "cset", "csinc", "csinv", "csneg", "eon", "eor", "extr", "hint",
-    "hlt", "hvc", "ldp", "ldpsw", "ldr", "ldrb", "ldrh", "ldrsb", "ldrsh", "ldrsw", "ldur",
-    "ldurb", "ldurh", "ldursb", "ldursh", "ldursw", "lsl", "lsr", "madd", "mneg", "mov", "movk",
-    "movn", "movz", "mrs", "msr", "msub", "mul", "mvn", "neg", "negs", "nop", "orn", "orr", "prfm",
-    "rbit", "ret", "rev", "rev16", "rev32", "ror", "sbc", "sbcs", "sbfm", "sdiv", "sev", "smaddl",
-    "smc", "smulh", "stp", "str", "strb", "strh", "stur", "sturb", "sturh", "sub", "subs", "svc",
-    "sxtb", "sxth", "sxtw", "sys", "tbnz", "tbz", "tst", "ubfm", "udiv", "umaddl", "umulh",
-    "unknown", "uxtb", "uxth", "wfe", "wfi", "yield",
+    "adc", "adcs", "add", "adds", "adr", "adrp", "and", "ands", "asr", "b", "b.al", "b.eq", "b.ge", "b.gt", "b.hi",
+    "b.hs", "b.le", "b.lo", "b.ls", "b.lt", "b.mi", "b.ne", "b.nv", "b.pl", "b.vc", "b.vs", "bfm", "bic", "bics", "bl",
+    "blr", "br", "brk", "cbnz", "cbz", "ccmn", "ccmp", "cls", "clz", "cmn", "cmp", "csel", "cset", "csinc", "csinv",
+    "csneg", "eon", "eor", "extr", "hint", "hlt", "hvc", "ldp", "ldpsw", "ldr", "ldrb", "ldrh", "ldrsb", "ldrsh",
+    "ldrsw", "ldur", "ldurb", "ldurh", "ldursb", "ldursh", "ldursw", "lsl", "lsr", "madd", "mneg", "mov", "movk",
+    "movn", "movz", "mrs", "msr", "msub", "mul", "mvn", "neg", "negs", "nop", "orn", "orr", "prfm", "rbit", "ret",
+    "rev", "rev16", "rev32", "ror", "sbc", "sbcs", "sbfm", "sdiv", "sev", "smaddl", "smc", "smulh", "stp", "str",
+    "strb", "strh", "stur", "sturb", "sturh", "sub", "subs", "svc", "sxtb", "sxth", "sxtw", "sys", "tbnz", "tbz", "tst",
+    "ubfm", "udiv", "umaddl", "umulh", "unknown", "uxtb", "uxth", "wfe", "wfi", "yield",
 ];
 
 /// Id of a mnemonic (index in [`MNEMONICS`]).
 pub fn mnemonic_id(name: &str) -> u16 {
-    MNEMONICS
-        .binary_search(&name)
-        .map_or(unknown_id(), |i| i as u16)
+    MNEMONICS.binary_search(&name).map_or(unknown_id(), |i| i as u16)
 }
 
 pub fn unknown_id() -> u16 {
@@ -79,11 +75,7 @@ fn sext(v: u64, width: u32) -> i64 {
 }
 
 fn hex(v: i64) -> String {
-    if v < 0 {
-        format!("-0x{:x}", v.unsigned_abs())
-    } else {
-        format!("0x{v:x}")
-    }
+    if v < 0 { format!("-0x{:x}", v.unsigned_abs()) } else { format!("0x{v:x}") }
 }
 
 /// General register `n`: 31 is the stack pointer when `sp`, else the zero register.
@@ -107,20 +99,12 @@ fn other(s: impl Into<String>) -> (String, OpKind) {
     (s.into(), OpKind::Other)
 }
 
-const CONDS: [&str; 16] = [
-    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv",
-];
+const CONDS: [&str; 16] = ["eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"];
 const SHIFTS: [&str; 4] = ["lsl", "lsr", "asr", "ror"];
-const EXTENDS: [&str; 8] = [
-    "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx",
-];
+const EXTENDS: [&str; 8] = ["uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx"];
 
 fn insn(mnemonic: &'static str, ops: Vec<(String, OpKind)>) -> Insn {
-    Insn {
-        mnemonic,
-        ops,
-        flow: Flow::Next,
-    }
+    Insn { mnemonic, ops, flow: Flow::Next }
 }
 
 fn unknown() -> Insn {
@@ -155,21 +139,9 @@ fn bitmask(n: u32, imms: u32, immr: u32, wide: bool) -> Option<u64> {
     if s == levels {
         return None;
     }
-    let welem: u64 = if s + 1 == 64 {
-        u64::MAX
-    } else {
-        (1u64 << (s + 1)) - 1
-    };
-    let mask = if size == 64 {
-        u64::MAX
-    } else {
-        (1u64 << size) - 1
-    };
-    let rotated = if r == 0 {
-        welem
-    } else {
-        ((welem >> r) | (welem << (size - r))) & mask
-    };
+    let welem: u64 = if s + 1 == 64 { u64::MAX } else { (1u64 << (s + 1)) - 1 };
+    let mask = if size == 64 { u64::MAX } else { (1u64 << size) - 1 };
+    let rotated = if r == 0 { welem } else { ((welem >> r) | (welem << (size - r))) & mask };
     let mut out = 0u64;
     let mut at = 0;
     while at < 64 {
@@ -187,19 +159,10 @@ fn dp_imm(w: u32, pc: u64) -> Insn {
         0b000 | 0b001 => {
             let imm = sext(u64::from((bits(w, 23, 5) << 2) | bits(w, 30, 29)), 21);
             if bits(w, 31, 31) == 0 {
-                insn(
-                    "adr",
-                    vec![
-                        reg(rd, true, false),
-                        (hex(pc.wrapping_add(imm as u64) as i64), OpKind::Label),
-                    ],
-                )
+                insn("adr", vec![reg(rd, true, false), (hex(pc.wrapping_add(imm as u64) as i64), OpKind::Label)])
             } else {
                 let target = (pc & !0xfff).wrapping_add((imm << 12) as u64);
-                insn(
-                    "adrp",
-                    vec![reg(rd, true, false), (hex(target as i64), OpKind::Label)],
-                )
+                insn("adrp", vec![reg(rd, true, false), (hex(target as i64), OpKind::Label)])
             }
         }
         0b010 => {
@@ -214,27 +177,19 @@ fn dp_imm(w: u32, pc: u64) -> Insn {
                 (0, 0) if value == 0 && (rd == 31 || rn == 31) => insn("mov", vec![d, n]),
                 (0, 1) if rd == 31 => insn("cmn", vec![n, imm(value)]),
                 (1, 1) if rd == 31 => insn("cmp", vec![n, imm(value)]),
-                _ => insn(
-                    ["add", "adds", "sub", "subs"][(op * 2 + s) as usize],
-                    vec![d, n, imm(value)],
-                ),
+                _ => insn(["add", "adds", "sub", "subs"][(op * 2 + s) as usize], vec![d, n, imm(value)]),
             }
         }
         0b100 => {
             let opc = bits(w, 30, 29);
-            let Some(v) = bitmask(bits(w, 22, 22), bits(w, 15, 10), bits(w, 21, 16), sf) else {
-                return unknown();
-            };
+            let Some(v) = bitmask(bits(w, 22, 22), bits(w, 15, 10), bits(w, 21, 16), sf) else { return unknown() };
             let v = if sf { v as i64 } else { i64::from(v as u32) };
             let d = reg(rd, sf, opc != 3);
             let n = reg(rn, sf, false);
             match opc {
                 1 if rn == 31 => insn("mov", vec![d, imm(v)]),
                 3 if rd == 31 => insn("tst", vec![n, imm(v)]),
-                _ => insn(
-                    ["and", "orr", "eor", "ands"][opc as usize],
-                    vec![d, n, imm(v)],
-                ),
+                _ => insn(["and", "orr", "eor", "ands"][opc as usize], vec![d, n, imm(v)]),
             }
         }
         0b101 => {
@@ -248,11 +203,7 @@ fn dp_imm(w: u32, pc: u64) -> Insn {
             match bits(w, 30, 29) {
                 0 => {
                     let v = !(value << shift);
-                    let v = if sf {
-                        v as i64
-                    } else {
-                        i64::from(v as u32 as i32)
-                    };
+                    let v = if sf { v as i64 } else { i64::from(v as u32 as i32) };
                     insn("mov", vec![d, imm(v)])
                 }
                 2 => insn("mov", vec![d, imm((value << shift) as i64)]),
@@ -277,24 +228,15 @@ fn dp_imm(w: u32, pc: u64) -> Insn {
             let n = reg(rn, sf, false);
             match opc {
                 0 if imms == top => insn("asr", vec![d, n, imm(i64::from(immr))]),
-                0 if immr == 0 && matches!(imms, 7 | 15 | 31) => insn(
-                    match imms {
-                        7 => "sxtb",
-                        15 => "sxth",
-                        _ => "sxtw",
-                    },
-                    vec![d, reg(rn, false, false)],
-                ),
+                0 if immr == 0 && matches!(imms, 7 | 15 | 31) => {
+                    insn(match imms { 7 => "sxtb", 15 => "sxth", _ => "sxtw" }, vec![d, reg(rn, false, false)])
+                }
                 2 if imms == top => insn("lsr", vec![d, n, imm(i64::from(immr))]),
                 2 if imms + 1 == immr => insn("lsl", vec![d, n, imm(i64::from(top - imms))]),
-                2 if immr == 0 && matches!(imms, 7 | 15) && !sf => insn(
-                    if imms == 7 { "uxtb" } else { "uxth" },
-                    vec![d, reg(rn, false, false)],
-                ),
-                0..=2 => insn(
-                    ["sbfm", "bfm", "ubfm"][opc as usize],
-                    vec![d, n, imm(i64::from(immr)), imm(i64::from(imms))],
-                ),
+                2 if immr == 0 && matches!(imms, 7 | 15) && !sf => {
+                    insn(if imms == 7 { "uxtb" } else { "uxth" }, vec![d, reg(rn, false, false)])
+                }
+                0..=2 => insn(["sbfm", "bfm", "ubfm"][opc as usize], vec![d, n, imm(i64::from(immr)), imm(i64::from(imms))]),
                 _ => unknown(),
             }
         }
@@ -305,20 +247,9 @@ fn dp_imm(w: u32, pc: u64) -> Insn {
             let rm = bits(w, 20, 16);
             let lsb = i64::from(bits(w, 15, 10));
             if rn == rm {
-                insn(
-                    "ror",
-                    vec![reg(rd, sf, false), reg(rn, sf, false), imm(lsb)],
-                )
+                insn("ror", vec![reg(rd, sf, false), reg(rn, sf, false), imm(lsb)])
             } else {
-                insn(
-                    "extr",
-                    vec![
-                        reg(rd, sf, false),
-                        reg(rn, sf, false),
-                        reg(rm, sf, false),
-                        imm(lsb),
-                    ],
-                )
+                insn("extr", vec![reg(rd, sf, false), reg(rn, sf, false), reg(rm, sf, false), imm(lsb)])
             }
         }
     }
@@ -330,58 +261,28 @@ fn branch_sys(w: u32, pc: u64) -> Insn {
     if bits(w, 30, 26) == 0b00101 {
         let t = target(sext(u64::from(bits(w, 25, 0)) << 2, 28));
         return if bits(w, 31, 31) == 0 {
-            Insn {
-                mnemonic: "b",
-                ops: vec![label(t)],
-                flow: Flow::Jump(t),
-            }
+            Insn { mnemonic: "b", ops: vec![label(t)], flow: Flow::Jump(t) }
         } else {
-            Insn {
-                mnemonic: "bl",
-                ops: vec![label(t)],
-                flow: Flow::Call(t),
-            }
+            Insn { mnemonic: "bl", ops: vec![label(t)], flow: Flow::Call(t) }
         };
     }
     if bits(w, 30, 25) == 0b011010 {
         let t = target(sext(u64::from(bits(w, 23, 5)) << 2, 21));
         let m = if bits(w, 24, 24) == 0 { "cbz" } else { "cbnz" };
-        return Insn {
-            mnemonic: m,
-            ops: vec![reg(bits(w, 4, 0), bits(w, 31, 31) == 1, false), label(t)],
-            flow: Flow::CondJump(t),
-        };
+        return Insn { mnemonic: m, ops: vec![reg(bits(w, 4, 0), bits(w, 31, 31) == 1, false), label(t)], flow: Flow::CondJump(t) };
     }
     if bits(w, 30, 25) == 0b011011 {
         let t = target(sext(u64::from(bits(w, 18, 5)) << 2, 16));
         let bit = (bits(w, 31, 31) << 5) | bits(w, 23, 19);
         let m = if bits(w, 24, 24) == 0 { "tbz" } else { "tbnz" };
-        return Insn {
-            mnemonic: m,
-            ops: vec![
-                reg(bits(w, 4, 0), bit >= 32, false),
-                imm(i64::from(bit)),
-                label(t),
-            ],
-            flow: Flow::CondJump(t),
-        };
+        return Insn { mnemonic: m, ops: vec![reg(bits(w, 4, 0), bit >= 32, false), imm(i64::from(bit)), label(t)], flow: Flow::CondJump(t) };
     }
     if bits(w, 31, 24) == 0b0101_0100 && bits(w, 4, 4) == 0 {
         let t = target(sext(u64::from(bits(w, 23, 5)) << 2, 21));
-        let m = [
-            "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls", "b.ge",
-            "b.lt", "b.gt", "b.le", "b.al", "b.nv",
-        ][bits(w, 3, 0) as usize];
-        let flow = if m == "b.al" {
-            Flow::Jump(t)
-        } else {
-            Flow::CondJump(t)
-        };
-        return Insn {
-            mnemonic: m,
-            ops: vec![label(t)],
-            flow,
-        };
+        let m = ["b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls", "b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.nv"]
+            [bits(w, 3, 0) as usize];
+        let flow = if m == "b.al" { Flow::Jump(t) } else { Flow::CondJump(t) };
+        return Insn { mnemonic: m, ops: vec![label(t)], flow };
     }
     if bits(w, 31, 24) == 0b1101_0100 {
         let code = imm(i64::from(bits(w, 20, 5)));
@@ -393,11 +294,7 @@ fn branch_sys(w: u32, pc: u64) -> Insn {
             (2, 0) => ("hlt", Flow::End),
             _ => return unknown(),
         };
-        return Insn {
-            mnemonic: m,
-            ops: vec![code],
-            flow,
-        };
+        return Insn { mnemonic: m, ops: vec![code], flow };
     }
     if bits(w, 31, 22) == 0b11_0101_0100 {
         if w & 0xffff_f01f == 0xd503_201f {
@@ -409,21 +306,10 @@ fn branch_sys(w: u32, pc: u64) -> Insn {
                 4 => "sev",
                 _ => "hint",
             };
-            let ops = if m == "hint" {
-                vec![imm(i64::from(bits(w, 11, 5)))]
-            } else {
-                Vec::new()
-            };
+            let ops = if m == "hint" { vec![imm(i64::from(bits(w, 11, 5)))] } else { Vec::new() };
             return insn(m, ops);
         }
-        let sysreg = other(format!(
-            "s{}_{}_c{}_c{}_{}",
-            bits(w, 20, 19),
-            bits(w, 18, 16),
-            bits(w, 15, 12),
-            bits(w, 11, 8),
-            bits(w, 7, 5)
-        ));
+        let sysreg = other(format!("s{}_{}_c{}_c{}_{}", bits(w, 20, 19), bits(w, 18, 16), bits(w, 15, 12), bits(w, 11, 8), bits(w, 7, 5)));
         return match (bits(w, 21, 20), bits(w, 21, 21)) {
             (0b11, _) => insn("mrs", vec![reg(bits(w, 4, 0), true, false), sysreg]),
             (0b01, _) => insn("msr", vec![sysreg, reg(bits(w, 4, 0), true, false)]),
@@ -433,26 +319,10 @@ fn branch_sys(w: u32, pc: u64) -> Insn {
     if bits(w, 31, 25) == 0b110_1011 {
         let n = reg(bits(w, 9, 5), true, false);
         return match bits(w, 24, 21) {
-            0 => Insn {
-                mnemonic: "br",
-                ops: vec![n],
-                flow: Flow::End,
-            },
+            0 => Insn { mnemonic: "br", ops: vec![n], flow: Flow::End },
             1 => insn("blr", vec![n]),
-            2 => Insn {
-                mnemonic: "ret",
-                ops: if bits(w, 9, 5) == 30 {
-                    Vec::new()
-                } else {
-                    vec![n]
-                },
-                flow: Flow::End,
-            },
-            _ => Insn {
-                mnemonic: "unknown",
-                ops: Vec::new(),
-                flow: Flow::End,
-            },
+            2 => Insn { mnemonic: "ret", ops: if bits(w, 9, 5) == 30 { Vec::new() } else { vec![n] }, flow: Flow::End },
+            _ => Insn { mnemonic: "unknown", ops: Vec::new(), flow: Flow::End },
         };
     }
     unknown()
@@ -512,30 +382,10 @@ fn load_store(w: u32, pc: u64) -> Insn {
     let opc = bits(w, 23, 22);
     // (store name, load name, signed-64 name, signed-32 name)
     let names: [(&str, &str); 4] = match size {
-        0 => [
-            ("strb", "sturb"),
-            ("ldrb", "ldurb"),
-            ("ldrsb", "ldursb"),
-            ("ldrsb", "ldursb"),
-        ],
-        1 => [
-            ("strh", "sturh"),
-            ("ldrh", "ldurh"),
-            ("ldrsh", "ldursh"),
-            ("ldrsh", "ldursh"),
-        ],
-        2 => [
-            ("str", "stur"),
-            ("ldr", "ldur"),
-            ("ldrsw", "ldursw"),
-            ("unknown", "unknown"),
-        ],
-        _ => [
-            ("str", "stur"),
-            ("ldr", "ldur"),
-            ("prfm", "prfm"),
-            ("unknown", "unknown"),
-        ],
+        0 => [("strb", "sturb"), ("ldrb", "ldurb"), ("ldrsb", "ldursb"), ("ldrsb", "ldursb")],
+        1 => [("strh", "sturh"), ("ldrh", "ldurh"), ("ldrsh", "ldursh"), ("ldrsh", "ldursh")],
+        2 => [("str", "stur"), ("ldr", "ldur"), ("ldrsw", "ldursw"), ("unknown", "unknown")],
+        _ => [("str", "stur"), ("ldr", "ldur"), ("prfm", "prfm"), ("unknown", "unknown")],
     };
     let (normal, unscaled) = names[opc as usize];
     if normal == "unknown" {
@@ -546,11 +396,7 @@ fn load_store(w: u32, pc: u64) -> Insn {
         2 => true,
         _ => false,
     };
-    let t = if normal == "prfm" {
-        imm(i64::from(rt))
-    } else {
-        reg(rt, wide, false)
-    };
+    let t = if normal == "prfm" { imm(i64::from(rt)) } else { reg(rt, wide, false) };
     if bits(w, 25, 24) == 1 {
         let off = i64::from(bits(w, 21, 10)) << size;
         return insn(normal, vec![t, mem(rn, off, false)]);
@@ -590,10 +436,7 @@ fn dp_reg(w: u32) -> Insn {
     let shifted = |mut ops: Vec<(String, OpKind)>| {
         let amount = bits(w, 15, 10);
         if amount != 0 {
-            ops.push(other(format!(
-                "{}{amount}",
-                SHIFTS[bits(w, 23, 22) as usize]
-            )));
+            ops.push(other(format!("{}{amount}", SHIFTS[bits(w, 23, 22) as usize])));
         }
         ops
     };
@@ -601,8 +444,7 @@ fn dp_reg(w: u32) -> Insn {
         0b01010 => {
             let opc = bits(w, 30, 29);
             let n = bits(w, 21, 21);
-            let m =
-                ["and", "bic", "orr", "orn", "eor", "eon", "ands", "bics"][(opc * 2 + n) as usize];
+            let m = ["and", "bic", "orr", "orn", "eor", "eon", "ands", "bics"][(opc * 2 + n) as usize];
             match m {
                 "orr" if rn == 31 && bits(w, 15, 10) == 0 => insn("mov", vec![r(rd), r(rm)]),
                 "orn" if rn == 31 => insn("mvn", shifted(vec![r(rd), r(rm)])),
@@ -617,17 +459,8 @@ fn dp_reg(w: u32) -> Insn {
                 // Extended register: Rd / Rn may be SP.
                 let option = bits(w, 15, 13);
                 let shift = bits(w, 12, 10);
-                let ext = if shift == 0 {
-                    EXTENDS[option as usize].to_string()
-                } else {
-                    format!("{}{shift}", EXTENDS[option as usize])
-                };
-                let ops = vec![
-                    reg(rd, sf, s == 0),
-                    reg(rn, sf, true),
-                    reg(rm, option & 3 == 3, false),
-                    other(ext),
-                ];
+                let ext = if shift == 0 { EXTENDS[option as usize].to_string() } else { format!("{}{shift}", EXTENDS[option as usize]) };
+                let ops = vec![reg(rd, sf, s == 0), reg(rn, sf, true), reg(rm, option & 3 == 3, false), other(ext)];
                 return insn(base, ops);
             }
             if bits(w, 23, 22) == 3 {
@@ -646,51 +479,25 @@ fn dp_reg(w: u32) -> Insn {
             match (bits(w, 23, 21), bits(w, 15, 15)) {
                 (0, 0) if ra == 31 => insn("mul", vec![r(rd), r(rn), r(rm)]),
                 (0, 1) if ra == 31 => insn("mneg", vec![r(rd), r(rn), r(rm)]),
-                (0, o) => insn(
-                    if o == 0 { "madd" } else { "msub" },
-                    vec![r(rd), r(rn), r(rm), r(ra)],
-                ),
-                (1, 0) if sf => insn(
-                    "smaddl",
-                    vec![r(rd), reg(rn, false, false), reg(rm, false, false), r(ra)],
-                ),
+                (0, o) => insn(if o == 0 { "madd" } else { "msub" }, vec![r(rd), r(rn), r(rm), r(ra)]),
+                (1, 0) if sf => insn("smaddl", vec![r(rd), reg(rn, false, false), reg(rm, false, false), r(ra)]),
                 (2, 0) if sf => insn("smulh", vec![r(rd), r(rn), r(rm)]),
-                (5, 0) if sf => insn(
-                    "umaddl",
-                    vec![r(rd), reg(rn, false, false), reg(rm, false, false), r(ra)],
-                ),
+                (5, 0) if sf => insn("umaddl", vec![r(rd), reg(rn, false, false), reg(rm, false, false), r(ra)]),
                 (6, 0) if sf => insn("umulh", vec![r(rd), r(rn), r(rm)]),
                 _ => unknown(),
             }
         }
         0b11010 => match bits(w, 23, 21) {
-            0 => insn(
-                ["adc", "adcs", "sbc", "sbcs"][(bits(w, 30, 30) * 2 + bits(w, 29, 29)) as usize],
-                vec![r(rd), r(rn), r(rm)],
-            ),
+            0 => insn(["adc", "adcs", "sbc", "sbcs"][(bits(w, 30, 30) * 2 + bits(w, 29, 29)) as usize], vec![r(rd), r(rn), r(rm)]),
             2 => {
                 let m = if bits(w, 30, 30) == 0 { "ccmn" } else { "ccmp" };
-                let second = if bits(w, 11, 11) == 1 {
-                    imm(i64::from(rm))
-                } else {
-                    r(rm)
-                };
-                insn(
-                    m,
-                    vec![
-                        r(rn),
-                        second,
-                        imm(i64::from(bits(w, 3, 0))),
-                        other(CONDS[bits(w, 15, 12) as usize]),
-                    ],
-                )
+                let second = if bits(w, 11, 11) == 1 { imm(i64::from(rm)) } else { r(rm) };
+                insn(m, vec![r(rn), second, imm(i64::from(bits(w, 3, 0))), other(CONDS[bits(w, 15, 12) as usize])])
             }
             4 => {
                 let cond = bits(w, 15, 12);
                 match (bits(w, 30, 30), bits(w, 11, 10)) {
-                    (0, 1) if rn == 31 && rm == 31 && cond < 14 => {
-                        insn("cset", vec![r(rd), other(CONDS[(cond ^ 1) as usize])])
-                    }
+                    (0, 1) if rn == 31 && rm == 31 && cond < 14 => insn("cset", vec![r(rd), other(CONDS[(cond ^ 1) as usize])]),
                     (o, op2) if op2 < 2 => {
                         let m = ["csel", "csinc", "csinv", "csneg"][(o * 2 + op2) as usize];
                         insn(m, vec![r(rd), r(rn), r(rm), other(CONDS[cond as usize])])
@@ -735,15 +542,7 @@ pub fn format(i: &Insn) -> String {
     if i.ops.is_empty() {
         return i.mnemonic.to_string();
     }
-    format!(
-        "{} {}",
-        i.mnemonic,
-        i.ops
-            .iter()
-            .map(|(t, _)| t.as_str())
-            .collect::<Vec<_>>()
-            .join(",")
-    )
+    format!("{} {}", i.mnemonic, i.ops.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(","))
 }
 
 #[cfg(test)]
@@ -793,10 +592,7 @@ mod tests {
     #[test]
     fn branches_and_flow() {
         let b = decode(0x14000004, 0x1000);
-        assert_eq!(
-            (format(&b).as_str(), b.flow),
-            ("b 0x1010", Flow::Jump(0x1010))
-        );
+        assert_eq!((format(&b).as_str(), b.flow), ("b 0x1010", Flow::Jump(0x1010)));
         let bl = decode(0x97ffffff, 0x1000);
         assert_eq!(bl.flow, Flow::Call(0xffc));
         let bne = decode(0x54ffff81, 0x1010);
@@ -815,11 +611,7 @@ mod tests {
         for _ in 0..200_000 {
             w = w.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let i = decode(w, u64::MAX - 4);
-            assert!(
-                MNEMONICS.binary_search(&i.mnemonic).is_ok(),
-                "{w:08x} {}",
-                i.mnemonic
-            );
+            assert!(MNEMONICS.binary_search(&i.mnemonic).is_ok(), "{w:08x} {}", i.mnemonic);
         }
     }
 }

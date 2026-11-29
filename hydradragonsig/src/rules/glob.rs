@@ -75,17 +75,11 @@ mod tests {
     #[test]
     fn path_globs() {
         assert!(glob_match("%SYSDIR%\\c_#####.nls", "%SysDir%\\c_01k46.nls"));
-        assert!(!glob_match(
-            "%SYSDIR%\\c_#####.nls",
-            "%SYSDIR%\\c_01k4a6.nls"
-        ));
+        assert!(!glob_match("%SYSDIR%\\c_#####.nls", "%SYSDIR%\\c_01k4a6.nls"));
         assert!(glob_match("local##spl.dll", "localaSspl.dll"));
         assert!(!glob_match("local##spl.dll", "localspl.dll"));
         assert!(glob_match(".tex#t", ".tex5t"));
-        assert!(glob_match(
-            "**\\Local Settings\\**\\U\\loader.tlb",
-            "c:\\x\\Local Settings\\a\\b\\U\\loader.tlb"
-        ));
+        assert!(glob_match("**\\Local Settings\\**\\U\\loader.tlb", "c:\\x\\Local Settings\\a\\b\\U\\loader.tlb"));
         assert!(glob_match(".pdata*", ".pdataa"));
         assert!(glob_match(".pdata*", ".pdata")); // `*` may be empty
     }

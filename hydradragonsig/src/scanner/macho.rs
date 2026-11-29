@@ -144,11 +144,7 @@ impl MachoInfo {
     /// Segments whose initial protection is both writable and executable.
     pub fn rwx_segment_count(&self) -> usize {
         let wx = (VM_PROT_WRITE | VM_PROT_EXECUTE) as u32;
-        self.slices
-            .iter()
-            .flat_map(|s| &s.segments)
-            .filter(|g| g.initprot & wx == wx)
-            .count()
+        self.slices.iter().flat_map(|s| &s.segments).filter(|g| g.initprot & wx == wx).count()
     }
 }
 
@@ -161,20 +157,11 @@ pub fn is_macho(bytes: &[u8]) -> bool {
 
 /// A Universal binary whose first slice starts with a Mach-O header.
 pub fn is_universal(bytes: &[u8]) -> bool {
-    let Some((little, wide)) = fat_header(bytes) else {
-        return false;
-    };
+    let Some((little, wide)) = fat_header(bytes) else { return false };
     let r = Reader::new(bytes, little);
-    let off = if wide {
-        r.u64(16)
-    } else {
-        r.u32(16).map(u64::from)
-    };
+    let off = if wide { r.u64(16) } else { r.u32(16).map(u64::from) };
     off.and_then(|o| r.slice(o, 4)).is_some_and(|m| {
-        matches!(
-            m,
-            [0xfe, 0xed, 0xfa, 0xce | 0xcf] | [0xce | 0xcf, 0xfa, 0xed, 0xfe]
-        )
+        matches!(m, [0xfe, 0xed, 0xfa, 0xce | 0xcf] | [0xce | 0xcf, 0xfa, 0xed, 0xfe])
     })
 }
 
@@ -242,17 +229,9 @@ pub fn parse_macho(bytes: &[u8]) -> Option<MachoInfo> {
         let ent = if wide { 32 } else { 20 };
         for i in 0..n {
             let at = 8 + i * ent;
-            let (off, size) = if wide {
-                (r.u64(at + 8), r.u64(at + 16))
-            } else {
-                (r.u32(at + 8).map(u64::from), r.u32(at + 12).map(u64::from))
-            };
-            let (Some(off), Some(size)) = (off, size) else {
-                break;
-            };
-            let Some(end) = off.checked_add(size) else {
-                continue;
-            };
+            let (off, size) = if wide { (r.u64(at + 8), r.u64(at + 16)) } else { (r.u32(at + 8).map(u64::from), r.u32(at + 12).map(u64::from)) };
+            let (Some(off), Some(size)) = (off, size) else { break };
+            let Some(end) = off.checked_add(size) else { continue };
             let end = end.min(bytes.len() as u64);
             if off >= end {
                 continue;
@@ -302,28 +281,24 @@ fn parse_thin(bytes: &[u8], base: u64) -> Option<MachoSlice> {
         if at.saturating_add(8) > cmds_end {
             break;
         }
-        let (Some(cmd), Some(cmdsize)) = (r.u32(at), r.u32(at + 4)) else {
-            break;
-        };
+        let (Some(cmd), Some(cmdsize)) = (r.u32(at), r.u32(at + 4)) else { break };
         let cmdsize = u64::from(cmdsize);
         if cmdsize < 8 || at.saturating_add(cmdsize) > cmds_end {
             break;
         }
         let lc_str = |field: u64| -> String {
-            let Some(off) = r.u32(at + field) else {
-                return String::new();
-            };
+            let Some(off) = r.u32(at + field) else { return String::new() };
             let off = u64::from(off);
             if off >= cmdsize {
                 return String::new();
             }
-            r.cstr(at + off, (cmdsize - off).min(MAX_NAME as u64) as usize)
-                .unwrap_or_default()
+            r.cstr(at + off, (cmdsize - off).min(MAX_NAME as u64) as usize).unwrap_or_default()
         };
         match cmd {
             LC_SEGMENT | LC_SEGMENT_64 => read_segment(&r, at, cmd == LC_SEGMENT_64, &mut slice),
-            LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_LAZY_LOAD_DYLIB
-            | LC_LOAD_UPWARD_DYLIB => push_capped(&mut slice.dylibs, lc_str(8)),
+            LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_LAZY_LOAD_DYLIB | LC_LOAD_UPWARD_DYLIB => {
+                push_capped(&mut slice.dylibs, lc_str(8))
+            }
             LC_RPATH => push_capped(&mut slice.rpaths, lc_str(8)),
             LC_UUID => {
                 if let Some(u) = r.slice(at + 8, 16) {
@@ -342,17 +317,8 @@ fn parse_thin(bytes: &[u8], base: u64) -> Option<MachoSlice> {
                     _ => None,
                 };
             }
-            LC_SYMTAB => {
-                symtab = Some((
-                    r.u32(at + 8)?,
-                    r.u32(at + 12)?,
-                    r.u32(at + 16)?,
-                    r.u32(at + 20)?,
-                ))
-            }
-            LC_CODE_SIGNATURE => {
-                codesig = Some((u64::from(r.u32(at + 8)?), u64::from(r.u32(at + 12)?)))
-            }
+            LC_SYMTAB => symtab = Some((r.u32(at + 8)?, r.u32(at + 12)?, r.u32(at + 16)?, r.u32(at + 20)?)),
+            LC_CODE_SIGNATURE => codesig = Some((u64::from(r.u32(at + 8)?), u64::from(r.u32(at + 12)?))),
             _ => {}
         }
         at += cmdsize;
@@ -360,24 +326,12 @@ fn parse_thin(bytes: &[u8], base: u64) -> Option<MachoSlice> {
     let to_file = |vmaddr: u64| {
         slice.segments.iter().find_map(|s| {
             let rel = vmaddr.checked_sub(s.vmaddr)?;
-            (rel < s.filesize)
-                .then(|| s.fileoff.checked_add(rel))
-                .flatten()
+            (rel < s.filesize).then(|| s.fileoff.checked_add(rel)).flatten()
         })
     };
-    slice.entry_offset = entry_fileoff
-        .or_else(|| entry_vmaddr.and_then(to_file))
-        .and_then(|o| o.checked_add(base));
+    slice.entry_offset = entry_fileoff.or_else(|| entry_vmaddr.and_then(to_file)).and_then(|o| o.checked_add(base));
     if let Some((symoff, nsyms, stroff, strsize)) = symtab {
-        read_symbols(
-            &r,
-            is_64,
-            u64::from(symoff),
-            nsyms as usize,
-            u64::from(stroff),
-            u64::from(strsize),
-            &mut slice.symbols,
-        );
+        read_symbols(&r, is_64, u64::from(symoff), nsyms as usize, u64::from(stroff), u64::from(strsize), &mut slice.symbols);
     }
     if let Some((off, size)) = codesig {
         slice.signature = r.slice(off, size).map(parse_code_signature);
@@ -387,14 +341,7 @@ fn parse_thin(bytes: &[u8], base: u64) -> Option<MachoSlice> {
 
 fn format_uuid(u: &[u8]) -> String {
     let h = hex::encode(u);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
 fn read_segment(r: &Reader, at: u64, wide: bool, slice: &mut MachoSlice) {
@@ -427,9 +374,7 @@ fn read_segment(r: &Reader, at: u64, wide: bool, slice: &mut MachoSlice) {
             break;
         }
         let s = sect_at + i * sect_len;
-        let Some(sname) = r.slice(s, 16).map(fixed_name) else {
-            break;
-        };
+        let Some(sname) = r.slice(s, 16).map(fixed_name) else { break };
         let segment = r.slice(s + 16, 16).map(fixed_name).unwrap_or_default();
         let (size, offset, flags) = if wide {
             (r.u64(s + 40), r.u32(s + 48), r.u32(s + 64))
@@ -448,21 +393,11 @@ fn read_segment(r: &Reader, at: u64, wide: bool, slice: &mut MachoSlice) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_symbols(
-    r: &Reader,
-    wide: bool,
-    symoff: u64,
-    nsyms: usize,
-    stroff: u64,
-    strsize: u64,
-    out: &mut Vec<String>,
-) {
+fn read_symbols(r: &Reader, wide: bool, symoff: u64, nsyms: usize, stroff: u64, strsize: u64, out: &mut Vec<String>) {
     let ent = if wide { 16 } else { 12 };
     for i in 0..nsyms.min(MAX_SYMBOLS) as u64 {
         let at = symoff.saturating_add(i * ent);
-        let (Some(strx), Some(n_type)) = (r.u32(at), r.u8(at + 4)) else {
-            break;
-        };
+        let (Some(strx), Some(n_type)) = (r.u32(at), r.u8(at + 4)) else { break };
         let strx = u64::from(strx);
         // External (N_EXT) symbols that are not debug (N_STAB) entries.
         if n_type & 0xe0 != 0 || n_type & 0x01 == 0 || strx == 0 || strx >= strsize {
@@ -484,16 +419,10 @@ fn parse_code_signature(blob: &[u8]) -> MachoSignature {
     let count = r.u32(8).unwrap_or(0).min(64) as u64;
     let mut cms_len = None;
     for i in 0..count {
-        let (Some(_slot), Some(off)) = (r.u32(12 + i * 8), r.u32(16 + i * 8)) else {
-            break;
-        };
+        let (Some(_slot), Some(off)) = (r.u32(12 + i * 8), r.u32(16 + i * 8)) else { break };
         let off = u64::from(off);
-        let (Some(magic), Some(len)) = (r.u32(off), r.u32(off + 4)) else {
-            continue;
-        };
-        let Some(data) = r.slice(off, u64::from(len)) else {
-            continue;
-        };
+        let (Some(magic), Some(len)) = (r.u32(off), r.u32(off + 4)) else { continue };
+        let Some(data) = r.slice(off, u64::from(len)) else { continue };
         match magic {
             CSMAGIC_CODEDIRECTORY => {
                 sig.signed = true;
@@ -503,25 +432,16 @@ fn parse_code_signature(blob: &[u8]) -> MachoSignature {
                     sig.adhoc = true;
                 }
                 if let Some(ident) = cd.u32(20) {
-                    sig.identifier = cd
-                        .cstr(u64::from(ident), MAX_NAME)
-                        .filter(|s| !s.is_empty());
+                    sig.identifier = cd.cstr(u64::from(ident), MAX_NAME).filter(|s| !s.is_empty());
                 }
-                if version >= 0x20200
-                    && let Some(team) = cd.u32(48).filter(|t| *t != 0)
-                {
+                if version >= 0x20200 && let Some(team) = cd.u32(48).filter(|t| *t != 0) {
                     sig.team_id = cd.cstr(u64::from(team), MAX_NAME).filter(|s| !s.is_empty());
                 }
             }
             CSMAGIC_EMBEDDED_ENTITLEMENTS => {
                 let body = &data[8.min(data.len())..];
-                let xml =
-                    String::from_utf8_lossy(&body[..body.len().min(MAX_ENTITLEMENTS)]).into_owned();
-                for key in xml
-                    .split("<key>")
-                    .skip(1)
-                    .filter_map(|k| k.split("</key>").next())
-                {
+                let xml = String::from_utf8_lossy(&body[..body.len().min(MAX_ENTITLEMENTS)]).into_owned();
+                for key in xml.split("<key>").skip(1).filter_map(|k| k.split("</key>").next()) {
                     push_capped(&mut sig.entitlement_keys, key.trim().to_string());
                 }
                 sig.entitlements_xml = Some(xml);
@@ -530,16 +450,8 @@ fn parse_code_signature(blob: &[u8]) -> MachoSignature {
                 // DER UTF8String keys: printable reverse-DNS runs.
                 let body = &data[8.min(data.len())..];
                 for run in body.split(|b| !(b.is_ascii_graphic())) {
-                    if run.len() >= 8
-                        && run.contains(&b'.')
-                        && run
-                            .iter()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b))
-                    {
-                        push_capped(
-                            &mut sig.entitlement_keys,
-                            String::from_utf8_lossy(run).into_owned(),
-                        );
+                    if run.len() >= 8 && run.contains(&b'.') && run.iter().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(b)) {
+                        push_capped(&mut sig.entitlement_keys, String::from_utf8_lossy(run).into_owned());
                     }
                 }
             }
@@ -611,47 +523,34 @@ pub(crate) mod tests {
         let mut cmds: Vec<Vec<u8>> = Vec::new();
         let le32 = |v: u32| v.to_le_bytes();
         let le64 = |v: u64| v.to_le_bytes();
-        let segment =
-            |name: &str, fileoff: u64, filesize: u64, prot: u32, sects: &[(&str, u64, u64)]| {
-                let mut c = Vec::new();
-                c.extend(le32(LC_SEGMENT_64));
-                c.extend(le32(72 + 80 * sects.len() as u32));
-                let mut n = [0u8; 16];
-                n[..name.len()].copy_from_slice(name.as_bytes());
-                c.extend(n);
-                c.extend(le64(0x1_0000_0000 + fileoff));
-                c.extend(le64(filesize));
-                c.extend(le64(fileoff));
-                c.extend(le64(filesize));
-                c.extend(le32(prot));
-                c.extend(le32(prot));
-                c.extend(le32(sects.len() as u32));
-                c.extend(le32(0));
-                for (sname, off, size) in sects {
-                    let mut s = vec![0u8; 80];
-                    s[..sname.len()].copy_from_slice(sname.as_bytes());
-                    s[16..16 + name.len()].copy_from_slice(name.as_bytes());
-                    s[40..48].copy_from_slice(&le64(*size));
-                    s[48..52].copy_from_slice(&le32(*off as u32));
-                    c.extend(s);
-                }
-                c
-            };
+        let segment = |name: &str, fileoff: u64, filesize: u64, prot: u32, sects: &[(&str, u64, u64)]| {
+            let mut c = Vec::new();
+            c.extend(le32(LC_SEGMENT_64));
+            c.extend(le32(72 + 80 * sects.len() as u32));
+            let mut n = [0u8; 16];
+            n[..name.len()].copy_from_slice(name.as_bytes());
+            c.extend(n);
+            c.extend(le64(0x1_0000_0000 + fileoff));
+            c.extend(le64(filesize));
+            c.extend(le64(fileoff));
+            c.extend(le64(filesize));
+            c.extend(le32(prot));
+            c.extend(le32(prot));
+            c.extend(le32(sects.len() as u32));
+            c.extend(le32(0));
+            for (sname, off, size) in sects {
+                let mut s = vec![0u8; 80];
+                s[..sname.len()].copy_from_slice(sname.as_bytes());
+                s[16..16 + name.len()].copy_from_slice(name.as_bytes());
+                s[40..48].copy_from_slice(&le64(*size));
+                s[48..52].copy_from_slice(&le32(*off as u32));
+                c.extend(s);
+            }
+            c
+        };
         let data_off = 0x1000u64;
-        cmds.push(segment(
-            "__TEXT",
-            0,
-            data_off,
-            5,
-            &[("__text", 0x800, 0x40)],
-        ));
-        cmds.push(segment(
-            "__DATA",
-            data_off,
-            0x100,
-            7,
-            &[("__data", data_off, 0x100)],
-        ));
+        cmds.push(segment("__TEXT", 0, data_off, 5, &[("__text", 0x800, 0x40)]));
+        cmds.push(segment("__DATA", data_off, 0x100, 7, &[("__data", data_off, 0x100)]));
         let mut dylib = Vec::new();
         let name = b"/usr/lib/libSystem.B.dylib\0\0\0\0\0";
         dylib.extend(le32(LC_LOAD_DYLIB));
@@ -748,10 +647,7 @@ pub(crate) mod tests {
         let s = &m.slices[0];
         assert_eq!((s.arch.as_str(), s.filetype.as_str()), ("arm64", "execute"));
         assert_eq!(s.dylibs, vec!["/usr/lib/libSystem.B.dylib"]);
-        assert_eq!(
-            s.uuid.as_deref(),
-            Some("00010203-0405-0607-0809-0a0b0c0d0e0f")
-        );
+        assert_eq!(s.uuid.as_deref(), Some("00010203-0405-0607-0809-0a0b0c0d0e0f"));
         assert_eq!(s.entry_offset, Some(0x800));
         assert_eq!(s.symbols, vec!["_main", "_ptrace"]);
         assert_eq!(m.section_count(), 2);
@@ -761,23 +657,12 @@ pub(crate) mod tests {
         assert_eq!(sig.identifier.as_deref(), Some("com.evil.loader"));
         assert_eq!(sig.team_id.as_deref(), Some("TEAM123456"));
         assert_eq!(sig.entitlement_keys, ents);
-        assert!(
-            sig.entitlements_xml
-                .as_deref()
-                .unwrap()
-                .contains("disable-library-validation")
-        );
+        assert!(sig.entitlements_xml.as_deref().unwrap().contains("disable-library-validation"));
 
-        let fat = build_fat(&[
-            (0x0100_0007, build_macho64(0x0100_0007, &[])),
-            (CPU_TYPE_ARM64, thin.clone()),
-        ]);
+        let fat = build_fat(&[(0x0100_0007, build_macho64(0x0100_0007, &[])), (CPU_TYPE_ARM64, thin.clone())]);
         let m = parse_macho(&fat).unwrap();
         assert!(m.universal);
-        assert_eq!(
-            m.slices.iter().map(|s| s.arch.as_str()).collect::<Vec<_>>(),
-            ["x86_64", "arm64"]
-        );
+        assert_eq!(m.slices.iter().map(|s| s.arch.as_str()).collect::<Vec<_>>(), ["x86_64", "arm64"]);
         assert_eq!(m.slices[1].entry_offset, Some(m.slices[1].offset + 0x800));
         assert!(m.slices[1].offset > 0x1000);
         assert_eq!(m.dylib_count(), 1);

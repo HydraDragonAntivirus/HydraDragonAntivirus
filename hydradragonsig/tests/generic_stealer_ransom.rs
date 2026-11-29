@@ -3,14 +3,11 @@
 
 use hydradragonsig::models::{ApiCall, BehaviorTrace, MemoryScanContext};
 use hydradragonsig::rules::RuleSet;
-use hydradragonsig::{ScanOptions, scan_memory_owned};
+use hydradragonsig::{scan_memory_owned, ScanOptions};
 use std::path::Path;
 
 fn shipped() -> RuleSet {
-    let set = RuleSet::from_yaml_file(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rules/file_rules.yaml"),
-    )
-    .unwrap();
+    let set = RuleSet::from_yaml_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/rules/file_rules.yaml")).unwrap();
     assert!(set.warnings().is_empty(), "{:?}", set.warnings());
     set
 }
@@ -59,42 +56,20 @@ fn findings(parts: &[&str], behavior: Option<BehaviorTrace>) -> Vec<String> {
         body.extend_from_slice(b"\x00\x00");
     }
     let data = tiny_pe(&body);
-    let options = ScanOptions {
-        stop_on_detection: false,
-        behavior,
-        ..ScanOptions::default()
-    };
-    let ctx = MemoryScanContext {
-        buffer: data,
-        identifier: "t".into(),
-        base_address: None,
-    };
+    let options = ScanOptions { stop_on_detection: false, behavior, ..ScanOptions::default() };
+    let ctx = MemoryScanContext { buffer: data, identifier: "t".into(), base_address: None };
     let report = scan_memory_owned(ctx, &shipped(), &options).unwrap();
     report.findings.iter().map(|f| f.rule_id.clone()).collect()
 }
 
-const BROWSER: &[&str] = &[
-    "\\Google\\Chrome\\User Data",
-    "\\Microsoft\\Edge\\User Data",
-    "Login Data",
-    "logins.json",
-];
-const WALLET: &[&str] = &[
-    "\\Exodus\\exodus.wallet",
-    "\\Electrum\\wallets",
-    "wallet.dat",
-];
+const BROWSER: &[&str] = &["\\Google\\Chrome\\User Data", "\\Microsoft\\Edge\\User Data", "Login Data", "logins.json"];
+const WALLET: &[&str] = &["\\Exodus\\exodus.wallet", "\\Electrum\\wallets", "wallet.dat"];
 const DECRYPT: &str = "CryptUnprotectData";
 const EXFIL: &str = "https://api.telegram.org/bot123:abc/sendDocument";
 
 #[test]
 fn stealer_needs_two_stores_decryption_and_exfiltration() {
-    let full: Vec<&str> = BROWSER
-        .iter()
-        .chain(WALLET)
-        .copied()
-        .chain([DECRYPT, EXFIL])
-        .collect();
+    let full: Vec<&str> = BROWSER.iter().chain(WALLET).copied().chain([DECRYPT, EXFIL]).collect();
     assert!(findings(&full, None).contains(&"HDS-GEN-STEALER-001".to_string()));
 
     // One kind of store only (a browser, a password manager importer).
@@ -104,31 +79,17 @@ fn stealer_needs_two_stores_decryption_and_exfiltration() {
     let paths: Vec<&str> = BROWSER.iter().chain(WALLET).copied().collect();
     assert!(findings(&paths, None).is_empty());
     // No way out.
-    let no_exfil: Vec<&str> = BROWSER
-        .iter()
-        .chain(WALLET)
-        .copied()
-        .chain([DECRYPT])
-        .collect();
+    let no_exfil: Vec<&str> = BROWSER.iter().chain(WALLET).copied().chain([DECRYPT]).collect();
     assert!(!findings(&no_exfil, None).contains(&"HDS-GEN-STEALER-001".to_string()));
 }
 
 const WALK: &[&str] = &["FindFirstFileW", "FindNextFileW", "GetLogicalDrives"];
 const CHACHA: &str = "expand 32-byte k";
-const NOTE: &[&str] = &[
-    "All your files have been encrypted",
-    "To decrypt your files visit",
-    "http://abcdefghijklmnop.onion/pay",
-];
+const NOTE: &[&str] = &["All your files have been encrypted", "To decrypt your files visit", "http://abcdefghijklmnop.onion/pay"];
 
 #[test]
 fn ransomware_chain_and_recovery_inhibition() {
-    let chain: Vec<&str> = WALK
-        .iter()
-        .copied()
-        .chain([CHACHA])
-        .chain(NOTE.iter().copied())
-        .collect();
+    let chain: Vec<&str> = WALK.iter().copied().chain([CHACHA]).chain(NOTE.iter().copied()).collect();
     assert!(findings(&chain, None).contains(&"RANSOM_0001".to_string()));
 
     // Crypto + walk without a note: archivers, backup and disk-encryption tools.
@@ -141,12 +102,7 @@ fn ransomware_chain_and_recovery_inhibition() {
     let inhibit = ["cmd.exe /c vssadmin delete shadows /all /quiet"];
     assert_eq!(findings(&inhibit, None), vec!["RANSOM_0002".to_string()]);
     // With two more steps it is ransomware.
-    let inhibit_plus: Vec<&str> = inhibit
-        .iter()
-        .copied()
-        .chain(WALK.iter().copied())
-        .chain([CHACHA])
-        .collect();
+    let inhibit_plus: Vec<&str> = inhibit.iter().copied().chain(WALK.iter().copied()).chain([CHACHA]).collect();
     assert!(findings(&inhibit_plus, None).contains(&"RANSOM_0001".to_string()));
 }
 
@@ -154,11 +110,7 @@ fn trace(calls: &[(&str, &[&str])]) -> Option<BehaviorTrace> {
     Some(BehaviorTrace {
         calls: calls
             .iter()
-            .map(|(api, args)| ApiCall {
-                api: api.to_string(),
-                args: args.iter().map(|a| a.to_string()).collect(),
-                ret: 0,
-            })
+            .map(|(api, args)| ApiCall { api: api.to_string(), args: args.iter().map(|a| a.to_string()).collect(), ret: 0 })
             .collect(),
         ..Default::default()
     })
@@ -167,17 +119,11 @@ fn trace(calls: &[(&str, &[&str])]) -> Option<BehaviorTrace> {
 #[test]
 fn emulation_evidence_is_suspicious_only() {
     let t = trace(&[
-        (
-            "CreateFileW",
-            &["C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data"],
-        ),
+        ("CreateFileW", &["C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data"]),
         ("ReadFile", &["0x100"]),
         ("WinHttpSendRequest", &["0x200"]),
     ]);
-    assert_eq!(
-        findings(&["nothing"], t),
-        vec!["HDS-GEN-STEALER-EMU-001".to_string()]
-    );
+    assert_eq!(findings(&["nothing"], t), vec!["HDS-GEN-STEALER-EMU-001".to_string()]);
 
     let t = trace(&[
         ("FindFirstFileW", &["C:\\*"]),
@@ -186,9 +132,6 @@ fn emulation_evidence_is_suspicious_only() {
     ]);
     assert_eq!(findings(&["nothing"], t), vec!["RANSOM_0003".to_string()]);
 
-    let t = trace(&[(
-        "CreateProcessW",
-        &["0x0", "vssadmin.exe delete shadows /all /quiet"],
-    )]);
+    let t = trace(&[("CreateProcessW", &["0x0", "vssadmin.exe delete shadows /all /quiet"])]);
     assert_eq!(findings(&["nothing"], t), vec!["RANSOM_0003".to_string()]);
 }

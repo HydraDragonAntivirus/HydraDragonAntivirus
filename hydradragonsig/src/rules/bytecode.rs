@@ -73,14 +73,11 @@ mod vm {
     use hydradragonclamav::bytecode_vm::{self, Bc, HostApis, PeSection};
 
     /// Decoded and prepared programs by path; `None` when it could not be loaded.
-    static PROGRAMS: Lazy<Mutex<HashMap<PathBuf, Option<Arc<Bc>>>>> =
-        Lazy::new(|| Mutex::new(HashMap::new()));
+    static PROGRAMS: Lazy<Mutex<HashMap<PathBuf, Option<Arc<Bc>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
     fn load(path: &Path) -> Result<Arc<Bc>, String> {
         if let Some(p) = PROGRAMS.lock().unwrap().get(path) {
-            return p
-                .clone()
-                .ok_or_else(|| "could not be loaded (see the earlier warning)".into());
+            return p.clone().ok_or_else(|| "could not be loaded (see the earlier warning)".into());
         }
         let loaded = (|| -> Result<Bc, String> {
             let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -94,10 +91,7 @@ mod vm {
         if let Err(e) = &loaded {
             log::warn!("bytecode program {}: {e}", path.display());
         }
-        PROGRAMS
-            .lock()
-            .unwrap()
-            .insert(path.to_path_buf(), entry.clone());
+        PROGRAMS.lock().unwrap().insert(path.to_path_buf(), entry.clone());
         entry.ok_or_else(|| loaded.err().unwrap_or_default())
     }
 
@@ -134,22 +128,8 @@ mod vm {
     }
 
     /// Runs the condition; the evidence when it matches.
-    pub fn evaluate(
-        cond: &RuleCondition,
-        report: &ScanReport,
-        bytes: &[u8],
-        nested: &dyn Fn(&RuleCondition) -> bool,
-    ) -> Option<String> {
-        let RuleCondition::Bytecode {
-            program,
-            entry_func,
-            max_ops,
-            params,
-            expect_return,
-            virname_glob,
-            apis,
-        } = cond
-        else {
+    pub fn evaluate(cond: &RuleCondition, report: &ScanReport, bytes: &[u8], nested: &dyn Fn(&RuleCondition) -> bool) -> Option<String> {
+        let RuleCondition::Bytecode { program, entry_func, max_ops, params, expect_return, virname_glob, apis } = cond else {
             return None;
         };
         let bc = match load(Path::new(program)) {
@@ -157,13 +137,7 @@ mod vm {
             Err(_) => return None,
         };
         let (sections, ep, hdr_size) = pe_layout(report, bytes);
-        let host = RuleHost {
-            apis,
-            params,
-            report,
-            bytes,
-            nested,
-        };
+        let host = RuleHost { apis, params, report, bytes, nested };
         let budget = max_ops.unwrap_or(DEFAULT_MAX_OPS).clamp(1, MAX_MAX_OPS);
         let run = bytecode_vm::execute_bytecode_standalone(
             &bc,
@@ -179,10 +153,7 @@ mod vm {
         let (ret, virname) = match run {
             Ok(r) => r,
             Err(bytecode_vm::VmError::Timeout) => {
-                log::warn!(
-                    "bytecode {program}: stopped after {budget} instructions on {}",
-                    report.path.display()
-                );
+                log::warn!("bytecode {program}: stopped after {budget} instructions on {}", report.path.display());
                 return None;
             }
             Err(e) => {
@@ -191,9 +162,7 @@ mod vm {
             }
         };
         let name_ok = match virname_glob.as_deref() {
-            Some(g) => virname
-                .as_deref()
-                .is_some_and(|v| super::super::glob::glob_match(g, v)),
+            Some(g) => virname.as_deref().is_some_and(|v| super::super::glob::glob_match(g, v)),
             None => true,
         };
         let ret_ok = match expect_return {
@@ -201,10 +170,7 @@ mod vm {
             None => ret != 0 || virname.is_some(),
         };
         (name_ok && ret_ok).then(|| {
-            let shown = Path::new(program)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| program.clone());
+            let shown = Path::new(program).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| program.clone());
             match virname {
                 Some(v) => format!("bytecode {shown} returned {ret}, virus name `{v}`"),
                 None => format!("bytecode {shown} returned {ret}"),
@@ -215,9 +181,7 @@ mod vm {
     /// Section table, entry point (file offset) and header size, as ClamAV's
     /// `cli_exe_info` gives them to bytecode.
     fn pe_layout(report: &ScanReport, bytes: &[u8]) -> (Vec<PeSection>, u32, u32) {
-        let Some(pe) = report.pe.as_ref() else {
-            return (Vec::new(), 0, 0);
-        };
+        let Some(pe) = report.pe.as_ref() else { return (Vec::new(), 0, 0) };
         let sections: Vec<PeSection> = pe
             .sections
             .iter()
@@ -234,13 +198,7 @@ mod vm {
             })
             .collect();
         let ep = super::super::pe_extra::rva_file_offset(pe, bytes, pe.entry).unwrap_or(0) as u32;
-        let hdr_size = pe
-            .sections
-            .iter()
-            .map(|s| s.raw_offset)
-            .filter(|&o| o > 0)
-            .min()
-            .unwrap_or(0) as u32;
+        let hdr_size = pe.sections.iter().map(|s| s.raw_offset).filter(|&o| o > 0).min().unwrap_or(0) as u32;
         (sections, ep, hdr_size)
     }
 }
@@ -250,12 +208,7 @@ pub use vm::evaluate;
 
 /// Built without the `bytecode` feature: the condition never matches.
 #[cfg(not(feature = "bytecode"))]
-pub fn evaluate(
-    _cond: &RuleCondition,
-    _report: &ScanReport,
-    _bytes: &[u8],
-    _nested: &dyn Fn(&RuleCondition) -> bool,
-) -> Option<String> {
+pub fn evaluate(_cond: &RuleCondition, _report: &ScanReport, _bytes: &[u8], _nested: &dyn Fn(&RuleCondition) -> bool) -> Option<String> {
     None
 }
 
@@ -266,11 +219,7 @@ pub fn fact(name: &str, report: &ScanReport, bytes: &[u8]) -> u64 {
     match name {
         "file.size" => bytes.len() as u64,
         "file.entropy_x1000" => {
-            let e = if report.entropy > 0.0 {
-                report.entropy
-            } else {
-                crate::utils::entropy::byte_entropy(bytes)
-            };
+            let e = if report.entropy > 0.0 { report.entropy } else { crate::utils::entropy::byte_entropy(bytes) };
             (e * 1000.0).round() as u64
         }
         "file.is_pe" => u64::from(pe.is_some()),

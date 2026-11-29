@@ -12,7 +12,7 @@
 
 use std::time::Duration;
 
-use hydradragonunicorn::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
+use hydradragonunicorn::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -44,11 +44,7 @@ fn main() {
     };
     let ep = entrypoint(&sample.opt_header);
     let is_64 = sample.opt_header.magic == 0x20b;
-    println!(
-        "arch: {}  entrypoint: {:#x}",
-        if is_64 { "x64" } else { "x86" },
-        ep
-    );
+    println!("arch: {}  entrypoint: {:#x}", if is_64 { "x64" } else { "x86" }, ep);
 
     let mut eng = UnpackerEngine::new(sample, "memory").with_trace_mode(true);
     if let Err(e) = eng.init_uc() {
@@ -59,10 +55,7 @@ fn main() {
     eng.set_end_addr(u64::MAX);
 
     let t = std::time::Instant::now();
-    let err = eng
-        .emu_from(ep, timeout_us, max_insns)
-        .err()
-        .map(|e| e.to_string());
+    let err = eng.emu_from(ep, timeout_us, max_insns).err().map(|e| e.to_string());
     // Give the packer stub more room to finish unpacking, like unpack_profile does.
     let extended = eng.continue_unpacking(timeout_us, max_insns.saturating_mul(2));
     let elapsed = t.elapsed();
@@ -84,10 +77,7 @@ fn main() {
         println!("stopped at API: {a}");
     }
     if let Some(f) = &eng.last_fault {
-        println!(
-            "last fault: addr={:#x} ip={:#x} access={}",
-            f.address, f.instruction, f.access
-        );
+        println!("last fault: addr={:#x} ip={:#x} access={}", f.address, f.instruction, f.access);
     }
 
     println!("\nlast 12 API calls:");
@@ -99,10 +89,7 @@ fn main() {
     println!("\nCPU fingerprinting: cpuid x{cpuid_n}  rdtsc/rdtscp x{rdtsc_n}");
 
     let opened = eng.opened_objects();
-    println!(
-        "\nobjects opened (NtOpenFile/NtOpenSection), in order ({}):",
-        opened.len()
-    );
+    println!("\nobjects opened (NtOpenFile/NtOpenSection), in order ({}):", opened.len());
     for o in &opened {
         println!("  {o}");
     }
@@ -111,16 +98,7 @@ fn main() {
     let mut rows: Vec<(&String, u64, bool)> = unimpl.iter().map(|(k, &(n, p))| (k, n, p)).collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
     for (name, count, pure) in &rows {
-        println!(
-            "  {:<40} x{:<6} {}",
-            name,
-            count,
-            if *pure {
-                "UNKNOWN (no spec)"
-            } else {
-                "semi-stub (const ret)"
-            }
-        );
+        println!("  {:<40} x{:<6} {}", name, count, if *pure { "UNKNOWN (no spec)" } else { "semi-stub (const ret)" });
     }
 
     let mut distinct: Vec<&str> = calls.iter().map(|c| c.api.as_str()).collect();

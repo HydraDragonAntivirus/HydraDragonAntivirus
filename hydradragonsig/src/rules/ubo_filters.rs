@@ -40,44 +40,17 @@ pub(crate) const MAX_URL_LEN: usize = 4096;
 /// (parameter stripping, header/CSP injection, cosmetic or partial exceptions,
 /// response-dependent conditions). Such filters never name a blocked host.
 const NON_BLOCKING_OPTIONS: &[&str] = &[
-    "removeparam",
-    "queryprune",
-    "csp",
-    "header",
-    "replace",
-    "permissions",
-    "redirect-rule",
-    "urlskip",
-    "uritransform",
-    "urltransform",
-    "cname",
-    "generichide",
-    "ghide",
-    "elemhide",
-    "ehide",
-    "specifichide",
-    "shide",
-    "genericblock",
-    "inline-script",
-    "inline-font",
-    "content",
-    "jsinject",
-    "extension",
-    "stealth",
-    "cookie",
-    "hls",
-    "jsonprune",
-    "xmlprune",
-    "referrerpolicy",
-    "urlblock",
-    "network",
+    "removeparam", "queryprune", "csp", "header", "replace", "permissions",
+    "redirect-rule", "urlskip", "uritransform", "urltransform", "cname",
+    "generichide", "ghide", "elemhide", "ehide", "specifichide", "shide",
+    "genericblock", "inline-script", "inline-font", "content",
+    "jsinject", "extension", "stealth", "cookie", "hls", "jsonprune",
+    "xmlprune", "referrerpolicy", "urlblock", "network",
 ];
 
 /// Very common URL tokens: a pattern indexed by one of them would be checked
 /// against almost every URL, so a rarer token of the same pattern is preferred.
-const BAD_TOKENS: &[&str] = &[
-    "http", "https", "www", "com", "net", "org", "html", "php", "js",
-];
+const BAD_TOKENS: &[&str] = &["http", "https", "www", "com", "net", "org", "html", "php", "js"];
 
 /// What a load did with the lines of uBO-syntax lists.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -192,11 +165,7 @@ pub(crate) struct UboFilters {
 }
 
 enum Parsed {
-    Host {
-        host: String,
-        exception: bool,
-        important: bool,
-    },
+    Host { host: String, exception: bool, important: bool },
     Url(UrlFilter),
     Regex(RegexFilter),
     BadFilter(String),
@@ -210,8 +179,7 @@ pub(crate) fn split_spec(spec: &str) -> (Option<String>, &str) {
     let spec = spec.trim();
     if let Some((cat, path)) = spec.split_once('=')
         && let Some(cat) = sanitize_category(cat)
-        && !path.trim().is_empty()
-        && !Path::new(spec).exists()
+        && !path.trim().is_empty() && !Path::new(spec).exists()
     {
         return (Some(cat), path.trim());
     }
@@ -223,9 +191,7 @@ fn sanitize_category(raw: &str) -> Option<String> {
     let ok = !cat.is_empty()
         && cat.len() <= MAX_CATEGORY_LEN
         && cat.as_bytes()[0].is_ascii_alphabetic()
-        && cat
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        && cat.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     ok.then(|| cat.to_ascii_uppercase())
 }
 
@@ -489,19 +455,12 @@ impl UboFilters {
                 continue;
             }
             match parse_network(line, category) {
-                Parsed::Host {
-                    host,
-                    exception,
-                    important,
-                } => {
+                Parsed::Host { host, exception, important } => {
                     if exception {
                         self.host_exceptions.insert(host);
                         self.stats.exceptions += 1;
                     } else {
-                        let rule = HostRule {
-                            category,
-                            important,
-                        };
+                        let rule = HostRule { category, important };
                         self.hosts
                             .entry(host)
                             .and_modify(|r| r.important |= important)
@@ -588,9 +547,7 @@ impl UboFilters {
     fn parse_hosts_line(&mut self, line: &str, category: u16) -> bool {
         let line = line.split('#').next().unwrap_or("");
         let mut fields = line.split_whitespace();
-        let Some(addr) = fields.next() else {
-            return false;
-        };
+        let Some(addr) = fields.next() else { return false };
         // A lone address is a hostname filter for that IP, not a hosts line.
         if addr.parse::<std::net::IpAddr>().is_err() || line.trim() == addr {
             return false;
@@ -606,10 +563,9 @@ impl UboFilters {
                 self.stats.rejected += 1;
                 continue;
             }
-            self.hosts.entry(host).or_insert(HostRule {
-                category,
-                important: false,
-            });
+            self.hosts
+                .entry(host)
+                .or_insert(HostRule { category, important: false });
             self.stats.blocks += 1;
             any = true;
         }
@@ -675,10 +631,7 @@ impl UboFilters {
         let bad: HashSet<String> = std::mem::take(&mut self.badfilters).into_iter().collect();
         for key in &bad {
             // A hostname filter is removed by any badfilter naming the same host.
-            if let Parsed::Host {
-                host, exception, ..
-            } = parse_network(key, 0)
-            {
+            if let Parsed::Host { host, exception, .. } = parse_network(key, 0) {
                 let removed = if exception {
                     self.host_exceptions.remove(&host)
                 } else {
@@ -763,9 +716,7 @@ impl UboFilters {
         let bytes = url.as_bytes();
         let wanted = |e: bool, i: bool| e == exception && (!important_only || i);
         for idx in self.candidates(bytes) {
-            let Some(f) = self.url_filters.get(idx as usize) else {
-                continue;
-            };
+            let Some(f) = self.url_filters.get(idx as usize) else { continue };
             if wanted(f.exception, f.important) && filter_matches(f, bytes, &host) {
                 return Some(Block {
                     category: self.category_name(f.category),
@@ -777,12 +728,7 @@ impl UboFilters {
         // First wanted filter in list order, as before; the set answers for every
         // linear filter at once.
         let set_hits = match &self.regex_set {
-            Some(set)
-                if self
-                    .regexes
-                    .iter()
-                    .any(|f| wanted(f.exception, f.important)) =>
-            {
+            Some(set) if self.regexes.iter().any(|f| wanted(f.exception, f.important)) => {
                 // Most URLs match no regex filter: one quick test answers for all.
                 if !set.is_match(bytes) && self.regex_set_pos.iter().all(|p| p.is_some()) {
                     return None;
@@ -914,9 +860,10 @@ fn parse_network(line: &str, category: u16) -> Parsed {
                 Err(_) if !badfilter_pending(options) => return Parsed::Ignored,
                 Err(_) => {}
             },
-            n if NON_BLOCKING_OPTIONS.contains(&n) && !badfilter_pending(options) => {
-                return Parsed::Ignored;
-            }
+            n if NON_BLOCKING_OPTIONS.contains(&n)
+                && !badfilter_pending(options) => {
+                    return Parsed::Ignored;
+                }
             _ => {}
         }
         kept_options.push(opt.to_ascii_lowercase());
@@ -929,11 +876,7 @@ fn parse_network(line: &str, category: u16) -> Parsed {
         // Only "anything served from IP" filters reduce to a host; a URL
         // pattern combined with an address condition cannot be evaluated.
         return if matches!(pattern, "" | "*" | "|" | "||" | "||*") {
-            Parsed::Host {
-                host: ip,
-                exception,
-                important,
-            }
+            Parsed::Host { host: ip, exception, important }
         } else {
             Parsed::Ignored
         };
@@ -962,14 +905,7 @@ fn parse_network(line: &str, category: u16) -> Parsed {
                 .map(UrlRegex::Backtracking)
         });
         return match re {
-            Ok(re) => Parsed::Regex(RegexFilter {
-                re,
-                source: set_source,
-                exception,
-                important,
-                category,
-                key,
-            }),
+            Ok(re) => Parsed::Regex(RegexFilter { re, source: set_source, exception, important, category, key }),
             Err(_) => Parsed::Rejected,
         };
     }
@@ -991,17 +927,11 @@ fn parse_network(line: &str, category: u16) -> Parsed {
     let host_part = rest.strip_suffix('^').unwrap_or(rest).trim_end_matches('.');
     let is_host = match anchor {
         Anchor::Host => valid_host(host_part),
-        Anchor::None => {
-            !end_anchored && host_part == rest && host_part.contains('.') && valid_host(host_part)
-        }
+        Anchor::None => !end_anchored && host_part == rest && host_part.contains('.') && valid_host(host_part),
         Anchor::Start => false,
     };
     if is_host {
-        return Parsed::Host {
-            host: host_part.to_string(),
-            exception,
-            important,
-        };
+        return Parsed::Host { host: host_part.to_string(), exception, important };
     }
 
     let mut segments: Vec<Vec<Unit>> = Vec::new();
@@ -1023,10 +953,7 @@ fn parse_network(line: &str, category: u16) -> Parsed {
     let first_anchored = anchor != Anchor::None && segments.first().is_some_and(|s| !s.is_empty());
     let end_anchored = end_anchored && segments.last().is_some_and(|s| !s.is_empty());
     segments.retain(|s| !s.is_empty());
-    if segments.is_empty()
-        || !has_alnum
-        || (anchor == Anchor::None && literals < MIN_GENERIC_LITERALS)
-    {
+    if segments.is_empty() || !has_alnum || (anchor == Anchor::None && literals < MIN_GENERIC_LITERALS) {
         return Parsed::Rejected;
     }
     Parsed::Url(UrlFilter {
@@ -1160,9 +1087,7 @@ fn match_from(f: &UrlFilter, text: &[u8], start: usize, first_anchored: bool) ->
     for (i, seg) in f.segments.iter().enumerate() {
         let last = i + 1 == n;
         if i == 0 && first_anchored {
-            let Some(end) = seg_match_at(seg, text, pos) else {
-                return false;
-            };
+            let Some(end) = seg_match_at(seg, text, pos) else { return false };
             if last && f.end_anchored && end != text.len() {
                 return false;
             }
@@ -1173,9 +1098,7 @@ fn match_from(f: &UrlFilter, text: &[u8], start: usize, first_anchored: bool) ->
             let lo = text.len().saturating_sub(seg.len()).max(pos);
             return (lo..=text.len()).any(|p| seg_match_at(seg, text, p) == Some(text.len()));
         }
-        let Some(end) = seg_find(seg, text, pos) else {
-            return false;
-        };
+        let Some(end) = seg_find(seg, text, pos) else { return false };
         pos = end;
     }
     true
@@ -1222,9 +1145,7 @@ mod tests {
     fn url_cat<'a>(f: &'a UboFilters, url: &str) -> Option<&'a str> {
         let host = url_host_range(url).expect("url with host");
         let host_str = &url[host.clone()];
-        let block = f
-            .host_block(host_str)
-            .or_else(|| f.url_block(url, host.clone(), false))?;
+        let block = f.host_block(host_str).or_else(|| f.url_block(url, host.clone(), false))?;
         if !f.host_excepted(host_str) && !f.url_excepted(url, host.clone()) {
             return Some(block.category);
         }
@@ -1255,18 +1176,9 @@ mod tests {
         assert!(f.host_block("a.example").is_some());
         assert!(f.host_block("b.example").unwrap().important);
         assert!(f.host_block("c.example").is_some());
-        assert!(
-            f.host_block("d.example").is_none(),
-            "removeparam does not block"
-        );
-        assert!(
-            f.host_block("e.example").is_none(),
-            "page-restricted filter"
-        );
-        assert!(
-            f.host_block("f.example").is_some(),
-            "negated-only domain= applies everywhere"
-        );
+        assert!(f.host_block("d.example").is_none(), "removeparam does not block");
+        assert!(f.host_block("e.example").is_none(), "page-restricted filter");
+        assert!(f.host_block("f.example").is_some(), "negated-only domain= applies everywhere");
         assert!(f.host_block("g.example").is_none(), "csp does not block");
         assert_eq!(f.stats.blocks, 4);
         assert_eq!(f.stats.ignored, 3);
@@ -1282,11 +1194,7 @@ mod tests {
         assert_eq!(url_cat(&f, "https://good.evil.example/a"), None);
         assert_eq!(url_cat(&f, "https://sub.good.evil.example/a"), None);
         assert_eq!(url_cat(&f, "https://hard.example/"), Some("UNWANTED"));
-        assert_eq!(
-            url_cat(&f, "https://cdn.example/"),
-            Some("UNWANTED"),
-            "$ghide is not a whitelist"
-        );
+        assert_eq!(url_cat(&f, "https://cdn.example/"), Some("UNWANTED"), "$ghide is not a whitelist");
         assert_eq!(f.stats.exceptions, 2);
     }
 
@@ -1296,13 +1204,7 @@ mod tests {
             "plain.example\n0.0.0.0 ads.example tracker.example # comment\n\
              127.0.0.1 localhost\n::1 ip6-localhost\n0.0.0.0 0.0.0.0\n:: v6.example\n",
         );
-        for host in [
-            "plain.example",
-            "ads.example",
-            "tracker.example",
-            "v6.example",
-            "x.ads.example",
-        ] {
+        for host in ["plain.example", "ads.example", "tracker.example", "v6.example", "x.ads.example"] {
             assert!(f.host_block(host).is_some(), "{host}");
         }
         assert!(f.host_block("localhost").is_none());
@@ -1310,13 +1212,11 @@ mod tests {
 
         // `*$doc,ipaddress=IP` (badware list) blocks that IP; other address
         // conditions need DNS and are skipped.
-        let f = parse(
-            "*$doc,ipaddress=185.100.85.248
+        let f = parse("*$doc,ipaddress=185.100.85.248
 $doc,ipaddress=10.0.0.1
 *$doc,ipaddress=lan
 ||x.example^$ipaddress=1.2.3.4
-",
-        );
+");
         assert!(f.host_block("185.100.85.248").is_some());
         assert!(f.host_block("10.0.0.1").is_some());
         assert!(f.host_block("x.example").is_none());
@@ -1324,10 +1224,7 @@ $doc,ipaddress=10.0.0.1
 
         // A lone IP line (URLhaus lists) is a hostname filter for that IP.
         let f = parse("1.94.221.183\n");
-        assert_eq!(
-            url_cat(&f, "http://1.94.221.183/bins/x.sh"),
-            Some("UNWANTED")
-        );
+        assert_eq!(url_cat(&f, "http://1.94.221.183/bins/x.sh"), Some("UNWANTED"));
     }
 
     #[test]
@@ -1365,63 +1262,31 @@ $doc,ipaddress=10.0.0.1
              /malicious-path/\n||cdn.example^*/stage2^\n||*.zz/x\n",
             "MALWARE",
         );
-        assert_eq!(
-            url_cat(&f, "https://files.example/payload/a/b.exe"),
-            Some("MALWARE")
-        );
-        assert_eq!(
-            url_cat(&f, "http://eu.files.example/payload/b.exe"),
-            Some("MALWARE")
-        );
+        assert_eq!(url_cat(&f, "https://files.example/payload/a/b.exe"), Some("MALWARE"));
+        assert_eq!(url_cat(&f, "http://eu.files.example/payload/b.exe"), Some("MALWARE"));
         assert_eq!(url_cat(&f, "https://files.example/other/b.exe"), None);
         assert_eq!(url_cat(&f, "https://notfiles.example/payload/b.exe"), None);
-        assert_eq!(
-            url_cat(&f, "https://drop.example/gate.php"),
-            Some("MALWARE")
-        );
-        assert_eq!(
-            url_cat(&f, "https://drop.example/gate.php?x=1"),
-            None,
-            "end anchor"
-        );
-        assert_eq!(
-            url_cat(&f, "http://drop.example/gate.php"),
-            None,
-            "start anchor"
-        );
-        assert_eq!(
-            url_cat(&f, "http://any.example/x/malicious-path/y"),
-            Some("MALWARE")
-        );
+        assert_eq!(url_cat(&f, "https://drop.example/gate.php"), Some("MALWARE"));
+        assert_eq!(url_cat(&f, "https://drop.example/gate.php?x=1"), None, "end anchor");
+        assert_eq!(url_cat(&f, "http://drop.example/gate.php"), None, "start anchor");
+        assert_eq!(url_cat(&f, "http://any.example/x/malicious-path/y"), Some("MALWARE"));
         assert_eq!(url_cat(&f, "http://cdn.example/a/stage2"), Some("MALWARE"));
-        assert_eq!(
-            url_cat(&f, "http://cdn.example/a/stage2x"),
-            None,
-            "^ separator"
-        );
-        assert!(
-            f.host_block("files.example").is_none(),
-            "path filters do not list the host"
-        );
+        assert_eq!(url_cat(&f, "http://cdn.example/a/stage2x"), None, "^ separator");
+        assert!(f.host_block("files.example").is_none(), "path filters do not list the host");
     }
 
     #[test]
     fn url_exceptions_override_url_and_host_blocks() {
-        let f =
-            parse("||evil.example^\n@@||evil.example/safe/*\n/tracker-js/\n@@/tracker-js/ok^\n");
+        let f = parse("||evil.example^\n@@||evil.example/safe/*\n/tracker-js/\n@@/tracker-js/ok^\n");
         assert_eq!(url_cat(&f, "https://evil.example/bad"), Some("UNWANTED"));
         assert_eq!(url_cat(&f, "https://evil.example/safe/x"), None);
-        assert_eq!(
-            url_cat(&f, "https://h.example/tracker-js/a"),
-            Some("UNWANTED")
-        );
+        assert_eq!(url_cat(&f, "https://h.example/tracker-js/a"), Some("UNWANTED"));
         assert_eq!(url_cat(&f, "https://h.example/tracker-js/ok/a"), None);
     }
 
     #[test]
     fn regex_filters() {
-        let f =
-            parse("/^https?:\\/\\/[a-z]{8}\\.top\\/[0-9]+$/$doc\n@@/allowed\\d/\n/[unclosed/\n");
+        let f = parse("/^https?:\\/\\/[a-z]{8}\\.top\\/[0-9]+$/$doc\n@@/allowed\\d/\n/[unclosed/\n");
         assert_eq!(f.regexes.len(), 2, "invalid regex is rejected");
         // Unicode `\w{40,}` would exceed the size limit; JS `\w` is ASCII.
         let g = parse("/[0-9a-z]{3,}\\.top\\/\\?utm_campaign=\\w{40,}/$doc\n");
@@ -1436,24 +1301,10 @@ $doc,ipaddress=10.0.0.1
              /^https:\\/\\/[0-9a-z]{7}\\.([0-9a-z]{7})\\.top\\/[0-9a-z]{7}\\?t=\\1&cid=[0-9a-z]+/$doc\n",
         );
         assert_eq!(h.regexes.len(), 2, "{:?}", h.rejected_samples);
-        assert_eq!(
-            url_cat(&h, "https://d1.cloudfront.net/abc1def.js"),
-            Some("UNWANTED")
-        );
-        assert_eq!(
-            url_cat(&h, "https://d1.cloudfront.net/abcdeff.js"),
-            None,
-            "lookahead needs a digit"
-        );
-        assert_eq!(
-            url_cat(&h, "https://aaaaaaa.bbbbbbb.top/ccccccc?t=bbbbbbb&cid=1"),
-            Some("UNWANTED")
-        );
-        assert_eq!(
-            url_cat(&h, "https://aaaaaaa.bbbbbbb.top/ccccccc?t=xxxxxxx&cid=1"),
-            None,
-            "backreference"
-        );
+        assert_eq!(url_cat(&h, "https://d1.cloudfront.net/abc1def.js"), Some("UNWANTED"));
+        assert_eq!(url_cat(&h, "https://d1.cloudfront.net/abcdeff.js"), None, "lookahead needs a digit");
+        assert_eq!(url_cat(&h, "https://aaaaaaa.bbbbbbb.top/ccccccc?t=bbbbbbb&cid=1"), Some("UNWANTED"));
+        assert_eq!(url_cat(&h, "https://aaaaaaa.bbbbbbb.top/ccccccc?t=xxxxxxx&cid=1"), None, "backreference");
 
         // Catastrophic backtracking hits the step limit and counts as no match.
         let slow = parse("/^(?=x)(a+)+\\1$/\n");
@@ -1474,12 +1325,7 @@ $doc,ipaddress=10.0.0.1
         for host in ["keep1.example", "keep2.example", "keep3.example"] {
             assert!(f.host_block(host).is_some(), "{host}");
         }
-        for host in [
-            "skip1.example",
-            "skip2.example",
-            "skip3.example",
-            "skip4.example",
-        ] {
+        for host in ["skip1.example", "skip2.example", "skip3.example", "skip4.example"] {
             assert!(f.host_block(host).is_none(), "{host}");
         }
         assert_eq!(f.stats.rejected, 1, "include without a list directory");
@@ -1524,10 +1370,7 @@ $doc,ipaddress=10.0.0.1
         assert_eq!(f.host_block("b.example").unwrap().category, "PHISHING");
         assert_eq!(f.host_block("c.example").unwrap().category, "PHISHING");
 
-        assert_eq!(
-            split_spec("malware=lists/x.txt"),
-            (Some("MALWARE".to_string()), "lists/x.txt")
-        );
+        assert_eq!(split_spec("malware=lists/x.txt"), (Some("MALWARE".to_string()), "lists/x.txt"));
         assert_eq!(split_spec(r"C:\lists\x.txt"), (None, r"C:\lists\x.txt"));
         assert_eq!(split_spec("lists/a=b.txt"), (None, "lists/a=b.txt"));
     }
@@ -1553,11 +1396,7 @@ $doc,ipaddress=10.0.0.1
         assert_eq!(db.entries, 5);
         assert_eq!(db.category("other.example"), Some("PHISHING"));
         assert_eq!(db.category("www.other.example"), Some("PHISHING"));
-        assert_eq!(
-            db.category("sub.other.example"),
-            None,
-            "legacy entries stay exact"
-        );
+        assert_eq!(db.category("sub.other.example"), None, "legacy entries stay exact");
         assert_eq!(db.category("legacy.example"), None, "@@ exception wins");
         assert_eq!(db.category("x.ubo.example"), Some("MALWARE"));
         assert_eq!(db.category("hosts.example"), Some("MALWARE"));
@@ -1565,8 +1404,8 @@ $doc,ipaddress=10.0.0.1
 
     #[test]
     fn include_reads_sibling_files_only() {
-        let dir =
-            std::env::temp_dir().join(format!("hydradragonsig_ubo_include_{}", std::process::id()));
+        let dir = std::env::temp_dir()
+            .join(format!("hydradragonsig_ubo_include_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(

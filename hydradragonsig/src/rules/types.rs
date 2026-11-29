@@ -67,12 +67,7 @@ pub struct Rule {
 
     /// Where the rule comes from: report URLs, sample hashes, notes. Copied to every
     /// finding of the rule. `reference: "..."` (one) or `references: [...]`.
-    #[serde(
-        default,
-        alias = "reference",
-        deserialize_with = "one_or_many",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, alias = "reference", deserialize_with = "one_or_many", skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
 
     /// Private rule flag (YARA-style). When true, this rule is evaluated but doesn't generate findings.
@@ -228,11 +223,7 @@ impl Rule {
                 _ => {}
             }
         }
-        if self
-            .conditions
-            .iter()
-            .any(|c| matches!(c, RuleCondition::NotMz))
-        {
+        if self.conditions.iter().any(|c| matches!(c, RuleCondition::NotMz)) {
             types.retain(|t| t != "pe");
         }
         self.required_types = if types.is_empty() { None } else { Some(types) };

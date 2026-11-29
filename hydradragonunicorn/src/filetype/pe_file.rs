@@ -53,24 +53,17 @@ impl Pe32File {
         }
 
         let coff_offset = e_lfanew + 4;
-        let number_of_sections =
-            u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
-        let size_of_optional_header =
-            u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap())
-                as usize;
+        let number_of_sections = u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
+        let size_of_optional_header = u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap()) as usize;
 
         let opt_offset = coff_offset + 20;
         if opt_offset + 2 > data.len() {
-            return Err(AvError::MalformedPe {
-                reason: "missing optional header".into(),
-            });
+            return Err(AvError::MalformedPe { reason: "missing optional header".into() });
         }
 
         let magic = u16::from_le_bytes(data[opt_offset..opt_offset + 2].try_into().unwrap());
         if magic == 0x20b {
-            return Err(AvError::MalformedPe {
-                reason: "expected PE32, got PE32+".into(),
-            });
+            return Err(AvError::MalformedPe { reason: "expected PE32, got PE32+".into() });
         }
         if magic != 0x10b {
             return Err(AvError::NotPeFile);
@@ -78,15 +71,11 @@ impl Pe32File {
 
         let entry_point_rva = if opt_offset + 20 <= data.len() {
             u32::from_le_bytes(data[opt_offset + 16..opt_offset + 20].try_into().unwrap())
-        } else {
-            0
-        };
+        } else { 0 };
 
         let image_base = if opt_offset + 32 <= data.len() {
             u32::from_le_bytes(data[opt_offset + 28..opt_offset + 32].try_into().unwrap())
-        } else {
-            0x400000
-        };
+        } else { 0x400000 };
 
         let sec_start = opt_offset + size_of_optional_header;
         let mut sections = Vec::new();
@@ -94,16 +83,12 @@ impl Pe32File {
             let off = sec_start + i * 40;
             if off + 40 <= data.len() {
                 let name_raw = &data[off..off + 8];
-                let name = String::from_utf8_lossy(name_raw)
-                    .trim_end_matches('\0')
-                    .to_string();
+                let name = String::from_utf8_lossy(name_raw).trim_end_matches('\0').to_string();
                 let virtual_size = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
-                let virtual_address =
-                    u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
+                let virtual_address = u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
                 let raw_size = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
                 let raw_offset = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
-                let characteristics =
-                    u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
+                let characteristics = u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
 
                 sections.push(SectionHeader {
                     name,
@@ -296,16 +281,11 @@ impl Pe32File {
     /// Overwrite bytes at a file offset (used to put back the original
     /// entry-point code during disinfection).
     pub fn write_at(&mut self, file_offset: usize, bytes: &[u8]) -> AvResult<()> {
-        let end = file_offset
-            .checked_add(bytes.len())
-            .filter(|&e| e <= self.data.len())
-            .ok_or_else(|| AvError::MalformedPe {
-                reason: format!(
-                    "write of {} bytes at 0x{:x} is outside the file",
-                    bytes.len(),
-                    file_offset
-                ),
-            })?;
+        let end = file_offset.checked_add(bytes.len()).filter(|&e| e <= self.data.len()).ok_or_else(|| {
+            AvError::MalformedPe {
+                reason: format!("write of {} bytes at 0x{:x} is outside the file", bytes.len(), file_offset),
+            }
+        })?;
         self.data[file_offset..end].copy_from_slice(bytes);
         Ok(())
     }
@@ -375,37 +355,26 @@ impl Pe64File {
         }
 
         let coff_offset = e_lfanew + 4;
-        let number_of_sections =
-            u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
-        let size_of_optional_header =
-            u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap())
-                as usize;
+        let number_of_sections = u16::from_le_bytes(data[coff_offset + 2..coff_offset + 4].try_into().unwrap());
+        let size_of_optional_header = u16::from_le_bytes(data[coff_offset + 16..coff_offset + 18].try_into().unwrap()) as usize;
 
         let opt_offset = coff_offset + 20;
         if opt_offset + 2 > data.len() {
-            return Err(AvError::MalformedPe {
-                reason: "missing optional header".into(),
-            });
+            return Err(AvError::MalformedPe { reason: "missing optional header".into() });
         }
 
         let magic = u16::from_le_bytes(data[opt_offset..opt_offset + 2].try_into().unwrap());
         if magic != 0x20b {
-            return Err(AvError::MalformedPe {
-                reason: "expected PE32+, got PE32".into(),
-            });
+            return Err(AvError::MalformedPe { reason: "expected PE32+, got PE32".into() });
         }
 
         let entry_point_rva = if opt_offset + 20 <= data.len() {
             u32::from_le_bytes(data[opt_offset + 16..opt_offset + 20].try_into().unwrap())
-        } else {
-            0
-        };
+        } else { 0 };
 
         let image_base = if opt_offset + 32 <= data.len() {
             u64::from_le_bytes(data[opt_offset + 24..opt_offset + 32].try_into().unwrap())
-        } else {
-            0x140000000
-        };
+        } else { 0x140000000 };
 
         let sec_start = opt_offset + size_of_optional_header;
         let mut sections = Vec::new();
@@ -413,16 +382,12 @@ impl Pe64File {
             let off = sec_start + i * 40;
             if off + 40 <= data.len() {
                 let name_raw = &data[off..off + 8];
-                let name = String::from_utf8_lossy(name_raw)
-                    .trim_end_matches('\0')
-                    .to_string();
+                let name = String::from_utf8_lossy(name_raw).trim_end_matches('\0').to_string();
                 let virtual_size = u32::from_le_bytes(data[off + 8..off + 12].try_into().unwrap());
-                let virtual_address =
-                    u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
+                let virtual_address = u32::from_le_bytes(data[off + 12..off + 16].try_into().unwrap());
                 let raw_size = u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap());
                 let raw_offset = u32::from_le_bytes(data[off + 20..off + 24].try_into().unwrap());
-                let characteristics =
-                    u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
+                let characteristics = u32::from_le_bytes(data[off + 36..off + 40].try_into().unwrap());
 
                 sections.push(SectionHeader {
                     name,
@@ -587,21 +552,21 @@ mod tests {
         pe[0x46] = 0x01; // NumberOfSections: 1
         pe[0x50] = 0xE0; // SizeOfOptionalHeader: 0xE0
         pe[0x52] = 0x02; // Characteristics: executable
-        // Optional header at 0x58
+                         // Optional header at 0x58
         pe[0x58] = 0x0B;
         pe[0x59] = 0x01; // Magic: PE32
-        // AddressOfEntryPoint at 0x58 + 16 = 0x68
+                         // AddressOfEntryPoint at 0x58 + 16 = 0x68
         pe[0x68] = 0x00;
         pe[0x69] = 0x10;
         pe[0x6A] = 0x00;
         pe[0x6B] = 0x00; // EP RVA = 0x1000
-        // ImageBase at 0x58 + 28 = 0x74
+                         // ImageBase at 0x58 + 28 = 0x74
         pe[0x74] = 0x00;
         pe[0x75] = 0x00;
         pe[0x76] = 0x40;
         pe[0x77] = 0x00; // 0x00400000
-        // Section table at 0x58 + 0xE0 = 0x138
-        // Name ".text"
+                         // Section table at 0x58 + 0xE0 = 0x138
+                         // Name ".text"
         pe[0x138] = b'.';
         pe[0x139] = b't';
         pe[0x13A] = b'e';
@@ -610,13 +575,13 @@ mod tests {
         // VirtualSize at +8
         pe[0x140] = 0x00;
         pe[0x141] = 0x10; // 0x1000
-        // VirtualAddress at +12
+                          // VirtualAddress at +12
         pe[0x144] = 0x00;
         pe[0x145] = 0x10; // RVA 0x1000
-        // SizeOfRawData at +16
+                          // SizeOfRawData at +16
         pe[0x148] = 0x00;
         pe[0x149] = 0x02; // 0x200
-        // PointerToRawData at +20
+                          // PointerToRawData at +20
         pe[0x14C] = 0x00;
         pe[0x14D] = 0x04; // file offset 0x400
         pe

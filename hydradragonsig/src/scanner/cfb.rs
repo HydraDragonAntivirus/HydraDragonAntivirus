@@ -42,21 +42,15 @@ pub fn is_cfb(data: &[u8]) -> bool {
 }
 
 fn u16_at(b: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(
-        b.get(off..off.checked_add(2)?)?.try_into().ok()?,
-    ))
+    Some(u16::from_le_bytes(b.get(off..off.checked_add(2)?)?.try_into().ok()?))
 }
 
 fn u32_at(b: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        b.get(off..off.checked_add(4)?)?.try_into().ok()?,
-    ))
+    Some(u32::from_le_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?))
 }
 
 fn u64_at(b: &[u8], off: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        b.get(off..off.checked_add(8)?)?.try_into().ok()?,
-    ))
+    Some(u64::from_le_bytes(b.get(off..off.checked_add(8)?)?.try_into().ok()?))
 }
 
 struct Cfb<'a> {
@@ -72,9 +66,7 @@ struct Cfb<'a> {
 
 impl<'a> Cfb<'a> {
     fn sector(&self, id: u32) -> Option<&'a [u8]> {
-        let start = (id as usize)
-            .checked_add(1)?
-            .checked_mul(self.sector_size)?;
+        let start = (id as usize).checked_add(1)?.checked_mul(self.sector_size)?;
         self.data.get(start..start.checked_add(self.sector_size)?)
     }
 
@@ -87,8 +79,7 @@ impl<'a> Cfb<'a> {
         let mut out = Vec::new();
         let mut id = start;
         let mut steps = 0usize;
-        while id != ENDOFCHAIN && id != FREESECT && out.len() < limit && steps < self.max_sectors()
-        {
+        while id != ENDOFCHAIN && id != FREESECT && out.len() < limit && steps < self.max_sectors() {
             let Some(sector) = self.sector(id) else { break };
             out.extend_from_slice(&sector[..sector.len().min(limit - out.len())]);
             id = match self.fat.get(id as usize) {
@@ -106,12 +97,8 @@ impl<'a> Cfb<'a> {
         let mut steps = 0usize;
         let max_steps = self.mini_stream.len() / self.mini_sector_size + 1;
         while id != ENDOFCHAIN && id != FREESECT && out.len() < limit && steps < max_steps {
-            let Some(begin) = (id as usize).checked_mul(self.mini_sector_size) else {
-                break;
-            };
-            let Some(chunk) = self.mini_stream.get(begin..begin + self.mini_sector_size) else {
-                break;
-            };
+            let Some(begin) = (id as usize).checked_mul(self.mini_sector_size) else { break };
+            let Some(chunk) = self.mini_stream.get(begin..begin + self.mini_sector_size) else { break };
             out.extend_from_slice(&chunk[..chunk.len().min(limit - out.len())]);
             id = match self.minifat.get(id as usize) {
                 Some(&next) => next,
@@ -168,14 +155,8 @@ fn parse_header(data: &[u8]) -> Option<Cfb<'_>> {
     let mut difat = u32_at(data, 0x44)?;
     let mut difat_steps = 0usize;
     let per_sector = cfb.sector_size / 4;
-    while difat != ENDOFCHAIN
-        && difat != FREESECT
-        && fat_ids.len() < fat_sectors
-        && difat_steps < max_sectors
-    {
-        let Some(sector) = cfb.sector(difat) else {
-            break;
-        };
+    while difat != ENDOFCHAIN && difat != FREESECT && fat_ids.len() < fat_sectors && difat_steps < max_sectors {
+        let Some(sector) = cfb.sector(difat) else { break };
         for i in 0..per_sector - 1 {
             let id = u32_at(sector, i * 4)?;
             if id != FREESECT {
@@ -187,18 +168,13 @@ fn parse_header(data: &[u8]) -> Option<Cfb<'_>> {
     }
     fat_ids.truncate(fat_sectors);
     for id in fat_ids {
-        let Some(sector) = cfb.sector(id) else {
-            continue;
-        };
-        cfb.fat
-            .extend((0..per_sector).filter_map(|i| u32_at(sector, i * 4)));
+        let Some(sector) = cfb.sector(id) else { continue };
+        cfb.fat.extend((0..per_sector).filter_map(|i| u32_at(sector, i * 4)));
     }
 
     let minifat_start = u32_at(data, 0x3c)?;
     let minifat_bytes = cfb.read_chain(minifat_start, data.len());
-    cfb.minifat = (0..minifat_bytes.len() / 4)
-        .filter_map(|i| u32_at(&minifat_bytes, i * 4))
-        .collect();
+    cfb.minifat = (0..minifat_bytes.len() / 4).filter_map(|i| u32_at(&minifat_bytes, i * 4)).collect();
     Some(cfb)
 }
 
@@ -215,10 +191,7 @@ struct DirEntry {
 
 fn parse_dir_entry(raw: &[u8], major_version: u16) -> Option<DirEntry> {
     let name_len = (u16_at(raw, 0x40)? as usize).min(64);
-    let units: Vec<u16> = (0..name_len / 2)
-        .filter_map(|i| u16_at(raw, i * 2))
-        .take_while(|&u| u != 0)
-        .collect();
+    let units: Vec<u16> = (0..name_len / 2).filter_map(|i| u16_at(raw, i * 2)).take_while(|&u| u != 0).collect();
     let size = u64_at(raw, 0x78)?;
     Some(DirEntry {
         name: String::from_utf16_lossy(&units),
@@ -228,11 +201,7 @@ fn parse_dir_entry(raw: &[u8], major_version: u16) -> Option<DirEntry> {
         child: u32_at(raw, 0x4c)?,
         start: u32_at(raw, 0x74)?,
         // Version 3 files may leave garbage in the high half.
-        size: if major_version == 3 {
-            size & 0xFFFF_FFFF
-        } else {
-            size
-        },
+        size: if major_version == 3 { size & 0xFFFF_FFFF } else { size },
     })
 }
 
@@ -259,8 +228,7 @@ pub fn read_streams(data: &[u8], max_stream: usize, max_total: usize) -> Option<
     if !is_cfb(data) {
         return None;
     }
-    read_streams_strict(data, max_stream, max_total)
-        .or_else(|| read_streams_tolerant(data, max_stream, max_total))
+    read_streams_strict(data, max_stream, max_total).or_else(|| read_streams_tolerant(data, max_stream, max_total))
 }
 
 /// The `cfb` crate's reader; `None` when it rejects the file.
@@ -291,35 +259,21 @@ fn read_streams_strict(data: &[u8], max_stream: usize, max_total: usize) -> Opti
             let _ = stream.take(budget as u64).read_to_end(&mut bytes);
         }
         total += bytes.len();
-        out.push(CfbStream {
-            path: name,
-            size,
-            data: bytes,
-        });
+        out.push(CfbStream { path: name, size, data: bytes });
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Some(out)
 }
 
-fn read_streams_tolerant(
-    data: &[u8],
-    max_stream: usize,
-    max_total: usize,
-) -> Option<Vec<CfbStream>> {
+fn read_streams_tolerant(data: &[u8], max_stream: usize, max_total: usize) -> Option<Vec<CfbStream>> {
     let mut cfb = parse_header(data)?;
     let dir_start = u32_at(data, 0x30)?;
     let dir_bytes = cfb.read_chain(dir_start, MAX_DIR_ENTRIES * DIR_ENTRY_LEN);
     let entries: Vec<Option<DirEntry>> = dir_bytes
-        .as_chunks::<DIR_ENTRY_LEN>()
-        .0
-        .iter()
+        .as_chunks::<DIR_ENTRY_LEN>().0.iter()
         .map(|raw| parse_dir_entry(raw, cfb.major_version))
         .collect();
-    let root = entries
-        .first()?
-        .as_ref()
-        .filter(|e| e.kind == TYPE_ROOT)?
-        .clone();
+    let root = entries.first()?.as_ref().filter(|e| e.kind == TYPE_ROOT)?.clone();
     cfb.mini_stream = cfb.read_chain(root.start, root.size.min(data.len() as u64) as usize);
 
     let mut out = Vec::new();
@@ -335,9 +289,7 @@ fn read_streams_tolerant(
         if idx >= entries.len() || std::mem::replace(&mut visited[idx], true) {
             continue;
         }
-        let Some(entry) = entries[idx].as_ref() else {
-            continue;
-        };
+        let Some(entry) = entries[idx].as_ref() else { continue };
         stack.push((entry.left, parent.clone(), depth));
         stack.push((entry.right, parent.clone(), depth));
         let path = if parent.is_empty() {
@@ -351,11 +303,7 @@ fn read_streams_tolerant(
                 let budget = max_stream.min(max_total.saturating_sub(total));
                 let bytes = cfb.stream_bytes(entry.start, entry.size, budget);
                 total += bytes.len();
-                out.push(CfbStream {
-                    path,
-                    size: entry.size,
-                    data: bytes,
-                });
+                out.push(CfbStream { path, size: entry.size, data: bytes });
             }
             _ => {}
         }
@@ -371,10 +319,7 @@ pub fn ole10native_payload(stream: &[u8]) -> Option<(String, Vec<u8>)> {
     fn cstr(b: &[u8], off: usize) -> Option<(String, usize)> {
         let rest = b.get(off..)?;
         let end = rest.iter().take(4096).position(|&c| c == 0)?;
-        Some((
-            String::from_utf8_lossy(&rest[..end]).into_owned(),
-            off + end + 1,
-        ))
+        Some((String::from_utf8_lossy(&rest[..end]).into_owned(), off + end + 1))
     }
     let mut off = 4 + 2;
     let (label, next) = cstr(stream, off)?;
@@ -385,14 +330,11 @@ pub fn ole10native_payload(stream: &[u8]) -> Option<(String, Vec<u8>)> {
     off = next;
     let size = u32_at(stream, off)? as usize;
     let payload = stream.get(off + 4..(off + 4).checked_add(size)?)?;
-    let name = [
-        label.as_str(),
-        source.rsplit(['\\', '/']).next().unwrap_or(""),
-    ]
-    .into_iter()
-    .find(|n| !n.trim().is_empty())
-    .unwrap_or("native_data")
-    .replace(['/', '\\'], "_");
+    let name = [label.as_str(), source.rsplit(['\\', '/']).next().unwrap_or("")]
+        .into_iter()
+        .find(|n| !n.trim().is_empty())
+        .unwrap_or("native_data")
+        .replace(['/', '\\'], "_");
     Some((name, payload.to_vec()))
 }
 
@@ -400,15 +342,7 @@ pub fn ole10native_payload(stream: &[u8]) -> Option<(String, Vec<u8>)> {
 pub(crate) mod tests {
     use super::*;
 
-    fn dir_entry(
-        name: &str,
-        kind: u8,
-        left: u32,
-        right: u32,
-        child: u32,
-        start: u32,
-        size: u64,
-    ) -> Vec<u8> {
+    fn dir_entry(name: &str, kind: u8, left: u32, right: u32, child: u32, start: u32, size: u64) -> Vec<u8> {
         let mut e = vec![0u8; DIR_ENTRY_LEN];
         let units: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         for (i, u) in units.iter().enumerate() {
@@ -459,11 +393,7 @@ pub(crate) mod tests {
         fat[2] = ENDOFCHAIN;
         fat[3] = ENDOFCHAIN;
         for i in 0..big_sectors {
-            fat[4 + i] = if i + 1 == big_sectors {
-                ENDOFCHAIN
-            } else {
-                (5 + i) as u32
-            };
+            fat[4 + i] = if i + 1 == big_sectors { ENDOFCHAIN } else { (5 + i) as u32 };
         }
         for (i, v) in fat.iter().enumerate() {
             file[sec(0) + i * 4..sec(0) + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -474,19 +404,11 @@ pub(crate) mod tests {
         let small_ms = small.len().div_ceil(64).max(1);
         let native_ms = native.len().div_ceil(64).max(1);
         for (i, slot) in minifat.iter_mut().enumerate().take(small_ms) {
-            *slot = if i + 1 == small_ms {
-                ENDOFCHAIN
-            } else {
-                (i + 1) as u32
-            };
+            *slot = if i + 1 == small_ms { ENDOFCHAIN } else { (i + 1) as u32 };
         }
         for i in 0..native_ms {
             let id = small_ms + i;
-            minifat[id] = if i + 1 == native_ms {
-                ENDOFCHAIN
-            } else {
-                (id + 1) as u32
-            };
+            minifat[id] = if i + 1 == native_ms { ENDOFCHAIN } else { (id + 1) as u32 };
         }
         for (i, v) in minifat.iter().enumerate() {
             file[sec(2) + i * 4..sec(2) + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
@@ -498,15 +420,7 @@ pub(crate) mod tests {
         // Directory: 0 root, 1 Small, 2 Big, 3 Store, (sector 1 holds 4 entries).
         let entries = [
             dir_entry("Root Entry", TYPE_ROOT, NOSTREAM, NOSTREAM, 2, 3, 512),
-            dir_entry(
-                "Small",
-                TYPE_STREAM,
-                NOSTREAM,
-                NOSTREAM,
-                NOSTREAM,
-                0,
-                small.len() as u64,
-            ),
+            dir_entry("Small", TYPE_STREAM, NOSTREAM, NOSTREAM, NOSTREAM, 0, small.len() as u64),
             dir_entry("Big", TYPE_STREAM, 1, 3, NOSTREAM, 4, big.len() as u64),
             dir_entry("Store", TYPE_STORAGE, NOSTREAM, NOSTREAM, 4, 0, 0),
         ];
@@ -520,15 +434,7 @@ pub(crate) mod tests {
         let fat_off = sec(0) + 4;
         file[fat_off..fat_off + 4].copy_from_slice(&(dir2 as u32).to_le_bytes());
         file[sec(0) + dir2 * 4..sec(0) + dir2 * 4 + 4].copy_from_slice(&ENDOFCHAIN.to_le_bytes());
-        let e4 = dir_entry(
-            "\u{1}Ole10Native",
-            TYPE_STREAM,
-            NOSTREAM,
-            NOSTREAM,
-            NOSTREAM,
-            small_ms as u32,
-            native.len() as u64,
-        );
+        let e4 = dir_entry("\u{1}Ole10Native", TYPE_STREAM, NOSTREAM, NOSTREAM, NOSTREAM, small_ms as u32, native.len() as u64);
         file[sec(dir2)..sec(dir2) + DIR_ENTRY_LEN].copy_from_slice(&e4);
         file
     }
@@ -560,10 +466,7 @@ pub(crate) mod tests {
         assert_eq!(paths, vec!["Big", "Small", "Store/\\x01Ole10Native"]);
         assert_eq!(streams[0].data, big);
         assert_eq!(streams[1].data, b"hello small stream");
-        assert_eq!(
-            ole10native_payload(&streams[2].data),
-            Some(("dropper.js".to_string(), b"WScript.Shell".to_vec()))
-        );
+        assert_eq!(ole10native_payload(&streams[2].data), Some(("dropper.js".to_string(), b"WScript.Shell".to_vec())));
     }
 
     #[test]
@@ -592,14 +495,7 @@ pub(crate) mod tests {
         for (path, data) in streams {
             let path = format!("/{path}");
             let mut parent = String::new();
-            for part in path
-                .trim_start_matches('/')
-                .split('/')
-                .collect::<Vec<_>>()
-                .split_last()
-                .unwrap()
-                .1
-            {
+            for part in path.trim_start_matches('/').split('/').collect::<Vec<_>>().split_last().unwrap().1 {
                 parent = format!("{parent}/{part}");
                 if !file.exists(&parent) {
                     file.create_storage(&parent).unwrap();
@@ -614,22 +510,10 @@ pub(crate) mod tests {
     #[test]
     fn strict_reader_handles_well_formed_files() {
         let big: Vec<u8> = (0..9000u32).map(|i| (i % 253) as u8).collect();
-        let file = write_cfb(&[
-            ("Macros/VBA/Module1", b"Attribute VB_Name"),
-            ("WordDocument", &big),
-            ("\u{5}SummaryInformation", b"si"),
-        ]);
-        let strict = read_streams_strict(&file, usize::MAX, usize::MAX)
-            .expect("cfb crate reads its own output");
+        let file = write_cfb(&[("Macros/VBA/Module1", b"Attribute VB_Name"), ("WordDocument", &big), ("\u{5}SummaryInformation", b"si")]);
+        let strict = read_streams_strict(&file, usize::MAX, usize::MAX).expect("cfb crate reads its own output");
         let paths: Vec<&str> = strict.iter().map(|s| s.path.as_str()).collect();
-        assert_eq!(
-            paths,
-            vec![
-                "Macros/VBA/Module1",
-                "WordDocument",
-                "\\x05SummaryInformation"
-            ]
-        );
+        assert_eq!(paths, vec!["Macros/VBA/Module1", "WordDocument", "\\x05SummaryInformation"]);
         assert_eq!(strict[1].data, big);
         assert_eq!(read_streams(&file, usize::MAX, usize::MAX), Some(strict));
     }
@@ -637,18 +521,10 @@ pub(crate) mod tests {
     #[test]
     fn tolerant_reader_takes_over_when_strict_rejects() {
         let mut file = write_cfb(&[("Payload", b"still scanned")]);
-        let dir =
-            (u32_at(&file, 0x30).unwrap() as usize + 1) * (1usize << u16_at(&file, 0x1e).unwrap());
+        let dir = (u32_at(&file, 0x30).unwrap() as usize + 1) * (1usize << u16_at(&file, 0x1e).unwrap());
         file[dir + 0x43] = 7; // root entry colour: neither red nor black
         assert!(read_streams_strict(&file, usize::MAX, usize::MAX).is_none());
         let streams = read_streams(&file, usize::MAX, usize::MAX).expect("tolerant fallback");
-        assert_eq!(
-            streams,
-            vec![CfbStream {
-                path: "Payload".into(),
-                size: 13,
-                data: b"still scanned".to_vec()
-            }]
-        );
+        assert_eq!(streams, vec![CfbStream { path: "Payload".into(), size: 13, data: b"still scanned".to_vec() }]);
     }
 }

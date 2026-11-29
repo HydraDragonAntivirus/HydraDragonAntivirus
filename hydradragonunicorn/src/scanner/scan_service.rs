@@ -14,8 +14,8 @@ use crate::error::{AvError, AvResult};
 use crate::fs::enum_fs::FileFsEnumerator;
 use crate::fs::{EnumContext, FsEnumObserver, FsEnumerator, VirtualFs};
 use std::sync::{
-    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
+    Arc, Condvar, Mutex,
 };
 
 const MAX_RESCAN: usize = 4;
@@ -62,8 +62,7 @@ impl ScanService {
 
     pub fn remove_observer(&mut self, observer: &Arc<dyn ScanObserver>) -> AvResult<()> {
         let ptr = Arc::as_ptr(observer) as *const () as usize;
-        self.observers
-            .retain(|o| Arc::as_ptr(o) as *const () as usize != ptr);
+        self.observers.retain(|o| Arc::as_ptr(o) as *const () as usize != ptr);
         Ok(())
     }
 
@@ -78,8 +77,7 @@ impl ScanService {
 
     pub fn remove_module(&mut self, module: &Arc<Mutex<dyn ScanModule>>) -> AvResult<()> {
         let ptr = Arc::as_ptr(module) as *const () as usize;
-        self.modules
-            .retain(|m| Arc::as_ptr(m) as *const () as usize != ptr);
+        self.modules.retain(|m| Arc::as_ptr(m) as *const () as usize != ptr);
         Ok(())
     }
 
