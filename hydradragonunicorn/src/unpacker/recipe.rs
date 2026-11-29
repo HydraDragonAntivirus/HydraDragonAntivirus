@@ -10,7 +10,7 @@
 
 use crate::disinfect::rules::HexByte;
 use crate::unpacker::codecs::{self, Codec};
-use crate::unpacker::engine::{entrypoint, Sample, StopHit, Stops, UnpackerEngine};
+use crate::unpacker::engine::{Sample, StopHit, Stops, UnpackerEngine, entrypoint};
 use crate::unpacker::expr::{Env, Expr};
 use hydradragonsig::models::BehaviorTrace;
 use serde::{Deserialize, Deserializer};
@@ -386,7 +386,10 @@ fn one_or_many<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Codec>, D::Error> 
 /// Start RVA of the x64 function holding `rva`, from the exception directory
 /// (`RUNTIME_FUNCTION` entries; a chained entry leads to its primary function).
 fn func_start(file: &[u8], pe: &pefile_rs::PE, rva: u32) -> Option<u32> {
-    let rd = |off: usize| file.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let rd = |off: usize| {
+        file.get(off..off + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
     let off_of = |r: u32| pe.get_offset_from_rva(r).ok();
     // DataDirectory[3]: the optional header is 0x70 bytes before it in PE32+.
     let e_lfanew = rd(0x3c)? as usize;
@@ -395,9 +398,9 @@ fn func_start(file: &[u8], pe: &pefile_rs::PE, rva: u32) -> Option<u32> {
     let table_off = off_of(table)?;
     let mut target = rva;
     for _ in 0..32 {
-        let entry = (0..size as usize / 12).map(|i| table_off + i * 12).find(|&e| {
-            matches!((rd(e), rd(e + 4)), (Some(lo), Some(hi)) if lo <= target && target < hi)
-        })?;
+        let entry = (0..size as usize / 12).map(|i| table_off + i * 12).find(
+            |&e| matches!((rd(e), rd(e + 4)), (Some(lo), Some(hi)) if lo <= target && target < hi),
+        )?;
         let (begin, unwind) = (rd(entry)?, rd(entry + 8)?);
         let u = off_of(unwind & !1)?;
         let (flags, codes) = (file.get(u)? >> 3, *file.get(u + 2)? as usize);
@@ -456,10 +459,18 @@ fn iocs(data: &[u8], file: Option<&[u8]>) -> Vec<String> {
         }
     }
     // The emulator's own stand-ins (the sample's path, its user profile).
-    out.retain(|v| !v.to_ascii_lowercase().starts_with(r"c:\users\user\desktop\"));
+    out.retain(|v| {
+        !v.to_ascii_lowercase()
+            .starts_with(r"c:\users\user\desktop\")
+    });
     if let Some(f) = file {
-        let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
-        let has = |needle: &[u8]| needle.len() <= f.len() && f.windows(needle.len()).any(|w| w == needle);
+        let wide = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>()
+        };
+        let has =
+            |needle: &[u8]| needle.len() <= f.len() && f.windows(needle.len()).any(|w| w == needle);
         out.retain(|v| !has(v.as_bytes()) && !has(&wide(v)));
     }
     out
@@ -470,11 +481,16 @@ fn values_in(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let lower = s.to_ascii_lowercase();
     // URLs.
-    for scheme in ["http://", "https://", "ws://", "wss://", "ftp://", "tcp://", "udp://"] {
+    for scheme in [
+        "http://", "https://", "ws://", "wss://", "ftp://", "tcp://", "udp://",
+    ] {
         let mut from = 0;
         while let Some(p) = lower[from..].find(scheme) {
             let at = from + p;
-            let url: String = s[at..].chars().take_while(|c| !c.is_whitespace() && !"\"'<>`".contains(*c)).collect();
+            let url: String = s[at..]
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !"\"'<>`".contains(*c))
+                .collect();
             if url.len() > scheme.len() + 3 {
                 out.push(url);
             }
@@ -484,8 +500,15 @@ fn values_in(s: &str) -> Vec<String> {
     // Windows paths: a drive letter, `:\`, then the rest of the string.
     let bytes = s.as_bytes();
     for i in 0..bytes.len().saturating_sub(2) {
-        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && bytes[i + 2] == b'\\' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
-            let path: String = s[i..].chars().take_while(|c| !"\"<>|*?".contains(*c)).collect();
+        if bytes[i].is_ascii_alphabetic()
+            && bytes[i + 1] == b':'
+            && bytes[i + 2] == b'\\'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            let path: String = s[i..]
+                .chars()
+                .take_while(|c| !"\"<>|*?".contains(*c))
+                .collect();
             if path.len() > 4 {
                 out.push(path.trim_end().to_string());
             }
@@ -495,17 +518,31 @@ fn values_in(s: &str) -> Vec<String> {
     for tok in s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')) {
         let tok = tok.trim_matches(|c| c == '.' || c == ':' || c == '-');
         let (host, port) = match tok.rsplit_once(':') {
-            Some((h, p)) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u32>().is_ok_and(|n| n > 0 && n < 65536) => (h, Some(p)),
+            Some((h, p))
+                if !p.is_empty()
+                    && p.len() <= 5
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && p.parse::<u32>().is_ok_and(|n| n > 0 && n < 65536) =>
+            {
+                (h, Some(p))
+            }
             _ => (tok, None),
         };
         if host.contains(':') {
             continue;
         }
         let labels: Vec<&str> = host.split('.').collect();
-        let ipv4 = labels.len() == 4 && labels.iter().all(|l| !l.is_empty() && l.len() <= 3 && l.parse::<u8>().is_ok());
+        let ipv4 = labels.len() == 4
+            && labels
+                .iter()
+                .all(|l| !l.is_empty() && l.len() <= 3 && l.parse::<u8>().is_ok());
         let domain = labels.len() >= 2
-            && labels.iter().all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-'))
-            && labels.last().is_some_and(|t| TLDS.contains(&t.to_ascii_lowercase().as_str()));
+            && labels.iter().all(|l| {
+                !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+            })
+            && labels
+                .last()
+                .is_some_and(|t| TLDS.contains(&t.to_ascii_lowercase().as_str()));
         if ipv4 && host != "0.0.0.0" || domain {
             out.push(match port {
                 Some(p) => format!("{host}:{p}"),
@@ -519,12 +556,14 @@ fn values_in(s: &str) -> Vec<String> {
 /// Top-level domains a host name is accepted with. C++ member access in decrypted
 /// strings (`buffer.size`, `stack.empty`) looks like a domain otherwise.
 const TLDS: &[&str] = &[
-    "com", "net", "org", "info", "biz", "io", "co", "me", "xyz", "top", "online", "site", "club", "shop", "live", "app", "dev",
-    "cloud", "store", "tech", "space", "website", "fun", "icu", "buzz", "click", "link", "work", "life", "world", "today",
-    "pro", "name", "mobi", "ws", "cc", "pw", "tk", "ml", "ga", "cf", "gq", "su", "ru", "ua", "by", "kz", "cn", "hk", "tw",
-    "jp", "kr", "in", "pk", "ir", "tr", "de", "fr", "nl", "it", "es", "pl", "uk", "eu", "ch", "at", "be", "se", "no", "fi",
-    "dk", "cz", "ro", "bg", "gr", "pt", "hu", "lt", "lv", "ee", "br", "ar", "mx", "cl", "us", "ca", "au", "nz", "za", "ng",
-    "id", "vn", "th", "my", "sg", "ph", "onion", "bit", "duckdns", "ddns", "zapto", "hopto", "ngrok",
+    "com", "net", "org", "info", "biz", "io", "co", "me", "xyz", "top", "online", "site", "club",
+    "shop", "live", "app", "dev", "cloud", "store", "tech", "space", "website", "fun", "icu",
+    "buzz", "click", "link", "work", "life", "world", "today", "pro", "name", "mobi", "ws", "cc",
+    "pw", "tk", "ml", "ga", "cf", "gq", "su", "ru", "ua", "by", "kz", "cn", "hk", "tw", "jp", "kr",
+    "in", "pk", "ir", "tr", "de", "fr", "nl", "it", "es", "pl", "uk", "eu", "ch", "at", "be", "se",
+    "no", "fi", "dk", "cz", "ro", "bg", "gr", "pt", "hu", "lt", "lv", "ee", "br", "ar", "mx", "cl",
+    "us", "ca", "au", "nz", "za", "ng", "id", "vn", "th", "my", "sg", "ph", "onion", "bit",
+    "duckdns", "ddns", "zapto", "hopto", "ngrok",
 ];
 
 // ---------------------------------------------------------------------------
@@ -548,7 +587,9 @@ pub fn check(steps: &[Step]) -> Result<(), String> {
                 Step::Section(s) if s.name.is_none() == s.index.is_none() => {
                     return Err(at("section: give name or index".into()));
                 }
-                Step::Decompress(d) if d.method.is_empty() => return Err(at("decompress: no method".into())),
+                Step::Decompress(d) if d.method.is_empty() => {
+                    return Err(at("decompress: no method".into()));
+                }
                 Step::Xor(k) | Step::Add(k) | Step::Sub(k) | Step::Rc4(k) => {
                     match (&k.key, &k.key_buf) {
                         (Some(h), None) => {
@@ -575,11 +616,23 @@ pub fn check(steps: &[Step]) -> Result<(), String> {
                 }
                 Step::Repeat(r) => walk(&r.steps, true, out).map_err(at)?,
                 Step::Emit(_) => *out = true,
-                Step::RunUntil(_) | Step::Mem(_) | Step::Call(_) | Step::SetOep(_) | Step::Dump | Step::DumpAlloc if in_alt => {
+                Step::RunUntil(_)
+                | Step::Mem(_)
+                | Step::Call(_)
+                | Step::SetOep(_)
+                | Step::Dump
+                | Step::DumpAlloc
+                    if in_alt =>
+                {
                     return Err(at("emulation steps cannot be inside try / repeat".into()));
                 }
                 Step::RunUntil(r) => {
-                    if !r.write_execute && r.api.is_empty() && r.section.is_empty() && r.ip_pattern.is_empty() && r.va.is_none() {
+                    if !r.write_execute
+                        && r.api.is_empty()
+                        && r.section.is_empty()
+                        && r.ip_pattern.is_empty()
+                        && r.va.is_none()
+                    {
                         return Err(at("run_until without a condition".into()));
                     }
                     for p in &r.ip_pattern {
@@ -595,13 +648,17 @@ pub fn check(steps: &[Step]) -> Result<(), String> {
     let mut out = false;
     walk(steps, false, &mut out)?;
     if !out {
-        return Err("the recipe never gives a payload (emit / dump) or extracted values (iocs)".into());
+        return Err(
+            "the recipe never gives a payload (emit / dump) or extracted values (iocs)".into(),
+        );
     }
     Ok(())
 }
 
 fn pattern(s: &str) -> Result<Vec<HexByte>, String> {
-    let p = crate::disinfect::rules::parse_hex_pattern(s.trim().trim_start_matches('{').trim_end_matches('}'))?;
+    let p = crate::disinfect::rules::parse_hex_pattern(
+        s.trim().trim_start_matches('{').trim_end_matches('}'),
+    )?;
     if p.is_empty() || p[0].fixed().is_none() {
         return Err(format!("pattern {s:?} must start with a fixed byte"));
     }
@@ -653,7 +710,11 @@ impl Env for State<'_> {
     }
 
     fn buf_len(&self, name: &str) -> Option<usize> {
-        if name == "file" { Some(self.file.len()) } else { self.bufs.get(name).map(Vec::len) }
+        if name == "file" {
+            Some(self.file.len())
+        } else {
+            self.bufs.get(name).map(Vec::len)
+        }
     }
 
     fn call(&self, name: &str, args: &[i128]) -> Result<i128, String> {
@@ -663,9 +724,17 @@ impl Env for State<'_> {
             _ => Err(format!("{name} takes one argument")),
         };
         match name {
-            "rva2off" => pe()?.get_offset_from_rva(one()?).map(|o| o as i128).map_err(|e| format!("rva2off: {e}")),
-            "off2rva" => pe()?.get_rva_from_offset(one()? as usize).map(|r| r as i128).map_err(|e| format!("off2rva: {e}")),
-            "func_start" => func_start(self.file, pe()?, one()?).map(|r| r as i128).ok_or_else(|| "func_start: no x64 unwind entry holds this RVA".into()),
+            "rva2off" => pe()?
+                .get_offset_from_rva(one()?)
+                .map(|o| o as i128)
+                .map_err(|e| format!("rva2off: {e}")),
+            "off2rva" => pe()?
+                .get_rva_from_offset(one()? as usize)
+                .map(|r| r as i128)
+                .map_err(|e| format!("off2rva: {e}")),
+            "func_start" => func_start(self.file, pe()?, one()?)
+                .map(|r| r as i128)
+                .ok_or_else(|| "func_start: no x64 unwind entry holds this RVA".into()),
             "min" | "max" => match args {
                 [a, b] => Ok(if name == "min" { *a.min(b) } else { *a.max(b) }),
                 _ => Err(format!("{name} takes two arguments")),
@@ -690,14 +759,32 @@ pub fn run(data: &[u8], steps: &[Step], budget: Budget) -> (Outcome, BehaviorTra
             .min(data.len() as i128);
         ints.insert("entry_rva".into(), ep);
         ints.insert("image_base".into(), pe.optional_header.image_base as i128);
-        ints.insert("size_of_image".into(), pe.optional_header.size_of_image as i128);
+        ints.insert(
+            "size_of_image".into(),
+            pe.optional_header.size_of_image as i128,
+        );
         ints.insert("overlay".into(), overlay);
         ints.insert("is_64".into(), pe.is_64bit as i128);
         ints.insert("sections".into(), pe.sections.len() as i128);
     }
-    let mut st = State { file: data, pe, ints, bufs: HashMap::new(), out: Vec::new(), out_bytes: 0, steps: 0, eng: None, budget, extracted: Vec::new() };
+    let mut st = State {
+        file: data,
+        pe,
+        ints,
+        bufs: HashMap::new(),
+        out: Vec::new(),
+        out_bytes: 0,
+        steps: 0,
+        eng: None,
+        budget,
+        extracted: Vec::new(),
+    };
     let result = st.block(steps);
-    let mut trace = st.eng.as_ref().map(|e| e.behavior_trace().clone()).unwrap_or_default();
+    let mut trace = st
+        .eng
+        .as_ref()
+        .map(|e| e.behavior_trace().clone())
+        .unwrap_or_default();
     for v in &st.extracted {
         // Hosts and URLs are network targets too (rules on contacted hosts see them).
         if !v.contains(":\\") && !trace.network_targets.contains(v) {
@@ -708,7 +795,9 @@ pub fn run(data: &[u8], steps: &[Step], budget: Budget) -> (Outcome, BehaviorTra
     let outcome = match result {
         Err(e) => Outcome::Failed(e),
         // A recipe that only extracts values gives no payload.
-        Ok(()) if st.out.is_empty() && st.extracted.is_empty() => Outcome::Failed("no payload".into()),
+        Ok(()) if st.out.is_empty() && st.extracted.is_empty() => {
+            Outcome::Failed("no payload".into())
+        }
         Ok(()) => Outcome::Unpacked(st.out),
     };
     (outcome, trace)
@@ -721,7 +810,8 @@ impl State<'_> {
             if self.steps > MAX_STEPS {
                 return Err(format!("more than {MAX_STEPS} steps"));
             }
-            self.step(s).map_err(|e| format!("step {} ({}): {e}", i + 1, name(s)))?;
+            self.step(s)
+                .map_err(|e| format!("step {} ({}): {e}", i + 1, name(s)))?;
         }
         Ok(())
     }
@@ -739,7 +829,10 @@ impl State<'_> {
         if name == "file" {
             return Ok(self.file);
         }
-        self.bufs.get(name).map(Vec::as_slice).ok_or_else(|| format!("buffer `{name}` is not set"))
+        self.bufs
+            .get(name)
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("buffer `{name}` is not set"))
     }
 
     fn put(&mut self, name: &str, data: Vec<u8>) -> Result<(), String> {
@@ -763,14 +856,26 @@ impl State<'_> {
             (None, Some(b)) => self.buf(b)?.to_vec(),
             _ => return Err("no key".into()),
         };
-        if key.is_empty() { Err("empty key".into()) } else { Ok(key) }
+        if key.is_empty() {
+            Err("empty key".into())
+        } else {
+            Ok(key)
+        }
     }
 
     /// `f` over the bytes of `k.buf` from `k.from`, into `k.out` (default: in place).
-    fn transform(&mut self, buf: &str, from: Option<&Expr>, out: Option<&String>, f: impl FnOnce(&mut [u8]) -> Result<(), String>) -> Result<(), String> {
+    fn transform(
+        &mut self,
+        buf: &str,
+        from: Option<&Expr>,
+        out: Option<&String>,
+        f: impl FnOnce(&mut [u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let from = from.map(|e| self.usize(e)).transpose()?.unwrap_or(0);
         let mut data = self.buf(buf)?.to_vec();
-        f(data.get_mut(from..).ok_or_else(|| format!("from {from} is past the end of `{buf}`"))?)?;
+        f(data
+            .get_mut(from..)
+            .ok_or_else(|| format!("from {from} is past the end of `{buf}`"))?)?;
         self.put(out.map_or(buf, String::as_str), data)
     }
 
@@ -778,7 +883,12 @@ impl State<'_> {
         match s {
             Step::Find(f) => {
                 let pat = pattern(&f.pattern)?;
-                let from = f.from.as_ref().map(|e| self.usize(e)).transpose()?.unwrap_or(0);
+                let from = f
+                    .from
+                    .as_ref()
+                    .map(|e| self.usize(e))
+                    .transpose()?
+                    .unwrap_or(0);
                 let data = self.buf(&f.buf)?;
                 let hit = (from..data.len().saturating_sub(pat.len() - 1))
                     .filter(|&i| pat.iter().zip(&data[i..]).all(|(p, b)| p.matches(*b)))
@@ -795,7 +905,9 @@ impl State<'_> {
                     IntType::U32 | IntType::I32 => 4,
                     IntType::U64 | IntType::I64 => 8,
                 };
-                let bytes = self.buf(&r.buf)?.get(at..at + size).ok_or_else(|| format!("{size} bytes at {at} are past the end of `{}`", r.buf))?;
+                let bytes = self.buf(&r.buf)?.get(at..at + size).ok_or_else(|| {
+                    format!("{size} bytes at {at} are past the end of `{}`", r.buf)
+                })?;
                 let mut b = [0u8; 8];
                 for (i, &x) in bytes.iter().enumerate() {
                     b[if r.big_endian { size - 1 - i } else { i }] = x;
@@ -811,13 +923,28 @@ impl State<'_> {
                 self.set(&r.var, v);
             }
             Step::Take(t) => {
-                let at = t.at.as_ref().map(|e| self.usize(e)).transpose()?.unwrap_or(0);
+                let at =
+                    t.at.as_ref()
+                        .map(|e| self.usize(e))
+                        .transpose()?
+                        .unwrap_or(0);
                 let data = self.buf(&t.buf)?;
                 let len = match &t.len {
                     Some(e) => self.usize(e)?,
-                    None => data.len().checked_sub(at).ok_or_else(|| format!("{at} is past the end of `{}`", t.buf))?,
+                    None => data
+                        .len()
+                        .checked_sub(at)
+                        .ok_or_else(|| format!("{at} is past the end of `{}`", t.buf))?,
                 };
-                let part = data.get(at..at.checked_add(len).ok_or("overflow")?).ok_or_else(|| format!("{len} bytes at {at} are past the end of `{}` ({} bytes)", t.buf, data.len()))?;
+                let part = data
+                    .get(at..at.checked_add(len).ok_or("overflow")?)
+                    .ok_or_else(|| {
+                        format!(
+                            "{len} bytes at {at} are past the end of `{}` ({} bytes)",
+                            t.buf,
+                            data.len()
+                        )
+                    })?;
                 let part = part.to_vec();
                 self.put(&t.out, part)?;
             }
@@ -835,7 +962,10 @@ impl State<'_> {
             Step::Section(s) => {
                 let pe = self.pe.as_ref().ok_or("not a PE")?;
                 let sec = match (&s.name, s.index) {
-                    (Some(n), _) => pe.sections.iter().find(|x| x.name.trim_end_matches('\0') == n),
+                    (Some(n), _) => pe
+                        .sections
+                        .iter()
+                        .find(|x| x.name.trim_end_matches('\0') == n),
                     (None, Some(i)) => pe.sections.get(i),
                     _ => None,
                 }
@@ -904,7 +1034,11 @@ impl State<'_> {
                 let left = matches!(s, Step::Rol(_));
                 self.transform(&r.buf, None, r.out.as_ref(), |d| {
                     for b in d {
-                        *b = if left { b.rotate_left(bits) } else { b.rotate_right(bits) };
+                        *b = if left {
+                            b.rotate_left(bits)
+                        } else {
+                            b.rotate_right(bits)
+                        };
                     }
                     Ok(())
                 })?;
@@ -935,7 +1069,12 @@ impl State<'_> {
             Step::Try(alts) => {
                 let mut errors = Vec::new();
                 for (i, alt) in alts.iter().enumerate() {
-                    let saved = (self.ints.clone(), self.bufs.clone(), self.out.len(), self.out_bytes);
+                    let saved = (
+                        self.ints.clone(),
+                        self.bufs.clone(),
+                        self.out.len(),
+                        self.out_bytes,
+                    );
                     match self.block(alt) {
                         Ok(()) => return Ok(()),
                         Err(e) => {
@@ -956,7 +1095,8 @@ impl State<'_> {
                     if n > max {
                         return Err(format!("still repeating after {max} iterations"));
                     }
-                    self.block(&r.steps).map_err(|e| format!("iteration {n}: {e}"))?;
+                    self.block(&r.steps)
+                        .map_err(|e| format!("iteration {n}: {e}"))?;
                 }
             }
             Step::Emit(name) => {
@@ -973,21 +1113,34 @@ impl State<'_> {
                     return Err(format!("{len} bytes is over the limit"));
                 }
                 let at = u64::try_from(at).map_err(|_| format!("bad address {at}"))?;
-                let data = self.engine()?.read_mem(at, len).ok_or_else(|| format!("{len} bytes at {at:#x} are not mapped"))?;
+                let data = self
+                    .engine()?
+                    .read_mem(at, len)
+                    .ok_or_else(|| format!("{len} bytes at {at:#x} are not mapped"))?;
                 self.put(&m.out, data)?;
             }
             Step::Call(c) => {
                 let va = u64::try_from(self.eval(&c.va)?).map_err(|_| "bad address".to_string())?;
-                let args = c.args.iter().map(|a| self.eval(a).map(|v| v as u64)).collect::<Result<Vec<_>, _>>()?;
-                let max = c.max_instructions.map_or(self.budget.max_instructions, |n| n as usize);
-                let timeout = c.timeout_ms.map_or(self.budget.timeout_us, |ms| ms.saturating_mul(1000));
+                let args = c
+                    .args
+                    .iter()
+                    .map(|a| self.eval(a).map(|v| v as u64))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let max = c
+                    .max_instructions
+                    .map_or(self.budget.max_instructions, |n| n as usize);
+                let timeout = c
+                    .timeout_ms
+                    .map_or(self.budget.timeout_us, |ms| ms.saturating_mul(1000));
                 let e = self.engine()?;
                 let ret = e.call_function(va, &args, timeout, max)?;
                 let written = e
                     .write_targets
                     .clone()
                     .into_iter()
-                    .filter_map(|(lo, hi)| e.read_mem(lo, (hi - lo).min(MAX_BUFFER as u64) as usize))
+                    .filter_map(|(lo, hi)| {
+                        e.read_mem(lo, (hi - lo).min(MAX_BUFFER as u64) as usize)
+                    })
                     .collect::<Vec<_>>();
                 self.set("ret", ret as i128);
                 if let Some(name) = &c.out {
@@ -1002,7 +1155,10 @@ impl State<'_> {
                 }
             }
             Step::Iocs(i) => {
-                let found = iocs(self.buf(&i.buf)?, if i.all { None } else { Some(self.file) });
+                let found = iocs(
+                    self.buf(&i.buf)?,
+                    if i.all { None } else { Some(self.file) },
+                );
                 if found.is_empty() && i.required {
                     return Err(format!("no hosts, URLs or paths in `{}`", i.buf));
                 }
@@ -1019,7 +1175,10 @@ impl State<'_> {
                     Oep::Va(e) => self.eval(e)?,
                 };
                 let e = self.engine()?;
-                let (base, size) = (e.sample.base_addr as i128, e.sample.virtualmemorysize as i128);
+                let (base, size) = (
+                    e.sample.base_addr as i128,
+                    e.sample.virtualmemorysize as i128,
+                );
                 if target < base || target >= base + size {
                     return Err(format!("entry point {target:#x} is outside the image"));
                 }
@@ -1035,8 +1194,14 @@ impl State<'_> {
             Step::DumpAlloc => {
                 let e = self.engine()?;
                 let (base, size) = (e.sample.base_addr, e.sample.virtualmemorysize);
-                let at = e.ip().filter(|&ip| ip < base || ip >= base + size).or(e.wx_alloc_hit).ok_or("no code ran in allocated memory")?;
-                let p = e.region_payload(at).ok_or_else(|| format!("{at:#x} is not mapped"))?;
+                let at = e
+                    .ip()
+                    .filter(|&ip| ip < base || ip >= base + size)
+                    .or(e.wx_alloc_hit)
+                    .ok_or("no code ran in allocated memory")?;
+                let p = e
+                    .region_payload(at)
+                    .ok_or_else(|| format!("{at:#x} is not mapped"))?;
                 self.emit(p.pe.unwrap_or(p.memory))?;
             }
         }
@@ -1068,9 +1233,17 @@ impl State<'_> {
     }
 
     fn run_until(&mut self, r: &RunUntil) -> Result<(), String> {
-        let patterns = r.ip_pattern.iter().map(|p| pattern(p)).collect::<Result<Vec<_>, _>>()?;
-        let max = r.max_instructions.map_or(self.budget.max_instructions, |n| n as usize);
-        let timeout = r.timeout_ms.map_or(self.budget.timeout_us, |ms| ms.saturating_mul(1000));
+        let patterns = r
+            .ip_pattern
+            .iter()
+            .map(|p| pattern(p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let max = r
+            .max_instructions
+            .map_or(self.budget.max_instructions, |n| n as usize);
+        let timeout = r
+            .timeout_ms
+            .map_or(self.budget.timeout_us, |ms| ms.saturating_mul(1000));
         let target = match &r.va {
             Some(v) => Some(u64::try_from(self.eval(v)?).map_err(|_| "bad address".to_string())?),
             None => None,
@@ -1119,12 +1292,16 @@ impl State<'_> {
         let fits = |key: &Option<ResKey>, id: u32, name: &Option<String>| match key {
             None => true,
             Some(ResKey::Id(want)) => name.is_none() && id == *want,
-            Some(ResKey::Name(want)) => name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(want)),
+            Some(ResKey::Name(want)) => name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(want)),
         };
         // type -> name -> language -> data
         let mut found = Vec::new();
         for (tid, tname, t) in &root.entries {
-            let ResourceEntry::Directory(t) = t else { continue };
+            let ResourceEntry::Directory(t) = t else {
+                continue;
+            };
             if !fits(&r.ty, *tid, tname) {
                 continue;
             }
@@ -1144,7 +1321,9 @@ impl State<'_> {
             }
         }
         let d = found.get(r.nth).ok_or("no such resource")?;
-        let off = pe.get_offset_from_rva(d.offset_to_data).map_err(|e| e.to_string())?;
+        let off = pe
+            .get_offset_from_rva(d.offset_to_data)
+            .map_err(|e| e.to_string())?;
         self.file
             .get(off..off + d.size as usize)
             .map(<[u8]>::to_vec)
@@ -1157,7 +1336,10 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const BUDGET: Budget = Budget { max_instructions: 1000, timeout_us: 1_000_000 };
+    const BUDGET: Budget = Budget {
+        max_instructions: 1000,
+        timeout_us: 1_000_000,
+    };
 
     #[derive(Deserialize)]
     struct Doc {
@@ -1192,7 +1374,11 @@ mod tests {
         f.extend_from_slice(b"PKD!");
         f.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
         for (data, compressed) in blocks {
-            let mut body = if *compressed { zlib(data) } else { data.to_vec() };
+            let mut body = if *compressed {
+                zlib(data)
+            } else {
+                data.to_vec()
+            };
             body.iter_mut().for_each(|b| *b ^= 0x5A);
             let len = body.len() as u32 | if *compressed { 0x8000_0000 } else { 0 };
             f.extend_from_slice(&len.to_le_bytes());
@@ -1224,7 +1410,10 @@ unpack:
     fn container_of_framed_blocks() {
         let text = b"the second file, compressed, repeated repeated repeated".repeat(8);
         let file = container(&[(b"MZ first file", false), (&text, true)]);
-        assert_eq!(unpacked(&file, CONTAINER_RECIPE), vec![b"MZ first file".to_vec(), text]);
+        assert_eq!(
+            unpacked(&file, CONTAINER_RECIPE),
+            vec![b"MZ first file".to_vec(), text]
+        );
     }
 
     #[test]
@@ -1233,7 +1422,9 @@ unpack:
         let last = file.len() - 1;
         file.truncate(last); // block runs past the end
         let (outcome, _) = run(&file, &steps(CONTAINER_RECIPE), BUDGET);
-        let Outcome::Failed(e) = outcome else { panic!("{outcome:?}") };
+        let Outcome::Failed(e) = outcome else {
+            panic!("{outcome:?}")
+        };
         assert!(e.contains("past the end"), "{e}");
         let (outcome, _) = run(b"no magic here", &steps(CONTAINER_RECIPE), BUDGET);
         assert!(matches!(outcome, Outcome::Failed(e) if e.contains("not found")));
@@ -1306,9 +1497,21 @@ unpack:
 
     #[test]
     fn loops_and_steps_are_bounded() {
-        let (outcome, _) = run(b"x", &steps("unpack:\n  - repeat: {while: 1, max: 10, steps: [{set: {a: 1}}]}\n  - emit: file\n"), BUDGET);
+        let (outcome, _) = run(
+            b"x",
+            &steps(
+                "unpack:\n  - repeat: {while: 1, max: 10, steps: [{set: {a: 1}}]}\n  - emit: file\n",
+            ),
+            BUDGET,
+        );
         assert!(matches!(outcome, Outcome::Failed(e) if e.contains("after 10 iterations")));
-        let (outcome, _) = run(b"x", &steps("unpack:\n  - repeat: {while: 1, max: 100000000, steps: [{set: {a: 1}}]}\n  - emit: file\n"), BUDGET);
+        let (outcome, _) = run(
+            b"x",
+            &steps(
+                "unpack:\n  - repeat: {while: 1, max: 100000000, steps: [{set: {a: 1}}]}\n  - emit: file\n",
+            ),
+            BUDGET,
+        );
         assert!(matches!(outcome, Outcome::Failed(e) if e.contains("steps")));
     }
 
@@ -1326,8 +1529,12 @@ unpack:
             0xE9, 0xEB, 0x0F, 0x00, 0x00, // jmp 0x402000
         ];
         let packed: Vec<u8> = ORIGINAL.iter().map(|b| b ^ 0x5A).collect();
-        let sections: [(&str, u32, &[u8], u32); 2] = [(".text", 0x1000, &stub, 0x6000_0020), (".data", 0x2000, &packed, 0xE000_0020)];
-        let put32 = |d: &mut Vec<u8>, o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        let sections: [(&str, u32, &[u8], u32); 2] = [
+            (".text", 0x1000, &stub, 0x6000_0020),
+            (".data", 0x2000, &packed, 0xE000_0020),
+        ];
+        let put32 =
+            |d: &mut Vec<u8>, o: usize, v: u32| d[o..o + 4].copy_from_slice(&v.to_le_bytes());
         let mut d = vec![0u8; 0x200];
         d[..2].copy_from_slice(b"MZ");
         put32(&mut d, 0x3C, 0x40);
@@ -1366,7 +1573,9 @@ unpack:
     /// 0x3000 bytes, copies the `payload` from `.data` (0x402000) there XORing
     /// every byte with `key`, and jumps to `allocation + entry`.
     fn alloc_loader_pe(payload: &[u8], key: u8, entry: u32) -> Vec<u8> {
-        let mut stub = vec![0x6A, 0x40, 0x68, 0x00, 0x30, 0x00, 0x00, 0x68, 0x00, 0x30, 0x00, 0x00, 0x6A, 0x00]; // VirtualAlloc(0, 0x3000, 0x3000, 0x40)
+        let mut stub = vec![
+            0x6A, 0x40, 0x68, 0x00, 0x30, 0x00, 0x00, 0x68, 0x00, 0x30, 0x00, 0x00, 0x6A, 0x00,
+        ]; // VirtualAlloc(0, 0x3000, 0x3000, 0x40)
         stub.extend_from_slice(&[0xFF, 0x15, 0x50, 0x50, 0x40, 0x00]); // call [0x405050]
         stub.extend_from_slice(&[0x89, 0xC3, 0x89, 0xC7]); // mov ebx, eax / mov edi, eax
         stub.extend_from_slice(&[0xBE, 0x00, 0x20, 0x40, 0x00]); // mov esi, 0x402000
@@ -1388,8 +1597,11 @@ unpack:
         idata[0x60..0x6C].copy_from_slice(b"kernel32.dll");
         idata[0x72..0x7E].copy_from_slice(b"VirtualAlloc");
 
-        let sections: [(&str, u32, &[u8], u32); 3] =
-            [(".text", 0x1000, &stub, 0x6000_0020), (".data", 0x2000, &packed, 0xC000_0040), (".idata", 0x5000, &idata, 0xC000_0040)];
+        let sections: [(&str, u32, &[u8], u32); 3] = [
+            (".text", 0x1000, &stub, 0x6000_0020),
+            (".data", 0x2000, &packed, 0xC000_0040),
+            (".idata", 0x5000, &idata, 0xC000_0040),
+        ];
         let mut d = vec![0u8; 0x200];
         d[..2].copy_from_slice(b"MZ");
         put(&mut d, 0x3C, 0x40);
@@ -1498,11 +1710,17 @@ unpack:
         let _ = eng.emu_from(ep, 5_000_000, 2_000);
         assert!(eng.wx_hit.is_none() && eng.wrote_code());
         assert!(eng.continue_unpacking(5_000_000, 200_000));
-        assert_eq!(eng.wx_alloc_hit, Some(crate::unpacker::apicalls::ALLOC_BASE + 0x1000));
+        assert_eq!(
+            eng.wx_alloc_hit,
+            Some(crate::unpacker::apicalls::ALLOC_BASE + 0x1000)
+        );
 
         // A program that only computes (no code written) gets no extension.
         let mut plain = emulate(&xor_packed_pe());
-        assert!(!plain.continue_unpacking(5_000_000, 200_000), "already unpacked: nothing to continue");
+        assert!(
+            !plain.continue_unpacking(5_000_000, 200_000),
+            "already unpacked: nothing to continue"
+        );
         assert!(plain.wx_hit.is_some());
     }
 
@@ -1513,16 +1731,32 @@ unpack:
         assert_eq!(eng.wx_alloc_hit, Some(base + 0x1000));
         let pe = eng.alloc_payload().unwrap().pe.expect("the mapped PE");
         assert!(pe.starts_with(b"MZ"));
-        assert_eq!(u32::from_le_bytes(pe[0x68..0x6C].try_into().unwrap()), 0x1000, "entry point = where it jumped");
+        assert_eq!(
+            u32::from_le_bytes(pe[0x68..0x6C].try_into().unwrap()),
+            0x1000,
+            "entry point = where it jumped"
+        );
 
         // The same through a recipe.
-        let out = unpacked(&alloc_loader_pe(&mapped_image(), 0, 0x1000), "unpack:\n  - run_until: {write_execute: true, max_instructions: 200000}\n  - check: ip == 0x20001000\n  - dump_alloc\n");
-        assert!(out[0].starts_with(b"MZ") && out[0].len() >= 0x400, "{} bytes", out[0].len());
+        let out = unpacked(
+            &alloc_loader_pe(&mapped_image(), 0, 0x1000),
+            "unpack:\n  - run_until: {write_execute: true, max_instructions: 200000}\n  - check: ip == 0x20001000\n  - dump_alloc\n",
+        );
+        assert!(
+            out[0].starts_with(b"MZ") && out[0].len() >= 0x400,
+            "{} bytes",
+            out[0].len()
+        );
     }
 
     #[test]
     fn iocs_keep_only_decrypted_hosts_urls_and_paths() {
-        let mut mem: Vec<u8> = [&b"xx 10.0.0.5:4444 yy\0buffer.size\0evil-c2.xyz\0https://a.b.ru/x?y=1 \0"[..], br"C:\ProgramData\svc.exe", b"\0\0"].concat();
+        let mut mem: Vec<u8> = [
+            &b"xx 10.0.0.5:4444 yy\0buffer.size\0evil-c2.xyz\0https://a.b.ru/x?y=1 \0"[..],
+            br"C:\ProgramData\svc.exe",
+            b"\0\0",
+        ]
+        .concat();
         mem.extend("c2.example.com".encode_utf16().flat_map(u16::to_le_bytes));
         mem.extend_from_slice(b"\0\0in.file.com\0");
         let file = b"header in.file.com trailer";
@@ -1530,10 +1764,22 @@ unpack:
         assert!(got.contains(&"10.0.0.5:4444".to_string()), "{got:?}");
         assert!(got.contains(&"evil-c2.xyz".to_string()), "{got:?}");
         assert!(got.contains(&"https://a.b.ru/x?y=1".to_string()), "{got:?}");
-        assert!(got.contains(&r"C:\ProgramData\svc.exe".to_string()), "{got:?}");
-        assert!(got.contains(&"c2.example.com".to_string()), "UTF-16: {got:?}");
-        assert!(!got.iter().any(|v| v == "buffer.size"), "code words are not hosts: {got:?}");
-        assert!(!got.iter().any(|v| v == "in.file.com"), "values in the file itself are left out: {got:?}");
+        assert!(
+            got.contains(&r"C:\ProgramData\svc.exe".to_string()),
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&"c2.example.com".to_string()),
+            "UTF-16: {got:?}"
+        );
+        assert!(
+            !got.iter().any(|v| v == "buffer.size"),
+            "code words are not hosts: {got:?}"
+        );
+        assert!(
+            !got.iter().any(|v| v == "in.file.com"),
+            "values in the file itself are left out: {got:?}"
+        );
     }
 
     #[test]
@@ -1553,10 +1799,20 @@ unpack:
         assert_eq!(out[0], [0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90]);
         let dump = &out[1];
         assert!(dump.starts_with(b"MZ"));
-        assert_eq!(u32::from_le_bytes(dump[0x68..0x6C].try_into().unwrap()), 0x2000, "dump entry point = the decrypted code");
+        assert_eq!(
+            u32::from_le_bytes(dump[0x68..0x6C].try_into().unwrap()),
+            0x2000,
+            "dump entry point = the decrypted code"
+        );
 
         // The same stub never calls an API: a recipe waiting for one fails.
-        let (outcome, _) = run(&pe, &steps("unpack:\n  - run_until: {api: [VirtualProtect], max_instructions: 200}\n  - dump\n"), BUDGET);
+        let (outcome, _) = run(
+            &pe,
+            &steps(
+                "unpack:\n  - run_until: {api: [VirtualProtect], max_instructions: 200}\n  - dump\n",
+            ),
+            BUDGET,
+        );
         assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
     }
 
@@ -1575,14 +1831,25 @@ unpack:
   - emit: packed
 "#,
         );
-        assert_eq!(out, vec![vec![0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90]]);
+        assert_eq!(
+            out,
+            vec![vec![0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90]]
+        );
     }
 
     #[test]
     fn pe_values_need_a_pe() {
-        let (outcome, _) = run(b"plain text", &steps("unpack:\n  - section: {name: .text, as: s}\n  - emit: s\n"), BUDGET);
+        let (outcome, _) = run(
+            b"plain text",
+            &steps("unpack:\n  - section: {name: .text, as: s}\n  - emit: s\n"),
+            BUDGET,
+        );
         assert!(matches!(outcome, Outcome::Failed(e) if e.contains("not a PE")));
-        let (outcome, _) = run(b"plain text", &steps("unpack:\n  - set: {o: rva2off(0x1000)}\n  - emit: file\n"), BUDGET);
+        let (outcome, _) = run(
+            b"plain text",
+            &steps("unpack:\n  - set: {o: rva2off(0x1000)}\n  - emit: file\n"),
+            BUDGET,
+        );
         assert!(matches!(outcome, Outcome::Failed(e) if e.contains("not a PE")));
     }
 }

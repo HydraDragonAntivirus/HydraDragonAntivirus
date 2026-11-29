@@ -400,7 +400,16 @@ pub fn get_allowed_addr_ranges(cfg: &UnpackerConfig) -> Vec<(u64, u64)> {
 
 /// Known packer names we look for in YARA rule identifiers.
 const PACKER_NAMES: &[&str] = &[
-    "upx", "petite", "mew", "mpress", "aspack", "fsg", "pecompact", "upack", "yzpack", "vmprotect",
+    "upx",
+    "petite",
+    "mew",
+    "mpress",
+    "aspack",
+    "fsg",
+    "pecompact",
+    "upack",
+    "yzpack",
+    "vmprotect",
 ];
 
 /// Identify the packer used by a PE file by scanning it with YARA rules.
@@ -449,8 +458,8 @@ fn scan_with_rules(file_data: &[u8], rules: &Rules) -> UnpackerResult<(String, V
 pub fn identify_packer(file_path: &str, yara_path: &str) -> UnpackerResult<(String, Vec<String>)> {
     let yrc_bytes = std::fs::read(yara_path)?;
     let file_data = std::fs::read(file_path)?;
-    let rules = Rules::deserialize(&yrc_bytes)
-        .map_err(|e| UnpackerError::YaraError(e.to_string()))?;
+    let rules =
+        Rules::deserialize(&yrc_bytes).map_err(|e| UnpackerError::YaraError(e.to_string()))?;
     scan_with_rules(&file_data, &rules)
 }
 
@@ -460,7 +469,7 @@ pub fn identify_packer_from_bytes(
     file_data: &[u8],
     yrc_bytes: &[u8],
 ) -> UnpackerResult<(String, Vec<String>)> {
-    let rules = Rules::deserialize(yrc_bytes)
-        .map_err(|e| UnpackerError::YaraError(e.to_string()))?;
+    let rules =
+        Rules::deserialize(yrc_bytes).map_err(|e| UnpackerError::YaraError(e.to_string()))?;
     scan_with_rules(file_data, &rules)
 }

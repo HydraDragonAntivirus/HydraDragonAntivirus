@@ -448,7 +448,9 @@ mod tests {
     /// (`convert ... -define icon:auto-resize=16,32,48,64,256`).
     #[test]
     fn extracts_every_icon_from_clamav_test_exe() {
-        let Some(bytes) = clamav_test_exe() else { return };
+        let Some(bytes) = clamav_test_exe() else {
+            return;
+        };
         let pe = pefile_rs::PE::parse(&bytes).expect("test.exe must parse");
 
         let icons = extract_icons(&pe);
@@ -474,7 +476,9 @@ mod tests {
 
     #[test]
     fn every_extracted_icon_yields_both_fingerprints() {
-        let Some(bytes) = clamav_test_exe() else { return };
+        let Some(bytes) = clamav_test_exe() else {
+            return;
+        };
         let pe = pefile_rs::PE::parse(&bytes).expect("test.exe must parse");
 
         let prints: Vec<IconFingerprints> = extract_icons(&pe)
@@ -500,7 +504,9 @@ mod tests {
 
     #[test]
     fn dhash_is_stable_and_distance_is_hamming() {
-        let Some(bytes) = clamav_test_exe() else { return };
+        let Some(bytes) = clamav_test_exe() else {
+            return;
+        };
         let pe = pefile_rs::PE::parse(&bytes).expect("test.exe must parse");
         let icons = extract_icons(&pe);
         let Some(icon) = icons.first() else { return };
@@ -554,7 +560,6 @@ mod tests {
         })
         .expect("mirrored ramp must hash");
 
-
         assert!(dhash_distance(a.dhash, b.dhash) > 0);
     }
 
@@ -570,7 +575,9 @@ mod tests {
             })
             .collect();
         let darker: Vec<u8> = base
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [(p[0] as u32 * 3 / 4) as u8, p[1], p[2], 0xff])
             .collect();
 

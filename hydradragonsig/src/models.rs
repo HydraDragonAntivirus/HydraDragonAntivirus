@@ -37,8 +37,7 @@ pub enum Verdict {
 }
 
 /// SDK-style scan result codes for programmatic integration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ScanResultCode {
     #[default]
     Ok = 0,
@@ -213,7 +212,6 @@ pub struct ScanStatistics {
     /// Signature database records used
     pub signature_records_used: u32,
 }
-
 
 impl Verdict {
     pub fn label(self) -> &'static str {
@@ -556,18 +554,30 @@ impl ParentInfo {
 
     fn set_elf(&mut self, elf: &crate::scanner::elf::ElfInfo) {
         self.elf_imports = elf.imports.clone();
-        self.features.insert("elf_import_count".into(), elf.imports.len() as f64);
-        self.features.insert("elf_export_count".into(), elf.exports.len() as f64);
-        self.features.insert("elf_section_count".into(), elf.sections.len() as f64);
-        self.features.insert("elf_rwx_segment_count".into(), elf.rwx_segment_count() as f64);
+        self.features
+            .insert("elf_import_count".into(), elf.imports.len() as f64);
+        self.features
+            .insert("elf_export_count".into(), elf.exports.len() as f64);
+        self.features
+            .insert("elf_section_count".into(), elf.sections.len() as f64);
+        self.features.insert(
+            "elf_rwx_segment_count".into(),
+            elf.rwx_segment_count() as f64,
+        );
     }
 
     fn set_pe(&mut self, pe: &PeInfo) {
         self.imports = pe.imports.iter().map(|i| i.to_ascii_lowercase()).collect();
-        self.features.insert("pe_import_count".into(), pe.imports.len() as f64);
-        self.features.insert("pe_export_count".into(), pe.exports.len() as f64);
-        self.features.insert("pe_section_count".into(), pe.sections.len() as f64);
-        self.features.insert("pe_suspicious_import_count".into(), pe.suspicious_imports.len() as f64);
+        self.features
+            .insert("pe_import_count".into(), pe.imports.len() as f64);
+        self.features
+            .insert("pe_export_count".into(), pe.exports.len() as f64);
+        self.features
+            .insert("pe_section_count".into(), pe.sections.len() as f64);
+        self.features.insert(
+            "pe_suspicious_import_count".into(),
+            pe.suspicious_imports.len() as f64,
+        );
     }
 }
 
@@ -787,14 +797,16 @@ pub struct MitreTechnique {
     pub confidence: u8,
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn matches_type_normalizes_db_names_as_written() {
-        let info = FileTypeInfo { tags: vec!["my_type_zip".to_string()], ..FileTypeInfo::default() };
+        let info = FileTypeInfo {
+            tags: vec!["my_type_zip".to_string()],
+            ..FileTypeInfo::default()
+        };
         assert!(info.matches_type("MY_TYPE_ZIP"));
         assert!(info.matches_type("my-type-zip"));
         assert!(!info.matches_type("MY_TYPE_PDF"));

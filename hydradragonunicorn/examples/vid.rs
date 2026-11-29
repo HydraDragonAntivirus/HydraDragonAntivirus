@@ -10,8 +10,8 @@ use std::process;
 use std::str::FromStr;
 
 use hydradragonunicorn::unpacker::vid::{
-    emulate_and_dump, parse_rva, rebuild_imports_from_dump, validate_section_name, SectionSelector,
-    VidConfig, VidEmulationConfig,
+    SectionSelector, VidConfig, VidEmulationConfig, emulate_and_dump, parse_rva,
+    rebuild_imports_from_dump, validate_section_name,
 };
 
 fn print_usage(prog: &str) {
@@ -218,7 +218,10 @@ fn main() {
 
     if let Some(ref raw_out) = dump_raw_path {
         if let Err(err) = fs::write(raw_out, &dump.module_snapshot) {
-            eprintln!("Failed to write raw emulator dump `{}`: {err}", raw_out.display());
+            eprintln!(
+                "Failed to write raw emulator dump `{}`: {err}",
+                raw_out.display()
+            );
             process::exit(1);
         }
         println!(
@@ -295,7 +298,10 @@ fn main() {
         && !parent.as_os_str().is_empty()
     {
         if let Err(err) = fs::create_dir_all(parent) {
-            eprintln!("Failed to create output directory `{}`: {err}", parent.display());
+            eprintln!(
+                "Failed to create output directory `{}`: {err}",
+                parent.display()
+            );
             process::exit(1);
         }
     }

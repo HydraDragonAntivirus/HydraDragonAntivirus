@@ -24,7 +24,11 @@ pub(crate) struct Sec {
 impl Sec {
     /// End RVA as the loader maps it.
     pub fn mem_end(&self) -> u32 {
-        self.va.saturating_add(if self.vsize != 0 { self.vsize } else { self.raw_size })
+        self.va.saturating_add(if self.vsize != 0 {
+            self.vsize
+        } else {
+            self.raw_size
+        })
     }
     /// End RVA as hooks and VA lookups see it (larger of the two sizes).
     pub fn span_end(&self) -> u32 {
@@ -42,7 +46,8 @@ fn rd16(d: &[u8], o: usize) -> Option<u16> {
     d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
 }
 fn rd32(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    d.get(o..o + 4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 pub(crate) fn wr32(d: &mut [u8], o: usize, v: u32) -> Result<(), String> {
     d.get_mut(o..o + 4)
@@ -52,7 +57,11 @@ pub(crate) fn wr32(d: &mut [u8], o: usize, v: u32) -> Result<(), String> {
 }
 
 fn align_up(v: u32, a: u32) -> u32 {
-    if a <= 1 { v } else { v.div_ceil(a).saturating_mul(a) }
+    if a <= 1 {
+        v
+    } else {
+        v.div_ceil(a).saturating_mul(a)
+    }
 }
 
 pub(crate) fn layout(d: &[u8]) -> Result<Layout, String> {
@@ -80,7 +89,14 @@ pub(crate) fn layout(d: &[u8]) -> Result<Layout, String> {
     if sec_off + nsec * 40 > d.len() {
         return Err(bad("section table outside the file"));
     }
-    Ok(Layout { opt_off, sec_off, nsec, file_align, sect_align, is64 })
+    Ok(Layout {
+        opt_off,
+        sec_off,
+        nsec,
+        file_align,
+        sect_align,
+        is64,
+    })
 }
 
 pub(crate) fn sections(d: &[u8], l: &Layout) -> Vec<Sec> {
@@ -105,7 +121,9 @@ pub(crate) fn section_of_rva(secs: &[Sec], rva: u32) -> Option<Sec> {
 
 /// File offset of `len` bytes at `rva`, all inside one section's raw data.
 pub(crate) fn rva_to_offset(secs: &[Sec], rva: u32, len: usize) -> Option<usize> {
-    let s = secs.iter().find(|s| rva >= s.va && rva < s.va.saturating_add(s.raw_size))?;
+    let s = secs
+        .iter()
+        .find(|s| rva >= s.va && rva < s.va.saturating_add(s.raw_size))?;
     let rel = (rva - s.va) as usize;
     (rel + len <= s.raw_size as usize).then_some(s.raw_ptr as usize + rel)
 }
@@ -137,7 +155,10 @@ fn clear_dangling_security_dir(d: &mut [u8], l: &Layout) -> Result<(), String> {
         return Ok(());
     }
     let e = dd + 4 * 8;
-    let (off, size) = (rd32(d, e).unwrap_or(0) as usize, rd32(d, e + 4).unwrap_or(0) as usize);
+    let (off, size) = (
+        rd32(d, e).unwrap_or(0) as usize,
+        rd32(d, e + 4).unwrap_or(0) as usize,
+    );
     if off != 0 && off.saturating_add(size) > d.len() {
         wr32(d, e, 0)?;
         wr32(d, e + 4, 0)?;
@@ -186,7 +207,9 @@ pub(crate) fn truncate_at(d: &mut Vec<u8>, off: usize) -> Result<(), String> {
         }
     }
     let cut_sec = secs.iter().find(|s| {
-        s.raw_size > 0 && (s.raw_ptr as usize) < off && off < s.raw_ptr as usize + s.raw_size as usize
+        s.raw_size > 0
+            && (s.raw_ptr as usize) < off
+            && off < s.raw_ptr as usize + s.raw_size as usize
     });
     match cut_sec {
         Some(s) => {
@@ -220,7 +243,11 @@ pub(crate) fn remove_section(d: &mut Vec<u8>, index: usize) -> Result<(), String
     if index + 1 != l.nsec {
         return Err(format!("section {index} is not the last section"));
     }
-    if s.raw_size == 0 || secs.iter().any(|o| o.index != index && o.raw_ptr > s.raw_ptr) {
+    if s.raw_size == 0
+        || secs
+            .iter()
+            .any(|o| o.index != index && o.raw_ptr > s.raw_ptr)
+    {
         // No data of its own, or data not at the end: drop only the header.
         let mut l = l;
         drop_tail_sections(d, &mut l, index)?;

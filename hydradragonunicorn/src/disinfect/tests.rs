@@ -131,7 +131,10 @@ fn assert_repaired(data: &[u8]) {
 
 #[test]
 fn non_pe_is_not_infected() {
-    assert_eq!(disinfect_bytes(b"not a PE file at all"), DisinfectOutcome::NotInfected);
+    assert_eq!(
+        disinfect_bytes(b"not a PE file at all"),
+        DisinfectOutcome::NotInfected
+    );
 }
 
 #[test]
@@ -140,16 +143,27 @@ fn clean_pe_is_not_infected() {
     t.resize(0x40, 0x90);
     let pe = build_pe(&[(".text", 0x1000, t, CODE)], 0x1000, 0);
     let rules = DisinfectRules::from_yaml_str(STORED_RULES).unwrap();
-    assert_eq!(disinfect_bytes_with(&pe, &rules), DisinfectOutcome::NotInfected);
+    assert_eq!(
+        disinfect_bytes_with(&pe, &rules),
+        DisinfectOutcome::NotInfected
+    );
     assert_eq!(disinfect_bytes(&pe), DisinfectOutcome::NotInfected);
 }
 
 #[test]
 fn stored_original_code_is_restored() {
-    let pe = build_pe(&[text_infected(), (".vir", 0x2000, stored_virus(5), VIRUS)], 0x2000, 0);
+    let pe = build_pe(
+        &[text_infected(), (".vir", 0x2000, stored_virus(5), VIRUS)],
+        0x2000,
+        0,
+    );
     let rules = DisinfectRules::from_yaml_str(STORED_RULES).unwrap();
     match disinfect_bytes_with(&pe, &rules) {
-        DisinfectOutcome::Disinfected { malware_name, data, removed_bytes } => {
+        DisinfectOutcome::Disinfected {
+            malware_name,
+            data,
+            removed_bytes,
+        } => {
             assert_eq!(malware_name, "Test.Stored");
             assert_eq!(removed_bytes, 0x200);
             assert_repaired(&data);
@@ -160,19 +174,32 @@ fn stored_original_code_is_restored() {
 
 #[test]
 fn patient_zero_is_not_repairable() {
-    let pe = build_pe(&[text_infected(), (".vir", 0x2000, stored_virus(0), VIRUS)], 0x2000, 0);
+    let pe = build_pe(
+        &[text_infected(), (".vir", 0x2000, stored_virus(0), VIRUS)],
+        0x2000,
+        0,
+    );
     let rules = DisinfectRules::from_yaml_str(STORED_RULES).unwrap();
     match disinfect_bytes_with(&pe, &rules) {
-        DisinfectOutcome::NotRepairable { reason, .. } => assert!(reason.contains("patient zero"), "{reason}"),
+        DisinfectOutcome::NotRepairable { reason, .. } => {
+            assert!(reason.contains("patient zero"), "{reason}")
+        }
         o => panic!("unexpected outcome {o:?}"),
     }
 }
 
 #[test]
 fn code_restored_by_the_virus_is_recovered_by_emulation() {
-    let pe = build_pe(&[text_infected(), (".vir", 0x2000, returning_virus(), VIRUS)], 0x2000, 0x1234);
+    let pe = build_pe(
+        &[text_infected(), (".vir", 0x2000, returning_virus(), VIRUS)],
+        0x2000,
+        0x1234,
+    );
     let rules = DisinfectRules::from_yaml_str(RETURNING_RULES).unwrap();
-    assert_eq!(detect_bytes_with(&pe, &rules).as_deref(), Some("Test.Returning"));
+    assert_eq!(
+        detect_bytes_with(&pe, &rules).as_deref(),
+        Some("Test.Returning")
+    );
     match disinfect_bytes_with(&pe, &rules) {
         DisinfectOutcome::Disinfected { data, .. } => {
             assert_repaired(&data);
@@ -190,9 +217,10 @@ fn truncate_inside_last_section_keeps_headers_consistent() {
     text.resize(0x200, 0x90);
     text.extend_from_slice(&stored_virus(5));
     let pe = build_pe(&[(".text", 0x1000, text, VIRUS)], 0x1200, 0);
-    let rules = DisinfectRules::from_yaml_str(
-        &STORED_RULES.replace("- action: remove_virus_section", "- {action: truncate_at, at: {mode: virus_offset}}"),
-    )
+    let rules = DisinfectRules::from_yaml_str(&STORED_RULES.replace(
+        "- action: remove_virus_section",
+        "- {action: truncate_at, at: {mode: virus_offset}}",
+    ))
     .unwrap();
     match disinfect_bytes_with(&pe, &rules) {
         DisinfectOutcome::Disinfected { data, .. } => {
@@ -212,13 +240,14 @@ fn sality_definition_matches_the_killvirus_signatures() {
     let sality = DisinfectRules::builtin().only("W32.Sality.PE");
     let rule = &sality.rules[0];
     let sig1 = [
-        0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0x8B, 0xC5, 0x81, 0xED, 0x05, 0x10, 0x40, 0x00, 0x8A, 0x9D, 0x73, 0x27,
-        0x40, 0x00, 0x84, 0xDB, 0x74, 0x13, 0x81, 0xC4,
+        0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0x8B, 0xC5, 0x81, 0xED, 0x05, 0x10, 0x40, 0x00, 0x8A,
+        0x9D, 0x73, 0x27, 0x40, 0x00, 0x84, 0xDB, 0x74, 0x13, 0x81, 0xC4,
     ];
     let sig2 = [
-        0x89, 0x85, 0x54, 0x12, 0x40, 0x00, 0xEB, 0x19, 0xC7, 0x85, 0x4D, 0x14, 0x40, 0x00, 0x22, 0x22, 0x22, 0x22,
-        0xC7, 0x85, 0x3A, 0x14, 0x40, 0x00, 0x33, 0x33, 0x33, 0x33, 0xE9, 0x82, 0x00, 0x00, 0x00, 0x33, 0xDB, 0x64,
-        0x67, 0x8B, 0x1E, 0x30, 0x00, 0x85, 0xDB, 0x78, 0x0E, 0x8B, 0x5B, 0x0C,
+        0x89, 0x85, 0x54, 0x12, 0x40, 0x00, 0xEB, 0x19, 0xC7, 0x85, 0x4D, 0x14, 0x40, 0x00, 0x22,
+        0x22, 0x22, 0x22, 0xC7, 0x85, 0x3A, 0x14, 0x40, 0x00, 0x33, 0x33, 0x33, 0x33, 0xE9, 0x82,
+        0x00, 0x00, 0x00, 0x33, 0xDB, 0x64, 0x67, 0x8B, 0x1E, 0x30, 0x00, 0x85, 0xDB, 0x78, 0x0E,
+        0x8B, 0x5B, 0x0C,
     ];
     let mut buf = vec![0u8; 0x100];
     buf[..sig1.len()].copy_from_slice(&sig1);
@@ -305,20 +334,24 @@ fn epo_section_scan_and_call_function_decrypt_in_place() {
         0x8B, 0x4C, 0x24, 0x04, // mov ecx, [esp+4]
         0x8B, 0x54, 0x24, 0x08, // mov edx, [esp+8]
         0x8A, 0x44, 0x24, 0x0C, // mov al,  [esp+12]
-        0x85, 0xD2,             // test edx, edx
-        0x74, 0x0B,             // jz +11
-        0xC0, 0x09, 0x03,       // ror byte ptr [ecx], 3
-        0x28, 0x01,             // sub [ecx], al
-        0xFE, 0xC0,             // inc al
-        0x41,                   // inc ecx
-        0x4A,                   // dec edx
-        0x75, 0xF5,             // jnz -11
-        0xC3,                   // ret
+        0x85, 0xD2, // test edx, edx
+        0x74, 0x0B, // jz +11
+        0xC0, 0x09, 0x03, // ror byte ptr [ecx], 3
+        0x28, 0x01, // sub [ecx], al
+        0xFE, 0xC0, // inc al
+        0x41, // inc ecx
+        0x4A, // dec edx
+        0x75, 0xF5, // jnz -11
+        0xC3, // ret
     ]);
     vir.resize(0x40, 0);
     vir.extend_from_slice(&encrypted);
 
-    let pe = build_pe(&[(".text", 0x1000, text, CODE), (".vir", 0x2000, vir, VIRUS)], 0x1000, 0);
+    let pe = build_pe(
+        &[(".text", 0x1000, text, CODE), (".vir", 0x2000, vir, VIRUS)],
+        0x1000,
+        0,
+    );
     let yaml = r#"
 viruses:
   - name: Test.EPO.RollingDecrypt
@@ -342,12 +375,22 @@ viruses:
 "#;
     let rules = DisinfectRules::from_yaml_str(yaml).unwrap();
     match disinfect_bytes_with(&pe, &rules) {
-        DisinfectOutcome::Disinfected { malware_name, data, .. } => {
+        DisinfectOutcome::Disinfected {
+            malware_name, data, ..
+        } => {
             assert_eq!(malware_name, "Test.EPO.RollingDecrypt");
             let l = pe::layout(&data).unwrap();
             assert_eq!(l.nsec, 1, "virus section removed");
-            assert_eq!(pe::entry_point(&data, &l), 0x1000, "EPO preserved original entry point");
-            assert_eq!(&data[0x220..0x225], &orig_call, "rolling-encrypted CALL bytes restored");
+            assert_eq!(
+                pe::entry_point(&data, &l),
+                0x1000,
+                "EPO preserved original entry point"
+            );
+            assert_eq!(
+                &data[0x220..0x225],
+                &orig_call,
+                "rolling-encrypted CALL bytes restored"
+            );
         }
         o => panic!("unexpected outcome {o:?}"),
     }
@@ -368,19 +411,19 @@ fn x64_last_section_call_function_scratch_and_return_rva() {
     vir.extend_from_slice(&(ORIGINAL.len() as u32).to_le_bytes()); // +0x10 len = 6
     vir.resize(0x20, 0);
     vir.extend_from_slice(&[
-        0xB0, 0xA5,                   // mov al, 0xA5
-        0x45, 0x85, 0xC0,             // test r8d, r8d
-        0x74, 0x16,                   // jz +22
-        0x44, 0x8A, 0x0A,             // mov r9b, [rdx]
-        0x41, 0x30, 0xC1,             // xor r9b, al
-        0x44, 0x88, 0x09,             // mov [rcx], r9b
-        0xFE, 0xC0,                   // inc al
-        0x48, 0xFF, 0xC2,             // inc rdx
-        0x48, 0xFF, 0xC1,             // inc rcx
-        0x49, 0xFF, 0xC8,             // dec r8
-        0x75, 0xEA,                   // jnz -22
+        0xB0, 0xA5, // mov al, 0xA5
+        0x45, 0x85, 0xC0, // test r8d, r8d
+        0x74, 0x16, // jz +22
+        0x44, 0x8A, 0x0A, // mov r9b, [rdx]
+        0x41, 0x30, 0xC1, // xor r9b, al
+        0x44, 0x88, 0x09, // mov [rcx], r9b
+        0xFE, 0xC0, // inc al
+        0x48, 0xFF, 0xC2, // inc rdx
+        0x48, 0xFF, 0xC1, // inc rcx
+        0x49, 0xFF, 0xC8, // dec r8
+        0x75, 0xEA, // jnz -22
         0xB8, 0x00, 0x10, 0x00, 0x00, // mov eax, 0x1000
-        0xC3,                         // ret
+        0xC3, // ret
     ]);
     vir.resize(0x50, 0);
     vir.extend_from_slice(&encrypted); // +0x50
@@ -409,7 +452,9 @@ viruses:
 "#;
     let rules = DisinfectRules::from_yaml_str(yaml).unwrap();
     match disinfect_bytes_with(&pe, &rules) {
-        DisinfectOutcome::Disinfected { malware_name, data, .. } => {
+        DisinfectOutcome::Disinfected {
+            malware_name, data, ..
+        } => {
             assert_eq!(malware_name, "Test.X64.ScratchDecrypt");
             let l = pe::layout(&data).unwrap();
             assert_eq!(l.nsec, 1);
@@ -455,9 +500,15 @@ viruses:
     // 2) Infinite loop (`EB FE`) inside `func` stops at `max_instructions: 64` -> NotRepairable.
     let mut runaway = MAGIC.to_vec();
     runaway.extend_from_slice(&[0xEB, 0xFE]); // jmp $
-    let bad_pe = build_pe(&[text_infected(), (".vir", 0x2000, runaway, VIRUS)], 0x1000, 0);
+    let bad_pe = build_pe(
+        &[text_infected(), (".vir", 0x2000, runaway, VIRUS)],
+        0x1000,
+        0,
+    );
     match disinfect_bytes_with(&bad_pe, &rules) {
-        DisinfectOutcome::NotRepairable { reason, .. } => assert!(reason.contains("call_function failed"), "{reason}"),
+        DisinfectOutcome::NotRepairable { reason, .. } => {
+            assert!(reason.contains("call_function failed"), "{reason}")
+        }
         o => panic!("unexpected outcome {o:?}"),
     }
 }

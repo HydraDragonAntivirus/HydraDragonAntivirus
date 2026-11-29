@@ -52,7 +52,10 @@ pub struct PdfInfo {
 
 impl PdfInfo {
     pub fn name_count(&self, name: &str) -> usize {
-        self.names.get(name.trim_start_matches('/')).copied().unwrap_or(0)
+        self.names
+            .get(name.trim_start_matches('/'))
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -87,7 +90,10 @@ fn read_name(b: &[u8], mut at: usize) -> (String, usize, bool) {
     let mut escaped = false;
     while at < b.len() && !is_delim(b[at]) {
         if b[at] == b'#' {
-            let hex = b.get(at + 1..at + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+            let hex = b
+                .get(at + 1..at + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
             if let Some(v) = hex {
                 out.push(v);
                 escaped = true;
@@ -182,11 +188,18 @@ fn literal_string(b: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
 /// A hex `< ... >` string starting at `<`.
 fn hex_string(b: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
     let end = start + 1 + memchr::memchr(b'>', b.get(start + 1..)?)?;
-    let digits: Vec<u8> = b[start + 1..end].iter().copied().filter(u8::is_ascii_hexdigit).collect();
+    let digits: Vec<u8> = b[start + 1..end]
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_hexdigit)
+        .collect();
     let mut out = Vec::with_capacity(digits.len() / 2 + 1);
     for pair in digits.chunks(2) {
         let hi = (pair[0] as char).to_digit(16)?;
-        let lo = pair.get(1).and_then(|c| (*c as char).to_digit(16)).unwrap_or(0);
+        let lo = pair
+            .get(1)
+            .and_then(|c| (*c as char).to_digit(16))
+            .unwrap_or(0);
         out.push((hi * 16 + lo) as u8);
     }
     Some((out, end + 1))
@@ -195,7 +208,12 @@ fn hex_string(b: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
 /// Text of a PDF string (UTF-16BE with BOM, else Latin-1).
 fn pdf_text(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xfe, 0xff]) {
-        let units: Vec<u16> = bytes[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
         return String::from_utf16_lossy(&units);
     }
     bytes.iter().map(|&c| c as char).collect()
@@ -212,12 +230,18 @@ fn value_at(b: &[u8], at: usize) -> Value {
     let at = skip_ws(b, at);
     match b.get(at) {
         Some(b'(') => literal_string(b, at).map_or(Value::None, |(s, _)| Value::Text(s)),
-        Some(b'<') if b.get(at + 1) != Some(&b'<') => hex_string(b, at).map_or(Value::None, |(s, _)| Value::Text(s)),
+        Some(b'<') if b.get(at + 1) != Some(&b'<') => {
+            hex_string(b, at).map_or(Value::None, |(s, _)| Value::Text(s))
+        }
         Some(c) if c.is_ascii_digit() => {
             let rest = &b[at..b.len().min(at + 32)];
             let text = String::from_utf8_lossy(rest);
             let mut parts = text.split_ascii_whitespace();
-            match (parts.next().and_then(|n| n.parse().ok()), parts.next(), parts.next()) {
+            match (
+                parts.next().and_then(|n| n.parse().ok()),
+                parts.next(),
+                parts.next(),
+            ) {
                 (Some(n), Some(_), Some(r)) if r.starts_with('R') => Value::Ref(n),
                 _ => Value::None,
             }
@@ -244,13 +268,22 @@ fn filter_name(n: &str) -> String {
 /// `/Filter /X` or `/Filter [/X /Y]` of a dictionary.
 fn filters_of(dict: &[u8]) -> Vec<String> {
     let all = names(dict);
-    let Some(pos) = all.iter().position(|(n, _, _)| n == "Filter") else { return Vec::new() };
+    let Some(pos) = all.iter().position(|(n, _, _)| n == "Filter") else {
+        return Vec::new();
+    };
     let after = skip_ws(dict, all[pos].1);
     if dict.get(after) == Some(&b'[') {
         let close = memchr::memchr(b']', &dict[after..]).map_or(dict.len(), |c| after + c);
-        names(&dict[after..close]).into_iter().map(|(n, _, _)| filter_name(&n)).take(8).collect()
+        names(&dict[after..close])
+            .into_iter()
+            .map(|(n, _, _)| filter_name(&n))
+            .take(8)
+            .collect()
     } else {
-        all.get(pos + 1).filter(|(_, end, _)| *end <= after + 64).map(|(n, _, _)| vec![filter_name(n)]).unwrap_or_default()
+        all.get(pos + 1)
+            .filter(|(_, end, _)| *end <= after + 64)
+            .map(|(n, _, _)| vec![filter_name(n)])
+            .unwrap_or_default()
     }
 }
 
@@ -258,7 +291,12 @@ fn filters_of(dict: &[u8]) -> Vec<String> {
 fn int_of(dict: &[u8], key: &str) -> Option<usize> {
     let (_, end, _) = names(dict).into_iter().find(|(n, _, _)| n == key)?;
     let at = skip_ws(dict, end);
-    let digits: String = dict[at..].iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).take(12).collect();
+    let digits: String = dict[at..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .map(|&c| c as char)
+        .take(12)
+        .collect();
     digits.parse().ok()
 }
 
@@ -280,13 +318,20 @@ fn inflate(data: &[u8], limit: usize) -> (Vec<u8>, bool) {
 
 fn ascii_hex(data: &[u8], limit: usize) -> Vec<u8> {
     let end = memchr::memchr(b'>', data).unwrap_or(data.len());
-    let digits: Vec<u8> = data[..end].iter().copied().filter(u8::is_ascii_hexdigit).collect();
+    let digits: Vec<u8> = data[..end]
+        .iter()
+        .copied()
+        .filter(u8::is_ascii_hexdigit)
+        .collect();
     digits
         .chunks(2)
         .take(limit)
         .map(|p| {
             let hi = (p[0] as char).to_digit(16).unwrap_or(0);
-            let lo = p.get(1).and_then(|c| (*c as char).to_digit(16)).unwrap_or(0);
+            let lo = p
+                .get(1)
+                .and_then(|c| (*c as char).to_digit(16))
+                .unwrap_or(0);
             (hi * 16 + lo) as u8
         })
         .collect()
@@ -394,7 +439,9 @@ fn find_objects(b: &[u8], from: usize) -> Vec<(u32, usize)> {
     let mut out = Vec::new();
     let mut at = from;
     while out.len() < MAX_OBJECTS {
-        let Some(rel) = memchr::memmem::find(&b[at..], b"obj") else { break };
+        let Some(rel) = memchr::memmem::find(&b[at..], b"obj") else {
+            break;
+        };
         let kw = at + rel;
         at = kw + 3;
         if b.get(kw + 3).is_some_and(|c| !is_delim(*c)) {
@@ -404,7 +451,13 @@ fn find_objects(b: &[u8], from: usize) -> Vec<(u32, usize)> {
         let mut p = kw;
         let back = |p: &mut usize, digits: bool| -> usize {
             let end = *p;
-            while *p > 0 && (if digits { b[*p - 1].is_ascii_digit() } else { b[*p - 1].is_ascii_whitespace() }) {
+            while *p > 0
+                && (if digits {
+                    b[*p - 1].is_ascii_digit()
+                } else {
+                    b[*p - 1].is_ascii_whitespace()
+                })
+            {
                 *p -= 1;
             }
             end - *p
@@ -416,7 +469,12 @@ fn find_objects(b: &[u8], from: usize) -> Vec<(u32, usize)> {
         if back(&mut p, true) == 0 || (p > 0 && !is_delim(b[p - 1])) {
             continue;
         }
-        let Some(num) = std::str::from_utf8(&b[p..num_end]).ok().and_then(|n| n.parse().ok()) else { continue };
+        let Some(num) = std::str::from_utf8(&b[p..num_end])
+            .ok()
+            .and_then(|n| n.parse().ok())
+        else {
+            continue;
+        };
         out.push((num, kw + 3));
     }
     out
@@ -427,7 +485,8 @@ fn split_object(b: &[u8], num: u32, start: usize, end: usize) -> Object {
     let body_end = memchr::memmem::find(region, b"endobj").map_or(end, |e| start + e);
     let body = &b[start..body_end];
     let mut stream = None;
-    if let Some(s) = memchr::memmem::find(body, b"stream").filter(|s| !body[..*s].ends_with(b"end")) {
+    if let Some(s) = memchr::memmem::find(body, b"stream").filter(|s| !body[..*s].ends_with(b"end"))
+    {
         let mut data = start + s + 6;
         if b.get(data) == Some(&b'\r') {
             data += 1;
@@ -436,23 +495,39 @@ fn split_object(b: &[u8], num: u32, start: usize, end: usize) -> Object {
             data += 1;
         }
         let data = data.min(body_end);
-        let stop = memchr::memmem::find(&b[data..body_end], b"endstream").map_or(body_end, |e| data + e);
+        let stop =
+            memchr::memmem::find(&b[data..body_end], b"endstream").map_or(body_end, |e| data + e);
         let mut stop = stop;
         while stop > data && matches!(b[stop - 1], b'\r' | b'\n') {
             stop -= 1;
         }
         stream = Some(data..stop);
-        return Object { num, body: start..start + s, stream };
+        return Object {
+            num,
+            body: start..start + s,
+            stream,
+        };
     }
-    Object { num, body: start..body_end, stream }
+    Object {
+        num,
+        body: start..body_end,
+        stream,
+    }
 }
 
 /// Parse a PDF. `None` when there is no `%PDF-` header in the first KiB.
 pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
     let header = header_offset(bytes)?;
-    let mut info = PdfInfo { header_offset: header, ..Default::default() };
+    let mut info = PdfInfo {
+        header_offset: header,
+        ..Default::default()
+    };
     let vline = &bytes[header + 5..bytes.len().min(header + 16)];
-    let version: String = vline.iter().take_while(|c| c.is_ascii_digit() || **c == b'.').map(|&c| c as char).collect();
+    let version: String = vline
+        .iter()
+        .take_while(|c| c.is_ascii_digit() || **c == b'.')
+        .map(|&c| c as char)
+        .collect();
     info.version = (!version.is_empty()).then_some(version);
 
     let heads = find_objects(bytes, header);
@@ -460,7 +535,10 @@ pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
         .iter()
         .enumerate()
         .map(|(i, &(num, start))| {
-            let end = heads.get(i + 1).map_or(bytes.len(), |n| n.1.saturating_sub(3)).max(start);
+            let end = heads
+                .get(i + 1)
+                .map_or(bytes.len(), |n| n.1.saturating_sub(3))
+                .max(start);
             split_object(bytes, num, start, end)
         })
         .collect();
@@ -473,13 +551,17 @@ pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
     for obj in &objects {
         let dict = &bytes[obj.body.clone()];
         texts.push(dict.to_vec());
-        let Some(range) = obj.stream.clone() else { continue };
+        let Some(range) = obj.stream.clone() else {
+            continue;
+        };
         info.stream_count += 1;
         let filters = filters_of(dict);
         let (decoded, truncated) = decode(&bytes[range.clone()], &filters, &mut budget);
         info.truncated |= truncated;
         let dict_names = names(dict);
-        if dict_names.iter().any(|(n, _, _)| n == "Type") && dict_names.iter().any(|(n, _, _)| n == "ObjStm") {
+        if dict_names.iter().any(|(n, _, _)| n == "Type")
+            && dict_names.iter().any(|(n, _, _)| n == "ObjStm")
+        {
             info.objstm_count += 1;
             // Objects inside an object stream follow `/First`; their text is counted like any other.
             let first = int_of(dict, "First").unwrap_or(0).min(decoded.len());
@@ -487,10 +569,21 @@ pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
             info.obj_count = (info.obj_count + n).min(MAX_OBJECTS);
             texts.push(decoded[first..].to_vec());
         }
-        streams.streams.push(PdfStream { object: obj.num, filters, raw: range, decoded });
+        streams.streams.push(PdfStream {
+            object: obj.num,
+            filters,
+            raw: range,
+            decoded,
+        });
     }
 
-    let stream_of = |num: u32| streams.streams.iter().find(|s| s.object == num).map(|s| s.decoded.as_slice());
+    let stream_of = |num: u32| {
+        streams
+            .streams
+            .iter()
+            .find(|s| s.object == num)
+            .map(|s| s.decoded.as_slice())
+    };
     for text in &texts {
         let all = names(text);
         for (name, end, escaped) in &all {
@@ -505,7 +598,9 @@ pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
                 _ => None,
             };
             let Some(list) = target else { continue };
-            if list.len() >= MAX_STRINGS || list.iter().map(String::len).sum::<usize>() >= MAX_LIST_BYTES {
+            if list.len() >= MAX_STRINGS
+                || list.iter().map(String::len).sum::<usize>() >= MAX_LIST_BYTES
+            {
                 continue;
             }
             let payload: Option<std::borrow::Cow<[u8]>> = match value_at(text, *end) {
@@ -528,9 +623,17 @@ pub fn parse_pdf(bytes: &[u8]) -> Option<(PdfInfo, PdfStreams)> {
 /// of mostly printable decoded streams (`pdf_stream`, 64 KiB each, 1 MiB total).
 pub fn decoded_strings(info: &PdfInfo, streams: &PdfStreams) -> Vec<crate::models::DecodedString> {
     let mut out = Vec::new();
-    for (method, list) in [("pdf_js", &info.javascript), ("pdf_uri", &info.uris), ("pdf_launch", &info.launches)] {
+    for (method, list) in [
+        ("pdf_js", &info.javascript),
+        ("pdf_uri", &info.uris),
+        ("pdf_launch", &info.launches),
+    ] {
         for s in list {
-            out.push(crate::models::DecodedString { method: method.into(), source: "pdf".into(), decoded: s.clone() });
+            out.push(crate::models::DecodedString {
+                method: method.into(),
+                source: "pdf".into(),
+                decoded: s.clone(),
+            });
         }
     }
     let mut total = 0usize;
@@ -539,7 +642,10 @@ pub fn decoded_strings(info: &PdfInfo, streams: &PdfStreams) -> Vec<crate::model
             continue;
         }
         let part = &s.decoded[..s.decoded.len().min(64 * 1024)];
-        let printable = part.iter().filter(|c| c.is_ascii_graphic() || c.is_ascii_whitespace()).count();
+        let printable = part
+            .iter()
+            .filter(|c| c.is_ascii_graphic() || c.is_ascii_whitespace())
+            .count();
         if printable * 10 >= part.len() * 9 {
             total += part.len();
             out.push(crate::models::DecodedString {
@@ -571,12 +677,24 @@ pub(crate) mod tests {
         out.extend(b"1 0 obj\n<< /Type /Catalog /OpenAction 2 0 R /Names << /#45mbeddedFiles 5 0 R >> >>\nendobj\n");
         out.extend(b"2 0 obj\n<< /S /#4A#61#76#61#53#63#72#69#70#74 /JS 3 0 R >>\nendobj\n");
         let js_z = zlib(js.as_bytes());
-        out.extend(format!("3 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n", js_z.len()).as_bytes());
+        out.extend(
+            format!(
+                "3 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                js_z.len()
+            )
+            .as_bytes(),
+        );
         out.extend(&js_z);
         out.extend(b"\nendstream\nendobj\n");
         out.extend(b"4 0 obj\n<< /S /URI /URI (http://evil.example/\\(x\\)) >>\nendobj\n");
         let bomb = zlib(&vec![b'A'; bomb_bytes]);
-        out.extend(format!("5 0 obj\n<< /Length {} /Filter [/Fl] >>\nstream\r\n", bomb.len()).as_bytes());
+        out.extend(
+            format!(
+                "5 0 obj\n<< /Length {} /Filter [/Fl] >>\nstream\r\n",
+                bomb.len()
+            )
+            .as_bytes(),
+        );
         out.extend(&bomb);
         out.extend(b"\r\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
         out
@@ -631,7 +749,10 @@ pub(crate) mod tests {
 
         assert_eq!(ascii_hex(b"48 65 6c6c 6f>", 99), b"Hello");
         assert_eq!(ascii85(b"<~87cURD]i,\"Ebo80~>", 99), b"Hello World!");
-        assert_eq!(run_length(&[2, b'a', b'b', b'c', 254, b'x', 128], 99), b"abcxxx");
+        assert_eq!(
+            run_length(&[2, b'a', b'b', b'c', 254, b'x', 128], 99),
+            b"abcxxx"
+        );
         let mut budget = 10;
         let (out, truncated) = decode(&zlib(&[7u8; 100]), &["FlateDecode".into()], &mut budget);
         assert_eq!((out.len(), truncated, budget), (10, true, 0));
@@ -649,7 +770,9 @@ pub(crate) mod tests {
         }
         let _ = parse_pdf(b"%PDF-1.1\n1 0 obj (unterminated \\");
         let _ = parse_pdf(b"%PDF-1.1\n1 0 obj << /JS <4142 >> stream\n");
-        let many: Vec<u8> = (0..10_000).flat_map(|i| format!("{i} 0 obj\n").into_bytes()).collect();
+        let many: Vec<u8> = (0..10_000)
+            .flat_map(|i| format!("{i} 0 obj\n").into_bytes())
+            .collect();
         let (info, _) = parse_pdf(&[b"%PDF-1.0\n".as_slice(), &many].concat()).unwrap();
         assert_eq!(info.obj_count, MAX_OBJECTS);
     }
