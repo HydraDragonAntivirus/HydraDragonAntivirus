@@ -19,7 +19,7 @@
 //! Only an exact (hamming distance 0) match is supported, matching ClamAV's
 //! current `fuzzy_hash_check`.
 
-use image::{imageops::FilterType::Lanczos3, DynamicImage, GrayImage, Luma};
+use image::{DynamicImage, GrayImage, Luma, imageops::FilterType::Lanczos3};
 use rustdct::DctPlanner;
 
 /// ITU-R 601-2 luma coefficients (Pillow's "L" conversion), matching ClamAV:
@@ -28,9 +28,8 @@ const SRGB_LUMA: [f32; 3] = [299.0 / 1000.0, 587.0 / 1000.0, 114.0 / 1000.0];
 
 #[inline]
 fn rgb_to_luma(rgb: &[u8]) -> u8 {
-    let l = SRGB_LUMA[0] * rgb[0] as f32
-        + SRGB_LUMA[1] * rgb[1] as f32
-        + SRGB_LUMA[2] * rgb[2] as f32;
+    let l =
+        SRGB_LUMA[0] * rgb[0] as f32 + SRGB_LUMA[1] * rgb[1] as f32 + SRGB_LUMA[2] * rgb[2] as f32;
     l.round() as u8
 }
 
@@ -106,7 +105,9 @@ pub fn calculate_rgb(pixels: &[u8], width: u32, height: u32) -> Option<[u8; 8]> 
     if width == 0 || height == 0 {
         return None;
     }
-    let expected = (width as usize).saturating_mul(height as usize).saturating_mul(3);
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(3);
     if pixels.len() < expected {
         return None;
     }
@@ -198,7 +199,9 @@ pub fn parse_fuzzy_img(raw: &str) -> Result<[u8; 8], String> {
     if algorithm != "fuzzy_img" {
         return Err(format!("unknown fuzzy hash algorithm: {algorithm}"));
     }
-    let hash = parts.next().ok_or_else(|| "missing fuzzy hash".to_string())?;
+    let hash = parts
+        .next()
+        .ok_or_else(|| "missing fuzzy hash".to_string())?;
     let distance: u32 = match parts.next() {
         Some(d) => d
             .parse()

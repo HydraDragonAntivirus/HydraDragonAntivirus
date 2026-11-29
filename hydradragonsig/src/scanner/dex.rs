@@ -40,11 +40,15 @@ pub const MAX_CLASS_NAMES: usize = 32_000;
 pub const MAX_METHOD_NAMES: usize = 30_000;
 
 fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(off..off.checked_add(2)?)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        b.get(off..off.checked_add(2)?)?.try_into().ok()?,
+    ))
 }
 
 fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(off..off.checked_add(4)?)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        b.get(off..off.checked_add(4)?)?.try_into().ok()?,
+    ))
 }
 
 /// `dex\n` magic plus a complete 0x70-byte header.
@@ -131,7 +135,11 @@ pub fn parse_dex_string_table(buf: &[u8]) -> Option<Vec<String>> {
         let Some(bytes) = string_at(buf, data_off) else {
             continue;
         };
-        strings.push(if bytes.len() >= 4 { decode(bytes) } else { String::new() });
+        strings.push(if bytes.len() >= 4 {
+            decode(bytes)
+        } else {
+            String::new()
+        });
     }
     Some(strings)
 }
@@ -165,7 +173,9 @@ fn type_descriptor<'a>(buf: &[u8], strings: &'a [String], idx: usize) -> Option<
 /// them (first 15 000 entries, `strings` from [`parse_dex_string_table`]).
 /// Entries whose class or name index is out of range are skipped.
 pub fn parse_dex_method_signatures(buf: &[u8], strings: &[String]) -> Vec<String> {
-    method_refs(buf, strings, PORTED_METHOD_CAP, |class, name| format!("{class}->{name}"))
+    method_refs(buf, strings, PORTED_METHOD_CAP, |class, name| {
+        format!("{class}->{name}")
+    })
 }
 
 fn method_refs(
@@ -192,10 +202,18 @@ fn method_refs(
     }
     for i in 0..size.min(cap) {
         let item = off + i * METHOD_ID_ITEM_LEN;
-        let Some(class_idx) = read_u16_le(buf, item).map(|v| v as usize) else { break };
-        let Some(name_idx) = read_u32_le(buf, item + 4).map(|v| v as usize) else { break };
-        let Some(class) = type_descriptor(buf, strings, class_idx) else { continue };
-        let Some(name) = strings.get(name_idx).map(String::as_str) else { continue };
+        let Some(class_idx) = read_u16_le(buf, item).map(|v| v as usize) else {
+            break;
+        };
+        let Some(name_idx) = read_u32_le(buf, item + 4).map(|v| v as usize) else {
+            break;
+        };
+        let Some(class) = type_descriptor(buf, strings, class_idx) else {
+            continue;
+        };
+        let Some(name) = strings.get(name_idx).map(String::as_str) else {
+            continue;
+        };
         if !class.is_empty() && !name.is_empty() {
             methods.push(render(class, name));
         }
@@ -225,8 +243,12 @@ fn parse_class_names(buf: &[u8], strings: &[String]) -> Vec<String> {
         return out;
     }
     for i in 0..size.min(MAX_CLASS_NAMES) {
-        let Some(class_idx) = read_u32_le(buf, off + i * CLASS_DEF_ITEM_LEN) else { break };
-        if let Some(desc) = type_descriptor(buf, strings, class_idx as usize) && !desc.is_empty() {
+        let Some(class_idx) = read_u32_le(buf, off + i * CLASS_DEF_ITEM_LEN) else {
+            break;
+        };
+        if let Some(desc) = type_descriptor(buf, strings, class_idx as usize)
+            && !desc.is_empty()
+        {
             out.push(descriptor_to_java(desc));
         }
     }
@@ -271,10 +293,17 @@ pub(crate) mod tests {
 
     /// Minimal DEX: `strings` in the string table, `types` as indices into it,
     /// `classes` as type indices (class_defs), `methods` as (type idx, name idx).
-    pub(crate) fn build_dex(strings: &[&str], types: &[u32], classes: &[u32], methods: &[(u16, u32)]) -> Vec<u8> {
+    pub(crate) fn build_dex(
+        strings: &[&str],
+        types: &[u32],
+        classes: &[u32],
+        methods: &[(u16, u32)],
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; DEX_HEADER_LEN];
         buf[0..8].copy_from_slice(b"dex\n035\0");
-        let put = |buf: &mut Vec<u8>, at: usize, v: u32| buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        let put = |buf: &mut Vec<u8>, at: usize, v: u32| {
+            buf[at..at + 4].copy_from_slice(&v.to_le_bytes())
+        };
 
         let string_ids_off = buf.len();
         buf.resize(string_ids_off + strings.len() * 4, 0);
@@ -325,7 +354,12 @@ pub(crate) mod tests {
     }
 
     fn sample() -> Vec<u8> {
-        build_dex(&["Lcom/foo/Bar;", "android/receiver", "onCreate", "V"], &[0, 3], &[0], &[(0, 2), (1, 2)])
+        build_dex(
+            &["Lcom/foo/Bar;", "android/receiver", "onCreate", "V"],
+            &[0, 3],
+            &[0],
+            &[(0, 2), (1, 2)],
+        )
     }
 
     #[test]
@@ -343,15 +377,24 @@ pub(crate) mod tests {
     fn uleb128_limits() {
         assert_eq!(read_uleb128(&[0x05], 0), Some((5, 1)));
         assert_eq!(read_uleb128(&[0x80, 0x01], 0), Some((128, 2)));
-        assert_eq!(read_uleb128(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0), Some((u32::MAX, 5)));
-        assert!(read_uleb128(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0).is_none(), "more than 5 bytes");
+        assert_eq!(
+            read_uleb128(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0),
+            Some((u32::MAX, 5))
+        );
+        assert!(
+            read_uleb128(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01], 0).is_none(),
+            "more than 5 bytes"
+        );
         assert!(read_uleb128(&[0x80], 0).is_none(), "truncated");
     }
 
     #[test]
     fn ported_string_table_keeps_openedr_semantics() {
         let strings = parse_dex_string_table(&sample()).unwrap();
-        assert_eq!(strings, vec!["Lcom/foo/Bar;", "android/receiver", "onCreate", ""]);
+        assert_eq!(
+            strings,
+            vec!["Lcom/foo/Bar;", "android/receiver", "onCreate", ""]
+        );
     }
 
     #[test]
@@ -361,7 +404,8 @@ pub(crate) mod tests {
         dex[OFF_STRING_IDS_OFF..OFF_STRING_IDS_OFF + 4].copy_from_slice(&bad_off);
         assert!(parse_dex_string_table(&dex).is_none());
         let mut dex = sample();
-        dex[OFF_STRING_IDS_SIZE..OFF_STRING_IDS_SIZE + 4].copy_from_slice(&300_000u32.to_le_bytes());
+        dex[OFF_STRING_IDS_SIZE..OFF_STRING_IDS_SIZE + 4]
+            .copy_from_slice(&300_000u32.to_le_bytes());
         assert!(parse_dex_string_table(&dex).is_none());
     }
 
@@ -370,11 +414,22 @@ pub(crate) mod tests {
         let dex = sample();
         let strings = parse_dex_string_table(&dex).unwrap();
         // Type 1 ("V") maps to a short string: skipped like OpenEDR does.
-        assert_eq!(parse_dex_method_signatures(&dex, &strings), vec!["Lcom/foo/Bar;->onCreate"]);
+        assert_eq!(
+            parse_dex_method_signatures(&dex, &strings),
+            vec!["Lcom/foo/Bar;->onCreate"]
+        );
 
-        let bad = build_dex(&["Lcom/foo/Bar;", "onCreate"], &[0], &[0], &[(7, 1), (0, 99), (0, 1)]);
+        let bad = build_dex(
+            &["Lcom/foo/Bar;", "onCreate"],
+            &[0],
+            &[0],
+            &[(7, 1), (0, 99), (0, 1)],
+        );
         let strings = parse_dex_string_table(&bad).unwrap();
-        assert_eq!(parse_dex_method_signatures(&bad, &strings), vec!["Lcom/foo/Bar;->onCreate"]);
+        assert_eq!(
+            parse_dex_method_signatures(&bad, &strings),
+            vec!["Lcom/foo/Bar;->onCreate"]
+        );
     }
 
     #[test]
@@ -382,7 +437,10 @@ pub(crate) mod tests {
         let info = parse_dex(&sample()).unwrap();
         assert_eq!((info.classes, info.strings, info.methods), (1, 4, 2));
         assert_eq!(info.class_names, vec!["com.foo.Bar"]);
-        assert_eq!(info.method_names, vec!["com.foo.Bar->onCreate", "V->onCreate"]);
+        assert_eq!(
+            info.method_names,
+            vec!["com.foo.Bar->onCreate", "V->onCreate"]
+        );
     }
 
     #[test]

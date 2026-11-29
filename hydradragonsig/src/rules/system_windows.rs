@@ -26,7 +26,10 @@ const VAR_ALIASES: &[(&str, &str)] = &[
     ("COMMONFILES", "%CommonProgramFiles%"),
     ("MYDOCS", "%USERPROFILE%\\Documents"),
     ("DESKTOP", "%USERPROFILE%\\Desktop"),
-    ("STARTUP", "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"),
+    (
+        "STARTUP",
+        "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    ),
 ];
 
 const BRACKET_ALIASES: &[(&str, &str)] = &[
@@ -42,10 +45,22 @@ const BRACKET_ALIASES: &[(&str, &str)] = &[
     ("<$DESKTOP>", "%USERPROFILE%\\Desktop"),
     ("<$COMMONDESKTOP>", "%PUBLIC%\\Desktop"),
     ("<$PERSONAL>", "%USERPROFILE%\\Documents"),
-    ("<$STARTUP>", "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"),
-    ("<$COMMONSTARTUP>", "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup"),
-    ("<$PROGRAMS>", "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs"),
-    ("<$COMMONPROGRAMS>", "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs"),
+    (
+        "<$STARTUP>",
+        "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    ),
+    (
+        "<$COMMONSTARTUP>",
+        "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    ),
+    (
+        "<$PROGRAMS>",
+        "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs",
+    ),
+    (
+        "<$COMMONPROGRAMS>",
+        "%ProgramData%\\Microsoft\\Windows\\Start Menu\\Programs",
+    ),
     ("<$TEMP>", "%TEMP%"),
     ("<$TEMPLATES>", "%APPDATA%\\Microsoft\\Windows\\Templates"),
     ("<$SYSDRIVE>", "%SystemDrive%"),
@@ -237,18 +252,28 @@ pub fn data_preview(kind: u32, raw: &[u8]) -> String {
             bytes[..n].copy_from_slice(&raw[..n]);
             u64::from_le_bytes(bytes).to_string()
         }
-        _ => format!("binary {} bytes: {}", raw.len(), truncate_preview(&lower_hex(&raw[..raw.len().min(64)]), 128)),
+        _ => format!(
+            "binary {} bytes: {}",
+            raw.len(),
+            truncate_preview(&lower_hex(&raw[..raw.len().min(64)]), 128)
+        ),
     }
 }
 
 fn utf16_text(raw: &[u8], multi: bool) -> String {
     let units: Vec<u16> = raw
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let joined = String::from_utf16_lossy(&units);
     if multi {
-        joined.split('\0').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; ")
+        joined
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ")
     } else {
         joined.trim_end_matches('\0').replace('\0', " ")
     }
@@ -270,18 +295,16 @@ fn is_number_kind(kind: u32) -> bool {
 /// `localhost.localdomain`): never a hosts hijack.
 fn is_default_localhost(ip: &str, host: &str) -> bool {
     let loopback = ip == "0.0.0.0" || ip == "::1" || ip.starts_with("127.");
-    loopback && (host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.localdomain"))
+    loopback
+        && (host.eq_ignore_ascii_case("localhost")
+            || host.eq_ignore_ascii_case("localhost.localdomain"))
 }
 
 /// Parse hosts lines against `ip_glob` (glob over the dotted quad) and
 /// `host_regex` (regex over every hostname). Inline `#` comments and the
 /// default localhost mapping are ignored. Deterministic and testable;
 /// the file wrappers live in `hosts_entry_evidence`.
-pub fn hosts_scan(
-    text: &str,
-    ip_glob: Option<&str>,
-    host_regex: Option<&Regex>,
-) -> Option<String> {
+pub fn hosts_scan(text: &str, ip_glob: Option<&str>, host_regex: Option<&Regex>) -> Option<String> {
     if ip_glob.is_none() && host_regex.is_none() {
         return None;
     }
@@ -292,13 +315,17 @@ pub fn hosts_scan(
         }
         let mut parts = line.split_whitespace();
         let Some(ip) = parts.next() else { continue };
-        let hosts: Vec<&str> = parts.filter(|host| !is_default_localhost(ip, host)).collect();
+        let hosts: Vec<&str> = parts
+            .filter(|host| !is_default_localhost(ip, host))
+            .collect();
         if hosts.is_empty() {
             continue;
         }
         let mut matched_host: Option<String> = None;
         for host in hosts {
-            if let Some(regex) = host_regex && regex.is_match(host) {
+            if let Some(regex) = host_regex
+                && regex.is_match(host)
+            {
                 matched_host = Some(host.to_string());
                 break;
             }
@@ -319,7 +346,10 @@ pub fn hosts_scan(
 /// True for `...\drivers\etc\hosts` (any drive or Windows directory, either
 /// slash): the scanned file is a hosts file, possibly another machine's.
 pub fn is_hosts_file_path(path: &std::path::Path) -> bool {
-    let text = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let text = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     text.ends_with("\\drivers\\etc\\hosts")
 }
 
@@ -348,7 +378,9 @@ pub fn hosts_entry_evidence(ip_glob: Option<&str>, host_regex: Option<&Regex>) -
     let cache_key = format!(
         "hosts|{modified}|{}|{ip_glob:?}|{}",
         meta.len(),
-        host_regex.map(|r| r.as_str().to_string()).unwrap_or_default()
+        host_regex
+            .map(|r| r.as_str().to_string())
+            .unwrap_or_default()
     );
     cached(cache_key, || {
         let text = std::fs::read_to_string(&hosts_path).ok()?;
@@ -438,7 +470,13 @@ mod win {
     // link to Win32:
     #[link(name = "advapi32")]
     unsafe extern "system" {
-        fn RegOpenKeyExW(key: HK, sub_key: *const u16, options: u32, sam: u32, result: *mut HK) -> i32;
+        fn RegOpenKeyExW(
+            key: HK,
+            sub_key: *const u16,
+            options: u32,
+            sam: u32,
+            result: *mut HK,
+        ) -> i32;
         fn RegCloseKey(key: HK) -> i32;
         fn RegEnumKeyExW(
             key: HK,
@@ -477,7 +515,9 @@ mod win {
     }
 
     fn from16(buf: &[u16]) -> String {
-        String::from_utf16_lossy(buf).trim_end_matches('\0').to_string()
+        String::from_utf16_lossy(buf)
+            .trim_end_matches('\0')
+            .to_string()
     }
 
     pub fn open(hive: HK, sub: &str) -> Option<HK> {
@@ -563,7 +603,9 @@ mod win {
     }
 
     pub fn exists(hive: HK, sub: &str) -> bool {
-        let Some(key) = open(hive, sub) else { return false };
+        let Some(key) = open(hive, sub) else {
+            return false;
+        };
         close(key);
         true
     }
@@ -585,7 +627,9 @@ fn resolve_leaves(spec: &str) -> Option<(&'static str, win::HK, Vec<String>)> {
         let has_glob = component.chars().any(|c| c == '*' || c == '?' || c == '#');
         for path in &frontier {
             if has_glob {
-                let Some(handle) = win::open(hive, path) else { continue };
+                let Some(handle) = win::open(hive, path) else {
+                    continue;
+                };
                 let kids = win::children(handle);
                 win::close(handle);
                 for child in kids {
@@ -637,10 +681,14 @@ fn eval_registry_values(
         if out.len() >= MAX_HITS {
             return;
         }
-        if let Some(flag) = value_filter && !flag.is_match(&name) {
+        if let Some(flag) = value_filter
+            && !flag.is_match(&name)
+        {
             continue;
         }
-        if let Some(hex_glob) = &query.data_hex && (!is_binary_kind(kind) || !glob_match(hex_glob, &lower_hex(&raw))) {
+        if let Some(hex_glob) = &query.data_hex
+            && (!is_binary_kind(kind) || !glob_match(hex_glob, &lower_hex(&raw)))
+        {
             continue;
         }
         if let Some(data_re) = data_filter {
@@ -657,15 +705,21 @@ fn eval_registry_values(
             if is_binary_kind(kind) {
                 continue;
             }
-            let Some(not_re) = super::engine::cached_regex(pattern) else { continue };
+            let Some(not_re) = super::engine::cached_regex(pattern) else {
+                continue;
+            };
             if not_re.is_match(&data_preview(kind, &raw)) {
                 continue;
             }
         }
-        if let Some(want) = &query.md5 && md5_hex(&raw) != want.to_ascii_lowercase() {
+        if let Some(want) = &query.md5
+            && md5_hex(&raw) != want.to_ascii_lowercase()
+        {
             continue;
         }
-        if let Some(want) = &query.sha256 && sha256_hex(&raw) != want.to_ascii_lowercase() {
+        if let Some(want) = &query.sha256
+            && sha256_hex(&raw) != want.to_ascii_lowercase()
+        {
             continue;
         }
         out.push(RegHit {
@@ -685,8 +739,15 @@ fn is_binary_kind(kind: u32) -> bool {
 pub fn registry_value_evidence(query: &RegistryQuery) -> Option<String> {
     let cache_key = format!(
         "regvalue|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
-        query.key, query.recursive, query.value_regex, query.data_regex, query.data_not_regex,
-        query.data_hex, query.md5, query.sha256, query.min
+        query.key,
+        query.recursive,
+        query.value_regex,
+        query.data_regex,
+        query.data_not_regex,
+        query.data_hex,
+        query.md5,
+        query.sha256,
+        query.min
     );
     cached(cache_key, || registry_value_evidence_uncached(query))
 }
@@ -703,12 +764,17 @@ fn registry_value_evidence_uncached(query: &RegistryQuery) -> Option<String> {
     if leaves.is_empty() {
         return None;
     }
-    let value_filter = query.value_regex.as_deref().and_then(|p| Regex::new(p).ok());
+    let value_filter = query
+        .value_regex
+        .as_deref()
+        .and_then(|p| Regex::new(p).ok());
     let data_filter = query.data_regex.as_deref().and_then(|p| Regex::new(p).ok());
     let min = query.min.max(1);
     let mut hits: Vec<RegHit> = Vec::new();
     for leaf in &leaves {
-        let Some(handle) = win::open(hive, leaf) else { continue };
+        let Some(handle) = win::open(hive, leaf) else {
+            continue;
+        };
         let own = win::values(handle);
         win::close(handle);
         eval_registry_values(
@@ -773,7 +839,11 @@ fn canonical_event_key(raw: &str) -> Option<(&'static str, Vec<String>)> {
                     // \REGISTRY\USER\<sid>\... ; `<sid>_Classes` is the user's HKCR.
                     let sid = parts.get(2)?.to_ascii_uppercase();
                     parts.drain(..3);
-                    if sid.ends_with("_CLASSES") { "HKCR" } else { "HKCU" }
+                    if sid.ends_with("_CLASSES") {
+                        "HKCR"
+                    } else {
+                        "HKCU"
+                    }
                 }
                 _ => return None,
             }
@@ -804,13 +874,22 @@ fn canonical_event_key(raw: &str) -> Option<(&'static str, Vec<String>)> {
     let mut out: Vec<String> = Vec::with_capacity(parts.len());
     for (i, part) in parts.iter().enumerate() {
         let upper = part.to_ascii_uppercase();
-        if hive == "HKLM" && i == 1 && out.first().is_some_and(|p| p.eq_ignore_ascii_case("SYSTEM"))
-            && upper.starts_with("CONTROLSET") && upper[10..].chars().all(|c| c.is_ascii_digit())
+        if hive == "HKLM"
+            && i == 1
+            && out
+                .first()
+                .is_some_and(|p| p.eq_ignore_ascii_case("SYSTEM"))
+            && upper.starts_with("CONTROLSET")
+            && upper[10..].chars().all(|c| c.is_ascii_digit())
         {
             out.push("CurrentControlSet".to_string());
             continue;
         }
-        if upper == "WOW6432NODE" && out.last().is_some_and(|p| p.eq_ignore_ascii_case("SOFTWARE")) {
+        if upper == "WOW6432NODE"
+            && out
+                .last()
+                .is_some_and(|p| p.eq_ignore_ascii_case("SOFTWARE"))
+        {
             continue;
         }
         out.push((*part).to_string());
@@ -844,10 +923,15 @@ pub fn registry_event_evidence(
         return None;
     }
     let rule_parts: Vec<&str> = rest.split('\\').filter(|c| !c.is_empty()).collect();
-    if rule_parts.len() > ev_parts.len() || (!query.recursive && rule_parts.len() != ev_parts.len()) {
+    if rule_parts.len() > ev_parts.len() || (!query.recursive && rule_parts.len() != ev_parts.len())
+    {
         return None;
     }
-    if !rule_parts.iter().zip(ev_parts.iter()).all(|(p, e)| glob_match(p, e)) {
+    if !rule_parts
+        .iter()
+        .zip(ev_parts.iter())
+        .all(|(p, e)| glob_match(p, e))
+    {
         return None;
     }
     if let Some(pattern) = &query.value_regex {
@@ -879,7 +963,11 @@ pub fn registry_event_evidence(
 /// `registry_key` condition: descend the key path and confirm it exists;
 /// `value_pattern` additionally searches the (sub)tree for a matching value
 /// name.
-pub fn registry_key_evidence(key: &str, recursive: bool, value_pattern: Option<&str>) -> Option<String> {
+pub fn registry_key_evidence(
+    key: &str,
+    recursive: bool,
+    value_pattern: Option<&str>,
+) -> Option<String> {
     let cache_key = format!("regkey|{key}|{recursive}|{value_pattern:?}");
     cached(cache_key, || {
         #[cfg(not(windows))]
@@ -895,14 +983,19 @@ pub fn registry_key_evidence(key: &str, recursive: bool, value_pattern: Option<&
             }
             let Some(pattern) = value_pattern.filter(|p| !p.is_empty()) else {
                 // Existence was already proven by resolve_leaves.
-                return Some(truncate_preview(&format!("registry_key {label}\\{} exists", leaves[0]), 200));
+                return Some(truncate_preview(
+                    &format!("registry_key {label}\\{} exists", leaves[0]),
+                    200,
+                ));
             };
             let Ok(regex) = Regex::new(pattern) else {
                 return None;
             };
             let mut found: Option<(String, String)> = None;
             for leaf in leaves.iter().take(64) {
-                let Some(handle) = win::open(hive, leaf) else { continue };
+                let Some(handle) = win::open(hive, leaf) else {
+                    continue;
+                };
                 let values = win::values(handle);
                 win::close(handle);
                 for (name, kind, raw) in values {
@@ -920,7 +1013,10 @@ pub fn registry_key_evidence(key: &str, recursive: bool, value_pattern: Option<&
                         hive,
                         leaf,
                         label,
-                        &RegistryQuery { recursive: true, ..RegistryQuery::default() },
+                        &RegistryQuery {
+                            recursive: true,
+                            ..RegistryQuery::default()
+                        },
                         Some(&regex),
                         None,
                         &mut hits,
@@ -934,7 +1030,10 @@ pub fn registry_key_evidence(key: &str, recursive: bool, value_pattern: Option<&
             }
             found.map(|(value, preview)| {
                 truncate_preview(
-                    &format!("registry_key {label}\\{}: value {value} = {preview}", leaves[0]),
+                    &format!(
+                        "registry_key {label}\\{}: value {value} = {preview}",
+                        leaves[0]
+                    ),
                     220,
                 )
             })
@@ -958,19 +1057,39 @@ fn walk_tree(
     if out.len() >= MAX_HITS || depth > MAX_TREE_DEPTH {
         return;
     }
-    let Some(handle) = win::open(hive, leaf) else { return };
+    let Some(handle) = win::open(hive, leaf) else {
+        return;
+    };
     let kids = win::children(handle);
     win::close(handle);
     for child in kids {
         let path = join_path(leaf, &child);
-        let Some(handle) = win::open(hive, &path) else { continue };
+        let Some(handle) = win::open(hive, &path) else {
+            continue;
+        };
         let own = win::values(handle);
         win::close(handle);
-        eval_registry_values(&format!("{label}\\{path}"), own, query, value_filter, data_filter, out);
+        eval_registry_values(
+            &format!("{label}\\{path}"),
+            own,
+            query,
+            value_filter,
+            data_filter,
+            out,
+        );
         if out.len() >= MAX_HITS {
             return;
         }
-        walk_tree(hive, &path, label, query, value_filter, data_filter, out, depth + 1);
+        walk_tree(
+            hive,
+            &path,
+            label,
+            query,
+            value_filter,
+            data_filter,
+            out,
+            depth + 1,
+        );
     }
 }
 
@@ -981,7 +1100,10 @@ fn walk_tree(
 /// `clsid` condition: the CLSID keys exist; optionally the InprocServer32
 /// default value must match `inproc_regex`.
 pub fn clsid_evidence(guids: &[String], inproc_regex: Option<&str>) -> Option<String> {
-    let cache_key = format!("clsid|{:?}|{inproc_regex:?}", guids.iter().take(64).collect::<Vec<_>>());
+    let cache_key = format!(
+        "clsid|{:?}|{inproc_regex:?}",
+        guids.iter().take(64).collect::<Vec<_>>()
+    );
     cached(cache_key, || {
         #[cfg(not(windows))]
         {
@@ -990,7 +1112,9 @@ pub fn clsid_evidence(guids: &[String], inproc_regex: Option<&str>) -> Option<St
         }
         #[cfg(windows)]
         {
-            let regex = inproc_regex.filter(|p| !p.is_empty()).and_then(|p| Regex::new(p).ok());
+            let regex = inproc_regex
+                .filter(|p| !p.is_empty())
+                .and_then(|p| Regex::new(p).ok());
             let mut hits: Vec<(String, String)> = Vec::new();
             for guid in guids.iter().take(256) {
                 let bare = guid.trim().trim_start_matches('{').trim_end_matches('}');
@@ -1008,12 +1132,16 @@ pub fn clsid_evidence(guids: &[String], inproc_regex: Option<&str>) -> Option<St
                     if leaves.is_empty() {
                         continue;
                     }
-                    let Some(handle) = win::open(hive, &leaves[0]) else { continue };
+                    let Some(handle) = win::open(hive, &leaves[0]) else {
+                        continue;
+                    };
                     let values = win::values(handle);
                     win::close(handle);
                     match &regex {
                         Some(re) => {
-                            if let Some((_, kind, raw)) = values.iter().find(|(name, _, _)| name.is_empty()) {
+                            if let Some((_, kind, raw)) =
+                                values.iter().find(|(name, _, _)| name.is_empty())
+                            {
                                 let text = data_preview(*kind, raw);
                                 if re.is_match(&text) {
                                     hits.push((bare.to_string(), text));
@@ -1034,12 +1162,7 @@ pub fn clsid_evidence(guids: &[String], inproc_regex: Option<&str>) -> Option<St
             let detail = hits
                 .iter()
                 .take(3)
-                .map(|(guid, text)| {
-                    format!(
-                        "{{{guid}}} {}",
-                        truncate_preview(text, 100)
-                    )
-                })
+                .map(|(guid, text)| format!("{{{guid}}} {}", truncate_preview(text, 100)))
                 .collect::<Vec<_>>()
                 .join("; ");
             Some(format!("clsid {} registered: {}", hits.len(), detail))
@@ -1077,7 +1200,9 @@ fn sector_device_path(spec: &str) -> Option<String> {
     if let Some(rest) = lower.strip_prefix("volume") {
         let tail = rest.trim_start_matches([':', ' ']).trim();
         let mut it = tail.chars();
-        if let (Some(c), None) = (it.next(), it.next()) && c.is_ascii_alphabetic() {
+        if let (Some(c), None) = (it.next(), it.next())
+            && c.is_ascii_alphabetic()
+        {
             return Some(format!("\\\\.\\{}:", c.to_ascii_uppercase()));
         }
     }
@@ -1143,7 +1268,11 @@ pub(crate) fn compare_sectors(
             matched += 1;
             if detail.len() < 3 {
                 let at = crate::rules::pe_anchor::find_in_range(&units, bytes);
-                detail.push(format!("{pattern} x{count} at 0x{:x} ({})", at.unwrap_or(0), device));
+                detail.push(format!(
+                    "{pattern} x{count} at 0x{:x} ({})",
+                    at.unwrap_or(0),
+                    device
+                ));
             }
         }
         if matched >= needed {
@@ -1153,7 +1282,9 @@ pub(crate) fn compare_sectors(
     (matched >= needed).then(|| {
         format!(
             "sector {} lba={}: pattern(s) {}",
-            device, query.lba, detail.join(", ")
+            device,
+            query.lba,
+            detail.join(", ")
         )
     })
 }
@@ -1217,7 +1348,14 @@ fn read_sectors(device: &str, lba: u64, count: u32) -> Option<Vec<u8>> {
         return None;
     }
     let mut new_ptr = 0i64;
-    let moved = unsafe { SetFilePointerEx(handle, (lba as usize).saturating_mul(512usize) as i64, &mut new_ptr, FILE_BEGIN) };
+    let moved = unsafe {
+        SetFilePointerEx(
+            handle,
+            (lba as usize).saturating_mul(512usize) as i64,
+            &mut new_ptr,
+            FILE_BEGIN,
+        )
+    };
     if moved == 0 {
         unsafe { CloseHandle(handle) };
         return None;
@@ -1226,7 +1364,15 @@ fn read_sectors(device: &str, lba: u64, count: u32) -> Option<Vec<u8>> {
     while filled < total {
         let mut read = 0u32;
         let len = (total - filled).min(u32::MAX as usize) as u32;
-        let ok = unsafe { ReadFile(handle, aligned[filled..total].as_mut_ptr(), len, &mut read, std::ptr::null_mut()) };
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                aligned[filled..total].as_mut_ptr(),
+                len,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
         if ok == 0 || read == 0 {
             unsafe { CloseHandle(handle) };
             if filled == 0 {
@@ -1421,7 +1567,10 @@ pub fn file_timestamp_evidence(
         }
     }
     if let Some(hex_str) = raw_hex {
-        let clean = hex_str.trim().trim_start_matches("0x").trim_start_matches("0X");
+        let clean = hex_str
+            .trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X");
         let want = u32::from_str_radix(clean, 16).ok()?;
         let dos_utc = dos_packed_timestamp(
             dt_utc.year(),
@@ -1475,7 +1624,15 @@ mod tests {
         // 2026-10-27 14:32:46 -> DOS packed 0x5D5B7417
         assert_eq!(dos_packed_timestamp(2026, 10, 27, 14, 32, 46), 0x5D5B_7417);
         assert!(check_attr_mask(FILE_ATTRIBUTE_ARCHIVE, Some("A+D-H-L-R-S-"), &[], &[]).is_some());
-        assert!(check_attr_mask(FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN, Some("A+D-H-L-R-S-"), &[], &[]).is_none());
+        assert!(
+            check_attr_mask(
+                FILE_ATTRIBUTE_ARCHIVE | FILE_ATTRIBUTE_HIDDEN,
+                Some("A+D-H-L-R-S-"),
+                &[],
+                &[]
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1495,7 +1652,14 @@ mod tests {
         assert!(hosts_scan(stock, None, Some(&any)).is_none());
         assert!(hosts_scan(stock, Some("*"), None).is_none());
         // Same loopback line with an extra host is a redirect.
-        assert!(hosts_scan("127.0.0.1 localhost update.microsoft.com\n", None, Some(&any)).is_some());
+        assert!(
+            hosts_scan(
+                "127.0.0.1 localhost update.microsoft.com\n",
+                None,
+                Some(&any)
+            )
+            .is_some()
+        );
         // A host after `#` is a comment, not an entry.
         assert!(hosts_scan("10.0.0.1 # evil.com\n", None, Some(&any)).is_none());
     }
@@ -1503,9 +1667,15 @@ mod tests {
     #[test]
     fn hosts_file_path_recognized() {
         use std::path::Path;
-        assert!(is_hosts_file_path(Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts")));
-        assert!(is_hosts_file_path(Path::new("D:/WINNT/system32/Drivers/Etc/HOSTS")));
-        assert!(!is_hosts_file_path(Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts.bak")));
+        assert!(is_hosts_file_path(Path::new(
+            "C:\\Windows\\System32\\drivers\\etc\\hosts"
+        )));
+        assert!(is_hosts_file_path(Path::new(
+            "D:/WINNT/system32/Drivers/Etc/HOSTS"
+        )));
+        assert!(!is_hosts_file_path(Path::new(
+            "C:\\Windows\\System32\\drivers\\etc\\hosts.bak"
+        )));
         assert!(!is_hosts_file_path(Path::new("C:\\work\\00000001_hosts")));
     }
 
@@ -1516,9 +1686,15 @@ mod tests {
         assert_eq!(expand_windows_vars("%NOPEVARX%dog"), "%NOPEVARX%dog");
         assert_eq!(expand_windows_vars("a%%b"), "a%b");
         let expanded = expand_windows_vars("%DESKTOP%\\x");
-        assert!(expanded.ends_with("\\x") && !expanded.contains('%'), "got {expanded}");
+        assert!(
+            expanded.ends_with("\\x") && !expanded.contains('%'),
+            "got {expanded}"
+        );
         let sys = expand_windows_vars("%SYSDIR%");
-        assert!(sys.ends_with("System32") || sys.ends_with("SYSWOW"), "got {sys}");
+        assert!(
+            sys.ends_with("System32") || sys.ends_with("SYSWOW"),
+            "got {sys}"
+        );
         let profile = expand_windows_vars("<$PROFILE>\\Downloads\\client_built.exe");
         assert!(profile.ends_with("\\Downloads\\client_built.exe") && !profile.contains("<$"));
     }
@@ -1548,7 +1724,11 @@ mod tests {
     }
 
     fn ev(key: &str, value: &str, data: &str) -> crate::models::RegistryEvent {
-        crate::models::RegistryEvent { key: key.into(), value: value.into(), data: data.into() }
+        crate::models::RegistryEvent {
+            key: key.into(),
+            value: value.into(),
+            data: data.into(),
+        }
     }
 
     fn q(key: &str, value: &str, data: &str) -> RegistryQuery {
@@ -1563,22 +1743,33 @@ mod tests {
 
     #[test]
     fn registry_event_key_forms() {
-        let rule = q("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "(?i)^DisableTaskMgr$", "^[1-9][0-9]*$");
+        let rule = q(
+            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+            "(?i)^DisableTaskMgr$",
+            "^[1-9][0-9]*$",
+        );
         for key in [
             "\\REGISTRY\\USER\\S-1-5-21-1-2-3-1001\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
             "%hkcu%\\software\\microsoft\\windows\\currentversion\\policies\\system",
             "HKEY_USERS\\S-1-5-21-1-2-3-1001\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
         ] {
-            assert!(registry_event_evidence(&ev(key, "disabletaskmgr", "1"), &rule).is_some(), "{key}");
+            assert!(
+                registry_event_evidence(&ev(key, "disabletaskmgr", "1"), &rule).is_some(),
+                "{key}"
+            );
         }
         // Restoring the safe value is not a PUM.
-        let k = "\\REGISTRY\\USER\\S-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+        let k =
+            "\\REGISTRY\\USER\\S-1\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
         assert!(registry_event_evidence(&ev(k, "DisableTaskMgr", "0"), &rule).is_none());
         // Another value under the same key is not this rule.
         assert!(registry_event_evidence(&ev(k, "Other", "1"), &rule).is_none());
         // HKLM write does not match an HKCU rule; a subkey does not match without `recursive`.
         assert!(registry_event_evidence(&ev("\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "DisableTaskMgr", "1"), &rule).is_none());
-        assert!(registry_event_evidence(&ev(&format!("{k}\\Sub"), "DisableTaskMgr", "1"), &rule).is_none());
+        assert!(
+            registry_event_evidence(&ev(&format!("{k}\\Sub"), "DisableTaskMgr", "1"), &rule)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1593,8 +1784,22 @@ mod tests {
         let tcpip = "\\REGISTRY\\MACHINE\\SYSTEM\\ControlSet001\\Services\\Tcpip\\Parameters";
         assert!(registry_event_evidence(&ev(tcpip, "DataBasePath", "C:\\evil"), &rule).is_some());
         // The stock value is safe.
-        assert!(registry_event_evidence(&ev(tcpip, "DataBasePath", "%SystemRoot%\\System32\\drivers\\etc"), &rule).is_none());
-        let wow = q("HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "(?i)^Shell$", ".");
+        assert!(
+            registry_event_evidence(
+                &ev(
+                    tcpip,
+                    "DataBasePath",
+                    "%SystemRoot%\\System32\\drivers\\etc"
+                ),
+                &rule
+            )
+            .is_none()
+        );
+        let wow = q(
+            "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+            "(?i)^Shell$",
+            ".",
+        );
         assert!(registry_event_evidence(&ev("\\REGISTRY\\MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "Shell", "x.exe"), &wow).is_some());
         // Recursive: rule key is a prefix; globs per component.
         let ifeo = RegistryQuery {
@@ -1606,7 +1811,10 @@ mod tests {
         };
         assert!(registry_event_evidence(&ev("\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\taskmgr.exe", "Debugger", "evil.exe"), &ifeo).is_some());
         // Raw-byte filters never match an event.
-        let hex = RegistryQuery { data_hex: Some("00".into()), ..ifeo.clone() };
+        let hex = RegistryQuery {
+            data_hex: Some("00".into()),
+            ..ifeo.clone()
+        };
         assert!(registry_event_evidence(&ev("\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\a.exe", "Debugger", "x"), &hex).is_none());
     }
 }

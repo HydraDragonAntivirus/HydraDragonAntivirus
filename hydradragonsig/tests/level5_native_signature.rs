@@ -30,7 +30,13 @@ fn elf_sample() -> Vec<u8> {
     b[ph + 16..ph + 24].copy_from_slice(&0x400000u64.to_le_bytes());
     b[ph + 32..ph + 40].copy_from_slice(&0x400u64.to_le_bytes());
     b[ph + 40..ph + 48].copy_from_slice(&0x400u64.to_le_bytes());
-    for (at, text) in [(0x110, "EVILMARK"), (0x118, "<TAIL>"), (0x180, "EVILMARK"), (0x280, "EVILMARK_PAYLOAD_TAG"), (0x300, "EVILMARK")] {
+    for (at, text) in [
+        (0x110, "EVILMARK"),
+        (0x118, "<TAIL>"),
+        (0x180, "EVILMARK"),
+        (0x280, "EVILMARK_PAYLOAD_TAG"),
+        (0x300, "EVILMARK"),
+    ] {
         b[at..at + text.len()].copy_from_slice(text.as_bytes());
     }
     b
@@ -49,8 +55,15 @@ fn ruleset(exprs: &[(&str, &str)]) -> RuleSet {
 }
 
 fn matched(rules: &RuleSet, bytes: Vec<u8>) -> Vec<String> {
-    let ctx = MemoryScanContext { buffer: bytes, identifier: "sample".into(), base_address: None };
-    let options = ScanOptions { stop_on_detection: false, ..ScanOptions::default() };
+    let ctx = MemoryScanContext {
+        buffer: bytes,
+        identifier: "sample".into(),
+        base_address: None,
+    };
+    let options = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
     let report: ScanReport = scan_memory(&ctx, rules, &options).expect("scan");
     let mut ids: Vec<String> = report.findings.into_iter().map(|f| f.rule_id).collect();
     ids.sort();
@@ -66,25 +79,53 @@ fn counts_lengths_offsets_readers_and_loops() {
         ("LENGTH", "!c > 10 and !a == 8 and !a[3] == 8"),
         ("LENGTH_VARIABLE", "!d == 20"),
         ("LEGACY_OFFSET_ADD", "@a[8] == @b"),
-        ("OCCURRENCE", "@a#2 > @a#1 and @a#4 == 0x300 and @a == 0x110"),
+        (
+            "OCCURRENCE",
+            "@a#2 > @a#1 and @a#4 == 0x300 and @a == 0x110",
+        ),
         ("NO_FIFTH", "@a#5 > 0"),
-        ("ENTRY", "entrypoint == 0x100 and $a in (entrypoint..entrypoint + 0x20)"),
-        ("FOR_OF", "for any of ($a, $c) : ( @ >= entrypoint and ! > 16 )"),
-        ("FOR_OF_ALL", "for all of ($a*, $b) : ( @ >= entrypoint and ! > 16 )"),
+        (
+            "ENTRY",
+            "entrypoint == 0x100 and $a in (entrypoint..entrypoint + 0x20)",
+        ),
+        (
+            "FOR_OF",
+            "for any of ($a, $c) : ( @ >= entrypoint and ! > 16 )",
+        ),
+        (
+            "FOR_OF_ALL",
+            "for all of ($a*, $b) : ( @ >= entrypoint and ! > 16 )",
+        ),
         ("DIV_ZERO", "filesize / 0 == 0 or filesize % 0 != 1"),
         ("DIV_ZERO_NOT", "not (filesize / 0 == 0) and ELF"),
         ("FOR_IN", "for any i in (0..8) : ( uint8(i) == 0x45 )"),
         ("FOR_IN_ALL", "for all i in (1..#a) : ( @a#i > 0x100 )"),
-        ("FOR_DYNAMIC_CAP", "for any i in (0..filesize * 100) : ( i == 3 )"),
+        (
+            "FOR_DYNAMIC_CAP",
+            "for any i in (0..filesize * 100) : ( i == 3 )",
+        ),
         ("MAGIC_BE", "uint32be(0) == 0xCAFEBABE"),
-        ("ARITH", "(uint16(18) << 4 | 0xF) == 0x3EF and uint32(0) & 0xFF == 0x7F and ~0 == -1"),
+        (
+            "ARITH",
+            "(uint16(18) << 4 | 0xF) == 0x3EF and uint32(0) & 0xFF == 0x7F and ~0 == -1",
+        ),
     ]);
     let got = matched(&rules, elf_sample());
     assert_eq!(
         got,
         [
-            "ARITH", "COUNT", "COUNT_IN", "DIV_ZERO_NOT", "ENTRY", "FOR_IN", "FOR_IN_ALL", "FOR_OF", "LEGACY_OFFSET_ADD", "LENGTH",
-            "LENGTH_VARIABLE", "OCCURRENCE",
+            "ARITH",
+            "COUNT",
+            "COUNT_IN",
+            "DIV_ZERO_NOT",
+            "ENTRY",
+            "FOR_IN",
+            "FOR_IN_ALL",
+            "FOR_OF",
+            "LEGACY_OFFSET_ADD",
+            "LENGTH",
+            "LENGTH_VARIABLE",
+            "OCCURRENCE",
         ]
     );
 
@@ -96,16 +137,24 @@ fn counts_lengths_offsets_readers_and_loops() {
 #[test]
 fn loop_caps_and_malformed_expressions_are_rejected() {
     let doc = |expr: &str| {
-        format!("rules:\n  - id: R\n    title: t\n    severity: low\n    conditions:\n      - type: native_signature\n        expression: \"{expr}\"\n{ATOMS}")
+        format!(
+            "rules:\n  - id: R\n    title: t\n    severity: low\n    conditions:\n      - type: native_signature\n        expression: \"{expr}\"\n{ATOMS}"
+        )
     };
     for (expr, why) in [
         ("for any i in (0..4096) : ( uint8(i) == 0 )", "at most 4096"),
-        ("for any i in (0..9) : ( uint8(j) == 0 )", "unsupported word `j`"),
+        (
+            "for any i in (0..9) : ( uint8(j) == 0 )",
+            "unsupported word `j`",
+        ),
         ("#z > 1", "names no atom"),
         ("#a", "a number is used as a condition"),
         ("$a + 1 > 2", "a condition is used as a number"),
         ("@ > 1", "outside `for .. of`"),
-        ("for any of ($a) : ( ! > 1 ) and ! > 1", "outside `for .. of`"),
+        (
+            "for any of ($a) : ( ! > 1 ) and ! > 1",
+            "outside `for .. of`",
+        ),
         ("uint64(0) == 1", "unsupported word"),
         ("for 101% of them : ( $ )", "outside 0..100"),
         ("#a in (0..) == 1", "expected"),
@@ -117,7 +166,9 @@ fn loop_caps_and_malformed_expressions_are_rejected() {
         };
         assert!(err.contains(why), "{expr}: {err}");
     }
-    assert!(RuleSet::from_yaml_str_strict(&doc("for any i in (0..4095) : ( uint8(i) == 0 )")).is_ok());
+    assert!(
+        RuleSet::from_yaml_str_strict(&doc("for any i in (0..4095) : ( uint8(i) == 0 )")).is_ok()
+    );
     assert!(RuleSet::from_yaml_str_strict(&doc("for 50% of them : ( # > 0 ) and PDF == false or ARM64 or MachO64 or OLE or Office or DotNet")).is_err());
     assert!(RuleSet::from_yaml_str_strict(&doc("for 50% of them : ( # > 0 ) and not (PDF or ARM64 or MachO64 or OLE or Office or DotNet)")).is_ok());
 }

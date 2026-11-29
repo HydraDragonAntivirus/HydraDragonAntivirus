@@ -149,7 +149,10 @@ impl RulePack {
         }
         if let Some(sig) = &pack.signature {
             if sig.algorithm != "ed25519" {
-                bail!("rule pack signature algorithm `{}` is not supported (ed25519)", sig.algorithm);
+                bail!(
+                    "rule pack signature algorithm `{}` is not supported (ed25519)",
+                    sig.algorithm
+                );
             }
             if sig.key_id.trim().is_empty() || sig.key_id.chars().any(char::is_control) {
                 bail!("rule pack signature needs a `key_id` without control characters");
@@ -180,7 +183,14 @@ impl RulePack {
         let mut lines: Vec<String> = self
             .files
             .iter()
-            .map(|f| format!("{}\t{}\t{}\n", f.path, f.size, f.sha256.to_ascii_lowercase()))
+            .map(|f| {
+                format!(
+                    "{}\t{}\t{}\n",
+                    f.path,
+                    f.size,
+                    f.sha256.to_ascii_lowercase()
+                )
+            })
             .collect();
         lines.sort();
         out.push_str(&format!("{}\n", lines.len()));
@@ -214,28 +224,43 @@ impl RulePack {
             bail!("no trusted public key to verify the rule pack signature with");
         }
         let mut raw = [0u8; 64];
-        hex::decode_to_slice(&sig.value, &mut raw).context("rule pack signature value is not hex")?;
+        hex::decode_to_slice(&sig.value, &mut raw)
+            .context("rule pack signature value is not hex")?;
         let signature = Signature::from_bytes(&raw);
-        let named: Vec<&TrustedKey> = keys.iter().filter(|k| k.key_id.as_deref() == Some(sig.key_id.as_str())).collect();
+        let named: Vec<&TrustedKey> = keys
+            .iter()
+            .filter(|k| k.key_id.as_deref() == Some(sig.key_id.as_str()))
+            .collect();
         let candidates: Vec<&TrustedKey> = if named.is_empty() {
             keys.iter().filter(|k| k.key_id.is_none()).collect()
         } else {
             named
         };
         if candidates.is_empty() {
-            bail!("rule pack is signed with key `{}`, which is not trusted", sig.key_id);
+            bail!(
+                "rule pack is signed with key `{}`, which is not trusted",
+                sig.key_id
+            );
         }
         let message = self.transcript(&sig.key_id);
-        if candidates.iter().any(|k| k.key.verify_strict(&message, &signature).is_ok()) {
+        if candidates
+            .iter()
+            .any(|k| k.key.verify_strict(&message, &signature).is_ok())
+        {
             Ok(())
         } else {
-            bail!("rule pack signature (key `{}`) does not verify: the manifest was modified or signed with another key", sig.key_id)
+            bail!(
+                "rule pack signature (key `{}`) does not verify: the manifest was modified or signed with another key",
+                sig.key_id
+            )
         }
     }
 
     pub fn to_yaml(&self) -> Result<String> {
         let body = yaml_serde::to_string(self).context("failed to write rule pack manifest")?;
-        Ok(format!("# HydraDragonSig rule pack manifest: every file must match its sha256 and size.\n{body}"))
+        Ok(format!(
+            "# HydraDragonSig rule pack manifest: every file must match its sha256 and size.\n{body}"
+        ))
     }
 
     /// Full paths of the listed files, in manifest order (rule load order).
@@ -265,13 +290,24 @@ impl RulePack {
                 continue;
             }
             if meta.len() != f.size {
-                problems.push(format!("{}: size {} != manifest {}", f.path, meta.len(), f.size));
+                problems.push(format!(
+                    "{}: size {} != manifest {}",
+                    f.path,
+                    meta.len(),
+                    f.size
+                ));
                 continue;
             }
-            let bytes = std::fs::read(&full).with_context(|| format!("failed to read {}", full.display()))?;
+            let bytes = std::fs::read(&full)
+                .with_context(|| format!("failed to read {}", full.display()))?;
             let actual = crate::utils::hash::sha256_hex(&bytes);
             if !actual.eq_ignore_ascii_case(&f.sha256) {
-                problems.push(format!("{}: sha256 {} != manifest {}", f.path, actual, f.sha256.to_ascii_lowercase()));
+                problems.push(format!(
+                    "{}: sha256 {} != manifest {}",
+                    f.path,
+                    actual,
+                    f.sha256.to_ascii_lowercase()
+                ));
             }
         }
         if problems.is_empty() {
@@ -297,18 +333,26 @@ pub fn verify_yaml(text: &str, base_dir: &Path) -> Result<RulePack> {
 
 /// Read, parse and verify a manifest; files resolve against its directory.
 pub fn load_manifest(path: &Path) -> Result<RulePack> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("failed to read rule pack {}", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read rule pack {}", path.display()))?;
     verify_yaml(&text, manifest_dir(path)).with_context(|| path.display().to_string())
 }
 
 /// [`verify_yaml`] under `policy`: shape, then `min_version`, then the
 /// signature (before any listed file is read), then the files.
-pub fn verify_yaml_with_policy(text: &str, base_dir: &Path, policy: &PackVerifyPolicy) -> Result<RulePack> {
+pub fn verify_yaml_with_policy(
+    text: &str,
+    base_dir: &Path,
+    policy: &PackVerifyPolicy,
+) -> Result<RulePack> {
     let pack = RulePack::parse(text)?;
     if let Some(min) = policy.min_version
         && pack.version < min
     {
-        bail!("rule pack v{} is older than the minimum version {min} (rollback refused)", pack.version);
+        bail!(
+            "rule pack v{} is older than the minimum version {min} (rollback refused)",
+            pack.version
+        );
     }
     if policy.checks_signature() {
         pack.verify_signature(&policy.trusted_keys)?;
@@ -319,8 +363,10 @@ pub fn verify_yaml_with_policy(text: &str, base_dir: &Path, policy: &PackVerifyP
 
 /// [`load_manifest`] under `policy`.
 pub fn load_manifest_with_policy(path: &Path, policy: &PackVerifyPolicy) -> Result<RulePack> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("failed to read rule pack {}", path.display()))?;
-    verify_yaml_with_policy(&text, manifest_dir(path), policy).with_context(|| path.display().to_string())
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read rule pack {}", path.display()))?;
+    verify_yaml_with_policy(&text, manifest_dir(path), policy)
+        .with_context(|| path.display().to_string())
 }
 
 /// Parse public keys: one per line, `key_id:<64 hex>` or a bare `<64 hex>`;
@@ -338,9 +384,11 @@ pub fn parse_public_keys(text: &str) -> Result<Vec<TrustedKey>> {
             None => (None, line),
         };
         let mut raw = [0u8; 32];
-        hex::decode_to_slice(hex_key, &mut raw)
-            .map_err(|_| anyhow::anyhow!("public key line {}: expected 64 hex characters", n + 1))?;
-        let key = VerifyingKey::from_bytes(&raw).map_err(|e| anyhow::anyhow!("public key line {}: {e}", n + 1))?;
+        hex::decode_to_slice(hex_key, &mut raw).map_err(|_| {
+            anyhow::anyhow!("public key line {}: expected 64 hex characters", n + 1)
+        })?;
+        let key = VerifyingKey::from_bytes(&raw)
+            .map_err(|e| anyhow::anyhow!("public key line {}: {e}", n + 1))?;
         keys.push(TrustedKey { key_id, key });
     }
     if keys.is_empty() {
@@ -353,7 +401,8 @@ pub fn parse_public_keys(text: &str) -> Result<Vec<TrustedKey>> {
 /// an unencrypted PKCS#8 Ed25519 key (`-----BEGIN PRIVATE KEY-----` PEM, as
 /// `openssl genpkey -algorithm ed25519` writes it, or the raw DER).
 pub fn read_signing_key(path: &Path) -> Result<SigningKey> {
-    let raw = std::fs::read(path).with_context(|| format!("failed to read signing key {}", path.display()))?;
+    let raw = std::fs::read(path)
+        .with_context(|| format!("failed to read signing key {}", path.display()))?;
     signing_key_from_bytes(&raw).with_context(|| path.display().to_string())
 }
 
@@ -367,10 +416,15 @@ pub fn signing_key_from_bytes(raw: &[u8]) -> Result<SigningKey> {
     if text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----") {
         bail!("encrypted PKCS#8 keys are not supported; export the key unencrypted");
     }
-    if let Some(body) = text.strip_prefix("-----BEGIN PRIVATE KEY-----").and_then(|r| r.split("-----END PRIVATE KEY-----").next()) {
+    if let Some(body) = text
+        .strip_prefix("-----BEGIN PRIVATE KEY-----")
+        .and_then(|r| r.split("-----END PRIVATE KEY-----").next())
+    {
         use base64::Engine as _;
         let b64: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        let der = base64::engine::general_purpose::STANDARD.decode(b64).context("PKCS#8 PEM body is not base64")?;
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .context("PKCS#8 PEM body is not base64")?;
         return signing_key_from_pkcs8(&der);
     }
     if raw.first() == Some(&0x30) {
@@ -386,7 +440,10 @@ fn der_element(der: &[u8], at: usize) -> Result<(u8, &[u8], usize)> {
     let first = *der.get(at + 1).context("PKCS#8: truncated")?;
     let (len, head) = match first {
         0..=0x7f => (usize::from(first), 2),
-        0x81 => (usize::from(*der.get(at + 2).context("PKCS#8: truncated")?), 3),
+        0x81 => (
+            usize::from(*der.get(at + 2).context("PKCS#8: truncated")?),
+            3,
+        ),
         0x82 => {
             let b = der.get(at + 2..at + 4).context("PKCS#8: truncated")?;
             (usize::from(u16::from_be_bytes([b[0], b[1]])), 4)
@@ -394,7 +451,9 @@ fn der_element(der: &[u8], at: usize) -> Result<(u8, &[u8], usize)> {
         _ => bail!("PKCS#8: unsupported length encoding"),
     };
     let start = at + head;
-    let body = der.get(start..start + len).context("PKCS#8: element runs past the end")?;
+    let body = der
+        .get(start..start + len)
+        .context("PKCS#8: element runs past the end")?;
     Ok((tag, body, start + len))
 }
 
@@ -423,7 +482,11 @@ fn signing_key_from_pkcs8(der: &[u8]) -> Result<SigningKey> {
     while at < seq.len() {
         let (tag, body, next) = der_element(seq, at)?;
         if tag == 0x81 || tag == 0xa1 {
-            let public = if tag == 0xa1 { der_element(body, 0)?.1 } else { body };
+            let public = if tag == 0xa1 {
+                der_element(body, 0)?.1
+            } else {
+                body
+            };
             if public.get(1..) != Some(key.verifying_key().as_bytes().as_slice()) {
                 bail!("PKCS#8: the public key does not belong to the private key");
             }
@@ -466,11 +529,19 @@ pub fn write_keypair(prefix: &Path, key_id: &str) -> Result<(PathBuf, PathBuf)> 
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&key_path).with_context(|| format!("failed to create {}", key_path.display()))?;
-    std::io::Write::write_all(&mut f, format!("{}\n", hex::encode(key.to_bytes())).as_bytes())
-        .with_context(|| format!("failed to write {}", key_path.display()))?;
-    std::fs::write(&pub_path, format!("{key_id}:{}\n", hex::encode(key.verifying_key().to_bytes())))
-        .with_context(|| format!("failed to write {}", pub_path.display()))?;
+    let mut f = opts
+        .open(&key_path)
+        .with_context(|| format!("failed to create {}", key_path.display()))?;
+    std::io::Write::write_all(
+        &mut f,
+        format!("{}\n", hex::encode(key.to_bytes())).as_bytes(),
+    )
+    .with_context(|| format!("failed to write {}", key_path.display()))?;
+    std::fs::write(
+        &pub_path,
+        format!("{key_id}:{}\n", hex::encode(key.verifying_key().to_bytes())),
+    )
+    .with_context(|| format!("failed to write {}", pub_path.display()))?;
     Ok((key_path, pub_path))
 }
 
@@ -484,7 +555,12 @@ pub fn manifest_dir(path: &Path) -> &Path {
 
 /// Build a manifest for `paths` (which must lie under `base_dir`, the directory
 /// the manifest will be written to).
-pub fn write_manifest(paths: &[PathBuf], base_dir: &Path, version: u32, notes: Option<String>) -> Result<RulePack> {
+pub fn write_manifest(
+    paths: &[PathBuf],
+    base_dir: &Path,
+    version: u32,
+    notes: Option<String>,
+) -> Result<RulePack> {
     if version == 0 {
         bail!("rule pack version must be a positive integer");
     }
@@ -496,16 +572,38 @@ pub fn write_manifest(paths: &[PathBuf], base_dir: &Path, version: u32, notes: O
         .with_context(|| format!("rule pack directory {} does not exist", base_dir.display()))?;
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        if std::fs::symlink_metadata(path).with_context(|| format!("failed to read {}", path.display()))?.file_type().is_symlink() {
-            bail!("{} is a symbolic link; packs hold regular files only", path.display());
+        if std::fs::symlink_metadata(path)
+            .with_context(|| format!("failed to read {}", path.display()))?
+            .file_type()
+            .is_symlink()
+        {
+            bail!(
+                "{} is a symbolic link; packs hold regular files only",
+                path.display()
+            );
         }
-        let full = path.canonicalize().with_context(|| format!("failed to resolve {}", path.display()))?;
-        let rel = full
-            .strip_prefix(&base)
-            .with_context(|| format!("{} is outside the pack directory {}", path.display(), base.display()))?;
-        let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-        let bytes = std::fs::read(&full).with_context(|| format!("failed to read {}", full.display()))?;
-        files.push(PackFile { path: rel, sha256: crate::utils::hash::sha256_hex(&bytes), size: bytes.len() as u64 });
+        let full = path
+            .canonicalize()
+            .with_context(|| format!("failed to resolve {}", path.display()))?;
+        let rel = full.strip_prefix(&base).with_context(|| {
+            format!(
+                "{} is outside the pack directory {}",
+                path.display(),
+                base.display()
+            )
+        })?;
+        let rel = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let bytes =
+            std::fs::read(&full).with_context(|| format!("failed to read {}", full.display()))?;
+        files.push(PackFile {
+            path: rel,
+            sha256: crate::utils::hash::sha256_hex(&bytes),
+            size: bytes.len() as u64,
+        });
     }
     let pack = RulePack {
         version,
@@ -523,7 +621,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hydradragonsig-pack-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("hydradragonsig-pack-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("rules")).unwrap();
         dir
@@ -534,21 +633,36 @@ mod tests {
         let dir = temp_dir("roundtrip");
         std::fs::write(dir.join("rules/a.yaml"), "rules: []\n").unwrap();
         std::fs::write(dir.join("b.yaml"), "rules: []\r\n").unwrap();
-        let pack = write_manifest(&[dir.join("rules/a.yaml"), dir.join("b.yaml")], &dir, 2, Some("generic pack".into())).unwrap();
+        let pack = write_manifest(
+            &[dir.join("rules/a.yaml"), dir.join("b.yaml")],
+            &dir,
+            2,
+            Some("generic pack".into()),
+        )
+        .unwrap();
         assert_eq!(pack.files[0].path, "rules/a.yaml");
         assert_eq!(pack.files[0].size, 10);
-        assert_eq!(pack.files[0].sha256, crate::utils::hash::sha256_hex(b"rules: []\n"));
+        assert_eq!(
+            pack.files[0].sha256,
+            crate::utils::hash::sha256_hex(b"rules: []\n")
+        );
         let manifest = dir.join("rule_pack.yml");
         std::fs::write(&manifest, pack.to_yaml().unwrap()).unwrap();
         let loaded = load_manifest(&manifest).unwrap();
         assert_eq!(loaded, pack);
-        assert_eq!(loaded.load_paths(&dir), vec![dir.join("rules/a.yaml"), dir.join("b.yaml")]);
+        assert_eq!(
+            loaded.load_paths(&dir),
+            vec![dir.join("rules/a.yaml"), dir.join("b.yaml")]
+        );
 
         // Same size, one byte different.
         std::fs::write(dir.join("rules/a.yaml"), "rules: {}\n").unwrap();
         let err = format!("{:#}", load_manifest(&manifest).unwrap_err());
         assert!(err.contains("rules/a.yaml: sha256"), "{err}");
-        assert!(!err.contains("b.yaml"), "only the changed file is reported: {err}");
+        assert!(
+            !err.contains("b.yaml"),
+            "only the changed file is reported: {err}"
+        );
 
         // Line-ending conversion changes size and hash.
         std::fs::write(dir.join("rules/a.yaml"), "rules: []\n").unwrap();
@@ -572,8 +686,14 @@ mod tests {
             (ok.replace("r.yaml", "../r.yaml"), "leaves"),
             (ok.replace("r.yaml", "/etc/r.yaml"), "absolute"),
             (ok.replace(&hash, "abc"), "64 hex"),
-            (format!("{ok}  - path: R.yaml\n    sha256: {hash}\n    size: 1\n"), "twice"),
-            (ok.replace("size: 1", "size: 1\n    extra: 1"), "invalid rule pack"),
+            (
+                format!("{ok}  - path: R.yaml\n    sha256: {hash}\n    size: 1\n"),
+                "twice",
+            ),
+            (
+                ok.replace("size: 1", "size: 1\n    extra: 1"),
+                "invalid rule pack",
+            ),
             (ok.replace("    size: 1\n", ""), "invalid rule pack"),
         ] {
             let err = format!("{:#}", RulePack::parse(&bad).unwrap_err());
@@ -583,7 +703,8 @@ mod tests {
 
     fn signed_pack(dir: &Path, key: &SigningKey) -> (PathBuf, RulePack) {
         std::fs::write(dir.join("rules/a.yaml"), "rules: []\n").unwrap();
-        let mut pack = write_manifest(&[dir.join("rules/a.yaml")], dir, 5, Some("signed".into())).unwrap();
+        let mut pack =
+            write_manifest(&[dir.join("rules/a.yaml")], dir, 5, Some("signed".into())).unwrap();
         pack.sign(key, "hds-test").unwrap();
         let manifest = dir.join("rule_pack.yml");
         std::fs::write(&manifest, pack.to_yaml().unwrap()).unwrap();
@@ -592,7 +713,10 @@ mod tests {
 
     fn policy(key: &SigningKey, key_id: Option<&str>) -> PackVerifyPolicy {
         PackVerifyPolicy {
-            trusted_keys: vec![TrustedKey { key_id: key_id.map(str::to_string), key: key.verifying_key() }],
+            trusted_keys: vec![TrustedKey {
+                key_id: key_id.map(str::to_string),
+                key: key.verifying_key(),
+            }],
             require_signature: true,
             min_version: None,
         }
@@ -611,15 +735,22 @@ mod tests {
         assert!(load_manifest(&manifest).is_ok());
 
         let text = std::fs::read_to_string(&manifest).unwrap();
-        let err = |t: &str, p: &PackVerifyPolicy| format!("{:#}", verify_yaml_with_policy(t, &dir, p).unwrap_err());
+        let err = |t: &str, p: &PackVerifyPolicy| {
+            format!("{:#}", verify_yaml_with_policy(t, &dir, p).unwrap_err())
+        };
         // Reformatting (comments, file order) keeps the signature valid.
         assert!(verify_yaml_with_policy(&format!("# reformatted\n{text}\n"), &dir, &ok).is_ok());
-        assert!(err(&text.replace("notes: signed", "notes: signeD"), &ok).contains("does not verify"));
+        assert!(
+            err(&text.replace("notes: signed", "notes: signeD"), &ok).contains("does not verify")
+        );
         assert!(err(&text.replace("version: 5", "version: 6"), &ok).contains("does not verify"));
         assert!(err(&text, &policy(&key, Some("other-id"))).contains("not trusted"));
         let other = SigningKey::from_bytes(&[8u8; 32]);
         assert!(err(&text, &policy(&other, Some("hds-test"))).contains("does not verify"));
-        let rollback = PackVerifyPolicy { min_version: Some(6), ..ok.clone() };
+        let rollback = PackVerifyPolicy {
+            min_version: Some(6),
+            ..ok.clone()
+        };
         assert!(err(&text, &rollback).contains("rollback"));
 
         // The signature is checked before the files are read.
@@ -637,18 +768,33 @@ mod tests {
         let dir = temp_dir("keys");
         let prefix = dir.join("hds");
         let (key_path, pub_path) = write_keypair(&prefix, "hds-prod-2026-01").unwrap();
-        assert!(write_keypair(&prefix, "again").is_err(), "never overwrites a key");
+        assert!(
+            write_keypair(&prefix, "again").is_err(),
+            "never overwrites a key"
+        );
         let key = read_signing_key(&key_path).unwrap();
         let keys = parse_public_keys(&std::fs::read_to_string(&pub_path).unwrap()).unwrap();
-        assert_eq!(keys, vec![TrustedKey { key_id: Some("hds-prod-2026-01".into()), key: key.verifying_key() }]);
+        assert_eq!(
+            keys,
+            vec![TrustedKey {
+                key_id: Some("hds-prod-2026-01".into()),
+                key: key.verifying_key()
+            }]
+        );
         let bare = hex::encode(key.verifying_key().to_bytes());
-        assert_eq!(parse_public_keys(&format!("# ring\n\n{bare}\n")).unwrap()[0].key_id, None);
+        assert_eq!(
+            parse_public_keys(&format!("# ring\n\n{bare}\n")).unwrap()[0].key_id,
+            None
+        );
         assert!(parse_public_keys("id:abcd").is_err());
         assert!(parse_public_keys("# nothing").is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -661,9 +807,22 @@ mod tests {
         v1.extend(seed);
         assert_eq!(signing_key_from_bytes(&v1).unwrap().verifying_key(), want);
         use base64::Engine as _;
-        let pem = format!("-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n", base64::engine::general_purpose::STANDARD.encode(&v1));
-        assert_eq!(signing_key_from_bytes(pem.as_bytes()).unwrap().verifying_key(), want);
-        assert_eq!(signing_key_from_bytes(hex::encode(seed).as_bytes()).unwrap().verifying_key(), want);
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(&v1)
+        );
+        assert_eq!(
+            signing_key_from_bytes(pem.as_bytes())
+                .unwrap()
+                .verifying_key(),
+            want
+        );
+        assert_eq!(
+            signing_key_from_bytes(hex::encode(seed).as_bytes())
+                .unwrap()
+                .verifying_key(),
+            want
+        );
         // Version 2 with the public key ([1] BIT STRING).
         let v2 = |public: &[u8]| {
             let mut body = hex::decode("020101300506032b657004220420").unwrap();
@@ -674,11 +833,22 @@ mod tests {
             der.extend(body);
             der
         };
-        assert_eq!(signing_key_from_bytes(&v2(want.as_bytes())).unwrap().verifying_key(), want);
-        assert!(signing_key_from_bytes(&v2(&[1u8; 32])).is_err(), "mismatched public key");
+        assert_eq!(
+            signing_key_from_bytes(&v2(want.as_bytes()))
+                .unwrap()
+                .verifying_key(),
+            want
+        );
+        assert!(
+            signing_key_from_bytes(&v2(&[1u8; 32])).is_err(),
+            "mismatched public key"
+        );
         let mut other_alg = v1.clone();
         other_alg[11] = 0x6e; // X25519
-        assert!(format!("{:#}", signing_key_from_bytes(&other_alg).unwrap_err()).contains("not an Ed25519"));
+        assert!(
+            format!("{:#}", signing_key_from_bytes(&other_alg).unwrap_err())
+                .contains("not an Ed25519")
+        );
         assert!(signing_key_from_bytes(&v1[..20]).is_err());
         assert!(signing_key_from_bytes(b"-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n").is_err());
         assert!(signing_key_from_bytes(b"not a key").is_err());
@@ -687,8 +857,11 @@ mod tests {
     #[test]
     fn signature_block_shape_checks() {
         let hash = "a".repeat(64);
-        let base = format!("version: 1\nfiles:\n  - path: r.yaml\n    sha256: {hash}\n    size: 1\n");
-        let sig = |alg: &str, id: &str, v: &str| format!("{base}signature:\n  algorithm: {alg}\n  key_id: \"{id}\"\n  value: \"{v}\"\n");
+        let base =
+            format!("version: 1\nfiles:\n  - path: r.yaml\n    sha256: {hash}\n    size: 1\n");
+        let sig = |alg: &str, id: &str, v: &str| {
+            format!("{base}signature:\n  algorithm: {alg}\n  key_id: \"{id}\"\n  value: \"{v}\"\n")
+        };
         let v = "b".repeat(128);
         assert!(RulePack::parse(&sig("ed25519", "k", &v)).is_ok());
         assert!(RulePack::parse(&sig("rsa", "k", &v)).is_err());
@@ -703,7 +876,10 @@ mod tests {
         let dir = temp_dir("outside");
         let outside = dir.join("outside.yaml");
         std::fs::write(&outside, "rules: []\n").unwrap();
-        let err = format!("{:#}", write_manifest(&[outside], &dir.join("rules"), 1, None).unwrap_err());
+        let err = format!(
+            "{:#}",
+            write_manifest(&[outside], &dir.join("rules"), 1, None).unwrap_err()
+        );
         assert!(err.contains("outside the pack directory"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }

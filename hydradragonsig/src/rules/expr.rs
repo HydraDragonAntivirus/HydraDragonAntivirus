@@ -236,7 +236,10 @@ fn lex(input: &str) -> Result<Vec<Tok>, String> {
             continue;
         }
         let two: String = c[i..c.len().min(i + 2)].iter().collect();
-        if let Some(op) = ["==", "!=", "<=", ">=", "<<", ">>"].into_iter().find(|o| *o == two) {
+        if let Some(op) = ["==", "!=", "<=", ">=", "<<", ">>"]
+            .into_iter()
+            .find(|o| *o == two)
+        {
             out.push(Tok::Op(op));
             i += 2;
             continue;
@@ -282,7 +285,12 @@ fn lex(input: &str) -> Result<Vec<Tok>, String> {
                 }
                 let text: String = c[i..j].iter().collect();
                 let lower = text.to_ascii_lowercase();
-                let (digits, mult) = match lower.strip_suffix("kb").map(|d| (d, 1024)).or_else(|| lower.strip_suffix("mb").map(|d| (d, 1 << 20))).or_else(|| lower.strip_suffix("gb").map(|d| (d, 1 << 30))) {
+                let (digits, mult) = match lower
+                    .strip_suffix("kb")
+                    .map(|d| (d, 1024))
+                    .or_else(|| lower.strip_suffix("mb").map(|d| (d, 1 << 20)))
+                    .or_else(|| lower.strip_suffix("gb").map(|d| (d, 1 << 30)))
+                {
                     Some((d, m)) if !d.starts_with("0x") => (d.to_string(), m),
                     _ => (lower.clone(), 1i64),
                 };
@@ -291,7 +299,11 @@ fn lex(input: &str) -> Result<Vec<Tok>, String> {
                     None => digits.parse::<i64>(),
                 }
                 .map_err(|_| format!("invalid number `{text}`"))?;
-                out.push(Tok::Int(value.checked_mul(mult).ok_or_else(|| format!("number `{text}` is too large"))?));
+                out.push(Tok::Int(
+                    value
+                        .checked_mul(mult)
+                        .ok_or_else(|| format!("number `{text}` is too large"))?,
+                ));
                 i = j;
                 continue;
             }
@@ -358,12 +370,20 @@ impl Parser<'_> {
     }
 
     fn expect(&mut self, t: &Tok, what: &str) -> Result<(), String> {
-        if self.eat(t) { Ok(()) } else { Err(format!("expected {what}")) }
+        if self.eat(t) {
+            Ok(())
+        } else {
+            Err(format!("expected {what}"))
+        }
     }
 
     fn enter(&mut self) -> Result<(), String> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH { Err(format!("expression nested deeper than {MAX_DEPTH}")) } else { Ok(()) }
+        if self.depth > MAX_DEPTH {
+            Err(format!("expression nested deeper than {MAX_DEPTH}"))
+        } else {
+            Ok(())
+        }
     }
 
     fn atom_ref(&self, id: &str, sigil: char) -> Result<AtomRef, String> {
@@ -489,7 +509,12 @@ impl Parser<'_> {
                 Some(Tok::Sigil('$', id, star)) => {
                     if star {
                         let before = ids.len();
-                        ids.extend(self.atom_ids.iter().filter(|a| a.starts_with(id.as_str())).cloned());
+                        ids.extend(
+                            self.atom_ids
+                                .iter()
+                                .filter(|a| a.starts_with(id.as_str()))
+                                .cloned(),
+                        );
                         if ids.len() == before {
                             return Err(format!("`${id}*` matches no atom"));
                         }
@@ -575,9 +600,13 @@ impl Parser<'_> {
                                 let sign = match self.next() {
                                     Some(Tok::Op("+")) => 1,
                                     Some(Tok::Op("-")) => -1,
-                                    _ => return Err("expected `+ N` or `- N` after `at $id`".into()),
+                                    _ => {
+                                        return Err("expected `+ N` or `- N` after `at $id`".into());
+                                    }
                                 };
-                                let Some(Tok::Int(n)) = self.next() else { return Err("expected a number after `at $id +`".into()) };
+                                let Some(Tok::Int(n)) = self.next() else {
+                                    return Err("expected a number after `at $id +`".into());
+                                };
                                 return Ok(Node::AtAtom(atom, other, sign * n));
                             }
                             return Ok(Node::At(atom, Box::new(self.bin(0)?)));
@@ -597,7 +626,12 @@ impl Parser<'_> {
                     }
                     '@' => {
                         if self.eat(&Tok::LBracket) {
-                            let sign = if self.eat(&Tok::Op("-")) { -1 } else { self.eat(&Tok::Op("+")); 1 };
+                            let sign = if self.eat(&Tok::Op("-")) {
+                                -1
+                            } else {
+                                self.eat(&Tok::Op("+"));
+                                1
+                            };
                             let n = match self.next() {
                                 Some(Tok::Int(n)) => n,
                                 Some(Tok::RBracket) => {
@@ -661,14 +695,19 @@ impl Parser<'_> {
             self.expect(&Tok::RParen, "`)`")?;
             return Ok(Node::Read(r, Box::new(e)));
         }
-        if super::engine::EXPRESSION_TYPE_WORDS.iter().any(|t| t.eq_ignore_ascii_case(&w)) {
+        if super::engine::EXPRESSION_TYPE_WORDS
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(&w))
+        {
             return Ok(Node::TypeWord(w));
         }
         Err(format!("unsupported word `{w}`"))
     }
 
     fn for_loop(&mut self) -> Result<Node, String> {
-        let q = self.quant().ok_or("expected `any`, `all`, `none`, N or N% after `for`")?;
+        let q = self
+            .quant()
+            .ok_or("expected `any`, `all`, `none`, N or N% after `for`")?;
         if self.eat_kw("of") {
             let set = self.atom_set()?;
             self.in_for_of += 1;
@@ -676,7 +715,9 @@ impl Parser<'_> {
             self.in_for_of -= 1;
             return Ok(Node::ForOf(q, set, body?));
         }
-        let Some(Tok::Ident(var)) = self.next() else { return Err("expected `of` or a variable after `for` and the quantifier".into()) };
+        let Some(Tok::Ident(var)) = self.next() else {
+            return Err("expected `of` or a variable after `for` and the quantifier".into());
+        };
         if !self.eat_kw("in") {
             return Err(format!("expected `in` after `for .. {var}`"));
         }
@@ -684,7 +725,9 @@ impl Parser<'_> {
         if let (Node::Int(a), Node::Int(b)) = (&*lo, &*hi) {
             let n = b.saturating_sub(*a).saturating_add(1);
             if n > MAX_FOR_ITERATIONS {
-                return Err(format!("`for` over {n} values: at most {MAX_FOR_ITERATIONS}"));
+                return Err(format!(
+                    "`for` over {n} values: at most {MAX_FOR_ITERATIONS}"
+                ));
             }
         }
         self.vars.push(var.clone());
@@ -700,7 +743,14 @@ pub fn parse(expression: &str, atom_ids: &[String]) -> Result<Node, String> {
         return Err("empty expression".into());
     }
     let toks = lex(expression)?;
-    let mut p = Parser { toks, pos: 0, atom_ids, vars: Vec::new(), in_for_of: 0, depth: 0 };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        atom_ids,
+        vars: Vec::new(),
+        in_for_of: 0,
+        depth: 0,
+    };
     let node = p.or()?;
     if let Some(t) = p.peek() {
         return Err(format!("unexpected {t:?} after the expression"));
@@ -739,9 +789,16 @@ fn check_types(n: &Node, want_bool: bool) -> Result<(), String> {
     let int = |x: &Node| check_types(x, false);
     let boolean = |x: &Node| check_types(x, true);
     match n {
-        Node::Read(_, x) | Node::Neg(x) | Node::BitNot(x) | Node::OffsetAt(_, x) | Node::At(_, x) => int(x),
+        Node::Read(_, x)
+        | Node::Neg(x)
+        | Node::BitNot(x)
+        | Node::OffsetAt(_, x)
+        | Node::At(_, x) => int(x),
         Node::Length(_, Some(x)) => int(x),
-        Node::Count(_, Some((a, b))) | Node::In(_, a, b) | Node::Bin(_, a, b) | Node::Cmp(_, a, b) => {
+        Node::Count(_, Some((a, b)))
+        | Node::In(_, a, b)
+        | Node::Bin(_, a, b)
+        | Node::Cmp(_, a, b) => {
             int(a)?;
             int(b)
         }
@@ -834,7 +891,13 @@ impl Eval<'_, '_> {
         match n {
             Node::Offset(a, delta) => {
                 let h = self.hits(a)?;
-                Some(h.occurrences.iter().filter_map(|(o, _)| i64::try_from(*o).ok()?.checked_add(*delta)).filter(|v| *v >= 0).collect())
+                Some(
+                    h.occurrences
+                        .iter()
+                        .filter_map(|(o, _)| i64::try_from(*o).ok()?.checked_add(*delta))
+                        .filter(|v| *v >= 0)
+                        .collect(),
+                )
             }
             Node::Int(v) if *v >= 0 => Some(vec![*v]),
             _ => None,
@@ -844,15 +907,25 @@ impl Eval<'_, '_> {
     fn eval(&mut self, n: &Node) -> Val {
         self.steps += 1;
         if self.steps > MAX_EVAL_STEPS {
-            self.aborted.get_or_insert_with(|| format!("evaluation stopped after {MAX_EVAL_STEPS} steps"));
+            self.aborted
+                .get_or_insert_with(|| format!("evaluation stopped after {MAX_EVAL_STEPS} steps"));
             return Val::Undef;
         }
         match n {
             Node::Bool(b) => Val::Bool(*b),
             Node::Int(v) => Val::Int(*v),
             Node::Filesize => i64::try_from(self.ctx.filesize).map_or(Val::Undef, Val::Int),
-            Node::Entrypoint => self.ctx.entrypoint.and_then(|e| i64::try_from(e).ok()).map_or(Val::Undef, Val::Int),
-            Node::Var(name) => self.vars.iter().rev().find(|(v, _)| v == name).map_or(Val::Undef, |(_, x)| Val::Int(*x)),
+            Node::Entrypoint => self
+                .ctx
+                .entrypoint
+                .and_then(|e| i64::try_from(e).ok())
+                .map_or(Val::Undef, Val::Int),
+            Node::Var(name) => self
+                .vars
+                .iter()
+                .rev()
+                .find(|(v, _)| v == name)
+                .map_or(Val::Undef, |(_, x)| Val::Int(*x)),
             Node::TypeWord(w) => (self.ctx.type_word)(w).map_or(Val::Bool(false), Val::Bool),
             Node::Read(r, x) => match self.eval(x).int() {
                 Some(off) => r.read(self.ctx.bytes, off).map_or(Val::Undef, Val::Int),
@@ -861,14 +934,22 @@ impl Eval<'_, '_> {
             Node::Matched(a) => bool_val(self.hits(a).is_some_and(|h| h.matched)),
             Node::Count(a, None) => Val::Int(self.hits(a).map_or(0, AtomHits::count)),
             Node::Count(a, Some((lo, hi))) => {
-                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else { return Val::Undef };
+                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else {
+                    return Val::Undef;
+                };
                 let n = self.hits(a).filter(|h| h.matched).map_or(0, |h| {
-                    h.occurrences.iter().filter(|(o, _)| i64::try_from(*o).is_ok_and(|o| o >= lo && o <= hi)).count()
+                    h.occurrences
+                        .iter()
+                        .filter(|(o, _)| i64::try_from(*o).is_ok_and(|o| o >= lo && o <= hi))
+                        .count()
                 });
                 Val::Int(n as i64)
             }
             Node::Offset(a, delta) => match self.occurrence(a, 1) {
-                Some((o, _)) => i64::try_from(o).ok().and_then(|o| o.checked_add(*delta)).map_or(Val::Undef, Val::Int),
+                Some((o, _)) => i64::try_from(o)
+                    .ok()
+                    .and_then(|o| o.checked_add(*delta))
+                    .map_or(Val::Undef, Val::Int),
                 None => Val::Undef,
             },
             Node::OffsetAt(a, i) => match self.eval(i).int().and_then(|i| self.occurrence(a, i)) {
@@ -889,21 +970,45 @@ impl Eval<'_, '_> {
                 }
             }
             Node::At(a, pos) => {
-                let Some(pos) = self.eval(pos).int() else { return Val::Bool(false) };
-                bool_val(self.hits(a).is_some_and(|h| h.matched && h.occurrences.iter().any(|(o, _)| i64::try_from(*o) == Ok(pos))))
+                let Some(pos) = self.eval(pos).int() else {
+                    return Val::Bool(false);
+                };
+                bool_val(self.hits(a).is_some_and(|h| {
+                    h.matched
+                        && h.occurrences
+                            .iter()
+                            .any(|(o, _)| i64::try_from(*o) == Ok(pos))
+                }))
             }
             Node::AtAtom(a, b, delta) => {
-                let (Some(ha), Some(hb)) = (self.hits(a), self.hits(b)) else { return Val::Bool(false) };
+                let (Some(ha), Some(hb)) = (self.hits(a), self.hits(b)) else {
+                    return Val::Bool(false);
+                };
                 bool_val(ha.occurrences.iter().any(|(oa, _)| {
-                    hb.occurrences.iter().any(|(ob, _)| i64::try_from(*ob).ok().and_then(|ob| ob.checked_add(*delta)).is_some_and(|t| t >= 0 && i64::try_from(*oa) == Ok(t)))
+                    hb.occurrences.iter().any(|(ob, _)| {
+                        i64::try_from(*ob)
+                            .ok()
+                            .and_then(|ob| ob.checked_add(*delta))
+                            .is_some_and(|t| t >= 0 && i64::try_from(*oa) == Ok(t))
+                    })
                 }))
             }
             Node::In(a, lo, hi) => {
-                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else { return Val::Bool(false) };
-                bool_val(self.hits(a).is_some_and(|h| h.matched && h.occurrences.iter().any(|(o, _)| i64::try_from(*o).is_ok_and(|o| o >= lo && o <= hi))))
+                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else {
+                    return Val::Bool(false);
+                };
+                bool_val(self.hits(a).is_some_and(|h| {
+                    h.matched
+                        && h.occurrences
+                            .iter()
+                            .any(|(o, _)| i64::try_from(*o).is_ok_and(|o| o >= lo && o <= hi))
+                }))
             }
             Node::Of(q, ids) => {
-                let hits = ids.iter().filter(|id| self.ctx.hits.get(*id).is_some_and(|h| h.matched)).count() as i64;
+                let hits = ids
+                    .iter()
+                    .filter(|id| self.ctx.hits.get(*id).is_some_and(|h| h.matched))
+                    .count() as i64;
                 bool_val(q.holds(hits, ids.len() as i64))
             }
             Node::ForOf(q, ids, body) => {
@@ -917,8 +1022,14 @@ impl Eval<'_, '_> {
                 bool_val(q.holds(hits, ids.len() as i64))
             }
             Node::ForIn(q, var, lo, hi, body) => {
-                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else { return Val::Bool(false) };
-                let total = if hi < lo { 0 } else { hi.saturating_sub(lo).saturating_add(1) };
+                let (Some(lo), Some(hi)) = (self.eval(lo).int(), self.eval(hi).int()) else {
+                    return Val::Bool(false);
+                };
+                let total = if hi < lo {
+                    0
+                } else {
+                    hi.saturating_sub(lo).saturating_add(1)
+                };
                 if total > MAX_FOR_ITERATIONS {
                     self.aborted.get_or_insert_with(|| format!("`for {var} in ({lo}..{hi})` has {total} iterations, more than {MAX_FOR_ITERATIONS}"));
                     return Val::Bool(false);
@@ -935,10 +1046,16 @@ impl Eval<'_, '_> {
                 }
                 bool_val(q.holds(hits, total))
             }
-            Node::Neg(x) => self.eval(x).int().and_then(i64::checked_neg).map_or(Val::Undef, Val::Int),
+            Node::Neg(x) => self
+                .eval(x)
+                .int()
+                .and_then(i64::checked_neg)
+                .map_or(Val::Undef, Val::Int),
             Node::BitNot(x) => self.eval(x).int().map_or(Val::Undef, |v| Val::Int(!v)),
             Node::Bin(op, a, b) => {
-                let (Some(a), Some(b)) = (self.eval(a).int(), self.eval(b).int()) else { return Val::Undef };
+                let (Some(a), Some(b)) = (self.eval(a).int(), self.eval(b).int()) else {
+                    return Val::Undef;
+                };
                 let r = match op {
                     BinOp::Add => a.checked_add(b),
                     BinOp::Sub => a.checked_sub(b),
@@ -948,8 +1065,14 @@ impl Eval<'_, '_> {
                     BinOp::And => Some(a & b),
                     BinOp::Or => Some(a | b),
                     BinOp::Xor => Some(a ^ b),
-                    BinOp::Shl => u32::try_from(b).ok().filter(|s| *s < 64).map(|s| a.wrapping_shl(s)),
-                    BinOp::Shr => u32::try_from(b).ok().filter(|s| *s < 64).map(|s| a.wrapping_shr(s)),
+                    BinOp::Shl => u32::try_from(b)
+                        .ok()
+                        .filter(|s| *s < 64)
+                        .map(|s| a.wrapping_shl(s)),
+                    BinOp::Shr => u32::try_from(b)
+                        .ok()
+                        .filter(|s| *s < 64)
+                        .map(|s| a.wrapping_shr(s)),
                 };
                 r.map_or(Val::Undef, Val::Int)
             }
@@ -991,7 +1114,13 @@ impl Eval<'_, '_> {
 
 /// Evaluate a parsed expression: (holds, why a loop or the budget cut it short).
 pub fn evaluate(node: &Node, ctx: &Context) -> (bool, Option<String>) {
-    let mut e = Eval { ctx, vars: Vec::new(), current: Vec::new(), steps: 0, aborted: None };
+    let mut e = Eval {
+        ctx,
+        vars: Vec::new(),
+        current: Vec::new(),
+        steps: 0,
+        aborted: None,
+    };
     let v = e.eval(node).truth() == Some(true);
     (v, e.aborted)
 }
@@ -1000,17 +1129,34 @@ pub fn evaluate(node: &Node, ctx: &Context) -> (bool, Option<String>) {
 mod tests {
     use super::*;
 
-    fn ctx_eval(expr: &str, atoms: &[(&str, &[(u64, u64)])], bytes: &[u8], entry: Option<u64>) -> Result<bool, String> {
+    fn ctx_eval(
+        expr: &str,
+        atoms: &[(&str, &[(u64, u64)])],
+        bytes: &[u8],
+        entry: Option<u64>,
+    ) -> Result<bool, String> {
         let ids: Vec<String> = atoms.iter().map(|(id, _)| id.to_string()).collect();
         let hits: HashMap<String, AtomHits> = atoms
             .iter()
             .map(|(id, occ)| {
-                (id.to_string(), AtomHits { matched: !occ.is_empty(), occurrences: occ.iter().map(|(o, l)| (*o, Some(*l))).collect() })
+                (
+                    id.to_string(),
+                    AtomHits {
+                        matched: !occ.is_empty(),
+                        occurrences: occ.iter().map(|(o, l)| (*o, Some(*l))).collect(),
+                    },
+                )
             })
             .collect();
         let node = parse(expr, &ids)?;
         let words = |w: &str| Some(w.eq_ignore_ascii_case("PE"));
-        let ctx = Context { hits: &hits, bytes, filesize: bytes.len() as u64, entrypoint: entry, type_word: &words };
+        let ctx = Context {
+            hits: &hits,
+            bytes,
+            filesize: bytes.len() as u64,
+            entrypoint: entry,
+            type_word: &words,
+        };
         Ok(evaluate(&node, &ctx).0)
     }
 
@@ -1019,7 +1165,10 @@ mod tests {
     const NONE: (&str, &[(u64, u64)]) = ("c", &[]);
 
     fn ok(expr: &str) -> bool {
-        let bytes: Vec<u8> = [0xCA, 0xFE, 0xBA, 0xBE].into_iter().chain((4..1024).map(|i| i as u8)).collect();
+        let bytes: Vec<u8> = [0xCA, 0xFE, 0xBA, 0xBE]
+            .into_iter()
+            .chain((4..1024).map(|i| i as u8))
+            .collect();
         ctx_eval(expr, &[A, B, NONE], &bytes, Some(100)).unwrap()
     }
 
@@ -1046,12 +1195,24 @@ mod tests {
     fn readers_arithmetic_and_undefined() {
         assert!(ok("uint32be(0) == 0xCAFEBABE"));
         assert!(ok("uint32(0) == 0xBEBAFECA"));
-        assert!(ok("uint16be(0) == 0xcafe and uint8(4) == 4 and int8(0) == -54"));
-        assert!(ok("int16be(0) == -13570 and int32(0) < 0 and int32be(0) < 0 and int16(0) < 0"));
+        assert!(ok(
+            "uint16be(0) == 0xcafe and uint8(4) == 4 and int8(0) == -54"
+        ));
+        assert!(ok(
+            "int16be(0) == -13570 and int32(0) < 0 and int32be(0) < 0 and int16(0) < 0"
+        ));
         assert!(!ok("uint32(1022) == 0"), "read past the end");
-        assert!(!ok("uint32(1022) != 0"), "undefined compares false either way");
-        assert!(!ok("filesize / 0 == 0") && !ok("filesize % 0 != 1"), "division by zero");
-        assert!(ok("filesize == 1KB and (filesize >> 2) == 256 and (1 << 4 | 1) == 17 and (0xff & ~0xf) == 0xf0 and (6 ^ 3) == 5"));
+        assert!(
+            !ok("uint32(1022) != 0"),
+            "undefined compares false either way"
+        );
+        assert!(
+            !ok("filesize / 0 == 0") && !ok("filesize % 0 != 1"),
+            "division by zero"
+        );
+        assert!(ok(
+            "filesize == 1KB and (filesize >> 2) == 256 and (1 << 4 | 1) == 17 and (0xff & ~0xf) == 0xf0 and (6 ^ 3) == 5"
+        ));
         assert!(ok("entrypoint == 100 and @a < entrypoint"));
         assert!(!ok("0x7fffffffffffffff + 1 > 0"), "overflow is undefined");
         assert!(ok("-(3) * 2 == -6 and 7 % 4 == 3"));

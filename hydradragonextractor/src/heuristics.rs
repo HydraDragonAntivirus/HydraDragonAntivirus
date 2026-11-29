@@ -9,14 +9,70 @@ const ZIP_AES_METHOD: u16 = 99;
 const AES256_SHA256: &[u8] = &[0x06, 0xF1, 0x07, 0x01];
 
 const KNOWN_EXTS: &[&str] = &[
-    ".7z", ".apk", ".application", ".appx", ".bat", ".bin", ".cab", ".chm",
-    ".cmd", ".com", ".cpl", ".dll", ".doc", ".docm", ".docx", ".drv", ".elf",
-    ".exe", ".gadget", ".hta", ".img", ".inf", ".iso", ".jar", ".js", ".jse",
-    ".lnk", ".msi", ".msp", ".mst", ".ocx", ".pdf", ".pif", ".ppt", ".pptm",
-    ".pptx", ".ps1", ".psd1", ".psm1", ".py", ".pyd", ".rar", ".reg", ".rtf",
-    ".scf", ".scr", ".sct", ".shb", ".shs", ".so", ".sys", ".url", ".vbe",
-    ".vbs", ".vhd", ".vhdx", ".wll", ".wsf", ".wsh", ".xll", ".xls", ".xlsm",
-    ".xlsx", ".zip",
+    ".7z",
+    ".apk",
+    ".application",
+    ".appx",
+    ".bat",
+    ".bin",
+    ".cab",
+    ".chm",
+    ".cmd",
+    ".com",
+    ".cpl",
+    ".dll",
+    ".doc",
+    ".docm",
+    ".docx",
+    ".drv",
+    ".elf",
+    ".exe",
+    ".gadget",
+    ".hta",
+    ".img",
+    ".inf",
+    ".iso",
+    ".jar",
+    ".js",
+    ".jse",
+    ".lnk",
+    ".msi",
+    ".msp",
+    ".mst",
+    ".ocx",
+    ".pdf",
+    ".pif",
+    ".ppt",
+    ".pptm",
+    ".pptx",
+    ".ps1",
+    ".psd1",
+    ".psm1",
+    ".py",
+    ".pyd",
+    ".rar",
+    ".reg",
+    ".rtf",
+    ".scf",
+    ".scr",
+    ".sct",
+    ".shb",
+    ".shs",
+    ".so",
+    ".sys",
+    ".url",
+    ".vbe",
+    ".vbs",
+    ".vhd",
+    ".vhdx",
+    ".wll",
+    ".wsf",
+    ".wsh",
+    ".xll",
+    ".xls",
+    ".xlsm",
+    ".xlsx",
+    ".zip",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -207,12 +263,7 @@ fn parse_zip_cd(data: &[u8]) -> Option<Vec<ZipCdEntry>> {
     Some(out)
 }
 
-fn emit_filename_hits(
-    format: &str,
-    name: &str,
-    encrypted: bool,
-    out: &mut Vec<ArchiveHeuristic>,
-) {
+fn emit_filename_hits(format: &str, name: &str, encrypted: bool, out: &mut Vec<ArchiveHeuristic>) {
     let det = detect_suspicious_filename(name);
     if !det.suspicious() {
         return;
@@ -333,7 +384,9 @@ fn inspect_7z(data: &[u8]) -> Vec<ArchiveHeuristic> {
                     "HEUR:Win32.Susp.Size.7z"
                 },
                 score: 0.90,
-                details: format!("archive {archive_len} bytes, member '{name}' claims {size} bytes"),
+                details: format!(
+                    "archive {archive_len} bytes, member '{name}' claims {size} bytes"
+                ),
                 entry_name: Some(name.clone()),
             });
         }
@@ -416,7 +469,9 @@ pub(crate) fn rar_heuristics(
                     "HEUR:Win32.Susp.Size.RAR"
                 },
                 score: 0.90,
-                details: format!("archive {archive_len} bytes, member '{name}' claims {size} bytes"),
+                details: format!(
+                    "archive {archive_len} bytes, member '{name}' claims {size} bytes"
+                ),
                 entry_name: Some((*name).clone()),
             });
         }
@@ -553,9 +608,6 @@ mod tests {
         let name = format!("photo.{RLO}gpj.exe");
         let zip = zip_store(&[(&name, false, b"MZ")]);
         let hits = inspect_zip(&zip);
-        assert!(
-            hits.iter().any(|h| h.name.contains("RLO")),
-            "{hits:?}"
-        );
+        assert!(hits.iter().any(|h| h.name.contains("RLO")), "{hits:?}");
     }
 }

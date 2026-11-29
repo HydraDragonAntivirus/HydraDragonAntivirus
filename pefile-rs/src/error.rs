@@ -19,12 +19,16 @@ impl fmt::Display for PeError {
         match self {
             PeError::TooSmall => write!(f, "Data too small to be a valid PE"),
             PeError::InvalidDosSignature => write!(f, "Invalid DOS header signature (missing MZ)"),
-            PeError::InvalidPeSignature => write!(f, "Invalid PE header signature (missing PE\0\0)"),
+            PeError::InvalidPeSignature => {
+                write!(f, "Invalid PE header signature (missing PE\0\0)")
+            }
             PeError::InvalidNtHeaders => write!(f, "Invalid NT headers"),
             PeError::InvalidOptionalHeader => write!(f, "Invalid Optional Header"),
             PeError::InvalidSectionHeaders => write!(f, "Invalid Section Headers"),
             PeError::RvaNotMapped(rva) => write!(f, "RVA 0x{:X} is not mapped to any section", rva),
-            PeError::OffsetNotMapped(off) => write!(f, "File offset 0x{:X} is not mapped to any section", off),
+            PeError::OffsetNotMapped(off) => {
+                write!(f, "File offset 0x{:X} is not mapped to any section", off)
+            }
             PeError::CorruptedData(msg) => write!(f, "Corrupted PE data: {}", msg),
             PeError::IoError(msg) => write!(f, "I/O error: {}", msg),
         }

@@ -13,7 +13,10 @@ fn bin() -> Command {
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("hydradragonsig-signed-cli-{tag}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "hydradragonsig-signed-cli-{tag}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("rules")).unwrap();
     dir
@@ -21,7 +24,11 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 fn run(args: &[&str]) -> (i32, String) {
     let out = bin().args(args).output().unwrap();
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     (out.status.code().unwrap_or(-1), text)
 }
 
@@ -34,7 +41,12 @@ fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let dir = temp_dir(tag);
     std::fs::write(dir.join("rules/base.yaml"), RULES).unwrap();
     let prefix = dir.join("signer");
-    let (code, out) = run(&["--pack-keygen", s(&prefix), "--pack-key-id", "hds-test-2026"]);
+    let (code, out) = run(&[
+        "--pack-keygen",
+        s(&prefix),
+        "--pack-key-id",
+        "hds-test-2026",
+    ]);
     assert_eq!(code, 0, "{out}");
     let manifest = dir.join("rule_pack.yml");
     let (code, out) = run(&[
@@ -52,7 +64,11 @@ fn setup(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
         "hds-test-2026",
     ]);
     assert_eq!(code, 0, "{out}");
-    assert!(std::fs::read_to_string(&manifest).unwrap().contains("algorithm: ed25519"));
+    assert!(
+        std::fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("algorithm: ed25519")
+    );
     let public = dir.join("signer.pub");
     (dir, manifest, public)
 }
@@ -70,25 +86,44 @@ fn signed_pack_loads_and_tampering_fails_closed() {
 
     let (code, out) = load(&manifest, &trusted);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("signature of `hds-test-2026` verified"), "{out}");
-    let (code, out) = load(&manifest, &["--pack-pubkey", s(&public), "--min-pack-version", "3"]);
+    assert!(
+        out.contains("signature of `hds-test-2026` verified"),
+        "{out}"
+    );
+    let (code, out) = load(
+        &manifest,
+        &["--pack-pubkey", s(&public), "--min-pack-version", "3"],
+    );
     assert_eq!(code, 0, "{out}");
 
     // Rollback.
-    let (code, out) = load(&manifest, &["--pack-pubkey", s(&public), "--min-pack-version", "4"]);
+    let (code, out) = load(
+        &manifest,
+        &["--pack-pubkey", s(&public), "--min-pack-version", "4"],
+    );
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("rollback"), "{out}");
 
     // Modified notes.
     let original = std::fs::read_to_string(&manifest).unwrap();
-    std::fs::write(&manifest, original.replace("notes: release", "notes: releasE")).unwrap();
+    std::fs::write(
+        &manifest,
+        original.replace("notes: release", "notes: releasE"),
+    )
+    .unwrap();
     let (code, out) = load(&manifest, &trusted);
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("does not verify"), "{out}");
 
     // Wrong key id: the trusted key is named differently.
     std::fs::write(&manifest, &original).unwrap();
-    let key_hex = std::fs::read_to_string(&public).unwrap().trim().rsplit_once(':').unwrap().1.to_string();
+    let key_hex = std::fs::read_to_string(&public)
+        .unwrap()
+        .trim()
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .to_string();
     let renamed = format!("other-key:{key_hex}");
     let (code, out) = load(&manifest, &["--pack-pubkey", &renamed]);
     assert_eq!(code, 2, "{out}");

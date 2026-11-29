@@ -28,6 +28,10 @@ pub mod scanner;
 pub mod unpacker;
 
 // Re-export the most commonly needed types at crate root
+pub use disinfect::{
+    DISINFECT_RULES_FILE, DisinfectOutcome, DisinfectRules, detect_bytes_with, disinfect_bytes,
+    disinfect_bytes_with,
+};
 pub use emulator::{EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, UnicornEmulator};
 pub use error::{AvError, AvResult};
 pub use filetype::{Pe32File, Pe64File, PeFile};
@@ -39,9 +43,6 @@ pub use fs::{
     MemoryVirtualFs, VirtualFs,
 };
 pub use module::{Module, ModuleInfo, ModuleRegistry, ModuleType};
-pub use disinfect::{
-    detect_bytes_with, disinfect_bytes, disinfect_bytes_with, DisinfectOutcome, DisinfectRules, DISINFECT_RULES_FILE,
-};
 pub use sality::SalityModule;
 pub use scanner::{
     CleanVerdict, LogScanObserver, NullScanObserver, ScanModule, ScanObserver, ScanResult,

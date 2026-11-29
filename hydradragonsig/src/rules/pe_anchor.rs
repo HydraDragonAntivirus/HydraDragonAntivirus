@@ -56,14 +56,20 @@ pub fn parse_anchor(anchor: &str) -> Option<AnchorKind> {
     if let Some(rest) = lower
         .strip_prefix("section_")
         .or_else(|| lower.strip_prefix("pe_"))
+        .or_else(|| lower.strip_prefix("%pe").and_then(|r| r.strip_suffix('%')))
         .or_else(|| {
-            lower
-                .strip_prefix("%pe")
-                .and_then(|r| r.strip_suffix('%'))
+            if lower.starts_with("pe") {
+                lower.strip_prefix("pe")
+            } else {
+                None
+            }
         })
-        .or_else(|| if lower.starts_with("pe") { lower.strip_prefix("pe") } else { None })
     {
-        return rest.parse::<u32>().ok().filter(|n| *n > 0).map(AnchorKind::Section);
+        return rest
+            .parse::<u32>()
+            .ok()
+            .filter(|n| *n > 0)
+            .map(AnchorKind::Section);
     }
     None
 }
@@ -166,9 +172,11 @@ pub fn compile(pattern: &str) -> Option<Vec<ByteUnit>> {
             ['?', lo] if lo.is_ascii_hexdigit() => {
                 units.push(ByteUnit::NibbleLow(lo.to_digit(16).unwrap() as u8))
             }
-            [hi, lo] if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit() => units.push(ByteUnit::Byte(
-                ((hi.to_digit(16).unwrap() as u8) << 4) | lo.to_digit(16).unwrap() as u8,
-            )),
+            [hi, lo] if hi.is_ascii_hexdigit() && lo.is_ascii_hexdigit() => {
+                units.push(ByteUnit::Byte(
+                    ((hi.to_digit(16).unwrap() as u8) << 4) | lo.to_digit(16).unwrap() as u8,
+                ))
+            }
             _ => return None,
         }
     }
