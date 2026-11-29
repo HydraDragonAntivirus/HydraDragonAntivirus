@@ -8,11 +8,9 @@ use std::env;
 use std::fs;
 use std::process;
 
-use hydradragonunicorn::unpacker::engine::{
-    ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint, parse_pe_bytes,
-};
-use hydradragonunicorn::unpacker::vm::{DevirtConfig, SectionVmKind, detect_vm_sections};
-use hydradragonunicorn::unpacker::vm_devirt::{BinaryDevirtConfig, devirtualize_pe_bytes};
+use hydradragonunicorn::unpacker::engine::{entrypoint, parse_pe_bytes, Sample, UnpackerEngine, ENTRY_RETURN_ADDR};
+use hydradragonunicorn::unpacker::vm::{detect_vm_sections, DevirtConfig, SectionVmKind};
+use hydradragonunicorn::unpacker::vm_devirt::{devirtualize_pe_bytes, BinaryDevirtConfig};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 fn parse_hex_u64(s: &str) -> Result<u64, String> {
@@ -28,40 +26,9 @@ fn kind_label(kind: SectionVmKind) -> &'static str {
     }
 }
 
-fn json_string(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len() + 2);
-    escaped.push('"');
-    for ch in value.chars() {
-        match ch {
-            '"' => escaped.push_str("\\\""),
-            '\\' => escaped.push_str("\\\\"),
-            '\n' => escaped.push_str("\\n"),
-            '\r' => escaped.push_str("\\r"),
-            '\t' => escaped.push_str("\\t"),
-            ch if ch.is_control() => {
-                use std::fmt::Write;
-                let _ = write!(escaped, "\\u{:04x}", ch as u32);
-            }
-            ch => escaped.push(ch),
-        }
-    }
-    escaped.push('"');
-    escaped
-}
-
-#[cfg(test)]
-mod tests {
-    use super::json_string;
-
-    #[test]
-    fn json_string_escapes_control_characters_and_quotes() {
-        assert_eq!(json_string("dll!a\"b\\c\n"), "\"dll!a\\\"b\\\\c\\n\"");
-    }
-}
-
 fn print_usage(prog: &str) {
     eprintln!(
-        "Usage: {prog} <pe_path> [start_rva_hex] [max_insns] [--dump <out_path>] [--devirt-pe <out_path>] [--max-entries <N>] [--max-blocks <N>] [--max-entry-insns <N>] [--max-code-growth <N>] [--min-vm-insns <N>] [--no-rebuild] [--oep <hex>] [--diagnose-bailouts] [--trace-insns <N>] [--trace-timeout <ms>]"
+        "Usage: {prog} <pe_path> [start_rva_hex] [max_insns] [--dump <out_path>] [--devirt-pe <out_path>] [--max-entries <N>] [--max-blocks <N>] [--max-entry-insns <N>] [--max-code-growth <N>] [--min-vm-insns <N>] [--no-rebuild] [--oep <hex>] [--diagnose-bailouts]"
     );
 }
 
@@ -94,10 +61,7 @@ fn run_binary_devirt(
     };
     println!(
         "Limits: max_blocks_per_entry={} max_total_insns_per_entry={} max_code_growth_percent={} min_vm_insns_replaced={}",
-        dcfg.max_blocks_per_entry,
-        dcfg.max_total_insns_per_entry,
-        dcfg.max_code_growth_percent,
-        dcfg.min_vm_insns_replaced
+        dcfg.max_blocks_per_entry, dcfg.max_total_insns_per_entry, dcfg.max_code_growth_percent, dcfg.min_vm_insns_replaced
     );
     let (devirt_pe, rep) = match devirtualize_pe_bytes(pe_bytes, dcfg) {
         Ok(r) => r,
@@ -222,20 +186,13 @@ fn run_binary_devirt(
                 );
                 if let Some(sec) = secs.iter().find(|s| {
                     site.stub_rva >= s.virtual_address
-                        && site.stub_rva
-                            < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
+                        && site.stub_rva < s.virtual_address + s.virtual_size.max(s.size_of_raw_data)
                 }) {
-                    let raw_off =
-                        (sec.pointer_to_raw_data + (site.stub_rva - sec.virtual_address)) as usize;
+                    let raw_off = (sec.pointer_to_raw_data + (site.stub_rva - sec.virtual_address)) as usize;
                     let end = (raw_off + 96).min(devirt_pe.len());
                     if raw_off < end {
                         let va = opt.image_base + site.stub_rva as u64;
-                        let mut dec = Decoder::with_ip(
-                            bitness,
-                            &devirt_pe[raw_off..end],
-                            va,
-                            DecoderOptions::NONE,
-                        );
+                        let mut dec = Decoder::with_ip(bitness, &devirt_pe[raw_off..end], va, DecoderOptions::NONE);
                         for _ in 0..15 {
                             if !dec.can_decode() {
                                 break;
@@ -249,10 +206,8 @@ fn run_binary_devirt(
                             println!("    {:#014x}: {text}", ins.ip());
                             if matches!(
                                 ins.flow_control(),
-                                iced_x86::FlowControl::Return
-                                    | iced_x86::FlowControl::UnconditionalBranch
-                            ) && !text.starts_with("jmp 0x")
-                            {
+                                iced_x86::FlowControl::Return | iced_x86::FlowControl::UnconditionalBranch
+                            ) && !text.starts_with("jmp 0x") {
                                 break;
                             }
                         }
@@ -276,8 +231,6 @@ fn main() {
     let mut min_vm_insns: Option<usize> = None;
     let mut rebuild_runnable_pe = true;
     let mut oep_rva: Option<u32> = None;
-    let mut trace_insns: Option<usize> = None;
-    let mut trace_timeout_ms: Option<u64> = None;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -317,30 +270,12 @@ fn main() {
             }
             "--oep" => {
                 i += 1;
-                let Some(val) = args
-                    .get(i)
-                    .and_then(|v| parse_hex_u64(v).ok())
-                    .and_then(|v| u32::try_from(v).ok())
-                else {
+                let Some(val) = args.get(i).and_then(|v| parse_hex_u64(v).ok()).and_then(|v| u32::try_from(v).ok()) else {
                     eprintln!("--oep requires a 32-bit hex RVA");
                     print_usage(prog);
                     process::exit(2);
                 };
                 oep_rva = Some(val);
-            }
-            "--trace-insns" | "--trace-timeout" => {
-                let flag = args[i].clone();
-                i += 1;
-                let Some(val) = args.get(i).and_then(|v| v.parse::<u64>().ok()) else {
-                    eprintln!("{flag} requires an integer");
-                    print_usage(prog);
-                    process::exit(2);
-                };
-                if flag == "--trace-insns" {
-                    trace_insns = Some(val as usize);
-                } else {
-                    trace_timeout_ms = Some(val);
-                }
             }
             "--max-blocks" | "--max-entry-insns" | "--max-code-growth" | "--min-vm-insns" => {
                 let flag = args[i].clone();
@@ -367,10 +302,10 @@ fn main() {
         process::exit(2);
     };
     let rva_override = positional.get(1).and_then(|s| parse_hex_u64(s).ok());
-    let max_insns = trace_insns
-        .or_else(|| positional.get(2).and_then(|s| s.parse::<usize>().ok()))
+    let max_insns = positional
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(50_000);
-    let trace_timeout_ms = trace_timeout_ms.unwrap_or(5_000);
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -411,11 +346,7 @@ fn main() {
                 prof.has_mutated
             );
             for s in &prof.executable_sections {
-                let name = if s.name.is_empty() {
-                    "<unnamed>"
-                } else {
-                    s.name.as_str()
-                };
+                let name = if s.name.is_empty() { "<unnamed>" } else { s.name.as_str() };
                 println!(
                     "  {name:10} VA={:#010x} size={:9} ent={:.3} cf={:5} ind={:4} ({:.1}%) ctx_save={:3} score={:.2} [{}]",
                     s.virtual_address,
@@ -463,10 +394,7 @@ fn main() {
             if let Some(uc) = eng.unicorn_mut() {
                 if let Ok(rsp) = uc.reg_read(unicorn_engine::RegisterX86::RSP as i32) {
                     let ret_slot = rsp.saturating_sub(if is_64 { 8 } else { 4 });
-                    let _ = uc.mem_write(
-                        ret_slot,
-                        &ENTRY_RETURN_ADDR.to_le_bytes()[..if is_64 { 8 } else { 4 }],
-                    );
+                    let _ = uc.mem_write(ret_slot, &ENTRY_RETURN_ADDR.to_le_bytes()[..if is_64 { 8 } else { 4 }]);
                     let _ = uc.reg_write(unicorn_engine::RegisterX86::RSP as i32, ret_slot);
                 }
             }
@@ -474,21 +402,12 @@ fn main() {
 
         let cfg = DevirtConfig {
             max_insns,
-            timeout_ms: trace_timeout_ms,
             ..DevirtConfig::default()
         };
 
         println!("\n=== Trace Devirtualization from {start:#x} (max_insns={max_insns}) ===");
         match eng.devirtualize_trace(start, cfg) {
             Ok(rep) => {
-                println!(
-                    "emulator end: {:?} | stop_api: {:?} | last_fault: {:?}",
-                    eng.end,
-                    eng.stop_api,
-                    eng.last_fault
-                        .as_ref()
-                        .map(|f| (f.address, f.instruction, f.access))
-                );
                 println!(
                     "Raw insns: {} -> Simplified ops: {} (reduction: {:.1}%) | Exit IP: {:#x} | Harvested PEs: {}",
                     rep.raw_insn_count,
@@ -510,10 +429,7 @@ fn main() {
                     }
                 }
                 if !rep.mem_writes.is_empty() {
-                    println!(
-                        "Non-stack coalesced memory writes ({}):",
-                        rep.mem_writes.len()
-                    );
+                    println!("Non-stack coalesced memory writes ({}):", rep.mem_writes.len());
                     for w in rep.mem_writes.iter().take(16) {
                         println!(
                             "  addr={:#x} len={} is_pe={} preview=[{}] strings={:?}",
@@ -529,46 +445,10 @@ fn main() {
                 }
                 println!("\nSimplified trace (first 60 ops):");
                 for op in rep.simplified_ops.iter().take(60) {
-                    println!(
-                        "  [{:05}] {:#014x} [{:?}] {}",
-                        op.index, op.ip, op.kind, op.text
-                    );
+                    println!("  [{:05}] {:#014x} [{:?}] {}", op.index, op.ip, op.kind, op.text);
                 }
                 if let Some(out_path) = dump_path.as_deref() {
                     println!("\n=== Image Dump: {out_path} ===");
-                    // Hook-slot -> API map (parse_and_patch_imports + redirect_dll_exports +
-                    // bind_dll_imports allocate these deterministically): lets a PE rebuilder
-                    // turn every emulated hook pointer in the dump back into a real import.
-                    let hook_map: std::collections::BTreeMap<String, String> = eng
-                        .sample
-                        .dllname_to_functionlist
-                        .iter()
-                        .flat_map(|(dll, funcs)| {
-                            funcs.iter().map(move |(func, hook)| {
-                                (format!("{hook:#x}"), format!("{dll}!{func}"))
-                            })
-                        })
-                        .collect();
-                    let hooks_path = format!("{out_path}.hooks.json");
-                    let mut s = String::with_capacity(hook_map.len() * 40 + 2);
-                    s.push_str("{\n");
-                    for (i, (hook, api)) in hook_map.iter().enumerate() {
-                        let _ = std::fmt::Write::write_fmt(
-                            &mut s,
-                            format_args!(
-                                "  {}: {}{}\n",
-                                json_string(hook),
-                                json_string(api),
-                                if i + 1 < hook_map.len() { "," } else { "" }
-                            ),
-                        );
-                    }
-                    s.push('}');
-                    if fs::write(&hooks_path, &s).is_ok() {
-                        println!("Hook map -> {hooks_path} ({} entries)", hook_map.len());
-                    } else {
-                        eprintln!("failed to write hook map {hooks_path}");
-                    }
                     if let Err(e) = eng.dump(out_path) {
                         eprintln!("dump failed ({out_path}): {e}");
                         process::exit(1);
