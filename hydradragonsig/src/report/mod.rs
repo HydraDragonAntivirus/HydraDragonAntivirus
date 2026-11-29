@@ -30,18 +30,12 @@ pub fn compute_features(
     features.insert("is_zip".into(), json!(file_type.is_zip));
     features.insert("is_archive".into(), json!(file_type.is_archive));
     features.insert("is_script".into(), json!(file_type.is_script));
-    features.insert(
-        "is_broken_executable".into(),
-        json!(file_type.is_broken_executable),
-    );
+    features.insert("is_broken_executable".into(), json!(file_type.is_broken_executable));
     if let Some(pe) = pe {
         features.insert("pe_import_count".into(), json!(pe.imports.len()));
         features.insert("pe_export_count".into(), json!(pe.exports.len()));
         features.insert("pe_section_count".into(), json!(pe.sections.len()));
-        features.insert(
-            "pe_suspicious_import_count".into(),
-            json!(pe.suspicious_imports.len()),
-        );
+        features.insert("pe_suspicious_import_count".into(), json!(pe.suspicious_imports.len()));
         features.insert("pe_likely_packed".into(), json!(pe.likely_packed));
     }
     features
@@ -94,10 +88,7 @@ pub fn refresh_features(report: &mut ScanReport) {
         f.insert("dotnet_type_count".into(), json!(d.types.len()));
         f.insert("dotnet_method_count".into(), json!(d.methods.len()));
         f.insert("dotnet_pinvoke_count".into(), json!(d.pinvokes.len()));
-        f.insert(
-            "dotnet_user_string_count".into(),
-            json!(d.user_strings.len()),
-        );
+        f.insert("dotnet_user_string_count".into(), json!(d.user_strings.len()));
         f.insert("dotnet_stream_count".into(), json!(d.streams.len()));
     }
     if let Some(e) = &report.elf {
@@ -109,24 +100,15 @@ pub fn refresh_features(report: &mut ScanReport) {
     if let Some(m) = &report.macho {
         f.insert("macho_dylib_count".into(), json!(m.dylib_count()));
         f.insert("macho_section_count".into(), json!(m.section_count()));
-        f.insert(
-            "macho_rwx_segment_count".into(),
-            json!(m.rwx_segment_count()),
-        );
+        f.insert("macho_rwx_segment_count".into(), json!(m.rwx_segment_count()));
     }
     if let Some(p) = &report.pdf {
         f.insert("pdf_obj_count".into(), json!(p.obj_count));
         f.insert("pdf_stream_count".into(), json!(p.stream_count));
         f.insert("pdf_objstm_count".into(), json!(p.objstm_count));
         f.insert("pdf_js_count".into(), json!(p.name_count("JS")));
-        f.insert(
-            "pdf_openaction_count".into(),
-            json!(p.name_count("OpenAction")),
-        );
-        f.insert(
-            "pdf_embedded_file_count".into(),
-            json!(p.name_count("EmbeddedFile")),
-        );
+        f.insert("pdf_openaction_count".into(), json!(p.name_count("OpenAction")));
+        f.insert("pdf_embedded_file_count".into(), json!(p.name_count("EmbeddedFile")));
         f.insert("pdf_uri_count".into(), json!(p.name_count("URI")));
     }
 }

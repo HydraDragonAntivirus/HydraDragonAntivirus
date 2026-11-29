@@ -84,13 +84,7 @@ impl Default for Sha1 {
 impl Sha1 {
     pub fn new() -> Self {
         Self {
-            h: [
-                0x6745_2301,
-                0xEFCD_AB89,
-                0x98BA_DCFE,
-                0x1032_5476,
-                0xC3D2_E1F0,
-            ],
+            h: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0],
             buf: [0; 64],
             buf_len: 0,
             total: 0,
@@ -146,14 +140,7 @@ impl Sha1 {
     }
 }
 
-fn sha1_compress(
-    h0: &mut u32,
-    h1: &mut u32,
-    h2: &mut u32,
-    h3: &mut u32,
-    h4: &mut u32,
-    block: &[u8],
-) {
+fn sha1_compress(h0: &mut u32, h1: &mut u32, h2: &mut u32, h3: &mut u32, h4: &mut u32, block: &[u8]) {
     let mut w = [0u32; 80];
     for (i, word) in w.iter_mut().take(16).enumerate() {
         let off = i * 4;

@@ -55,18 +55,7 @@ impl FtmEntry {
     /// effective [`Self::type_name`], without duplicates or empty names.
     pub fn type_names(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for name in [
-            Some(self.type_name()),
-            Some(crate::scanner::filetype::normalize_file_type_alias(
-                &self.name,
-            )),
-            self.alias
-                .as_deref()
-                .map(crate::scanner::filetype::normalize_file_type_alias),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for name in [Some(self.type_name()), Some(crate::scanner::filetype::normalize_file_type_alias(&self.name)), self.alias.as_deref().map(crate::scanner::filetype::normalize_file_type_alias)].into_iter().flatten() {
             if !name.is_empty() && !out.contains(&name) {
                 out.push(name);
             }
@@ -233,11 +222,7 @@ pub fn global_entries() -> Option<Arc<Vec<FtmEntry>>> {
 /// True when `normalized` (see `normalize_file_type_alias`) is the `Name`,
 /// `ALIAS` or type name of an entry of the installed DB.
 pub fn is_known_type_name(normalized: &str) -> bool {
-    global_entries().is_some_and(|entries| {
-        entries
-            .iter()
-            .any(|e| e.type_names().iter().any(|n| n == normalized))
-    })
+    global_entries().is_some_and(|entries| entries.iter().any(|e| e.type_names().iter().any(|n| n == normalized)))
 }
 
 /// Flag key of a normalized tag: a namespaced `<prefix>_type_<name>` tag maps
@@ -254,9 +239,7 @@ fn flag_key(tag: &str) -> &str {
 /// names raise the dedicated flags, and an unresolved `primary` adopts the
 /// first matched type name. No-op when no DB is installed.
 pub fn apply_to_info(info: &mut FileTypeInfo, data: &[u8]) {
-    let Some(entries) = global_entries() else {
-        return;
-    };
+    let Some(entries) = global_entries() else { return };
     for entry in entries.iter() {
         if !matches_entry(entry, data) {
             continue;

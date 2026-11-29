@@ -379,13 +379,6 @@ fn main() {
         }
     };
 
-    let host = hydradragonunicorn::unpacker::host_env::HostEnv::profile();
-    println!("\n=== Emulated environment (host-derived) ===");
-    println!("  {}", host.summary());
-    if host.host_is_vm_like {
-        println!("  host looked like a VM/sandbox: hardcoded clean profile used");
-    }
-
     let static_pe_owned: Option<Vec<u8>> = if !bytes.is_empty() && vmpunpacker::detect(&bytes) {
         match vmpunpacker::unpack(&bytes) {
             Ok(unpacked) => {
@@ -512,7 +505,7 @@ fn main() {
                 }
                 if !rep.api_calls.is_empty() {
                     println!("API calls ({}):", rep.api_calls.len());
-                    for c in &rep.api_calls {
+                    for c in rep.api_calls.iter().take(25) {
                         println!("  {}({}) -> {:#x}", c.api, c.args.join(", "), c.ret);
                     }
                 }
@@ -536,13 +529,6 @@ fn main() {
                 }
                 println!("\nSimplified trace (first 60 ops):");
                 for op in rep.simplified_ops.iter().take(60) {
-                    println!(
-                        "  [{:05}] {:#014x} [{:?}] {}",
-                        op.index, op.ip, op.kind, op.text
-                    );
-                }
-                println!("\nSimplified trace (last 80 ops):");
-                for op in rep.simplified_ops.iter().rev().take(80).rev() {
                     println!(
                         "  [{:05}] {:#014x} [{:?}] {}",
                         op.index, op.ip, op.kind, op.text

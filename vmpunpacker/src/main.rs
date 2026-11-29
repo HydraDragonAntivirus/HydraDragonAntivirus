@@ -5,10 +5,7 @@ use std::process;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        eprintln!(
-            "Usage: {} <packed_file> <unpacked_file>",
-            args.first().map(|s| s.as_str()).unwrap_or("vmpunpacker")
-        );
+        eprintln!("Usage: {} <packed_file> <unpacked_file>", args.first().map(|s| s.as_str()).unwrap_or("vmpunpacker"));
         process::exit(1);
     }
 
@@ -28,16 +25,10 @@ fn main() {
         process::exit(1);
     }
 
-    println!(
-        "Packed file loaded: {}, Size: {} bytes",
-        packed_path,
-        packed_data.len()
-    );
+    println!("Packed file loaded: {}, Size: {} bytes", packed_path, packed_data.len());
 
     if !vmpunpacker::detect(&packed_data) {
-        eprintln!(
-            "VMProtect signature not found — file may not be packed, attempting unpack anyway."
-        );
+        eprintln!("VMProtect signature not found — file may not be packed, attempting unpack anyway.");
     }
 
     println!("Unpacking...");

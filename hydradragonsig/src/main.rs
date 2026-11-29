@@ -3,10 +3,9 @@ use clap::{ArgAction, Parser, ValueEnum};
 use colored::Colorize;
 use hydradragonsig::scanner::filetype;
 use hydradragonsig::{
-    ScanOptions,
     models::{CoreInitOptions, Finding, Severity, UnpackConfig, Verdict},
     rules::{RuleSet, YamlRulesFile},
-    scan_path,
+    scan_path, ScanOptions,
 };
 use indicatif::{ProgressBar, ProgressStyle};
 use regex::Regex;
@@ -100,15 +99,9 @@ impl FpRemoveSelector {
             ]
             .into_iter()
             .collect(),
-            verdicts: [
-                Verdict::Trusted,
-                Verdict::Clean,
-                Verdict::Suspicious,
-                Verdict::Pua,
-                Verdict::Malware,
-            ]
-            .into_iter()
-            .collect(),
+            verdicts: [Verdict::Trusted, Verdict::Clean, Verdict::Suspicious, Verdict::Pua, Verdict::Malware]
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -328,6 +321,7 @@ struct Cli {
     #[arg(long)]
     no_parallel_files: bool,
 
+
     /// Stop rule evaluation for each file as soon as the first rule matches.
     /// With --parallel-rules this keeps the earliest matching rule in rule-file order.
     #[arg(long)]
@@ -443,26 +437,17 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     if cli.fp_remove && cli.fp_remove_levels.is_empty() {
-        anyhow::bail!(
-            "--fp-remove requires --fp-remove-levels, for example: --fp-remove-levels suspicious,malware"
-        );
+        anyhow::bail!("--fp-remove requires --fp-remove-levels, for example: --fp-remove-levels suspicious,malware");
     }
 
     if let Some(prefix) = &cli.pack_keygen {
         let (key, public) = hydradragonsig::rules::pack::write_keypair(prefix, &cli.pack_key_id)?;
-        println!(
-            "signing key written to {} (keep it secret), public key to {}",
-            key.display(),
-            public.display()
-        );
+        println!("signing key written to {} (keep it secret), public key to {}", key.display(), public.display());
         return Ok(());
     }
 
     if !cli.create_rules_pack.is_empty() {
-        let out = cli
-            .out
-            .as_deref()
-            .context("--create-rules-pack needs --out <FILE>")?;
+        let out = cli.out.as_deref().context("--create-rules-pack needs --out <FILE>")?;
         let files = collect_rule_files_from_sources(&cli.create_rules_pack)?;
         let mut pack = hydradragonsig::rules::pack::write_manifest(
             &files,
@@ -474,19 +459,9 @@ fn main() -> Result<()> {
             let key = hydradragonsig::rules::pack::read_signing_key(key_file)?;
             pack.sign(&key, &cli.pack_key_id)?;
         }
-        std::fs::write(out, pack.to_yaml()?)
-            .with_context(|| format!("failed to write {}", out.display()))?;
-        let signed = if pack.signature.is_some() {
-            "signed "
-        } else {
-            ""
-        };
-        println!(
-            "{signed}rule pack v{} with {} file(s) written to {}",
-            pack.version,
-            pack.files.len(),
-            out.display()
-        );
+        std::fs::write(out, pack.to_yaml()?).with_context(|| format!("failed to write {}", out.display()))?;
+        let signed = if pack.signature.is_some() { "signed " } else { "" };
+        println!("{signed}rule pack v{} with {} file(s) written to {}", pack.version, pack.files.len(), out.display());
         return Ok(());
     }
 
@@ -495,21 +470,15 @@ fn main() -> Result<()> {
     let recursive = cli.recursive;
 
     let rule_files = match &cli.rules_pack {
-        Some(manifest) => match pack_policy(&cli).and_then(|policy| {
-            hydradragonsig::rules::pack::load_manifest_with_policy(manifest, &policy)
-        }) {
+        Some(manifest) => match pack_policy(&cli)
+            .and_then(|policy| hydradragonsig::rules::pack::load_manifest_with_policy(manifest, &policy))
+        {
             Ok(pack) => {
                 let signed = match &pack.signature {
-                    Some(sig) if !cli.pack_pubkey.is_empty() => {
-                        format!(", signature of `{}` verified", sig.key_id)
-                    }
+                    Some(sig) if !cli.pack_pubkey.is_empty() => format!(", signature of `{}` verified", sig.key_id),
                     _ => String::new(),
                 };
-                eprintln!(
-                    "[HydraDragonSig] rule pack v{} verified: {} file(s){signed}",
-                    pack.version,
-                    pack.files.len()
-                );
+                eprintln!("[HydraDragonSig] rule pack v{} verified: {} file(s){signed}", pack.version, pack.files.len());
                 pack.load_paths(hydradragonsig::rules::pack::manifest_dir(manifest))
             }
             Err(err) => {
@@ -519,9 +488,7 @@ fn main() -> Result<()> {
         },
         None => {
             if cli.rules.is_empty() {
-                anyhow::bail!(
-                    "--rules <YAMDLE> or --rules-pack <MANIFEST> is required for scan mode"
-                );
+                anyhow::bail!("--rules <YAMDLE> or --rules-pack <MANIFEST> is required for scan mode");
             }
             collect_rule_files_from_sources(&cli.rules)?
         }
@@ -536,12 +503,7 @@ fn main() -> Result<()> {
 
     if cli.check_rules {
         let rules = load_external_rules_from_files(&rule_files)?;
-        println!(
-            "{} rule(s) from {} file(s), {} warning(s)",
-            rules.rules().len(),
-            rule_files.len(),
-            rules.warnings().len()
-        );
+        println!("{} rule(s) from {} file(s), {} warning(s)", rules.rules().len(), rule_files.len(), rules.warnings().len());
         std::process::exit(if rules.warnings().is_empty() { 0 } else { 1 });
     }
 
@@ -557,10 +519,8 @@ fn main() -> Result<()> {
     }
 
     if !cli.domain_db.is_empty() {
-        let (entries, stats, rejected) =
-            hydradragonsig::rules::set_global_domain_dbs(&cli.domain_db).with_context(|| {
-                format!("failed to load --domain-db {}", cli.domain_db.join(", "))
-            })?;
+        let (entries, stats, rejected) = hydradragonsig::rules::set_global_domain_dbs(&cli.domain_db)
+            .with_context(|| format!("failed to load --domain-db {}", cli.domain_db.join(", ")))?;
         eprintln!(
             "[HydraDragonSig] domain blocklist DB: {} entries from {}",
             entries,
@@ -577,12 +537,7 @@ fn main() -> Result<()> {
         }
     }
     if rules.rules().iter().any(|r| {
-        r.conditions.iter().any(|c| {
-            matches!(
-                c,
-                hydradragonsig::rules::RuleCondition::DomainBlocklist { db: None, .. }
-            )
-        })
+        r.conditions.iter().any(|c| matches!(c, hydradragonsig::rules::RuleCondition::DomainBlocklist { db: None, .. }))
     }) && cli.domain_db.is_empty()
     {
         eprintln!(
@@ -605,10 +560,8 @@ fn main() -> Result<()> {
         .map(|tag| filetype::normalize_file_type_alias(tag))
         .filter(|tag| !tag.is_empty())
         .collect();
-    let (include_builtin, include_assigned) =
-        normalize_type_filters(&cli.include_types, "include", &assigned_types)?;
-    let (exclude_builtin, exclude_assigned) =
-        normalize_type_filters(&cli.exclude_types, "exclude", &assigned_types)?;
+    let (include_builtin, include_assigned) = normalize_type_filters(&cli.include_types, "include", &assigned_types)?;
+    let (exclude_builtin, exclude_assigned) = normalize_type_filters(&cli.exclude_types, "exclude", &assigned_types)?;
     let type_filter = TypeFilter {
         include_builtin,
         include_assigned,
@@ -678,10 +631,7 @@ fn main() -> Result<()> {
         unpack_config,
         parent: match &cli.parent {
             Some(p) => match std::fs::read(p) {
-                Ok(bytes) => Some(hydradragonsig::models::ParentInfo::from_bytes(
-                    p.display().to_string(),
-                    &bytes,
-                )),
+                Ok(bytes) => Some(hydradragonsig::models::ParentInfo::from_bytes(p.display().to_string(), &bytes)),
                 Err(e) => {
                     eprintln!("cannot read --parent {}: {e}", p.display());
                     std::process::exit(2);
@@ -825,15 +775,11 @@ fn pack_policy(cli: &Cli) -> Result<hydradragonsig::rules::pack::PackVerifyPolic
     let mut trusted_keys = Vec::new();
     for spec in &cli.pack_pubkey {
         let text = if Path::new(spec).is_file() {
-            std::fs::read_to_string(spec)
-                .with_context(|| format!("failed to read --pack-pubkey {spec}"))?
+            std::fs::read_to_string(spec).with_context(|| format!("failed to read --pack-pubkey {spec}"))?
         } else {
             spec.clone()
         };
-        trusted_keys.extend(
-            hydradragonsig::rules::pack::parse_public_keys(&text)
-                .with_context(|| format!("--pack-pubkey {spec}"))?,
-        );
+        trusted_keys.extend(hydradragonsig::rules::pack::parse_public_keys(&text).with_context(|| format!("--pack-pubkey {spec}"))?);
     }
     if cli.require_signed_pack && trusted_keys.is_empty() {
         anyhow::bail!("--require-signed-pack needs --pack-pubkey");
@@ -1072,7 +1018,8 @@ impl SmartWhitelist {
         let Some((_prefix, depth, prefix_comps)) = best else {
             return true;
         };
-        let allowed = (components as i64) - (*prefix_comps as i64) <= (*depth as i64).max(0);
+        let allowed =
+            (components as i64) - (*prefix_comps as i64) <= (*depth as i64).max(0);
         if !allowed {
             self.skipped
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1087,6 +1034,7 @@ fn normalize_for_whitelist(path: &Path) -> String {
     s.to_ascii_lowercase()
 }
 
+
 fn path_allowed(path: &Path, include_patterns: &[Regex], exclude_patterns: &[Regex]) -> bool {
     let text = normalize_path_for_match(path);
     let included = include_patterns.is_empty()
@@ -1099,11 +1047,7 @@ fn path_allowed(path: &Path, include_patterns: &[Regex], exclude_patterns: &[Reg
     included && !excluded
 }
 
-fn normalize_type_filters(
-    values: &[String],
-    label: &str,
-    assigned: &HashSet<String>,
-) -> Result<(HashSet<String>, HashSet<String>)> {
+fn normalize_type_filters(values: &[String], label: &str, assigned: &HashSet<String>) -> Result<(HashSet<String>, HashSet<String>)> {
     let mut builtin = HashSet::new();
     let mut known_assigned = HashSet::new();
     for value in values {
@@ -1167,7 +1111,8 @@ impl TypeFilter {
     /// Final decision after the rules ran: assigned tags now live in
     /// `report.file_type.tags` (or already have for builtin types).
     fn allows_report(&self, report: &hydradragonsig::models::ScanReport) -> bool {
-        let include_empty = self.include_builtin.is_empty() && self.include_assigned.is_empty();
+        let include_empty =
+            self.include_builtin.is_empty() && self.include_assigned.is_empty();
         if include_empty {
             return self.exclude_builtin.is_empty() && self.exclude_assigned.is_empty()
                 || self
@@ -1190,7 +1135,10 @@ impl TypeFilter {
     }
 }
 
-fn file_type_allowed(path: &Path, filter: &TypeFilter) -> Result<bool> {
+fn file_type_allowed(
+    path: &Path,
+    filter: &TypeFilter,
+) -> Result<bool> {
     if filter.is_empty() {
         return Ok(true);
     }
@@ -1630,11 +1578,7 @@ fn apply_slow_rule_removal(
     for (rule_id, stat, selected_value) in selected.iter().take(50) {
         println!(
             "  {} {} selected={:.3}ms max={:.3}ms avg={:.3}ms evals={} matches={} verdict={} severity={:?}",
-            if dry_run {
-                "would remove".yellow()
-            } else {
-                "remove".red()
-            },
+            if dry_run { "would remove".yellow() } else { "remove".red() },
             rule_id.cyan().bold(),
             *selected_value as f64 / 1000.0,
             stat.max_micros as f64 / 1000.0,
@@ -1789,8 +1733,11 @@ fn run_cli_remediations(
         let Some(scanned_path) = matched_paths.get(&rule.id) else {
             continue;
         };
-        let outcomes =
-            hydradragonsig::rules::run_rule_remediations(rule, Some(scanned_path.as_path()), opts);
+        let outcomes = hydradragonsig::rules::run_rule_remediations(
+            rule,
+            Some(scanned_path.as_path()),
+            opts,
+        );
         for out in outcomes {
             let status = if !opts.apply {
                 "DRY-RUN".yellow()

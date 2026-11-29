@@ -76,32 +76,19 @@ fn pe_layout(r: &Reader) -> Option<PeLayout> {
     let table = opt + opt_size;
     for i in 0..nsect {
         let s = table + i * 40;
-        let (Some(vsize), Some(va), Some(rsize), Some(roff)) =
-            (r.u32(s + 8), r.u32(s + 12), r.u32(s + 16), r.u32(s + 20))
-        else {
+        let (Some(vsize), Some(va), Some(rsize), Some(roff)) = (r.u32(s + 8), r.u32(s + 12), r.u32(s + 16), r.u32(s + 20)) else {
             break;
         };
-        sections.push((
-            u64::from(va),
-            u64::from(vsize.max(rsize)),
-            u64::from(roff),
-            u64::from(rsize),
-        ));
+        sections.push((u64::from(va), u64::from(vsize.max(rsize)), u64::from(roff), u64::from(rsize)));
     }
-    Some(PeLayout {
-        sections,
-        dirs_at,
-        dir_count,
-    })
+    Some(PeLayout { sections, dirs_at, dir_count })
 }
 
 impl PeLayout {
     fn rva_to_offset(&self, rva: u64) -> Option<u64> {
         self.sections.iter().find_map(|&(va, vsize, roff, rsize)| {
             let rel = rva.checked_sub(va)?;
-            (rel < vsize && rel < rsize)
-                .then(|| roff.checked_add(rel))
-                .flatten()
+            (rel < vsize && rel < rsize).then(|| roff.checked_add(rel)).flatten()
         })
     }
 
@@ -140,10 +127,7 @@ fn compressed_u32(b: &[u8]) -> Option<(u32, usize)> {
     } else if first & 0xc0 == 0x80 {
         Some(((u32::from(first & 0x3f) << 8) | u32::from(*b.get(1)?), 2))
     } else if first & 0xe0 == 0xc0 {
-        let v = (u32::from(first & 0x1f) << 24)
-            | (u32::from(*b.get(1)?) << 16)
-            | (u32::from(*b.get(2)?) << 8)
-            | u32::from(*b.get(3)?);
+        let v = (u32::from(first & 0x1f) << 24) | (u32::from(*b.get(1)?) << 16) | (u32::from(*b.get(2)?) << 8) | u32::from(*b.get(3)?);
         Some((v, 4))
     } else {
         None
@@ -164,10 +148,7 @@ fn format_guid(g: &[u8]) -> Option<String> {
 
 /// Lowercase hex digits only: `{A-B}` and `a-b` compare equal.
 pub fn normalize_guid(g: &str) -> String {
-    g.chars()
-        .filter(char::is_ascii_hexdigit)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
+    g.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).collect()
 }
 
 // Column kinds of the metadata tables.
@@ -188,10 +169,7 @@ const TYPE_DEF_OR_REF: Col = Col::C(2, &[0x02, 0x01, 0x1b]);
 const HAS_CONSTANT: Col = Col::C(2, &[0x04, 0x08, 0x17]);
 const HAS_CUSTOM_ATTRIBUTE: Col = Col::C(
     5,
-    &[
-        0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x00, 0x0e, 0x17, 0x14, 0x11, 0x1a, 0x1b, 0x20,
-        0x23, 0x26, 0x27, 0x28, 0x2a, 0x2c, 0x2b,
-    ],
+    &[0x06, 0x04, 0x01, 0x02, 0x08, 0x09, 0x0a, 0x00, 0x0e, 0x17, 0x14, 0x11, 0x1a, 0x1b, 0x20, 0x23, 0x26, 0x27, 0x28, 0x2a, 0x2c, 0x2b],
 );
 const HAS_FIELD_MARSHAL: Col = Col::C(1, &[0x04, 0x08]);
 const HAS_DECL_SECURITY: Col = Col::C(2, &[0x02, 0x06, 0x20]);
@@ -208,51 +186,51 @@ use Col::*;
 
 /// Columns of tables 0x00..=0x2c (ECMA-335 II.22).
 const SCHEMA: [&[Col]; 0x2d] = [
-    &[U16, Str, Guid, Guid, Guid],                        // 0x00 Module
-    &[RESOLUTION_SCOPE, Str, Str],                        // 0x01 TypeRef
-    &[U32, Str, Str, TYPE_DEF_OR_REF, T(0x04), T(0x06)],  // 0x02 TypeDef
-    &[T(0x04)],                                           // 0x03 FieldPtr
-    &[U16, Str, Blob],                                    // 0x04 Field
-    &[T(0x06)],                                           // 0x05 MethodPtr
-    &[U32, U16, U16, Str, Blob, T(0x08)],                 // 0x06 MethodDef
-    &[T(0x08)],                                           // 0x07 ParamPtr
-    &[U16, U16, Str],                                     // 0x08 Param
-    &[T(0x02), TYPE_DEF_OR_REF],                          // 0x09 InterfaceImpl
-    &[MEMBER_REF_PARENT, Str, Blob],                      // 0x0a MemberRef
-    &[U16, HAS_CONSTANT, Blob],                           // 0x0b Constant
+    &[U16, Str, Guid, Guid, Guid],                    // 0x00 Module
+    &[RESOLUTION_SCOPE, Str, Str],                    // 0x01 TypeRef
+    &[U32, Str, Str, TYPE_DEF_OR_REF, T(0x04), T(0x06)], // 0x02 TypeDef
+    &[T(0x04)],                                       // 0x03 FieldPtr
+    &[U16, Str, Blob],                                // 0x04 Field
+    &[T(0x06)],                                       // 0x05 MethodPtr
+    &[U32, U16, U16, Str, Blob, T(0x08)],             // 0x06 MethodDef
+    &[T(0x08)],                                       // 0x07 ParamPtr
+    &[U16, U16, Str],                                 // 0x08 Param
+    &[T(0x02), TYPE_DEF_OR_REF],                      // 0x09 InterfaceImpl
+    &[MEMBER_REF_PARENT, Str, Blob],                  // 0x0a MemberRef
+    &[U16, HAS_CONSTANT, Blob],                       // 0x0b Constant
     &[HAS_CUSTOM_ATTRIBUTE, CUSTOM_ATTRIBUTE_TYPE, Blob], // 0x0c CustomAttribute
-    &[HAS_FIELD_MARSHAL, Blob],                           // 0x0d FieldMarshal
-    &[U16, HAS_DECL_SECURITY, Blob],                      // 0x0e DeclSecurity
-    &[U16, U32, T(0x02)],                                 // 0x0f ClassLayout
-    &[U32, T(0x04)],                                      // 0x10 FieldLayout
-    &[Blob],                                              // 0x11 StandAloneSig
-    &[T(0x02), T(0x14)],                                  // 0x12 EventMap
-    &[T(0x14)],                                           // 0x13 EventPtr
-    &[U16, Str, TYPE_DEF_OR_REF],                         // 0x14 Event
-    &[T(0x02), T(0x17)],                                  // 0x15 PropertyMap
-    &[T(0x17)],                                           // 0x16 PropertyPtr
-    &[U16, Str, Blob],                                    // 0x17 Property
-    &[U16, T(0x06), HAS_SEMANTICS],                       // 0x18 MethodSemantics
-    &[T(0x02), METHOD_DEF_OR_REF, METHOD_DEF_OR_REF],     // 0x19 MethodImpl
-    &[Str],                                               // 0x1a ModuleRef
-    &[Blob],                                              // 0x1b TypeSpec
-    &[U16, MEMBER_FORWARDED, Str, T(0x1a)],               // 0x1c ImplMap
-    &[U32, T(0x04)],                                      // 0x1d FieldRVA
-    &[U32, U32],                                          // 0x1e EncLog
-    &[U32],                                               // 0x1f EncMap
-    &[U32, U16, U16, U16, U16, U32, Blob, Str, Str],      // 0x20 Assembly
-    &[U32],                                               // 0x21 AssemblyProcessor
-    &[U32, U32, U32],                                     // 0x22 AssemblyOS
-    &[U16, U16, U16, U16, U32, Blob, Str, Str, Blob],     // 0x23 AssemblyRef
-    &[U32, T(0x23)],                                      // 0x24 AssemblyRefProcessor
-    &[U32, U32, U32, T(0x23)],                            // 0x25 AssemblyRefOS
-    &[U32, Str, Blob],                                    // 0x26 File
-    &[U32, U32, Str, Str, IMPLEMENTATION],                // 0x27 ExportedType
-    &[U32, U32, Str, IMPLEMENTATION],                     // 0x28 ManifestResource
-    &[T(0x02), T(0x02)],                                  // 0x29 NestedClass
-    &[U16, U16, TYPE_OR_METHOD_DEF, Str],                 // 0x2a GenericParam
-    &[METHOD_DEF_OR_REF, Blob],                           // 0x2b MethodSpec
-    &[T(0x2a), TYPE_DEF_OR_REF],                          // 0x2c GenericParamConstraint
+    &[HAS_FIELD_MARSHAL, Blob],                       // 0x0d FieldMarshal
+    &[U16, HAS_DECL_SECURITY, Blob],                  // 0x0e DeclSecurity
+    &[U16, U32, T(0x02)],                             // 0x0f ClassLayout
+    &[U32, T(0x04)],                                  // 0x10 FieldLayout
+    &[Blob],                                          // 0x11 StandAloneSig
+    &[T(0x02), T(0x14)],                              // 0x12 EventMap
+    &[T(0x14)],                                       // 0x13 EventPtr
+    &[U16, Str, TYPE_DEF_OR_REF],                     // 0x14 Event
+    &[T(0x02), T(0x17)],                              // 0x15 PropertyMap
+    &[T(0x17)],                                       // 0x16 PropertyPtr
+    &[U16, Str, Blob],                                // 0x17 Property
+    &[U16, T(0x06), HAS_SEMANTICS],                   // 0x18 MethodSemantics
+    &[T(0x02), METHOD_DEF_OR_REF, METHOD_DEF_OR_REF], // 0x19 MethodImpl
+    &[Str],                                           // 0x1a ModuleRef
+    &[Blob],                                          // 0x1b TypeSpec
+    &[U16, MEMBER_FORWARDED, Str, T(0x1a)],           // 0x1c ImplMap
+    &[U32, T(0x04)],                                  // 0x1d FieldRVA
+    &[U32, U32],                                      // 0x1e EncLog
+    &[U32],                                           // 0x1f EncMap
+    &[U32, U16, U16, U16, U16, U32, Blob, Str, Str],  // 0x20 Assembly
+    &[U32],                                           // 0x21 AssemblyProcessor
+    &[U32, U32, U32],                                 // 0x22 AssemblyOS
+    &[U16, U16, U16, U16, U32, Blob, Str, Str, Blob], // 0x23 AssemblyRef
+    &[U32, T(0x23)],                                  // 0x24 AssemblyRefProcessor
+    &[U32, U32, U32, T(0x23)],                        // 0x25 AssemblyRefOS
+    &[U32, Str, Blob],                                // 0x26 File
+    &[U32, U32, Str, Str, IMPLEMENTATION],            // 0x27 ExportedType
+    &[U32, U32, Str, IMPLEMENTATION],                 // 0x28 ManifestResource
+    &[T(0x02), T(0x02)],                              // 0x29 NestedClass
+    &[U16, U16, TYPE_OR_METHOD_DEF, Str],             // 0x2a GenericParam
+    &[METHOD_DEF_OR_REF, Blob],                       // 0x2b MethodSpec
+    &[T(0x2a), TYPE_DEF_OR_REF],                      // 0x2c GenericParamConstraint
 ];
 
 /// Table layout of a `#~` stream: row counts, widths, start of each table.
@@ -271,40 +249,12 @@ impl<'a> Tables<'a> {
         match c {
             U16 => 2,
             U32 => 4,
-            Str => {
-                if self.str_wide {
-                    4
-                } else {
-                    2
-                }
-            }
-            Guid => {
-                if self.guid_wide {
-                    4
-                } else {
-                    2
-                }
-            }
-            Blob => {
-                if self.blob_wide {
-                    4
-                } else {
-                    2
-                }
-            }
-            T(t) => {
-                if self.rows[t] > 0xffff {
-                    4
-                } else {
-                    2
-                }
-            }
+            Str => if self.str_wide { 4 } else { 2 },
+            Guid => if self.guid_wide { 4 } else { 2 },
+            Blob => if self.blob_wide { 4 } else { 2 },
+            T(t) => if self.rows[t] > 0xffff { 4 } else { 2 },
             C(bits, tables) => {
-                let max = tables
-                    .iter()
-                    .map(|&t| if t < 64 { self.rows[t] } else { 0 })
-                    .max()
-                    .unwrap_or(0);
+                let max = tables.iter().map(|&t| if t < 64 { self.rows[t] } else { 0 }).max().unwrap_or(0);
                 if max >= (1u32 << (16 - bits)) { 4 } else { 2 }
             }
         }
@@ -326,14 +276,7 @@ impl<'a> Tables<'a> {
         if heap_sizes & 0x40 != 0 {
             at += 4;
         }
-        let mut tables = Tables {
-            r,
-            rows,
-            str_wide: heap_sizes & 1 != 0,
-            guid_wide: heap_sizes & 2 != 0,
-            blob_wide: heap_sizes & 4 != 0,
-            at: [None; 0x2d],
-        };
+        let mut tables = Tables { r, rows, str_wide: heap_sizes & 1 != 0, guid_wide: heap_sizes & 2 != 0, blob_wide: heap_sizes & 4 != 0, at: [None; 0x2d] };
         for (t, cols) in SCHEMA.iter().enumerate() {
             let size: u64 = cols.iter().map(|c| tables.col_width(*c)).sum();
             tables.at[t] = Some((at, size));
@@ -375,9 +318,7 @@ struct Heaps<'a> {
 
 impl Heaps<'_> {
     fn string(&self, idx: u32) -> String {
-        let Some(rest) = self.strings.get(idx as usize..) else {
-            return String::new();
-        };
+        let Some(rest) = self.strings.get(idx as usize..) else { return String::new() };
         let rest = &rest[..rest.len().min(MAX_NAME)];
         let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
         String::from_utf8_lossy(&rest[..end]).into_owned()
@@ -402,20 +343,12 @@ fn push_capped(list: &mut Vec<String>, value: String) {
 }
 
 fn full_name(ns: String, name: String) -> String {
-    if ns.is_empty() {
-        name
-    } else {
-        format!("{ns}.{name}")
-    }
+    if ns.is_empty() { name } else { format!("{ns}.{name}") }
 }
 
 /// P/Invoke module as Windows resolves it: no extension means `.dll`.
 fn module_name(m: &str) -> String {
-    if m.contains('.') {
-        m.to_string()
-    } else {
-        format!("{m}.dll")
-    }
+    if m.contains('.') { m.to_string() } else { format!("{m}.dll") }
 }
 
 /// Parse the CLR metadata of a .NET PE. `None` when there is none.
@@ -426,66 +359,31 @@ pub fn parse_dotnet(bytes: &[u8]) -> Option<DotNetInfo> {
     let md_bytes = r.slice(md, md_end.checked_sub(md)?)?;
     let m = Reader::new(md_bytes, true);
     let ver_len = u64::from(m.u32(12)?).min(255);
-    let mut info = DotNetInfo {
-        version: m.cstr(16, ver_len as usize).unwrap_or_default(),
-        ..Default::default()
-    };
+    let mut info = DotNetInfo { version: m.cstr(16, ver_len as usize).unwrap_or_default(), ..Default::default() };
     let hdr = 16 + ver_len.next_multiple_of(4);
     let nstreams = usize::from(m.u16(hdr + 2)?).min(MAX_STREAMS);
     let mut at = hdr + 4;
     let mut streams: Vec<(String, &[u8])> = Vec::new();
     for _ in 0..nstreams {
-        let (Some(off), Some(size)) = (m.u32(at), m.u32(at + 4)) else {
-            break;
-        };
-        let Some(name) = m.cstr(at + 8, 32) else {
-            break;
-        };
+        let (Some(off), Some(size)) = (m.u32(at), m.u32(at + 4)) else { break };
+        let Some(name) = m.cstr(at + 8, 32) else { break };
         at += 8 + (name.len() as u64 + 1).next_multiple_of(4);
         info.streams.push((name.clone(), size));
         let data = m.slice(u64::from(off), u64::from(size)).unwrap_or(&[]);
         streams.push((name, data));
     }
-    let stream = |n: &str| {
-        streams
-            .iter()
-            .find(|(name, _)| name == n)
-            .map(|(_, d)| *d)
-            .unwrap_or(&[])
-    };
-    let heaps = Heaps {
-        strings: stream("#Strings"),
-        guid: stream("#GUID"),
-        blob: stream("#Blob"),
-    };
+    let stream = |n: &str| streams.iter().find(|(name, _)| name == n).map(|(_, d)| *d).unwrap_or(&[]);
+    let heaps = Heaps { strings: stream("#Strings"), guid: stream("#GUID"), blob: stream("#Blob") };
     read_user_strings(stream("#US"), &mut info.user_strings);
 
-    let table_stream = streams
-        .iter()
-        .find(|(n, _)| n == "#~" || n == "#-")
-        .map(|(_, d)| *d);
-    let Some(tables) = table_stream.and_then(Tables::parse) else {
-        return Some(info);
-    };
+    let table_stream = streams.iter().find(|(n, _)| n == "#~" || n == "#-").map(|(_, d)| *d);
+    let Some(tables) = table_stream.and_then(Tables::parse) else { return Some(info) };
 
     info.mvid = tables.get(0x00, 1, 2).and_then(|g| heaps.guid(g));
-    info.assembly_name = tables
-        .get(0x20, 1, 7)
-        .map(|s| heaps.string(s))
-        .filter(|s| !s.is_empty());
+    info.assembly_name = tables.get(0x20, 1, 7).map(|s| heaps.string(s)).filter(|s| !s.is_empty());
 
-    let type_ref = |row: u32| {
-        full_name(
-            heaps.string(tables.get(0x01, row, 2).unwrap_or(0)),
-            heaps.string(tables.get(0x01, row, 1).unwrap_or(0)),
-        )
-    };
-    let type_def = |row: u32| {
-        full_name(
-            heaps.string(tables.get(0x02, row, 2).unwrap_or(0)),
-            heaps.string(tables.get(0x02, row, 1).unwrap_or(0)),
-        )
-    };
+    let type_ref = |row: u32| full_name(heaps.string(tables.get(0x01, row, 2).unwrap_or(0)), heaps.string(tables.get(0x01, row, 1).unwrap_or(0)));
+    let type_def = |row: u32| full_name(heaps.string(tables.get(0x02, row, 2).unwrap_or(0)), heaps.string(tables.get(0x02, row, 1).unwrap_or(0)));
     for row in 1..=tables.rows[0x01].min(MAX_NAMES as u32) {
         push_capped(&mut info.type_refs, type_ref(row));
     }
@@ -496,11 +394,7 @@ pub fn parse_dotnet(bytes: &[u8]) -> Option<DotNetInfo> {
     for row in 1..=ntypes {
         push_capped(&mut info.types, type_def(row));
         let first = tables.get(0x02, row, 5).unwrap_or(0);
-        let next = if row < tables.rows[0x02] {
-            tables.get(0x02, row + 1, 5).unwrap_or(0)
-        } else {
-            nmethods + 1
-        };
+        let next = if row < tables.rows[0x02] { tables.get(0x02, row + 1, 5).unwrap_or(0) } else { nmethods + 1 };
         for m in first..next.min(owner.len() as u32) {
             owner[m as usize] = row;
         }
@@ -526,31 +420,13 @@ pub fn parse_dotnet(bytes: &[u8]) -> Option<DotNetInfo> {
     for row in 1..=tables.rows[0x0a].min(MAX_NAMES as u32) {
         let class = class_name(tables.get(0x0a, row, 0).unwrap_or(0));
         let name = heaps.string(tables.get(0x0a, row, 1).unwrap_or(0));
-        push_capped(
-            &mut info.member_refs,
-            if class.is_empty() {
-                name
-            } else {
-                format!("{class}::{name}")
-            },
-        );
+        push_capped(&mut info.member_refs, if class.is_empty() { name } else { format!("{class}::{name}") });
     }
     for row in 1..=tables.rows[0x1c].min(MAX_NAMES as u32) {
         let func = heaps.string(tables.get(0x1c, row, 2).unwrap_or(0));
-        let module = tables
-            .get(0x1c, row, 3)
-            .and_then(|m| tables.get(0x1a, m, 0))
-            .map(|s| heaps.string(s))
-            .unwrap_or_default();
+        let module = tables.get(0x1c, row, 3).and_then(|m| tables.get(0x1a, m, 0)).map(|s| heaps.string(s)).unwrap_or_default();
         if !func.is_empty() {
-            push_capped(
-                &mut info.pinvokes,
-                if module.is_empty() {
-                    func
-                } else {
-                    format!("{}!{func}", module_name(&module))
-                },
-            );
+            push_capped(&mut info.pinvokes, if module.is_empty() { func } else { format!("{}!{func}", module_name(&module)) });
         }
     }
     info.typelib = find_guid_attribute(&tables, &heaps, &class_name);
@@ -559,27 +435,11 @@ pub fn parse_dotnet(bytes: &[u8]) -> Option<DotNetInfo> {
 
 /// `[assembly: Guid("...")]`: a CustomAttribute on the Assembly whose
 /// constructor's class is `System.Runtime.InteropServices.GuidAttribute`.
-fn find_guid_attribute(
-    tables: &Tables,
-    heaps: &Heaps,
-    class_name: &dyn Fn(u32) -> String,
-) -> Option<String> {
+fn find_guid_attribute(tables: &Tables, heaps: &Heaps, class_name: &dyn Fn(u32) -> String) -> Option<String> {
     for row in 1..=tables.rows[0x0c].min(MAX_NAMES as u32) {
-        let Some((0x20, _)) = tables
-            .get(0x0c, row, 0)
-            .and_then(|p| decode_coded(HAS_CUSTOM_ATTRIBUTE, p))
-        else {
-            continue;
-        };
-        let Some((0x0a, ctor)) = tables
-            .get(0x0c, row, 1)
-            .and_then(|t| decode_coded(CUSTOM_ATTRIBUTE_TYPE, t))
-        else {
-            continue;
-        };
-        if class_name(tables.get(0x0a, ctor, 0).unwrap_or(0))
-            != "System.Runtime.InteropServices.GuidAttribute"
-        {
+        let Some((0x20, _)) = tables.get(0x0c, row, 0).and_then(|p| decode_coded(HAS_CUSTOM_ATTRIBUTE, p)) else { continue };
+        let Some((0x0a, ctor)) = tables.get(0x0c, row, 1).and_then(|t| decode_coded(CUSTOM_ATTRIBUTE_TYPE, t)) else { continue };
+        if class_name(tables.get(0x0a, ctor, 0).unwrap_or(0)) != "System.Runtime.InteropServices.GuidAttribute" {
             continue;
         }
         // Prolog 0x0001, then a SerString.
@@ -598,20 +458,11 @@ fn find_guid_attribute(
 fn read_user_strings(heap: &[u8], out: &mut Vec<String>) {
     let mut at = 1usize;
     while at < heap.len() && out.len() < MAX_USER_STRINGS {
-        let Some((len, used)) = compressed_u32(&heap[at..]) else {
-            break;
-        };
+        let Some((len, used)) = compressed_u32(&heap[at..]) else { break };
         let start = at + used;
-        let Some(end) = start.checked_add(len as usize).filter(|e| *e <= heap.len()) else {
-            break;
-        };
+        let Some(end) = start.checked_add(len as usize).filter(|e| *e <= heap.len()) else { break };
         let body = &heap[start..end.saturating_sub(1).max(start)];
-        let units: Vec<u16> = body
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let s = String::from_utf16_lossy(&units);
         if !s.is_empty() {
             out.push(s);
@@ -632,10 +483,7 @@ pub(crate) mod tests {
     }
 
     fn table(rows: &[Vec<u16>]) -> Vec<u8> {
-        rows.iter()
-            .flatten()
-            .flat_map(|v| v.to_le_bytes())
-            .collect()
+        rows.iter().flatten().flat_map(|v| v.to_le_bytes()).collect()
     }
 
     /// A minimal PE32 with a CLR directory and metadata: Module (MVID),
@@ -725,13 +573,7 @@ pub(crate) mod tests {
         }
 
         let version = b"v4.0.30319\0\0";
-        let streams: [(&str, &Vec<u8>); 5] = [
-            ("#~", &ts),
-            ("#Strings", &strings),
-            ("#US", &us),
-            ("#GUID", &guid),
-            ("#Blob", &blob),
-        ];
+        let streams: [(&str, &Vec<u8>); 5] = [("#~", &ts), ("#Strings", &strings), ("#US", &us), ("#GUID", &guid), ("#Blob", &blob)];
         let mut md = Vec::new();
         md.extend(b"BSJB");
         md.extend([1, 0, 1, 0, 0, 0, 0, 0]);
@@ -739,11 +581,7 @@ pub(crate) mod tests {
         md.extend(version);
         md.extend([0, 0]);
         md.extend((streams.len() as u16).to_le_bytes());
-        let hdr_len: usize = md.len()
-            + streams
-                .iter()
-                .map(|(n, _)| 8 + (n.len() + 1).next_multiple_of(4))
-                .sum::<usize>();
+        let hdr_len: usize = md.len() + streams.iter().map(|(n, _)| 8 + (n.len() + 1).next_multiple_of(4)).sum::<usize>();
         let mut off = hdr_len;
         for (name, data) in &streams {
             md.extend((off as u32).to_le_bytes());
@@ -805,38 +643,17 @@ pub(crate) mod tests {
         assert!(has_clr_metadata(&pe));
         let info = parse_dotnet(&pe).unwrap();
         assert_eq!(info.version, "v4.0.30319");
-        assert_eq!(
-            info.streams
-                .iter()
-                .map(|s| s.0.as_str())
-                .collect::<Vec<_>>(),
-            ["#~", "#Strings", "#US", "#GUID", "#Blob"]
-        );
-        assert_eq!(
-            info.mvid.as_deref(),
-            Some("04030201-0605-0807-090a-0b0c0d0e0f10")
-        );
+        assert_eq!(info.streams.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["#~", "#Strings", "#US", "#GUID", "#Blob"]);
+        assert_eq!(info.mvid.as_deref(), Some("04030201-0605-0807-090a-0b0c0d0e0f10"));
         assert_eq!(info.typelib.as_deref(), Some(typelib));
         assert_eq!(info.assembly_name.as_deref(), Some("EvilAsm"));
         assert_eq!(info.types, vec!["<Module>", "Evil.Loader"]);
-        assert_eq!(
-            info.type_refs,
-            vec!["System.Runtime.InteropServices.GuidAttribute"]
-        );
+        assert_eq!(info.type_refs, vec!["System.Runtime.InteropServices.GuidAttribute"]);
         assert_eq!(info.methods, vec!["Evil.Loader::Run"]);
-        assert_eq!(
-            info.member_refs,
-            vec!["System.Runtime.InteropServices.GuidAttribute::.ctor"]
-        );
+        assert_eq!(info.member_refs, vec!["System.Runtime.InteropServices.GuidAttribute::.ctor"]);
         assert_eq!(info.pinvokes, vec!["kernel32.dll!VirtualAlloc"]);
-        assert_eq!(
-            info.user_strings,
-            vec!["http://evil.example/payload", "short"]
-        );
-        assert_eq!(
-            normalize_guid("{D1E2F3A4-0000-4000-8000-123456789ABC}"),
-            normalize_guid(typelib)
-        );
+        assert_eq!(info.user_strings, vec!["http://evil.example/payload", "short"]);
+        assert_eq!(normalize_guid("{D1E2F3A4-0000-4000-8000-123456789ABC}"), normalize_guid(typelib));
     }
 
     #[test]

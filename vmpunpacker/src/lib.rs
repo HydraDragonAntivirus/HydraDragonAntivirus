@@ -100,37 +100,27 @@ fn parse_pe(data: &[u8]) -> Result<Pe, String> {
 fn rva_to_raw(pe: &Pe, rva: u32, file_size: usize, ctx: &str) -> Result<usize, String> {
     if rva < pe.size_of_headers {
         if rva as usize >= file_size {
-            return Err(format!(
-                "RVAtoRawOffset ({ctx}): header RVA 0x{rva:x} out of file bounds"
-            ));
+            return Err(format!("RVAtoRawOffset ({ctx}): header RVA 0x{rva:x} out of file bounds"));
         }
         return Ok(rva as usize);
     }
     for s in &pe.sections {
         if rva >= s.virtual_address && rva < s.virtual_address + s.virtual_size {
             if s.pointer_to_raw_data == 0 {
-                return Err(format!(
-                    "RVAtoRawOffset ({ctx}): RVA 0x{rva:x} in a section with no raw data"
-                ));
+                return Err(format!("RVAtoRawOffset ({ctx}): RVA 0x{rva:x} in a section with no raw data"));
             }
             let off_in_section = rva - s.virtual_address;
             if off_in_section >= s.size_of_raw_data {
-                return Err(format!(
-                    "RVAtoRawOffset ({ctx}): RVA 0x{rva:x} in the virtual-only part of a section"
-                ));
+                return Err(format!("RVAtoRawOffset ({ctx}): RVA 0x{rva:x} in the virtual-only part of a section"));
             }
             let raw = s.pointer_to_raw_data + off_in_section;
             if raw as usize >= file_size {
-                return Err(format!(
-                    "RVAtoRawOffset ({ctx}): raw offset 0x{raw:x} out of file bounds"
-                ));
+                return Err(format!("RVAtoRawOffset ({ctx}): raw offset 0x{raw:x} out of file bounds"));
             }
             return Ok(raw as usize);
         }
     }
-    Err(format!(
-        "RVAtoRawOffset ({ctx}): RVA 0x{rva:x} not found in any section"
-    ))
+    Err(format!("RVAtoRawOffset ({ctx}): RVA 0x{rva:x} not found in any section"))
 }
 
 #[cfg(test)]
@@ -249,10 +239,7 @@ mod tests {
         pe[0x460..0x460 + sec0_lzma.len()].copy_from_slice(sec0_lzma);
         pe[0x4a0..0x4a0 + sec1_lzma.len()].copy_from_slice(sec1_lzma);
 
-        assert!(
-            detect(&pe),
-            "VMP 3.8+ encrypted-Dst table should be detected"
-        );
+        assert!(detect(&pe), "VMP 3.8+ encrypted-Dst table should be detected");
         let unpacked = unpack(&pe).expect("VMP 3.8+ unpack should succeed");
         assert_eq!(&unpacked[0x1000..0x1008], b"ABCDEFGH");
         assert_eq!(&unpacked[0x2000..0x2008], b"12345678");
@@ -281,19 +268,14 @@ fn find_pattern(data: &[u8], pattern: &[u8], from: usize) -> Option<usize> {
     // Anchor on the first fully fixed 4-byte group (the patterns here are wildcard u32 +
     // RVA u32 pairs): one u32 compare per offset instead of the byte loop below, which
     // ran over every file the emulator loads.
-    if let Some(g) =
-        (0..pattern.len() / 4).find(|g| pattern[g * 4..g * 4 + 4].iter().all(|&b| b != 0xFF))
-    {
+    if let Some(g) = (0..pattern.len() / 4).find(|g| pattern[g * 4..g * 4 + 4].iter().all(|&b| b != 0xFF)) {
         let at = g * 4;
         let anchor = u32::from_le_bytes(pattern[at..at + 4].try_into().unwrap());
         let last = data.len() - pattern.len();
         let mut i = from;
         while i <= last {
             if u32::from_le_bytes(data[i + at..i + at + 4].try_into().unwrap()) == anchor
-                && pattern
-                    .iter()
-                    .enumerate()
-                    .all(|(j, &p)| p == 0xFF || data[i + j] == p)
+                && pattern.iter().enumerate().all(|(j, &p)| p == 0xFF || data[i + j] == p)
             {
                 return Some(i);
             }
@@ -499,16 +481,10 @@ fn packer_info_valid(data: &[u8], pe: &Pe, array_off: usize, count: usize) -> bo
     else {
         return false;
     };
-    if props[0] >= 9 * 5 * 5 || u32::from_le_bytes([props[1], props[2], props[3], props[4]]) < 4096
-    {
+    if props[0] >= 9 * 5 * 5 || u32::from_le_bytes([props[1], props[2], props[3], props[4]]) < 4096 {
         return false;
     }
-    (1..=count).all(|i| {
-        packer_entry(data, array_off, i)
-            .ok()
-            .and_then(|(src, _)| raw_at(src))
-            .is_some()
-    })
+    (1..=count).all(|i| packer_entry(data, array_off, i).ok().and_then(|(src, _)| raw_at(src)).is_some())
 }
 
 /// True if `data` is one of these LZMA-packed executables.
@@ -574,10 +550,7 @@ fn read_table_props(data: &[u8], pe: &Pe, table: &PackerTable) -> Result<(u8, u3
         return Err("LZMA properties extend beyond file".into());
     }
     let props = &data[props_raw..props_raw + LZMA_PROPERTIES_SIZE];
-    Ok((
-        props[0],
-        u32::from_le_bytes([props[1], props[2], props[3], props[4]]),
-    ))
+    Ok((props[0], u32::from_le_bytes([props[1], props[2], props[3], props[4]])))
 }
 
 /// Locates the VMProtect `PACKER_INFO` table and decompresses each virtual section,
@@ -600,9 +573,7 @@ pub fn unpack_streams(data: &[u8]) -> Result<Vec<UnpackedStream>, String> {
         let block_num = idx + 1;
         let src_raw = rva_to_raw(&pe, src_rva, file_size, &format!("Block {block_num} data"))?;
         if dst_rva as usize >= soi {
-            return Err(format!(
-                "Block {block_num}: Dst RVA 0x{dst_rva:x} out of image bounds"
-            ));
+            return Err(format!("Block {block_num}: Dst RVA 0x{dst_rva:x} out of image bounds"));
         }
         let sec_cap = pe
             .sections
@@ -613,8 +584,7 @@ pub fn unpack_streams(data: &[u8]) -> Result<Vec<UnpackedStream>, String> {
             .unwrap_or_else(|| soi - dst_rva as usize)
             .min(soi - dst_rva as usize);
         let mut out = vec![0u8; sec_cap];
-        let written =
-            decode_lzma_into(&data[src_raw..], props_byte, dict_size, block_num, &mut out)?;
+        let written = decode_lzma_into(&data[src_raw..], props_byte, dict_size, block_num, &mut out)?;
         out.truncate(written);
         streams.push(UnpackedStream {
             props_rva: table.props_rva,
@@ -663,15 +633,9 @@ pub fn unpack(data: &[u8]) -> Result<Vec<u8>, String> {
         }
         // Rewrite header copy: PointerToRawData = VA, SizeOfRawData = VirtualSize|raw.
         if s.header_off + 40 <= image.len() {
-            image[s.header_off + 20..s.header_off + 24]
-                .copy_from_slice(&s.virtual_address.to_le_bytes());
-            let new_raw_size = if s.virtual_size > 0 {
-                s.virtual_size
-            } else {
-                s.size_of_raw_data
-            };
-            image[s.header_off + 16..s.header_off + 20]
-                .copy_from_slice(&new_raw_size.to_le_bytes());
+            image[s.header_off + 20..s.header_off + 24].copy_from_slice(&s.virtual_address.to_le_bytes());
+            let new_raw_size = if s.virtual_size > 0 { s.virtual_size } else { s.size_of_raw_data };
+            image[s.header_off + 16..s.header_off + 20].copy_from_slice(&new_raw_size.to_le_bytes());
         }
     }
 
@@ -689,9 +653,7 @@ pub fn unpack(data: &[u8]) -> Result<Vec<u8>, String> {
         let block_num = idx + 1;
         let src_raw = rva_to_raw(&pe, src_rva, file_size, &format!("Block {block_num} data"))?;
         if dst_rva as usize >= soi {
-            return Err(format!(
-                "Block {block_num}: Dst RVA 0x{dst_rva:x} out of image bounds"
-            ));
+            return Err(format!("Block {block_num}: Dst RVA 0x{dst_rva:x} out of image bounds"));
         }
         let dst = dst_rva as usize;
         let avail = soi - dst;

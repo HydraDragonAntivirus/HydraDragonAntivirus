@@ -11,7 +11,7 @@
 //! existing `decoded` string conditions match macro code with no new condition.
 //! All work is capped; malformed input yields fewer modules, never a panic.
 
-use super::cfb::{CfbStream, read_streams};
+use super::cfb::{read_streams, CfbStream};
 use super::scripts::ScriptDecodeConfig;
 use crate::models::DecodedString;
 use crate::utils::text::truncate_middle;
@@ -95,11 +95,7 @@ pub fn decompress(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn ceil_log2(n: usize) -> u32 {
-    if n <= 1 {
-        0
-    } else {
-        usize::BITS - (n - 1).leading_zeros()
-    }
+    if n <= 1 { 0 } else { usize::BITS - (n - 1).leading_zeros() }
 }
 
 /// One module as listed by the `dir` stream.
@@ -111,12 +107,7 @@ struct ModuleRecord {
 }
 
 fn utf16le(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-        .collect();
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -129,24 +120,16 @@ fn parse_dir(dir: &[u8]) -> Vec<ModuleRecord> {
     let mut pos = 0usize;
     while pos + 6 <= dir.len() && modules.len() < MAX_MODULES {
         let id = u16::from_le_bytes([dir[pos], dir[pos + 1]]);
-        let size =
-            u32::from_le_bytes([dir[pos + 2], dir[pos + 3], dir[pos + 4], dir[pos + 5]]) as usize;
+        let size = u32::from_le_bytes([dir[pos + 2], dir[pos + 3], dir[pos + 4], dir[pos + 5]]) as usize;
         if id == 0x0009 {
             pos += 2 + 4 + 6;
             continue;
         }
         let start = pos + 6;
-        let Some(end) = start.checked_add(size).filter(|&e| e <= dir.len()) else {
-            break;
-        };
+        let Some(end) = start.checked_add(size).filter(|&e| e <= dir.len()) else { break };
         let data = &dir[start..end];
         match id {
-            0x0019 => {
-                current = Some(ModuleRecord {
-                    name: String::from_utf8_lossy(data).into_owned(),
-                    ..Default::default()
-                })
-            }
+            0x0019 => current = Some(ModuleRecord { name: String::from_utf8_lossy(data).into_owned(), ..Default::default() }),
             0x0047 => {
                 if let Some(m) = current.as_mut() {
                     m.name = utf16le(data);
@@ -190,9 +173,7 @@ fn find_source_container(stream: &[u8]) -> Option<usize> {
 }
 
 fn module_source(stream: &[u8], offset: Option<usize>) -> Option<String> {
-    let offset = offset
-        .filter(|&o| stream.get(o) == Some(&0x01))
-        .or_else(|| find_source_container(stream))?;
+    let offset = offset.filter(|&o| stream.get(o) == Some(&0x01)).or_else(|| find_source_container(stream))?;
     let bytes = decompress(&stream[offset..])?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -203,11 +184,7 @@ fn project_roots(streams: &[CfbStream]) -> Vec<String> {
         .iter()
         .filter_map(|s| {
             let (parent, _) = s.path.rsplit_once('/')?;
-            parent
-                .rsplit('/')
-                .next()
-                .is_some_and(|p| p.eq_ignore_ascii_case("vba"))
-                .then(|| parent.to_string())
+            parent.rsplit('/').next().is_some_and(|p| p.eq_ignore_ascii_case("vba")).then(|| parent.to_string())
         })
         .collect();
     roots.sort();
@@ -219,10 +196,7 @@ fn project_roots(streams: &[CfbStream]) -> Vec<String> {
 /// `_VBA_PROJECT`, `__SRP_n`, `PROJECT*`).
 fn is_module_candidate(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    !(lower == "dir"
-        || lower == "_vba_project"
-        || lower.starts_with("__srp_")
-        || lower.starts_with("project"))
+    !(lower == "dir" || lower == "_vba_project" || lower.starts_with("__srp_") || lower.starts_with("project"))
 }
 
 /// Modules and decompressed sources of every VBA project in a compound file.
@@ -235,21 +209,12 @@ pub fn extract(buf: &[u8]) -> Option<VbaInfo> {
             let path = format!("{root}/{name}");
             streams.iter().find(|s| s.path.eq_ignore_ascii_case(&path))
         };
-        let records = in_root("dir")
-            .and_then(|d| decompress(&d.data))
-            .map(|d| parse_dir(&d))
-            .unwrap_or_default();
+        let records = in_root("dir").and_then(|d| decompress(&d.data)).map(|d| parse_dir(&d)).unwrap_or_default();
         let mut done: Vec<&str> = Vec::new();
         for record in &records {
-            let Some(stream) = in_root(&record.stream) else {
-                continue;
-            };
+            let Some(stream) = in_root(&record.stream) else { continue };
             if let Some(source) = module_source(&stream.data, Some(record.offset)) {
-                info.module_names.push(if record.name.is_empty() {
-                    record.stream.clone()
-                } else {
-                    record.name.clone()
-                });
+                info.module_names.push(if record.name.is_empty() { record.stream.clone() } else { record.name.clone() });
                 info.sources.push(source);
                 done.push(stream.path.as_str());
             }
@@ -257,13 +222,8 @@ pub fn extract(buf: &[u8]) -> Option<VbaInfo> {
         // `dir` missing, damaged or listing fewer modules than are stored.
         let prefix = format!("{root}/");
         for stream in &streams {
-            let Some(name) = stream.path.strip_prefix(&prefix) else {
-                continue;
-            };
-            if name.contains('/')
-                || !is_module_candidate(name)
-                || done.contains(&stream.path.as_str())
-            {
+            let Some(name) = stream.path.strip_prefix(&prefix) else { continue };
+            if name.contains('/') || !is_module_candidate(name) || done.contains(&stream.path.as_str()) {
                 continue;
             }
             if let Some(source) = module_source(&stream.data, None) {
@@ -340,10 +300,7 @@ pub(crate) mod tests {
                     let (mut best_len, mut best_off) = (0usize, 0usize);
                     for off in 1..=pos.min(max_off) {
                         let mut len = 0;
-                        while len < max_len
-                            && pos + len < chunk.len()
-                            && chunk[pos + len] == chunk[pos - off + len]
-                        {
+                        while len < max_len && pos + len < chunk.len() && chunk[pos + len] == chunk[pos - off + len] {
                             len += 1;
                         }
                         if len > best_len {
@@ -416,22 +373,15 @@ pub(crate) mod tests {
     /// (name, source); module streams carry 37 bytes of performance cache.
     pub(crate) fn macro_document(modules: &[(&str, &str)], with_dir: bool) -> Vec<u8> {
         let mut streams: Vec<(String, Vec<u8>)> = vec![("WordDocument".into(), vec![0u8; 64])];
-        let listing: Vec<(&str, &str, u32)> =
-            modules.iter().map(|(n, _)| (*n, *n, 37u32)).collect();
+        let listing: Vec<(&str, &str, u32)> = modules.iter().map(|(n, _)| (*n, *n, 37u32)).collect();
         if with_dir {
             streams.push(("Macros/VBA/dir".into(), compress(&dir_stream(&listing))));
         }
-        streams.push((
-            "Macros/VBA/_VBA_PROJECT".into(),
-            vec![0xcc, 0x61, 0xff, 0xff],
-        ));
+        streams.push(("Macros/VBA/_VBA_PROJECT".into(), vec![0xcc, 0x61, 0xff, 0xff]));
         for (name, source) in modules {
             streams.push((format!("Macros/VBA/{name}"), module_stream(37, source)));
         }
-        let refs: Vec<(&str, &[u8])> = streams
-            .iter()
-            .map(|(p, d)| (p.as_str(), d.as_slice()))
-            .collect();
+        let refs: Vec<(&str, &[u8])> = streams.iter().map(|(p, d)| (p.as_str(), d.as_slice())).collect();
         super::super::cfb::tests::write_cfb(&refs)
     }
 
@@ -440,31 +390,16 @@ pub(crate) mod tests {
     #[test]
     fn decompress_round_trip_and_spec_example() {
         // [MS-OVBA] 3.2.3: "#aaabcdefaaaaghijaaaabaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa..." style input.
-        let text =
-            "#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        assert_eq!(
-            decompress(&compress(text.as_bytes())).unwrap(),
-            text.as_bytes()
-        );
+        let text = "#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(decompress(&compress(text.as_bytes())).unwrap(), text.as_bytes());
         let long: String = (0..2000).map(|i| format!("Dim v{i} As Long\r\n")).collect();
         assert!(long.len() > CHUNK_DATA * 2, "multi-chunk input");
-        assert_eq!(
-            decompress(&compress(long.as_bytes())).unwrap(),
-            long.as_bytes()
-        );
+        assert_eq!(decompress(&compress(long.as_bytes())).unwrap(), long.as_bytes());
         // Spec example 3.2.1: no compression possible, single literal run.
-        let spec = [
-            0x01, 0x19, 0xb0, 0x00, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x00, 0x69,
-            0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x00, 0x71, 0x72, 0x2e,
-        ];
+        let spec = [0x01, 0x19, 0xb0, 0x00, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x00, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x00, 0x71, 0x72, 0x2e];
         assert_eq!(decompress(&spec).unwrap(), b"abcdefghijklmnopqr.");
         // Spec example 3.2.2: "abcdefghijklmnopqr." repeated through a copy token.
-        let spec2 = [
-            0x01, 0x2f, 0xb0, 0x00, 0x23, 0x61, 0x61, 0x61, 0x62, 0x63, 0x64, 0x65, 0x82, 0x66,
-            0x00, 0x70, 0x61, 0x67, 0x68, 0x69, 0x6a, 0x01, 0x38, 0x08, 0x61, 0x6b, 0x6c, 0x00,
-            0x30, 0x6d, 0x6e, 0x6f, 0x70, 0x06, 0x71, 0x02, 0x70, 0x04, 0x10, 0x72, 0x73, 0x74,
-            0x75, 0x76, 0x10, 0x77, 0x78, 0x79, 0x7a, 0x00, 0x3c,
-        ];
+        let spec2 = [0x01, 0x2f, 0xb0, 0x00, 0x23, 0x61, 0x61, 0x61, 0x62, 0x63, 0x64, 0x65, 0x82, 0x66, 0x00, 0x70, 0x61, 0x67, 0x68, 0x69, 0x6a, 0x01, 0x38, 0x08, 0x61, 0x6b, 0x6c, 0x00, 0x30, 0x6d, 0x6e, 0x6f, 0x70, 0x06, 0x71, 0x02, 0x70, 0x04, 0x10, 0x72, 0x73, 0x74, 0x75, 0x76, 0x10, 0x77, 0x78, 0x79, 0x7a, 0x00, 0x3c];
         assert_eq!(
             String::from_utf8(decompress(&spec2).unwrap()).unwrap(),
             "#aaabcdefaaaaghijaaaaaklaaamnopqaaaaaaaaaaaarstuvwxyzaaa"
@@ -475,10 +410,7 @@ pub(crate) mod tests {
     fn decompress_rejects_and_caps() {
         assert!(decompress(b"").is_none());
         assert!(decompress(b"\x00abc").is_none(), "no container signature");
-        assert!(
-            decompress(&[0x01, 0x00, 0x00]).is_none(),
-            "bad chunk signature"
-        );
+        assert!(decompress(&[0x01, 0x00, 0x00]).is_none(), "bad chunk signature");
         // Copy token reaching before the chunk start: stop, keep nothing.
         assert!(decompress(&[0x01, 0x03, 0xb0, 0x01, 0x00, 0x10]).is_none());
         // 4 MiB of one byte compresses tiny but must stop at the cap.
@@ -492,63 +424,30 @@ pub(crate) mod tests {
 
     #[test]
     fn dir_records_name_modules_and_offsets() {
-        let modules = parse_dir(&dir_stream(&[
-            ("ThisDocument", "ThisDocument", 1200),
-            ("Módulo1", "Module1", 37),
-        ]));
+        let modules = parse_dir(&dir_stream(&[("ThisDocument", "ThisDocument", 1200), ("Módulo1", "Module1", 37)]));
         assert_eq!(
             modules,
             vec![
-                ModuleRecord {
-                    name: "ThisDocument".into(),
-                    stream: "ThisDocument".into(),
-                    offset: 1200
-                },
-                ModuleRecord {
-                    name: "Módulo1".into(),
-                    stream: "Module1".into(),
-                    offset: 37
-                },
+                ModuleRecord { name: "ThisDocument".into(), stream: "ThisDocument".into(), offset: 1200 },
+                ModuleRecord { name: "Módulo1".into(), stream: "Module1".into(), offset: 37 },
             ]
         );
-        assert!(
-            parse_dir(&[0x19, 0x00, 0xff, 0xff, 0xff, 0x7f, 0x41]).is_empty(),
-            "oversized record"
-        );
+        assert!(parse_dir(&[0x19, 0x00, 0xff, 0xff, 0xff, 0x7f, 0x41]).is_empty(), "oversized record");
     }
 
     #[test]
     fn extracts_sources_through_dir_and_without_it() {
         for with_dir in [true, false] {
-            let doc = macro_document(
-                &[
-                    ("Module1", SOURCE),
-                    (
-                        "Helper",
-                        "Attribute VB_Name = \"Helper\"\r\nFunction X()\r\nEnd Function\r\n",
-                    ),
-                ],
-                with_dir,
-            );
+            let doc = macro_document(&[("Module1", SOURCE), ("Helper", "Attribute VB_Name = \"Helper\"\r\nFunction X()\r\nEnd Function\r\n")], with_dir);
             let info = extract(&doc).expect("vba project");
             assert_eq!(info.modules, 2, "with_dir={with_dir}");
             let mut names = info.module_names.clone();
             names.sort();
             assert_eq!(names, vec!["Helper", "Module1"]);
-            let i = info
-                .module_names
-                .iter()
-                .position(|n| n == "Module1")
-                .unwrap();
+            let i = info.module_names.iter().position(|n| n == "Module1").unwrap();
             assert_eq!(info.sources[i], SOURCE);
         }
-        assert!(
-            extract(&super::super::cfb::tests::write_cfb(&[(
-                "WordDocument",
-                b"no macros"
-            )]))
-            .is_none()
-        );
+        assert!(extract(&super::super::cfb::tests::write_cfb(&[("WordDocument", b"no macros")])).is_none());
         assert!(extract(b"plain text").is_none());
     }
 
@@ -557,32 +456,16 @@ pub(crate) mod tests {
         let body: String = (0..1500).map(|i| (b'a' + (i % 26) as u8) as char).collect();
         let long_line = format!("x = \"{body}\"");
         let source = format!("{SOURCE}{long_line}\r\n");
-        let info = VbaInfo {
-            modules: 1,
-            module_names: vec!["Module1".into()],
-            sources: vec![source],
-        };
+        let info = VbaInfo { modules: 1, module_names: vec!["Module1".into()], sources: vec![source] };
         let cfg = ScriptDecodeConfig::default();
         let out = decoded_strings(&info, &cfg);
         assert!(out.iter().all(|d| d.method == "vba_source" && d.decoded.chars().count() <= cfg.decoded_trunc));
-        let shell = out
-            .iter()
-            .find(|d| d.decoded.contains("CreateObject(\"WScript.Shell\")"))
-            .unwrap();
+        let shell = out.iter().find(|d| d.decoded.contains("CreateObject(\"WScript.Shell\")")).unwrap();
         assert_eq!(shell.source, "Module1:3");
         let pieces = out.iter().filter(|d| d.source == "Module1:6").count();
         assert_eq!(pieces, 4, "1506 chars in 512-char pieces with 64 overlap");
-        assert!(
-            out.iter()
-                .any(|d| d.source == "Module1:6" && d.decoded.ends_with('"'))
-        );
-        let capped = decoded_strings(
-            &info,
-            &ScriptDecodeConfig {
-                output_limit: 2,
-                ..ScriptDecodeConfig::default()
-            },
-        );
+        assert!(out.iter().any(|d| d.source == "Module1:6" && d.decoded.ends_with('"')));
+        let capped = decoded_strings(&info, &ScriptDecodeConfig { output_limit: 2, ..ScriptDecodeConfig::default() });
         assert_eq!(capped.len(), 2);
     }
 }

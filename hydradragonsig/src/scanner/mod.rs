@@ -94,10 +94,7 @@ impl HydraScanner {
     /// into the scan — no clone. Hot callers (the pipeline scans every file through
     /// here) build a fresh context each time, so the extra full-file copy the
     /// borrowing variant makes is pure waste.
-    pub fn scan_memory_owned(
-        ctx: MemoryScanContext,
-        config: &ScannerConfig,
-    ) -> Result<ScanContext> {
+    pub fn scan_memory_owned(ctx: MemoryScanContext, config: &ScannerConfig) -> Result<ScanContext> {
         let start_time = Instant::now();
         let path = PathBuf::from(format!("memory://{}", ctx.identifier));
         Self::build_scan_context(ctx.buffer, path, config, start_time)
@@ -239,5 +236,6 @@ impl HydraScanner {
 
 fn is_virtual_scan_path(path: &Path) -> bool {
     let text = path.to_string_lossy();
-    text.starts_with("memory://") || text.starts_with("archive://")
+    text.starts_with("memory://")
+        || text.starts_with("archive://")
 }

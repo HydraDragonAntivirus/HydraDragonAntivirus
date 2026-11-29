@@ -13,43 +13,13 @@ use std::collections::HashSet;
 
 const FILE_KEYS: &[&str] = &["name", "version", "rules"];
 const RULE_KEYS: &[&str] = &[
-    "id",
-    "title",
-    "description",
-    "severity",
-    "verdict",
-    "confidence",
-    "family",
-    "score",
-    "tags",
-    "mitre",
-    "references",
-    "reference",
-    "private",
-    "logic",
-    "threshold",
-    "conditions",
-    "file_path",
-    "required_path",
-    "remediation",
-    "assign_types",
-    "assign_file_type",
-    "unpack",
+    "id", "title", "description", "severity", "verdict", "confidence", "family", "score", "tags", "mitre", "references",
+    "reference", "private", "logic", "threshold", "conditions", "file_path", "required_path", "remediation", "assign_types",
+    "assign_file_type", "unpack",
 ];
 const MITRE_KEYS: &[&str] = &["id", "name", "tactic"];
 const ATOM_KEYS: &[&str] = &[
-    "id",
-    "kind",
-    "value",
-    "nocase",
-    "decoded",
-    "wide",
-    "ascii",
-    "fullword",
-    "xor",
-    "xor_min",
-    "xor_max",
-    "base64",
+    "id", "kind", "value", "nocase", "decoded", "wide", "ascii", "fullword", "xor", "xor_min", "xor_max", "base64",
     "base64wide",
 ];
 const SCOPE_KEYS: &[&str] = &["start", "end"];
@@ -60,19 +30,9 @@ const BYTECODE_API_KEYS: &[&str] = &["value", "param", "param_arg", "table", "fa
 
 /// Keys of every condition type (besides `type`).
 pub const CONDITION_KEYS: &[(&str, &[&str])] = &[
-    (
-        "string_contains",
-        &[
-            "value", "nocase", "decoded", "ascii", "wide", "utf8", "utf16",
-        ],
-    ),
+    ("string_contains", &["value", "nocase", "decoded", "ascii", "wide", "utf8", "utf16"]),
     ("string_regex", &["pattern", "decoded"]),
-    (
-        "string_set",
-        &[
-            "values", "min", "nocase", "decoded", "regex", "ascii", "wide", "utf8", "utf16",
-        ],
-    ),
+    ("string_set", &["values", "min", "nocase", "decoded", "regex", "ascii", "wide", "utf8", "utf16"]),
     ("native_signature", &["atoms", "expression"]),
     ("import_any", &["names"]),
     ("import_all", &["names"]),
@@ -89,38 +49,12 @@ pub const CONDITION_KEYS: &[(&str, &[&str])] = &[
     ("file_size_lte", &["bytes"]),
     ("section_entropy", &["min"]),
     ("section_name_regex", &["pattern"]),
-    (
-        "pe_section",
-        &[
-            "select",
-            "index",
-            "name",
-            "name_regex",
-            "flags_all",
-            "flags_none",
-            "characteristics",
-            "entropy_min",
-            "entropy_max",
-            "raw_size",
-            "raw_size_min",
-            "raw_size_max",
-            "raw_offset",
-            "virtual_address",
-            "virtual_size",
-            "virtual_size_min",
-            "virtual_size_max",
-            "md5",
-            "sha1",
-            "sha256",
-            "crc32",
-            "code_xrefs_min",
-            "cfg_xrefs",
-            "has_entry",
-            "directories_any",
-            "directories_none",
-            "directory_share_max",
-        ],
-    ),
+    ("pe_section", &[
+        "select", "index", "name", "name_regex", "flags_all", "flags_none", "characteristics", "entropy_min", "entropy_max",
+        "raw_size", "raw_size_min", "raw_size_max", "raw_offset", "virtual_address", "virtual_size", "virtual_size_min",
+        "virtual_size_max", "md5", "sha1", "sha256", "crc32", "code_xrefs_min", "cfg_xrefs", "has_entry", "directories_any",
+        "directories_none", "directory_share_max",
+    ]),
     ("packed_pe", &[]),
     ("env_reference", &["min"]),
     ("path_regex", &["pattern"]),
@@ -142,143 +76,40 @@ pub const CONDITION_KEYS: &[(&str, &[&str])] = &[
     ("rule_match", &["ids", "min"]),
     ("unpacker_any", &["signatures"]),
     ("image_fuzzy_hash_any", &["hashes", "max_distance"]),
-    (
-        "pe_icon_any",
-        &[
-            "dhash",
-            "dhash_max_distance",
-            "phash",
-            "phash_max_distance",
-            "idb",
-            "idb_groups",
-        ],
-    ),
+    ("pe_icon_any", &["dhash", "dhash_max_distance", "phash", "phash_max_distance", "idb", "idb_groups"]),
     ("emulated_api_any", &["names"]),
     ("emulated_arg_regex", &["api", "pattern"]),
     ("emulated_sequence", &["steps", "within"]),
     ("emulated_count_gte", &["api", "min", "distinct"]),
-    (
-        "pe_anchor_pattern",
-        &[
-            "anchor", "section", "offset", "range", "count", "patterns", "min", "negate",
-            "excludes",
-        ],
-    ),
-    (
-        "byte_repeat",
-        &["anchor", "section", "offset", "length", "min"],
-    ),
-    (
-        "opcode_pattern",
-        &[
-            "pattern",
-            "patterns",
-            "min",
-            "region",
-            "max_bytes",
-            "bitness",
-            "skip",
-            "mode",
-            "arch",
-            "max_blocks",
-            "max_insns",
-            "follow_calls",
-            "follow_jumps",
-        ],
-    ),
-    (
-        "bytecode",
-        &[
-            "program",
-            "entry_func",
-            "max_ops",
-            "params",
-            "expect_return",
-            "virname_glob",
-            "apis",
-        ],
-    ),
+    ("pe_anchor_pattern", &["anchor", "section", "offset", "range", "count", "patterns", "min", "negate", "excludes"]),
+    ("byte_repeat", &["anchor", "section", "offset", "length", "min"]),
+    ("opcode_pattern", &[
+        "pattern", "patterns", "min", "region", "max_bytes", "bitness", "skip", "mode", "arch", "max_blocks", "max_insns",
+        "follow_calls", "follow_jumps",
+    ]),
+    ("bytecode", &["program", "entry_func", "max_ops", "params", "expect_return", "virname_glob", "apis"]),
     ("not_mz", &[]),
-    (
-        "authenticode",
-        &[
-            "signed",
-            "subject_glob",
-            "cert_tbs_any",
-            "publisher",
-            "oem_id",
-        ],
-    ),
+    ("authenticode", &["signed", "subject_glob", "cert_tbs_any", "publisher", "oem_id"]),
     ("authentihash_any", &["values", "pages"]),
     ("pe_subsystem", &["values"]),
-    (
-        "version_info",
-        &[
-            "fields",
-            "absent",
-            "file_version_min",
-            "file_version_max",
-            "product_version_min",
-            "product_version_max",
-        ],
-    ),
-    (
-        "resource_match",
-        &["type_glob", "size_min", "size_max", "data_patterns", "min"],
-    ),
+    ("version_info", &["fields", "absent", "file_version_min", "file_version_max", "product_version_min", "product_version_max"]),
+    ("resource_match", &["type_glob", "size_min", "size_max", "data_patterns", "min"]),
     ("resource_hash_any", &["values"]),
     ("resources_absent", &[]),
     ("registry_key", &["key", "recursive", "value_pattern"]),
-    (
-        "registry_value",
-        &[
-            "key",
-            "recursive",
-            "value_regex",
-            "data_regex",
-            "data_not_regex",
-            "data_hex",
-            "md5",
-            "sha256",
-            "min",
-        ],
-    ),
+    ("registry_value", &["key", "recursive", "value_regex", "data_regex", "data_not_regex", "data_hex", "md5", "sha256", "min"]),
     ("clsid", &["guids", "inproc_regex"]),
     ("hosts_entry", &["ip", "host"]),
-    (
-        "sector_pattern",
-        &["device", "lba", "count", "patterns", "min", "excludes"],
-    ),
+    ("sector_pattern", &["device", "lba", "count", "patterns", "min", "excludes"]),
     ("path_glob", &["pattern"]),
     ("feature_bounds", &["bounds", "min"]),
-    (
-        "pe_sections_summary",
-        &[
-            "total_raw_size",
-            "total_raw_size_min",
-            "total_raw_size_max",
-            "md5",
-            "sha1",
-            "sha256",
-            "crc32",
-            "count",
-            "count_min",
-            "count_max",
-        ],
-    ),
+    ("pe_sections_summary", &[
+        "total_raw_size", "total_raw_size_min", "total_raw_size_max", "md5", "sha1", "sha256", "crc32",
+        "count", "count_min", "count_max",
+    ]),
     ("export_hash_any", &["values"]),
     ("pe_timestamp", &["value", "hex", "min", "max"]),
-    (
-        "file_timestamp",
-        &[
-            "equals",
-            "after",
-            "before",
-            "raw_hex",
-            "age_days_min",
-            "age_days_max",
-        ],
-    ),
+    ("file_timestamp", &["equals", "after", "before", "raw_hex", "age_days_min", "age_days_max"]),
     ("file_attributes", &["spec", "required", "forbidden"]),
     ("domain_blocklist", &["db", "categories", "decoded", "min"]),
     ("dex_string_regex", &["pattern"]),
@@ -299,121 +130,31 @@ pub const CONDITION_KEYS: &[(&str, &[&str])] = &[
     ("elf_export_any", &["names"]),
     ("elf_export_set", &["names", "min"]),
     ("elf_needed_any", &["names", "nocase"]),
-    (
-        "elf_section",
-        &[
-            "select",
-            "index",
-            "name",
-            "name_regex",
-            "flags_all",
-            "flags_none",
-            "entropy_min",
-            "entropy_max",
-            "size_min",
-            "size_max",
-            "md5",
-            "sha256",
-        ],
-    ),
-    (
-        "elf_segment",
-        &[
-            "seg_type",
-            "flags_all",
-            "flags_none",
-            "memsz_minus_filesz_min",
-            "entropy_min",
-        ],
-    ),
+    ("elf_section", &[
+        "select", "index", "name", "name_regex", "flags_all", "flags_none", "entropy_min", "entropy_max", "size_min",
+        "size_max", "md5", "sha256",
+    ]),
+    ("elf_segment", &["seg_type", "flags_all", "flags_none", "memsz_minus_filesz_min", "entropy_min"]),
     ("elf_build_id_any", &["values"]),
     ("new_elf_import_set", &["names", "min"]),
     ("macho_dylib_any", &["names"]),
     ("macho_sym_any", &["names", "min"]),
     ("macho_sym_regex", &["pattern", "min"]),
-    (
-        "macho_segment",
-        &[
-            "name",
-            "flags_all",
-            "flags_none",
-            "entropy_min",
-            "entropy_max",
-        ],
-    ),
+    ("macho_segment", &["name", "flags_all", "flags_none", "entropy_min", "entropy_max"]),
     ("macho_uuid_any", &["values"]),
-    (
-        "macho_signed",
-        &["signed", "adhoc", "identifier_glob", "team_id"],
-    ),
+    ("macho_signed", &["signed", "adhoc", "identifier_glob", "team_id"]),
     ("macho_entitlement_any", &["keys"]),
     ("pdf_keyword", &["names", "min"]),
-    (
-        "pdf_stream_match",
-        &["filter_any", "patterns", "decoded", "min"],
-    ),
+    ("pdf_stream_match", &["filter_any", "patterns", "decoded", "min"]),
 ];
 
 /// Values accepted by `file_type` conditions.
 pub const FILE_TYPES: &[&str] = &[
-    "pe",
-    "exe",
-    "dll",
-    "sys",
-    "pe32",
-    "pe64",
-    "broken_pe",
-    "elf",
-    "elf32",
-    "elf64",
-    "broken_elf",
-    "macho",
-    "mach_o",
-    "broken_macho",
-    "apk",
-    "android",
-    "broken_apk",
-    "pe_no_code",
-    "zip",
-    "archive",
-    "7z",
-    "rar",
-    "gzip",
-    "gz",
-    "tar",
-    "asar",
-    "jar",
-    "java",
-    "dex",
-    "java_class",
-    "class",
-    "text",
-    "plain",
-    "plain_text",
-    "txt",
-    "script",
-    "powershell",
-    "ps1",
-    "batch",
-    "bat",
-    "cmd",
-    "javascript",
-    "js",
-    "vbs",
-    "python",
-    "py",
-    "shell",
-    "pdf",
-    "office",
-    "openxml",
-    "ole",
-    "compound",
-    "microsoft_compound",
-    "binary",
-    "unknown",
-    "broken",
-    "broken_executable",
-    "dotnet",
+    "pe", "exe", "dll", "sys", "pe32", "pe64", "broken_pe", "elf", "elf32", "elf64", "broken_elf", "macho", "mach_o",
+    "broken_macho", "apk", "android", "broken_apk", "pe_no_code", "zip", "archive", "7z", "rar", "gzip", "gz", "tar", "asar", "jar",
+    "java", "dex", "java_class", "class", "text", "plain", "plain_text", "txt", "script", "powershell", "ps1", "batch",
+    "bat", "cmd", "javascript", "js", "vbs", "python", "py", "shell", "pdf", "office", "openxml", "ole", "compound",
+    "microsoft_compound", "binary", "unknown", "broken", "broken_executable", "dotnet",
 ];
 
 /// Names `feature_gte` can read.
@@ -483,28 +224,13 @@ pub fn unknown_keys(yaml: &str) -> Vec<String> {
         return out;
     };
     for (i, rule) in rules.iter().enumerate() {
-        let rid = rule
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("#{}", i + 1));
+        let rid = rule.get("id").and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| format!("#{}", i + 1));
         let at = format!("rule {rid}");
         check_keys(rule, RULE_KEYS, &at, &mut out);
-        for m in rule
-            .get("mitre")
-            .and_then(|v| v.as_sequence())
-            .into_iter()
-            .flatten()
-        {
+        for m in rule.get("mitre").and_then(|v| v.as_sequence()).into_iter().flatten() {
             check_keys(m, MITRE_KEYS, &format!("{at} mitre"), &mut out);
         }
-        for (ci, cond) in rule
-            .get("conditions")
-            .and_then(|v| v.as_sequence())
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
+        for (ci, cond) in rule.get("conditions").and_then(|v| v.as_sequence()).into_iter().flatten().enumerate() {
             let ctype = cond.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let cat = format!("{at} condition {} ({ctype})", ci + 1);
             let Some((_, keys)) = CONDITION_KEYS.iter().find(|(t, _)| *t == ctype) else {
@@ -516,52 +242,22 @@ pub fn unknown_keys(yaml: &str) -> Vec<String> {
             if let Some(scope) = cond.get("scope") {
                 check_keys(scope, SCOPE_KEYS, &format!("{cat} scope"), &mut out);
             }
-            for atom in cond
-                .get("atoms")
-                .and_then(|v| v.as_sequence())
-                .into_iter()
-                .flatten()
-            {
+            for atom in cond.get("atoms").and_then(|v| v.as_sequence()).into_iter().flatten() {
                 check_keys(atom, ATOM_KEYS, &format!("{cat} atom"), &mut out);
             }
-            for sig in cond
-                .get("signatures")
-                .and_then(|v| v.as_sequence())
-                .into_iter()
-                .flatten()
-            {
+            for sig in cond.get("signatures").and_then(|v| v.as_sequence()).into_iter().flatten() {
                 check_keys(sig, UNPACKER_KEYS, &format!("{cat} signature"), &mut out);
             }
-            for step in cond
-                .get("steps")
-                .and_then(|v| v.as_sequence())
-                .into_iter()
-                .flatten()
-            {
+            for step in cond.get("steps").and_then(|v| v.as_sequence()).into_iter().flatten() {
                 check_keys(step, STEP_KEYS, &format!("{cat} step"), &mut out);
             }
-            for bound in cond
-                .get("bounds")
-                .and_then(|v| v.as_sequence())
-                .into_iter()
-                .flatten()
-            {
+            for bound in cond.get("bounds").and_then(|v| v.as_sequence()).into_iter().flatten() {
                 check_keys(bound, BOUND_KEYS, &format!("{cat} bound"), &mut out);
             }
             if ctype == "bytecode" {
-                for (name, api) in cond
-                    .get("apis")
-                    .and_then(|v| v.as_mapping())
-                    .into_iter()
-                    .flatten()
-                {
+                for (name, api) in cond.get("apis").and_then(|v| v.as_mapping()).into_iter().flatten() {
                     let name = name.as_str().unwrap_or("?");
-                    check_keys(
-                        api,
-                        BYTECODE_API_KEYS,
-                        &format!("{cat} api `{name}`"),
-                        &mut out,
-                    );
+                    check_keys(api, BYTECODE_API_KEYS, &format!("{cat} api `{name}`"), &mut out);
                 }
             }
         }
@@ -603,15 +299,12 @@ pub fn check_rules(rules: &[Rule], known_ids: &HashSet<String>) -> Vec<String> {
             RuleLogic::Threshold => match rule.threshold {
                 None => p("logic: threshold needs a `threshold` value".into()),
                 Some(0) => p("threshold must be at least 1".into()),
-                Some(n) if n > rule.conditions.len() => p(format!(
-                    "threshold {n} is larger than the {} condition(s): never matches",
-                    rule.conditions.len()
-                )),
+                Some(n) if n > rule.conditions.len() => {
+                    p(format!("threshold {n} is larger than the {} condition(s): never matches", rule.conditions.len()))
+                }
                 _ => {}
             },
-            _ if rule.threshold.is_some() => {
-                p("`threshold` is only used with logic: threshold".into())
-            }
+            _ if rule.threshold.is_some() => p("`threshold` is only used with logic: threshold".into()),
             _ => {}
         }
         for (ci, cond) in rule.conditions.iter().enumerate() {
@@ -633,21 +326,14 @@ pub fn check_rules(rules: &[Rule], known_ids: &HashSet<String>) -> Vec<String> {
 }
 
 fn regex_problem(pattern: &str) -> Option<String> {
-    regex::Regex::new(pattern)
-        .err()
-        .map(|e| format!("invalid regex `{pattern}`: {e}"))
+    regex::Regex::new(pattern).err().map(|e| format!("invalid regex `{pattern}`: {e}"))
 }
 
 fn byte_problem(pattern: &str) -> Option<String> {
     byte_pattern_problem(pattern).map(|e| format!("invalid byte pattern `{pattern}`: {e}"))
 }
 
-fn list_problems<T: AsRef<str>>(
-    what: &str,
-    items: &[T],
-    min: Option<usize>,
-    out: &mut Vec<String>,
-) {
+fn list_problems<T: AsRef<str>>(what: &str, items: &[T], min: Option<usize>, out: &mut Vec<String>) {
     if items.is_empty() {
         out.push(format!("empty `{what}` list: never matches"));
     }
@@ -658,10 +344,7 @@ fn list_problems<T: AsRef<str>>(
         if m == 0 {
             out.push("min: 0 is treated as 1".into());
         } else if m > items.len() {
-            out.push(format!(
-                "min {m} is larger than the {} entries: never matches",
-                items.len()
-            ));
+            out.push(format!("min {m} is larger than the {} entries: never matches", items.len()));
         }
     }
 }
@@ -677,21 +360,10 @@ fn hex_len(value: &str, len: usize) -> bool {
     value.len() == len && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn check_condition(
-    cond: &RuleCondition,
-    rules: &[Rule],
-    own_id: &str,
-    known_ids: &HashSet<String>,
-) -> Vec<String> {
+fn check_condition(cond: &RuleCondition, rules: &[Rule], own_id: &str, known_ids: &HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
     match cond {
-        RuleCondition::Bytecode {
-            program,
-            max_ops,
-            virname_glob,
-            apis,
-            ..
-        } => {
+        RuleCondition::Bytecode { program, max_ops, virname_glob, apis, .. } => {
             if cfg!(not(feature = "bytecode")) {
                 out.push("bytecode: this build has no bytecode support (feature `bytecode`), the condition never matches".into());
             }
@@ -700,37 +372,20 @@ fn check_condition(
             } else if !std::path::Path::new(program).is_file() {
                 out.push(format!("bytecode: program `{program}` not found"));
             }
-            if let Some(n) = max_ops
-                && (*n == 0 || *n > super::bytecode::MAX_MAX_OPS)
-            {
-                out.push(format!(
-                    "bytecode: `max_ops` must be 1..={}",
-                    super::bytecode::MAX_MAX_OPS
-                ));
+            if let Some(n) = max_ops && (*n == 0 || *n > super::bytecode::MAX_MAX_OPS) {
+                out.push(format!("bytecode: `max_ops` must be 1..={}", super::bytecode::MAX_MAX_OPS));
             }
             if virname_glob.as_deref().is_some_and(|g| g.trim().is_empty()) {
                 out.push("bytecode: empty `virname_glob`".into());
             }
             for (name, api) in apis {
-                let sources = [
-                    api.value.is_some(),
-                    api.param.is_some(),
-                    api.param_arg,
-                    !api.table.is_empty(),
-                    api.fact.is_some(),
-                    api.condition.is_some(),
-                ];
+                let sources = [api.value.is_some(), api.param.is_some(), api.param_arg, !api.table.is_empty(), api.fact.is_some(), api.condition.is_some()];
                 let n = sources.iter().filter(|s| **s).count();
                 if n != 1 {
                     out.push(format!("bytecode api `{name}`: give exactly one of value, param, param_arg, table, fact, condition ({n} given)"));
                 }
-                if let Some(f) = api.fact.as_deref()
-                    && !super::bytecode::FACTS.contains(&f)
-                {
-                    out.push(format!(
-                        "bytecode api `{name}`: unknown fact `{f}` (known: {})",
-                        super::bytecode::FACTS.join(", ")
-                    ));
+                if let Some(f) = api.fact.as_deref() && !super::bytecode::FACTS.contains(&f) {
+                    out.push(format!("bytecode api `{name}`: unknown fact `{f}` (known: {})", super::bytecode::FACTS.join(", ")));
                 }
                 if let Some(c) = api.condition.as_deref() {
                     for problem in check_condition(c, rules, own_id, known_ids) {
@@ -739,14 +394,7 @@ fn check_condition(
                 }
             }
         }
-        RuleCondition::StringContains {
-            value,
-            ascii,
-            wide,
-            utf8,
-            utf16,
-            ..
-        } => {
+        RuleCondition::StringContains { value, ascii, wide, utf8, utf16, .. } => {
             if value.is_empty() {
                 out.push("empty `value`".into());
             }
@@ -755,25 +403,11 @@ fn check_condition(
             }
         }
         RuleCondition::StringRegex { pattern, .. } => out.extend(regex_problem(pattern)),
-        RuleCondition::StringSet {
-            values,
-            min,
-            regex,
-            ascii,
-            wide,
-            utf8,
-            utf16,
-            nocase,
-            ..
-        } => {
+        RuleCondition::StringSet { values, min, regex, ascii, wide, utf8, utf16, nocase, .. } => {
             list_problems("values", values, *min, &mut out);
             if *regex {
                 for v in values {
-                    let pat = if *nocase {
-                        format!("(?i){v}")
-                    } else {
-                        v.clone()
-                    };
+                    let pat = if *nocase { format!("(?i){v}") } else { v.clone() };
                     out.extend(regex_problem(&pat));
                 }
             } else if !ascii && !wide && !utf8 && !utf16 {
@@ -783,16 +417,8 @@ fn check_condition(
         RuleCondition::NativeSignature { atoms, expression } => {
             let mut ids = HashSet::new();
             for atom in atoms {
-                if atom.id.is_empty()
-                    || !atom
-                        .id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    out.push(format!(
-                        "atom id `{}`: use letters, digits and `_`",
-                        atom.id
-                    ));
+                if atom.id.is_empty() || !atom.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    out.push(format!("atom id `{}`: use letters, digits and `_`", atom.id));
                 }
                 if !ids.insert(atom.id.as_str()) {
                     out.push(format!("duplicate atom id `{}`", atom.id));
@@ -802,22 +428,13 @@ fn check_condition(
                 }
                 match atom.kind {
                     SignatureAtomKind::Regex => {
-                        let pat = if atom.nocase {
-                            format!("(?i){}", atom.value)
-                        } else {
-                            atom.value.clone()
-                        };
+                        let pat = if atom.nocase { format!("(?i){}", atom.value) } else { atom.value.clone() };
                         out.extend(regex_problem(&pat).map(|e| format!("atom `{}`: {e}", atom.id)));
                     }
                     SignatureAtomKind::Bytes => {
-                        out.extend(
-                            byte_problem(&atom.value).map(|e| format!("atom `{}`: {e}", atom.id)),
-                        );
+                        out.extend(byte_problem(&atom.value).map(|e| format!("atom `{}`: {e}", atom.id)));
                         if atom.xor && atom.value.contains(['(', '[', '~']) {
-                            out.push(format!(
-                                "atom `{}`: xor works only on fixed-width byte patterns",
-                                atom.id
-                            ));
+                            out.push(format!("atom `{}`: xor works only on fixed-width byte patterns", atom.id));
                         }
                     }
                     SignatureAtomKind::Text => {}
@@ -827,15 +444,13 @@ fn check_condition(
                 out.push(format!("expression: {e}"));
             }
         }
-        RuleCondition::ImportAny { names } | RuleCondition::ImportAll { names } => {
-            list_problems("names", names, None, &mut out)
-        }
+        RuleCondition::ImportAny { names } | RuleCondition::ImportAll { names } => list_problems("names", names, None, &mut out),
         RuleCondition::ImportSet { names, min } | RuleCondition::ExportSet { names, min } => {
             list_problems("names", names, *min, &mut out)
         }
-        RuleCondition::ExportAny { names }
-        | RuleCondition::ExportAll { names }
-        | RuleCondition::DllAny { names } => list_problems("names", names, None, &mut out),
+        RuleCondition::ExportAny { names } | RuleCondition::ExportAll { names } | RuleCondition::DllAny { names } => {
+            list_problems("names", names, None, &mut out)
+        }
         RuleCondition::ImportRegex { pattern }
         | RuleCondition::DllRegex { pattern }
         | RuleCondition::SectionNameRegex { pattern }
@@ -872,19 +487,13 @@ fn check_condition(
             if let Some(p) = name_regex {
                 out.extend(regex_problem(p));
             }
-            if let Some(m) = md5
-                && !hex_len(m.trim(), 32)
-            {
+            if let Some(m) = md5 && !hex_len(m.trim(), 32) {
                 out.push("pe_section md5 must be 32 hex characters".into());
             }
-            if let Some(s) = sha1
-                && !hex_len(s.trim(), 40)
-            {
+            if let Some(s) = sha1 && !hex_len(s.trim(), 40) {
                 out.push("pe_section sha1 must be 40 hex characters".into());
             }
-            if let Some(s) = sha256
-                && !hex_len(s.trim(), 64)
-            {
+            if let Some(s) = sha256 && !hex_len(s.trim(), 64) {
                 out.push("pe_section sha256 must be 64 hex characters".into());
             }
             if let Some(c) = crc32 {
@@ -895,12 +504,8 @@ fn check_condition(
             }
             for f in flags_all.iter().chain(flags_none) {
                 if super::pe_section::flag_value(f).is_none() {
-                    let names: Vec<&str> =
-                        super::pe_section::FLAGS.iter().map(|(n, _)| *n).collect();
-                    out.push(format!(
-                        "unknown section flag `{f}` (known: {})",
-                        names.join(", ")
-                    ));
+                    let names: Vec<&str> = super::pe_section::FLAGS.iter().map(|(n, _)| *n).collect();
+                    out.push(format!("unknown section flag `{f}` (known: {})", names.join(", ")));
                 }
             }
             if let Some(m) = directory_share_max {
@@ -913,10 +518,7 @@ fn check_condition(
             }
             for d in directories_any.iter().chain(directories_none) {
                 if super::pe_section::directory_index(d).is_none() {
-                    out.push(format!(
-                        "unknown data directory `{d}` (known: {})",
-                        super::pe_section::DIRECTORIES.join(", ")
-                    ));
+                    out.push(format!("unknown data directory `{d}` (known: {})", super::pe_section::DIRECTORIES.join(", ")));
                 }
             }
             for e in [entropy_min, entropy_max].into_iter().flatten() {
@@ -961,9 +563,7 @@ fn check_condition(
         RuleCondition::SuspiciousImportCount { min } if *min == 0 => {
             out.push("min: 0 matches every PE".into());
         }
-        RuleCondition::FileEntropy { min } | RuleCondition::SectionEntropy { min }
-            if !(0.0..=8.0).contains(min) =>
-        {
+        RuleCondition::FileEntropy { min } | RuleCondition::SectionEntropy { min } if !(0.0..=8.0).contains(min) => {
             out.push(format!("entropy {min} is outside 0..8"));
         }
         RuleCondition::FileType { values } => {
@@ -1006,20 +606,11 @@ fn check_condition(
                 }
             }
         }
-        RuleCondition::HashSha256 { value } if !hex_len(value.trim(), 64) => {
-            out.push("sha256 must be 64 hex characters".into())
-        }
-        RuleCondition::HashMd5 { value } if !hex_len(value.trim(), 32) => {
-            out.push("md5 must be 32 hex characters".into())
-        }
-        RuleCondition::HashSha1 { value } if !hex_len(value.trim(), 40) => {
-            out.push("sha1 must be 40 hex characters".into())
-        }
+        RuleCondition::HashSha256 { value } if !hex_len(value.trim(), 64) => out.push("sha256 must be 64 hex characters".into()),
+        RuleCondition::HashMd5 { value } if !hex_len(value.trim(), 32) => out.push("md5 must be 32 hex characters".into()),
+        RuleCondition::HashSha1 { value } if !hex_len(value.trim(), 40) => out.push("sha1 must be 40 hex characters".into()),
         RuleCondition::HashCrc32 { value } => {
-            let clean = value
-                .trim()
-                .trim_start_matches("0x")
-                .trim_start_matches("0X");
+            let clean = value.trim().trim_start_matches("0x").trim_start_matches("0X");
             if !hex_len(clean, 8) {
                 out.push("crc32 must be 8 hex characters".into());
             }
@@ -1035,63 +626,37 @@ fn check_condition(
         | RuleCondition::FeatureDeltaGte { name, .. }
             if !known_feature(name) =>
         {
-            out.push(format!(
-                "unknown feature `{name}` (known: {}, apk_*)",
-                FEATURES.join(", ")
-            ));
+            out.push(format!("unknown feature `{name}` (known: {}, apk_*)", FEATURES.join(", ")));
         }
-        RuleCondition::ParentFeatureGte { name, .. }
-        | RuleCondition::ParentFeatureLte { name, .. }
+        RuleCondition::ParentFeatureGte { name, .. } | RuleCondition::ParentFeatureLte { name, .. }
             if !PARENT_FEATURES.contains(&name.as_str()) =>
         {
-            out.push(format!(
-                "unknown parent feature `{name}` (known: {})",
-                PARENT_FEATURES.join(", ")
-            ));
+            out.push(format!("unknown parent feature `{name}` (known: {})", PARENT_FEATURES.join(", ")));
         }
         RuleCondition::NewImportSet { names, min } => list_problems("names", names, *min, &mut out),
         RuleCondition::FeatureGte { name, .. } if !known_feature(name) => {
-            out.push(format!(
-                "unknown feature `{name}` (known: {}, apk_*)",
-                FEATURES.join(", ")
-            ));
+            out.push(format!("unknown feature `{name}` (known: {}, apk_*)", FEATURES.join(", ")));
         }
-        RuleCondition::BytePattern {
-            pattern, excludes, ..
-        } => {
+        RuleCondition::BytePattern { pattern, excludes, .. } => {
             out.extend(byte_problem(pattern));
             out.extend(excludes.iter().filter_map(|e| byte_problem(e)));
         }
-        RuleCondition::ByteSet {
-            patterns,
-            min,
-            excludes,
-            ..
-        } => {
+        RuleCondition::ByteSet { patterns, min, excludes, .. } => {
             list_problems("patterns", patterns, *min, &mut out);
             out.extend(patterns.iter().filter_map(|e| byte_problem(e)));
             out.extend(excludes.iter().filter_map(|e| byte_problem(e)));
         }
         RuleCondition::RuleMatch { ids, min } => {
             list_problems("ids", ids, *min, &mut out);
-            let own_pos = rules
-                .iter()
-                .position(|r| r.id == own_id)
-                .unwrap_or(usize::MAX);
+            let own_pos = rules.iter().position(|r| r.id == own_id).unwrap_or(usize::MAX);
             for id in ids {
                 if id == own_id {
                     out.push("a rule cannot match itself".into());
                     continue;
                 }
-                let earlier = known_ids.contains(id)
-                    || rules
-                        .iter()
-                        .position(|r| &r.id == id)
-                        .is_some_and(|p| p < own_pos);
+                let earlier = known_ids.contains(id) || rules.iter().position(|r| &r.id == id).is_some_and(|p| p < own_pos);
                 if !earlier {
-                    out.push(format!(
-                        "rule_match `{id}`: no rule with this id comes before this one"
-                    ));
+                    out.push(format!("rule_match `{id}`: no rule with this id comes before this one"));
                 }
             }
         }
@@ -1110,13 +675,8 @@ fn check_condition(
                     out.extend(regex_problem(p).map(|e| format!("step {}: {e}", i + 1)));
                 }
             }
-            if let Some(w) = within
-                && *w + 1 < steps.len()
-            {
-                out.push(format!(
-                    "within {w} is shorter than the {} steps: never matches",
-                    steps.len()
-                ));
+            if let Some(w) = within && *w + 1 < steps.len() {
+                out.push(format!("within {w} is shorter than the {} steps: never matches", steps.len()));
             }
         }
         RuleCondition::EmulatedCountGte { api, min, .. } => {
@@ -1135,19 +695,13 @@ fn check_condition(
             list_problems("hashes", hashes, None, &mut out);
             for h in hashes {
                 let t = h.trim();
-                let body = if t.starts_with("fuzzy_img#") {
-                    t.to_string()
-                } else {
-                    format!("fuzzy_img#{t}")
-                };
+                let body = if t.starts_with("fuzzy_img#") { t.to_string() } else { format!("fuzzy_img#{t}") };
                 if let Err(e) = crate::fuzzy::parse_fuzzy_img(&body) {
                     out.push(format!("image hash `{h}`: {e}"));
                 }
             }
         }
-        RuleCondition::PeIconAny {
-            dhash, phash, idb, ..
-        } => {
+        RuleCondition::PeIconAny { dhash, phash, idb, .. } => {
             if dhash.is_empty() && phash.is_empty() && idb.is_empty() {
                 out.push("no dhash, phash or idb given: never matches".into());
             }
@@ -1159,11 +713,7 @@ fn check_condition(
             }
             for h in phash {
                 let t = h.trim();
-                let body = if t.starts_with("fuzzy_img#") {
-                    t.to_string()
-                } else {
-                    format!("fuzzy_img#{t}")
-                };
+                let body = if t.starts_with("fuzzy_img#") { t.to_string() } else { format!("fuzzy_img#{t}") };
                 if let Err(e) = crate::fuzzy::parse_fuzzy_img(&body) {
                     out.push(format!("phash `{h}`: {e}"));
                 }
@@ -1226,59 +776,30 @@ fn check_condition(
                 let a = arm.then(|| super::opcode::compile_arm64(p).err());
                 // `auto`: the pattern must fit at least one instruction set.
                 match (x, a) {
-                    (Some(Some(e)), None) | (None, Some(Some(e))) => {
-                        out.push(format!("opcode pattern `{p}`: {e}"))
-                    }
-                    (Some(Some(e)), Some(Some(_))) => out.push(format!(
-                        "opcode pattern `{p}` fits neither x86 nor arm64: {e}"
-                    )),
+                    (Some(Some(e)), None) | (None, Some(Some(e))) => out.push(format!("opcode pattern `{p}`: {e}")),
+                    (Some(Some(e)), Some(Some(_))) => out.push(format!("opcode pattern `{p}` fits neither x86 nor arm64: {e}")),
                     _ => {}
                 }
             }
-            if let Some(a) = arch
-                && !super::opcode::valid_arch(a)
-            {
+            if let Some(a) = arch && !super::opcode::valid_arch(a) {
                 out.push(format!("invalid arch `{a}` (auto, x86, x64, arm64)"));
             }
-            if let Some(m) = mode
-                && !super::opcode::valid_mode(m)
-            {
+            if let Some(m) = mode && !super::opcode::valid_mode(m) {
                 out.push(format!("invalid mode `{m}` (linear, cfg)"));
             }
-            let cfg = mode
-                .as_deref()
-                .is_some_and(|m| m.trim().eq_ignore_ascii_case("cfg"));
-            if let Some(n) = max_blocks
-                && (*n == 0 || *n > super::opcode::MAX_MAX_BLOCKS)
-            {
-                out.push(format!(
-                    "max_blocks must be 1..={}",
-                    super::opcode::MAX_MAX_BLOCKS
-                ));
+            let cfg = mode.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("cfg"));
+            if let Some(n) = max_blocks && (*n == 0 || *n > super::opcode::MAX_MAX_BLOCKS) {
+                out.push(format!("max_blocks must be 1..={}", super::opcode::MAX_MAX_BLOCKS));
             }
-            if let Some(n) = max_insns
-                && (*n == 0 || *n > super::opcode::MAX_MAX_INSNS)
-            {
-                out.push(format!(
-                    "max_insns must be 1..={}",
-                    super::opcode::MAX_MAX_INSNS
-                ));
+            if let Some(n) = max_insns && (*n == 0 || *n > super::opcode::MAX_MAX_INSNS) {
+                out.push(format!("max_insns must be 1..={}", super::opcode::MAX_MAX_INSNS));
             }
-            if !cfg
-                && (max_blocks.is_some()
-                    || max_insns.is_some()
-                    || *follow_calls
-                    || follow_jumps.is_some())
-            {
-                out.push(
-                    "max_blocks / max_insns / follow_calls / follow_jumps need `mode: cfg`".into(),
-                );
+            if !cfg && (max_blocks.is_some() || max_insns.is_some() || *follow_calls || follow_jumps.is_some()) {
+                out.push("max_blocks / max_insns / follow_calls / follow_jumps need `mode: cfg`".into());
             }
             for s in skip {
                 let x = x86.then(|| super::opcode::mnemonic_set(s).err()).flatten();
-                let a = arm
-                    .then(|| super::opcode::arm64_mnemonic_set(s).err())
-                    .flatten();
+                let a = arm.then(|| super::opcode::arm64_mnemonic_set(s).err()).flatten();
                 if (x.is_some() || !x86) && (a.is_some() || !arm) {
                     out.push(format!("skip `{s}`: {}", x.or(a).unwrap_or_default()));
                 }
@@ -1287,10 +808,7 @@ fn check_condition(
                 out.push(format!("invalid region `{region}` (entry, code, exports, tls_callbacks, section_N, overlay, file)"));
             }
             if max_bytes.is_some_and(|m| m == 0 || m > super::opcode::MAX_REGION_BYTES) {
-                out.push(format!(
-                    "max_bytes must be 1..={}",
-                    super::opcode::MAX_REGION_BYTES
-                ));
+                out.push(format!("max_bytes must be 1..={}", super::opcode::MAX_REGION_BYTES));
             }
             if bitness.is_some_and(|b| !matches!(b, 16 | 32 | 64)) {
                 out.push("bitness must be 16, 32 or 64".into());
@@ -1321,23 +839,13 @@ fn check_condition(
             oem_id,
         } => {
             let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
-            if signed.is_none()
-                && blank(subject_glob)
-                && cert_tbs_any.is_empty()
-                && blank(publisher)
-                && blank(oem_id)
-            {
+            if signed.is_none() && blank(subject_glob) && cert_tbs_any.is_empty() && blank(publisher) && blank(oem_id) {
                 out.push("authenticode needs `signed`, `subject_glob`, `cert_tbs_any`, `publisher` or `oem_id`".into());
             }
-            if *signed == Some(false)
-                && (!cert_tbs_any.is_empty() || !blank(publisher) || !blank(oem_id))
-            {
+            if *signed == Some(false) && (!cert_tbs_any.is_empty() || !blank(publisher) || !blank(oem_id)) {
                 out.push("`signed: false` with signer keys never matches".into());
             }
-            for v in cert_tbs_any
-                .iter()
-                .filter(|v| ![40, 64, 96].iter().any(|n| hex_len(v.trim(), *n)))
-            {
+            for v in cert_tbs_any.iter().filter(|v| ![40, 64, 96].iter().any(|n| hex_len(v.trim(), *n))) {
                 out.push(format!("cert_tbs_any `{v}` must be 40, 64 or 96 hex characters (SHA-1 / SHA-256 / SHA-384)"));
             }
         }
@@ -1345,22 +853,13 @@ fn check_condition(
             if values.is_empty() && pages.is_empty() {
                 out.push("authentihash_any needs `values` or `pages`: never matches".into());
             }
-            for v in values
-                .iter()
-                .chain(pages)
-                .filter(|v| !hex_len(v.trim(), 40) && !hex_len(v.trim(), 64))
-            {
-                out.push(format!(
-                    "hash `{v}` must be 40 or 64 hex characters (SHA-1 / SHA-256)"
-                ));
+            for v in values.iter().chain(pages).filter(|v| !hex_len(v.trim(), 40) && !hex_len(v.trim(), 64)) {
+                out.push(format!("hash `{v}` must be 40 or 64 hex characters (SHA-1 / SHA-256)"));
             }
         }
         RuleCondition::PeSubsystem { values } => {
             list_problems("values", values, None, &mut out);
-            for v in values
-                .iter()
-                .filter(|v| super::engine::pe_subsystem_value(v).is_none())
-            {
+            for v in values.iter().filter(|v| super::engine::pe_subsystem_value(v).is_none()) {
                 out.push(format!("unknown pe_subsystem `{v}`"));
             }
         }
@@ -1380,36 +879,20 @@ fn check_condition(
             ];
             let any_bound = bounds.iter().any(|(_, b)| b.is_some());
             if !*absent && fields.is_empty() && !any_bound {
-                out.push(
-                    "version_info needs `absent: true`, non-empty `fields` or a version bound"
-                        .into(),
-                );
+                out.push("version_info needs `absent: true`, non-empty `fields` or a version bound".into());
             }
             if *absent && any_bound {
-                out.push(
-                    "version_info: `absent: true` cannot be combined with version bounds".into(),
-                );
+                out.push("version_info: `absent: true` cannot be combined with version bounds".into());
             }
             for (key, b) in bounds {
-                if let Some(b) = b
-                    && super::pe_extra::parse_version_bound(b).is_none()
-                {
+                if let Some(b) = b && super::pe_extra::parse_version_bound(b).is_none() {
                     out.push(format!("version_info: `{key}: {b}` is not a version (a[.b[.c[.d]]], each part 0..65535)"));
                 }
             }
-            for (lo, hi, what) in [
-                (file_version_min, file_version_max, "file"),
-                (product_version_min, product_version_max, "product"),
-            ] {
-                let parse = |b: &Option<String>| {
-                    b.as_deref().and_then(super::pe_extra::parse_version_bound)
-                };
-                if let (Some(l), Some(h)) = (parse(lo), parse(hi))
-                    && l > h
-                {
-                    out.push(format!(
-                        "version_info: {what}_version_min is above {what}_version_max"
-                    ));
+            for (lo, hi, what) in [(file_version_min, file_version_max, "file"), (product_version_min, product_version_max, "product")] {
+                let parse = |b: &Option<String>| b.as_deref().and_then(super::pe_extra::parse_version_bound);
+                if let (Some(l), Some(h)) = (parse(lo), parse(hi)) && l > h {
+                    out.push(format!("version_info: {what}_version_min is above {what}_version_max"));
                 }
             }
         }
@@ -1486,10 +969,7 @@ fn check_condition(
                 out.push("sha256 must be 64 hex characters".into());
             }
         }
-        RuleCondition::Clsid {
-            guids,
-            inproc_regex,
-        } => {
+        RuleCondition::Clsid { guids, inproc_regex } => {
             list_problems("guids", guids, None, &mut out);
             if let Some(p) = inproc_regex {
                 out.extend(regex_problem(p));
@@ -1558,10 +1038,7 @@ fn check_condition(
                     ));
                 }
                 if b.min.is_none() && b.max.is_none() {
-                    out.push(format!(
-                        "feature `{}` bound needs `min` or `max`",
-                        b.feature
-                    ));
+                    out.push(format!("feature `{}` bound needs `min` or `max`", b.feature));
                 }
             }
         }
@@ -1590,19 +1067,13 @@ fn check_condition(
             {
                 out.push("pe_sections_summary needs at least one filter".into());
             }
-            if let Some(m) = md5
-                && !hex_len(m.trim(), 32)
-            {
+            if let Some(m) = md5 && !hex_len(m.trim(), 32) {
                 out.push("pe_sections_summary md5 must be 32 hex characters".into());
             }
-            if let Some(s) = sha1
-                && !hex_len(s.trim(), 40)
-            {
+            if let Some(s) = sha1 && !hex_len(s.trim(), 40) {
                 out.push("pe_sections_summary sha1 must be 40 hex characters".into());
             }
-            if let Some(s) = sha256
-                && !hex_len(s.trim(), 64)
-            {
+            if let Some(s) = sha256 && !hex_len(s.trim(), 64) {
                 out.push("pe_sections_summary sha256 must be 64 hex characters".into());
             }
             if let Some(c) = crc32 {
@@ -1618,12 +1089,7 @@ fn check_condition(
                 out.push(format!("export hash `{v}` must be 32 hex characters"));
             }
         }
-        RuleCondition::PeTimestamp {
-            value,
-            hex,
-            min,
-            max,
-        } => {
+        RuleCondition::PeTimestamp { value, hex, min, max } => {
             if value.is_none() && hex.is_none() && min.is_none() && max.is_none() {
                 out.push("pe_timestamp needs `value`, `hex`, `min` or `max`".into());
             }
@@ -1666,12 +1132,8 @@ fn check_condition(
             if spec.is_none() && required.is_empty() && forbidden.is_empty() {
                 out.push("file_attributes needs `spec`, `required` or `forbidden`".into());
             }
-            if let Some(s) = spec
-                && super::system_windows::parse_attr_spec(s).is_none()
-            {
-                out.push(format!(
-                    "invalid file_attributes spec `{s}` (use e.g. `A+D-H-L-R-S-`)"
-                ));
+            if let Some(s) = spec && super::system_windows::parse_attr_spec(s).is_none() {
+                out.push(format!("invalid file_attributes spec `{s}` (use e.g. `A+D-H-L-R-S-`)"));
             }
             for f in required.iter().chain(forbidden) {
                 if super::system_windows::attr_flag_value(f).is_none() {
@@ -1679,15 +1141,8 @@ fn check_condition(
                 }
             }
         }
-        RuleCondition::DomainBlocklist {
-            db,
-            categories,
-            min,
-            ..
-        } => {
-            if let Some(d) = db
-                && d.trim().is_empty()
-            {
+        RuleCondition::DomainBlocklist { db, categories, min, .. } => {
+            if let Some(d) = db && d.trim().is_empty() {
                 out.push("empty `db` path".into());
             }
             for c in categories {
@@ -1695,18 +1150,14 @@ fn check_condition(
                 if c.is_empty() {
                     out.push("empty category in domain_blocklist".into());
                 }
-                let known = c == "*"
-                    || c == "ANY"
-                    || c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                let known = c == "*" || c == "ANY" || c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
                 if !known {
                     out.push(format!(
                         "invalid category `{c}` (uppercase letters, digits, `_`, `*`/`ANY`)"
                     ));
                 }
             }
-            if let Some(m) = min
-                && *m == 0
-            {
+            if let Some(m) = min && *m == 0 {
                 out.push("domain_blocklist `min` must be at least 1".into());
             }
         }
@@ -1715,31 +1166,23 @@ fn check_condition(
         }
         RuleCondition::DexClassRegex { pattern, min } => {
             out.extend(regex_problem(pattern));
-            if let Some(m) = min
-                && *m == 0
-            {
+            if let Some(m) = min && *m == 0 {
                 out.push("dex_class_regex `min` must be at least 1".into());
             }
         }
         RuleCondition::DexMethodRegex { pattern, min } => {
             out.extend(regex_problem(pattern));
-            if let Some(m) = min
-                && *m == 0
-            {
+            if let Some(m) = min && *m == 0 {
                 out.push("dex_method_regex `min` must be at least 1".into());
             }
         }
         RuleCondition::DexClassCount { min } => {
-            if let Some(m) = min
-                && *m == 0
-            {
+            if let Some(m) = min && *m == 0 {
                 out.push("dex_class_count `min` must be at least 1".into());
             }
         }
         RuleCondition::DexMethodCount { min } => {
-            if let Some(m) = min
-                && *m == 0
-            {
+            if let Some(m) = min && *m == 0 {
                 out.push("dex_method_count `min` must be at least 1".into());
             }
         }
@@ -1747,10 +1190,7 @@ fn check_condition(
             list_problems("values", values, None, &mut out);
             for v in values {
                 let hex = crate::scanner::dotnet::normalize_guid(v);
-                if hex.len() != 32
-                    || v.chars()
-                        .any(|c| !(c.is_ascii_hexdigit() || "{}-".contains(c)))
-                {
+                if hex.len() != 32 || v.chars().any(|c| !(c.is_ascii_hexdigit() || "{}-".contains(c))) {
                     out.push(format!("`{v}` is not a GUID / UUID (32 hex digits)"));
                 }
             }
@@ -1779,13 +1219,8 @@ fn check_condition(
         | RuleCondition::PdfKeyword { names, min } => list_problems("names", names, *min, &mut out),
         RuleCondition::DotnetStreamAny { names } => {
             list_problems("names", names, None, &mut out);
-            for n in names
-                .iter()
-                .filter(|n| !n.is_empty() && !n.starts_with('#'))
-            {
-                out.push(format!(
-                    "metadata stream `{n}` never matches: stream names start with `#`"
-                ));
+            for n in names.iter().filter(|n| !n.is_empty() && !n.starts_with('#')) {
+                out.push(format!("metadata stream `{n}` never matches: stream names start with `#`"));
             }
         }
         RuleCondition::ElfBuildIdAny { values } => {
@@ -1793,9 +1228,7 @@ fn check_condition(
             for v in values {
                 let v = v.trim();
                 if v.is_empty() || v.len() % 2 != 0 || !v.chars().all(|c| c.is_ascii_hexdigit()) {
-                    out.push(format!(
-                        "build id `{v}` must be an even number of hex digits"
-                    ));
+                    out.push(format!("build id `{v}` must be an even number of hex digits"));
                 }
             }
         }
@@ -1816,32 +1249,22 @@ fn check_condition(
             if let Some(p) = name_regex {
                 out.extend(regex_problem(p));
             }
-            if let Some(m) = md5
-                && !hex_len(m.trim(), 32)
-            {
+            if let Some(m) = md5 && !hex_len(m.trim(), 32) {
                 out.push("elf_section md5 must be 32 hex characters".into());
             }
-            if let Some(s) = sha256
-                && !hex_len(s.trim(), 64)
-            {
+            if let Some(s) = sha256 && !hex_len(s.trim(), 64) {
                 out.push("elf_section sha256 must be 64 hex characters".into());
             }
             for f in flags_all.iter().chain(flags_none) {
                 if crate::scanner::elf::section_flag(f).is_none() {
-                    out.push(format!(
-                        "unknown ELF section flag `{f}` (known: alloc, write, exec)"
-                    ));
+                    out.push(format!("unknown ELF section flag `{f}` (known: alloc, write, exec)"));
                 }
             }
             if let Some(f) = flags_all.iter().find(|f| flags_none.contains(f)) {
-                out.push(format!(
-                    "flag `{f}` in both flags_all and flags_none: never matches"
-                ));
+                out.push(format!("flag `{f}` in both flags_all and flags_none: never matches"));
             }
             out.extend(entropy_problems(*entropy_min, *entropy_max));
-            if let (Some(lo), Some(hi)) = (size_min, size_max)
-                && lo > hi
-            {
+            if let (Some(lo), Some(hi)) = (size_min, size_max) && lo > hi {
                 out.push("size_min is above size_max: never matches".into());
             }
             let empty = index.is_none()
@@ -1859,24 +1282,10 @@ fn check_condition(
                 out.push("elf_section without any property matches every ELF".into());
             }
         }
-        RuleCondition::ElfSegment {
-            seg_type,
-            flags_all,
-            flags_none,
-            memsz_minus_filesz_min,
-            entropy_min,
-        } => {
-            if let Some(t) = seg_type
-                && crate::scanner::elf::segment_type(t).is_none()
-            {
-                let names: Vec<&str> = crate::scanner::elf::SEGMENT_TYPES
-                    .iter()
-                    .map(|(n, _)| *n)
-                    .collect();
-                out.push(format!(
-                    "unknown segment type `{t}` (known: {}, or a number)",
-                    names.join(", ")
-                ));
+        RuleCondition::ElfSegment { seg_type, flags_all, flags_none, memsz_minus_filesz_min, entropy_min } => {
+            if let Some(t) = seg_type && crate::scanner::elf::segment_type(t).is_none() {
+                let names: Vec<&str> = crate::scanner::elf::SEGMENT_TYPES.iter().map(|(n, _)| *n).collect();
+                out.push(format!("unknown segment type `{t}` (known: {}, or a number)", names.join(", ")));
             }
             for f in flags_all.iter().chain(flags_none) {
                 if crate::scanner::elf::segment_flag(f).is_none() {
@@ -1884,63 +1293,30 @@ fn check_condition(
                 }
             }
             out.extend(entropy_problems(*entropy_min, None));
-            if seg_type.is_none()
-                && flags_all.is_empty()
-                && flags_none.is_empty()
-                && memsz_minus_filesz_min.is_none()
-                && entropy_min.is_none()
-            {
-                out.push(
-                    "elf_segment without any property matches every ELF with a program header"
-                        .into(),
-                );
+            if seg_type.is_none() && flags_all.is_empty() && flags_none.is_empty() && memsz_minus_filesz_min.is_none() && entropy_min.is_none() {
+                out.push("elf_segment without any property matches every ELF with a program header".into());
             }
         }
-        RuleCondition::MachoSegment {
-            name,
-            flags_all,
-            flags_none,
-            entropy_min,
-            entropy_max,
-        } => {
+        RuleCondition::MachoSegment { name, flags_all, flags_none, entropy_min, entropy_max } => {
             for f in flags_all.iter().chain(flags_none) {
                 if crate::scanner::macho::prot_flag(f).is_none() {
                     out.push(format!("unknown segment protection `{f}` (known: r, w, x)"));
                 }
             }
             out.extend(entropy_problems(*entropy_min, *entropy_max));
-            if name.is_none()
-                && flags_all.is_empty()
-                && flags_none.is_empty()
-                && entropy_min.is_none()
-                && entropy_max.is_none()
-            {
+            if name.is_none() && flags_all.is_empty() && flags_none.is_empty() && entropy_min.is_none() && entropy_max.is_none() {
                 out.push("macho_segment without any property matches every Mach-O".into());
             }
         }
-        RuleCondition::MachoSigned {
-            signed,
-            adhoc,
-            identifier_glob,
-            team_id,
-        } => {
+        RuleCondition::MachoSigned { signed, adhoc, identifier_glob, team_id } => {
             if !signed && (adhoc.is_some() || identifier_glob.is_some() || team_id.is_some()) {
                 out.push("macho_signed: `signed: false` with adhoc / identifier_glob / team_id never matches".into());
             }
-            if identifier_glob
-                .as_deref()
-                .is_some_and(|g| g.trim().is_empty())
-                || team_id.as_deref().is_some_and(|t| t.trim().is_empty())
-            {
+            if identifier_glob.as_deref().is_some_and(|g| g.trim().is_empty()) || team_id.as_deref().is_some_and(|t| t.trim().is_empty()) {
                 out.push("macho_signed: empty identifier_glob / team_id".into());
             }
         }
-        RuleCondition::PdfStreamMatch {
-            filter_any,
-            patterns,
-            min,
-            ..
-        } => {
+        RuleCondition::PdfStreamMatch { filter_any, patterns, min, .. } => {
             list_problems("patterns", patterns, *min, &mut out);
             for p in patterns.iter().filter(|p| p.trim_start().starts_with('{')) {
                 out.extend(byte_problem(p));
@@ -1949,14 +1325,8 @@ fn check_condition(
                 if f.is_empty() {
                     out.push("empty `filter_any` list: never matches".into());
                 }
-                for name in f
-                    .iter()
-                    .filter(|n| !PDF_FILTERS.contains(&n.trim_start_matches('/')))
-                {
-                    out.push(format!(
-                        "unknown PDF filter `{name}` (known: {})",
-                        PDF_FILTERS.join(", ")
-                    ));
+                for name in f.iter().filter(|n| !PDF_FILTERS.contains(&n.trim_start_matches('/'))) {
+                    out.push(format!("unknown PDF filter `{name}` (known: {})", PDF_FILTERS.join(", ")));
                 }
             }
         }
@@ -1967,16 +1337,8 @@ fn check_condition(
 
 /// Stream filters `pdf_stream_match` can name (abbreviations are expanded first).
 const PDF_FILTERS: &[&str] = &[
-    "FlateDecode",
-    "ASCIIHexDecode",
-    "ASCII85Decode",
-    "RunLengthDecode",
-    "LZWDecode",
-    "DCTDecode",
-    "CCITTFaxDecode",
-    "JBIG2Decode",
-    "JPXDecode",
-    "Crypt",
+    "FlateDecode", "ASCIIHexDecode", "ASCII85Decode", "RunLengthDecode", "LZWDecode", "DCTDecode", "CCITTFaxDecode",
+    "JBIG2Decode", "JPXDecode", "Crypt",
 ];
 
 fn entropy_problems(min: Option<f64>, max: Option<f64>) -> Vec<String> {
@@ -1986,9 +1348,7 @@ fn entropy_problems(min: Option<f64>, max: Option<f64>) -> Vec<String> {
             out.push(format!("entropy {e} is outside 0..8"));
         }
     }
-    if let (Some(lo), Some(hi)) = (min, max)
-        && lo > hi
-    {
+    if let (Some(lo), Some(hi)) = (min, max) && lo > hi {
         out.push("entropy_min is above entropy_max: never matches".into());
     }
     out
@@ -2003,10 +1363,7 @@ mod tests {
     #[test]
     fn condition_key_table_matches_types() {
         for (ctype, _) in CONDITION_KEYS {
-            let yaml = format!(
-                "rules:\n  - id: T\n    title: t\n    severity: low\n    conditions:\n      - type: {ctype}\n{}",
-                sample_fields(ctype)
-            );
+            let yaml = format!("rules:\n  - id: T\n    title: t\n    severity: low\n    conditions:\n      - type: {ctype}\n{}", sample_fields(ctype));
             let parsed: Result<YamlRulesFile, _> = yaml_serde::from_str(&yaml);
             assert!(parsed.is_ok(), "{ctype}: {:?}", parsed.err());
         }
@@ -2014,20 +1371,16 @@ mod tests {
 
     fn sample_fields(ctype: &str) -> &'static str {
         match ctype {
-            "string_contains" | "hash_sha256" | "hash_md5" | "hash_sha1" | "hash_crc32" => {
-                "        value: x\n"
-            }
-            "string_regex" | "import_regex" | "dll_regex" | "section_name_regex" | "path_regex"
-            | "byte_pattern" | "path_glob" | "dex_string_regex" | "dex_class_regex"
-            | "dex_method_regex" => "        pattern: x\n",
+            "string_contains" | "hash_sha256" | "hash_md5" | "hash_sha1" | "hash_crc32" => "        value: x\n",
+            "string_regex" | "import_regex" | "dll_regex" | "section_name_regex" | "path_regex" | "byte_pattern" | "path_glob" | "dex_string_regex" | "dex_class_regex" | "dex_method_regex" => "        pattern: x\n",
             "dex_class_count" | "dex_method_count" => "        min: 1\n",
-            "string_set" | "file_type" | "imphash_any" | "resource_hash_any"
-            | "export_hash_any" => "        values: [x]\n",
+            "string_set" | "file_type" | "imphash_any" | "resource_hash_any" | "export_hash_any" => "        values: [x]\n",
             "native_signature" => "        atoms: []\n        expression: x\n",
             "suspicious_import_count" | "file_entropy" | "section_entropy" => "        min: 1\n",
             "file_size_gte" | "file_size_lte" => "        bytes: 1\n",
-            "feature_gte" | "feature_lte" | "parent_feature_gte" | "parent_feature_lte"
-            | "feature_delta_gte" => "        name: x\n        value: 1\n",
+            "feature_gte" | "feature_lte" | "parent_feature_gte" | "parent_feature_lte" | "feature_delta_gte" => {
+                "        name: x\n        value: 1\n"
+            }
             "byte_set" | "pe_anchor_pattern" => "        patterns: [x]\n",
             "byte_repeat" => "        length: 4\n",
             "opcode_pattern" => "        pattern: nop\n",
@@ -2035,22 +1388,7 @@ mod tests {
             "rule_match" => "        ids: [x]\n",
             "unpacker_any" => "        signatures: []\n",
             "image_fuzzy_hash_any" => "        hashes: []\n",
-            "packed_pe"
-            | "env_reference"
-            | "pe_icon_any"
-            | "has_parent"
-            | "pe_section"
-            | "not_mz"
-            | "authenticode"
-            | "version_info"
-            | "resource_match"
-            | "resources_absent"
-            | "hosts_entry"
-            | "pe_sections_summary"
-            | "pe_timestamp"
-            | "file_timestamp"
-            | "file_attributes"
-            | "domain_blocklist" => "",
+            "packed_pe" | "env_reference" | "pe_icon_any" | "has_parent" | "pe_section" | "not_mz" | "authenticode" | "version_info" | "resource_match" | "resources_absent" | "hosts_entry" | "pe_sections_summary" | "pe_timestamp" | "file_timestamp" | "file_attributes" | "domain_blocklist" => "",
             "registry_key" | "registry_value" => "        key: HKLM\\\\Software\n",
             "clsid" => "        guids: [x]\n",
             "sector_pattern" => "        device: physical0\n        patterns: [4D5A]\n",
@@ -2058,14 +1396,10 @@ mod tests {
             "emulated_arg_regex" => "        api: x\n        pattern: x\n",
             "emulated_sequence" => "        steps: [{api: x}]\n",
             "emulated_count_gte" => "        api: x\n        min: 1\n",
-            "dotnet_guid_any" | "macho_uuid_any" | "elf_build_id_any" | "pe_subsystem" => {
-                "        values: [x]\n"
+            "dotnet_guid_any" | "macho_uuid_any" | "elf_build_id_any" | "pe_subsystem" => "        values: [x]\n",
+            "dotnet_type_regex" | "dotnet_method_regex" | "dotnet_user_string_regex" | "elf_import_regex" | "macho_sym_regex" => {
+                "        pattern: x\n"
             }
-            "dotnet_type_regex"
-            | "dotnet_method_regex"
-            | "dotnet_user_string_regex"
-            | "elf_import_regex"
-            | "macho_sym_regex" => "        pattern: x\n",
             "macho_signed" => "        signed: true\n",
             "macho_entitlement_any" => "        keys: [x]\n",
             "pdf_stream_match" => "        patterns: [x]\n",
@@ -2088,11 +1422,7 @@ rules:
         min: 200
 "#;
         let set = crate::rules::RuleSet::from_yaml_str(valid_yaml).expect("valid yaml");
-        assert!(
-            set.warnings().is_empty(),
-            "unexpected warnings: {:?}",
-            set.warnings()
-        );
+        assert!(set.warnings().is_empty(), "unexpected warnings: {:?}", set.warnings());
 
         let min_zero_yaml = r#"
 rules:
@@ -2105,13 +1435,7 @@ rules:
         min: 0
 "#;
         let set = crate::rules::RuleSet::from_yaml_str(min_zero_yaml).expect("parsed");
-        assert!(
-            set.warnings()
-                .iter()
-                .any(|w| w.contains("`min` must be at least 1")),
-            "{:?}",
-            set.warnings()
-        );
+        assert!(set.warnings().iter().any(|w| w.contains("`min` must be at least 1")), "{:?}", set.warnings());
 
         let bad_regex_yaml = r#"
 rules:
@@ -2123,10 +1447,6 @@ rules:
         pattern: "[a-z"
 "#;
         let set = crate::rules::RuleSet::from_yaml_str(bad_regex_yaml).expect("parsed");
-        assert!(
-            set.warnings().iter().any(|w| w.contains("invalid regex")),
-            "{:?}",
-            set.warnings()
-        );
+        assert!(set.warnings().iter().any(|w| w.contains("invalid regex")), "{:?}", set.warnings());
     }
 }

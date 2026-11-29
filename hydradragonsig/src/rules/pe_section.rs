@@ -32,44 +32,23 @@ pub const FLAGS: &[(&str, u32)] = &[
 
 /// Data directory names accepted in `directories_any` (index = IMAGE_DIRECTORY_ENTRY_*).
 pub const DIRECTORIES: &[&str] = &[
-    "export",
-    "import",
-    "resource",
-    "exception",
-    "security",
-    "basereloc",
-    "debug",
-    "architecture",
-    "globalptr",
-    "tls",
-    "load_config",
-    "bound_import",
-    "iat",
-    "delay_import",
-    "clr",
+    "export", "import", "resource", "exception", "security", "basereloc", "debug", "architecture",
+    "globalptr", "tls", "load_config", "bound_import", "iat", "delay_import", "clr",
 ];
 
 /// Bytes of code decoded per executable section when counting `code_xrefs_min`.
 const MAX_SWEEP_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn flag_value(name: &str) -> Option<u32> {
-    FLAGS
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(name.trim()))
-        .map(|(_, v)| *v)
+    FLAGS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, v)| *v)
 }
 
 pub fn directory_index(name: &str) -> Option<usize> {
-    DIRECTORIES
-        .iter()
-        .position(|n| n.eq_ignore_ascii_case(name.trim()))
+    DIRECTORIES.iter().position(|n| n.eq_ignore_ascii_case(name.trim()))
 }
 
 fn span(s: &PeSectionInfo) -> (u64, u64) {
-    (
-        s.virtual_address,
-        s.virtual_address + s.virtual_size.max(s.raw_size),
-    )
+    (s.virtual_address, s.virtual_address + s.virtual_size.max(s.raw_size))
 }
 
 fn contains(s: &PeSectionInfo, rva: u64) -> bool {
@@ -84,19 +63,14 @@ fn code_xrefs_into(pe: &PeInfo, bytes: &[u8], target: &PeSectionInfo, need: usiz
     let (lo, hi) = span(target);
     let mut found = 0;
     for s in &pe.sections {
-        if std::ptr::eq(s, target)
-            || s.characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE) == 0
-        {
+        if std::ptr::eq(s, target) || s.characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE) == 0 {
             continue;
         }
         let start = s.raw_offset as usize;
         if start >= bytes.len() {
             continue;
         }
-        let end = start
-            .saturating_add(s.raw_size as usize)
-            .min(bytes.len())
-            .min(start + MAX_SWEEP_BYTES);
+        let end = start.saturating_add(s.raw_size as usize).min(bytes.len()).min(start + MAX_SWEEP_BYTES);
         let ip = pe.image_base.wrapping_add(s.virtual_address);
         let mut dec = Decoder::with_ip(bitness, &bytes[start..end], ip, DecoderOptions::NONE);
         while dec.can_decode() {
@@ -104,15 +78,10 @@ fn code_xrefs_into(pe: &PeInfo, bytes: &[u8], target: &PeSectionInfo, need: usiz
             if ins.is_invalid() || ins.op_count() != 1 {
                 continue;
             }
-            let near = matches!(
-                ins.op0_kind(),
-                OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64
-            );
+            let near = matches!(ins.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64);
             let branch = matches!(
                 ins.flow_control(),
-                FlowControl::Call
-                    | FlowControl::UnconditionalBranch
-                    | FlowControl::ConditionalBranch
+                FlowControl::Call | FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch
             );
             if near && branch {
                 let rva = ins.near_branch_target().wrapping_sub(pe.image_base);
@@ -132,21 +101,12 @@ fn code_xrefs_into(pe: &PeInfo, bytes: &[u8], target: &PeSectionInfo, need: usiz
 /// (`cfg_xrefs`) whose source lies outside `target` and target inside it.
 fn cfg_xrefs_into(pe: &PeInfo, edges: &[(u64, u64)], target: &PeSectionInfo) -> usize {
     let rva = |va: u64| va.wrapping_sub(pe.image_base);
-    edges
-        .iter()
-        .filter(|(from, to)| !contains(target, rva(*from)) && contains(target, rva(*to)))
-        .count()
+    edges.iter().filter(|(from, to)| !contains(target, rva(*from)) && contains(target, rva(*to))).count()
 }
 
 /// Why `s` passes every key of the condition, or None. `edges` holds the
 /// control-flow walk once a `cfg_xrefs` check needed it.
-fn check(
-    cond: &RuleCondition,
-    pe: &PeInfo,
-    bytes: &[u8],
-    s: &PeSectionInfo,
-    edges: &OnceCell<Vec<(u64, u64)>>,
-) -> Option<String> {
+fn check(cond: &RuleCondition, pe: &PeInfo, bytes: &[u8], s: &PeSectionInfo, edges: &OnceCell<Vec<(u64, u64)>>) -> Option<String> {
     let RuleCondition::PeSection {
         name,
         name_regex,
@@ -178,22 +138,11 @@ fn check(
     else {
         return None;
     };
-    let mut why = vec![format!(
-        "section {}",
-        if s.name.is_empty() {
-            "<empty>"
-        } else {
-            &s.name
-        }
-    )];
-    if let Some(exact) = name
-        && s.name != *exact
-    {
+    let mut why = vec![format!("section {}", if s.name.is_empty() { "<empty>" } else { &s.name })];
+    if let Some(exact) = name && s.name != *exact {
         return None;
     }
-    if let Some(p) = name_regex
-        && !super::engine::cached_regex(p)?.is_match(&s.name)
-    {
+    if let Some(p) = name_regex && !super::engine::cached_regex(p)?.is_match(&s.name) {
         return None;
     }
     if let Some(want_chars) = characteristics {
@@ -277,10 +226,7 @@ fn check(
             why.push(format!("sha256={got}"));
         }
         if let Some(want) = crc32 {
-            let clean = want
-                .trim()
-                .trim_start_matches("0x")
-                .trim_start_matches("0X");
+            let clean = want.trim().trim_start_matches("0x").trim_start_matches("0X");
             let got = crate::utils::hash::crc32_hex(raw_slice);
             if !got.eq_ignore_ascii_case(clean) {
                 return None;
@@ -322,29 +268,20 @@ fn check(
     }
     if let Some(min) = code_xrefs_min {
         let n = if *cfg_xrefs {
-            cfg_xrefs_into(
-                pe,
-                edges.get_or_init(|| super::opcode::pe_cfg_edges(pe, bytes)),
-                s,
-            )
+            cfg_xrefs_into(pe, edges.get_or_init(|| super::opcode::pe_cfg_edges(pe, bytes)), s)
         } else {
             code_xrefs_into(pe, bytes, s, (*min).max(1))
         };
         if n < *min {
             return None;
         }
-        why.push(format!(
-            "code_xrefs>={n}{}",
-            if *cfg_xrefs { " (cfg)" } else { "" }
-        ));
+        why.push(format!("code_xrefs>={n}{}", if *cfg_xrefs { " (cfg)" } else { "" }));
     }
     Some(why.join(" "))
 }
 
 pub fn evaluate(cond: &RuleCondition, pe: &PeInfo, bytes: &[u8]) -> Option<String> {
-    let RuleCondition::PeSection { select, index, .. } = cond else {
-        return None;
-    };
+    let RuleCondition::PeSection { select, index, .. } = cond else { return None };
     let edges = OnceCell::new();
     if let Some(idx) = index {
         let s = pe.sections.get(*idx)?;
@@ -352,14 +289,8 @@ pub fn evaluate(cond: &RuleCondition, pe: &PeInfo, bytes: &[u8]) -> Option<Strin
         return Some(format!("pe_section index={idx}: {found}"));
     }
     let found = match select {
-        PeSectionSelect::Any => pe
-            .sections
-            .iter()
-            .find_map(|s| check(cond, pe, bytes, s, &edges)),
-        PeSectionSelect::Last => pe
-            .sections
-            .last()
-            .and_then(|s| check(cond, pe, bytes, s, &edges)),
+        PeSectionSelect::Any => pe.sections.iter().find_map(|s| check(cond, pe, bytes, s, &edges)),
+        PeSectionSelect::Last => pe.sections.last().and_then(|s| check(cond, pe, bytes, s, &edges)),
         PeSectionSelect::Entry => pe
             .sections
             .iter()
@@ -376,11 +307,7 @@ pub fn evaluate(cond: &RuleCondition, pe: &PeInfo, bytes: &[u8]) -> Option<Strin
 
 /// Evaluate `pe_sections_summary`: aggregate size, count and concatenated hashes
 /// across all sections in table order (`size[sections]`, `md5[sections]`, `crc32[sections]`).
-pub fn evaluate_sections_summary(
-    cond: &RuleCondition,
-    pe: &PeInfo,
-    bytes: &[u8],
-) -> Option<String> {
+pub fn evaluate_sections_summary(cond: &RuleCondition, pe: &PeInfo, bytes: &[u8]) -> Option<String> {
     let RuleCondition::PeSectionsSummary {
         total_raw_size,
         total_raw_size_min,
@@ -446,10 +373,7 @@ pub fn evaluate_sections_summary(
             why.push(format!("sha256={got}"));
         }
         if let Some(want) = crc32 {
-            let clean = want
-                .trim()
-                .trim_start_matches("0x")
-                .trim_start_matches("0X");
+            let clean = want.trim().trim_start_matches("0x").trim_start_matches("0X");
             let got = crate::utils::hash::crc32_hex(&concat);
             if !got.eq_ignore_ascii_case(clean) {
                 return None;
@@ -490,14 +414,9 @@ pub fn evaluate_export_hash_any(values: &[String], pe: &PeInfo, bytes: &[u8]) ->
         let w = want.trim();
         if sym_md5.eq_ignore_ascii_case(w)
             || sym_exact_md5.eq_ignore_ascii_case(w)
-            || raw_dir_md5
-                .as_deref()
-                .is_some_and(|r| r.eq_ignore_ascii_case(w))
+            || raw_dir_md5.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(w))
         {
-            return Some(format!(
-                "export_hash_any matched {}",
-                w.to_ascii_lowercase()
-            ));
+            return Some(format!("export_hash_any matched {}", w.to_ascii_lowercase()));
         }
     }
     None
@@ -518,25 +437,18 @@ mod tests {
             raw_offset: raw,
             ..Default::default()
         };
-        let pe = PeInfo {
-            image_base: 0x40_0000,
-            entry: 0x1000,
-            sections: vec![sec(".text", 0x1000, 0x200), sec(".stub", 0x2000, 0x400)],
-            ..Default::default()
-        };
+        let pe = PeInfo { image_base: 0x40_0000, entry: 0x1000, sections: vec![sec(".text", 0x1000, 0x200), sec(".stub", 0x2000, 0x400)], ..Default::default() };
         let mut bytes = vec![0xCCu8; 0x600];
         bytes[0x200..0x200 + text.len()].copy_from_slice(text);
         (pe, bytes)
     }
 
     fn stub_xrefs(cfg: bool, pe: &PeInfo, bytes: &[u8]) -> Option<String> {
-        let yaml = format!(
-            "type: pe_section
+        let yaml = format!("type: pe_section
 name: .stub
 code_xrefs_min: 1
 cfg_xrefs: {cfg}
-"
-        );
+");
         let cond: RuleCondition = yaml_serde::from_str(&yaml).unwrap();
         evaluate(&cond, pe, bytes)
     }

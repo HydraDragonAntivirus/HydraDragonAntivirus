@@ -12,7 +12,6 @@ use unicorn_engine::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn,
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
-use crate::unpacker::host_env::HostEnv;
 use crate::unpacker::kernel_structs::{Peb, Peb64, PebLdrData, PebLdrData64, Teb, Teb64};
 use crate::unpacker::packers::{self, UnpackerConfig};
 use hydradragonsig::models::{ApiCall, BehaviorTrace};
@@ -1776,8 +1775,6 @@ impl UnpackerEngine {
                 api_state: ApiState {
                     image_base,
                     is_64,
-                    host: HostEnv::profile(),
-                    simulated_tick_count: HostEnv::profile().tick_count as u64,
                     ..ApiState::default()
                 },
                 behavior_trace: BehaviorTrace::default(),
@@ -2073,16 +2070,13 @@ impl UnpackerEngine {
         uc.mem_map(TEB_ADDR, teb_size, Prot::READ | Prot::WRITE)
             .map_err(|e| UnpackerError::EmulatorError(format!("mem_map TEB: {:?}", e)))?;
 
-        let host = HostEnv::profile();
-        let process_id = host.process_id;
-        let thread_id = host.thread_id;
         if is_64 {
             let teb = Teb64::new(
                 STACK_ADDR + STACK_SIZE,
                 STACK_ADDR,
                 TEB_ADDR,
-                process_id as u64,
-                thread_id as u64,
+                0x1000,
+                0x1001,
                 PEB_ADDR,
             );
             uc.mem_write(TEB_ADDR, &teb.to_bytes())
@@ -2098,8 +2092,8 @@ impl UnpackerEngine {
                 (STACK_ADDR + STACK_SIZE) as u32,
                 STACK_ADDR as u32,
                 TEB_ADDR as u32,
-                process_id,
-                thread_id,
+                0x1000,
+                0x1001,
                 PEB_ADDR as u32,
             );
             uc.mem_write(TEB_ADDR, &teb.to_bytes())
