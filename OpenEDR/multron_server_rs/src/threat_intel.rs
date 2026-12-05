@@ -408,9 +408,11 @@ impl ThreatIntelStore {
         }
     }
 
-    /// Before a query reads SQLite: the changes still in memory go first.
+    /// Before a query reads SQLite: the changes still in memory go first. Bounded: a
+    /// dashboard read must not wait behind a large import; the writer also flushes on
+    /// its own every two seconds.
     fn flush_for_query(&self) {
-        let _ = self.flush(Duration::from_secs(30));
+        let _ = self.flush(Duration::from_secs(2));
     }
 
     /// A batch was imported (archive): written now and counted again.
@@ -1056,17 +1058,19 @@ impl ThreatIntelStore {
         }
         let mut acc: HashMap<String, Acc> = HashMap::new();
         self.flush_for_query();
-        // Both tables in hash order (their keys), read side by side: the IPs counted
-        // for one file are known while its rows pass, and no record is looked up one by
-        // one (a join did that, a random read per sighting).
+        // The `ip` filter runs in SQLite and the file verdicts are fetched only for the
+        // files that have a sighting (the unique `insights` sha index), driven by the
+        // sightings scan in sha order, so a page never walks the whole insights table
+        // and a filtered page never builds every source in memory first.
         let r = self.db.scan(|c| {
             let mut st = c.prepare(
-                "SELECT sha, ip, path, first_seen, last_seen, count FROM sightings ORDER BY sha",
+                "SELECT s.sha, s.ip, s.path, s.first_seen, s.last_seen, s.count,
+                        i.sha IS NOT NULL, i.verdict
+                 FROM sightings s LEFT JOIN insights i ON i.sha = s.sha
+                 WHERE ?1 = '' OR instr(lower(s.ip), ?1) > 0
+                 ORDER BY s.sha",
             )?;
-            let mut vst = c.prepare("SELECT sha, verdict FROM insights ORDER BY sha")?;
-            let mut rows = st.query([])?;
-            let mut verdicts = vst.query([])?;
-            let mut next_verdict: Option<(Sha, Option<String>)> = None;
+            let mut rows = st.query([ip_q.as_str()])?;
             let mut cur: Option<Sha> = None;
             let mut seen_ips: Vec<String> = Vec::new();
             let mut verdict = String::new();
@@ -1078,26 +1082,8 @@ impl ThreatIntelStore {
                 if cur != Some(sha) {
                     cur = Some(sha);
                     seen_ips.clear();
-                    let mut engine = None;
-                    recorded = false;
-                    loop {
-                        match &next_verdict {
-                            Some((s, _)) if *s > sha => break,
-                            Some((s, v)) if *s == sha => {
-                                engine = v.clone();
-                                recorded = true;
-                                break;
-                            }
-                            _ => match verdicts.next()? {
-                                Some(v) => {
-                                    let s =
-                                        Sha::try_from(v.get_ref(0)?.as_blob()?).unwrap_or([0; 32]);
-                                    next_verdict = Some((s, v.get(1)?));
-                                }
-                                None => break,
-                            },
-                        }
-                    }
+                    recorded = row.get::<_, bool>(6)?;
+                    let engine: Option<String> = row.get(7)?;
                     verdict = self
                         .reviews
                         .completed_verdict_raw(&sha)
