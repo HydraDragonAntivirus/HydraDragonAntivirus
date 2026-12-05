@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use burn::backend::ndarray::NdArrayDevice;
@@ -12,7 +13,6 @@ use burn::tensor::backend::{AutodiffBackend, BackendTypes};
 use clap::{Parser, Subcommand};
 use rand::rng;
 use rand::seq::SliceRandom;
-use rayon::prelude::*;
 
 mod ml;
 
@@ -84,19 +84,6 @@ fn main() {
 
     let cli = Cli::parse();
 
-    let threads = match &cli.command {
-        Command::Pe(args) | Command::Js(args) => args.threads,
-    };
-
-    if threads > 0 {
-        if let Err(err) = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build_global()
-        {
-            exit_with(format!("failed to configure rayon thread pool: {err}"));
-        }
-    }
-
     match cli.command {
         Command::Pe(args) => run_pe(args),
         Command::Js(args) => run_js(args),
@@ -107,8 +94,8 @@ fn run_pe(args: TrainArgs) {
     validate_dirs(&args);
 
     let mut samples = Vec::new();
-    collect_pe_samples(&args.malicious, 1, &mut samples);
-    collect_pe_samples(&args.benign, 0, &mut samples);
+    collect_pe_samples(&args.malicious, 1, &mut samples, args.threads);
+    collect_pe_samples(&args.benign, 0, &mut samples, args.threads);
 
     train_or_exit(samples, MalwareNetConfig::default(), args);
 }
@@ -117,8 +104,8 @@ fn run_js(args: TrainArgs) {
     validate_dirs(&args);
 
     let mut samples = Vec::new();
-    collect_js_samples(&args.malicious, 1, &mut samples);
-    collect_js_samples(&args.benign, 0, &mut samples);
+    collect_js_samples(&args.malicious, 1, &mut samples, args.threads);
+    collect_js_samples(&args.benign, 0, &mut samples, args.threads);
 
     train_or_exit(samples, MalwareNetConfig::default_js(), args);
 }
@@ -144,44 +131,85 @@ fn validate_dirs(args: &TrainArgs) {
     }
 }
 
-fn collect_pe_samples(dir: &Path, label: usize, samples: &mut Vec<Sample>) {
+/// Plain std threads, one extractor call per worker (no rayon).
+fn extract_samples<F>(files: &[PathBuf], threads: usize, extract: F) -> Vec<Sample>
+where
+    F: Fn(&Path) -> Option<Sample> + Sync,
+{
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let total = files.len();
+    let num_threads = if threads == 0 {
+        std::thread::available_parallelism().map_or(8, |n| n.get())
+    } else {
+        threads
+    }
+    .min(total)
+    .max(1);
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(total));
+    std::thread::scope(|s| {
+        for _ in 0..num_threads {
+            std::thread::Builder::new()
+                .spawn_scoped(s, || {
+                    let mut local = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(i) else { break };
+                        if let Some(sample) = extract(path) {
+                            local.push(sample);
+                            if local.len() >= 256 {
+                                results.lock().unwrap().append(&mut local);
+                            }
+                        }
+                    }
+                    if !local.is_empty() {
+                        results.lock().unwrap().append(&mut local);
+                    }
+                })
+                .expect("spawn worker thread");
+        }
+    });
+    let mut guard = results.lock().unwrap();
+    std::mem::take(&mut *guard)
+}
+
+fn collect_pe_samples(dir: &Path, label: usize, samples: &mut Vec<Sample>, threads: usize) {
     let files = walk_files(dir);
     let total = files.len();
     let processed = AtomicUsize::new(0);
     let valid_start = samples.len();
 
-    let mut collected: Vec<Sample> = files
-        .par_iter()
-        .filter_map(|path| {
-            let index = processed.fetch_add(1, Ordering::Relaxed);
-            if index % 250 == 0 {
-                eprintln!(
-                    "pe features label={label}: {}/{} files, {} valid samples",
-                    index, total, valid_start
-                );
+    let mut collected = extract_samples(&files, threads, |path| {
+        let index = processed.fetch_add(1, Ordering::Relaxed);
+        if index % 250 == 0 {
+            eprintln!(
+                "pe features label={label}: {}/{} files, {} valid samples",
+                index, total, valid_start
+            );
+        }
+
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("skip {}: {}", path.display(), err);
+                return None;
             }
+        };
 
-            let bytes = match std::fs::read(&path) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    eprintln!("skip {}: {}", path.display(), err);
-                    return None;
-                }
-            };
+        let features: PeFeatureVector =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ml::pe_features::extract_pe_features(&bytes)
+            }))
+            .ok()
+            .flatten()?;
 
-            let features: PeFeatureVector =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    ml::pe_features::extract_pe_features(&bytes)
-                }))
-                .ok()
-                .flatten()?;
-
-            Some(Sample {
-                features: features.to_array().to_vec(),
-                label,
-            })
+        Some(Sample {
+            features: features.to_array().to_vec(),
+            label,
         })
-        .collect();
+    });
 
     samples.append(&mut collected);
 
@@ -193,44 +221,41 @@ fn collect_pe_samples(dir: &Path, label: usize, samples: &mut Vec<Sample>) {
     );
 }
 
-fn collect_js_samples(dir: &Path, label: usize, samples: &mut Vec<Sample>) {
+fn collect_js_samples(dir: &Path, label: usize, samples: &mut Vec<Sample>, threads: usize) {
     let files = walk_files(dir);
     let total = files.len();
     let processed = AtomicUsize::new(0);
     let valid_start = samples.len();
 
-    let mut collected: Vec<Sample> = files
-        .par_iter()
-        .filter_map(|path| {
-            let index = processed.fetch_add(1, Ordering::Relaxed);
-            if index % 500 == 0 {
-                eprintln!(
-                    "js features label={label}: {}/{} files, {} valid samples",
-                    index, total, valid_start
-                );
+    let mut collected = extract_samples(&files, threads, |path| {
+        let index = processed.fetch_add(1, Ordering::Relaxed);
+        if index % 500 == 0 {
+            eprintln!(
+                "js features label={label}: {}/{} files, {} valid samples",
+                index, total, valid_start
+            );
+        }
+
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(err) => {
+                eprintln!("skip {}: {}", path.display(), err);
+                return None;
             }
+        };
 
-            let source = match std::fs::read_to_string(&path) {
-                Ok(source) => source,
-                Err(err) => {
-                    eprintln!("skip {}: {}", path.display(), err);
-                    return None;
-                }
-            };
+        let features: JsFeatureVector =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ml::js_features::extract_js_features(&source)
+            }))
+            .ok()
+            .flatten()?;
 
-            let features: JsFeatureVector =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    ml::js_features::extract_js_features(&source)
-                }))
-                .ok()
-                .flatten()?;
-
-            Some(Sample {
-                features: features.to_array().to_vec(),
-                label,
-            })
+        Some(Sample {
+            features: features.to_array().to_vec(),
+            label,
         })
-        .collect();
+    });
 
     samples.append(&mut collected);
 

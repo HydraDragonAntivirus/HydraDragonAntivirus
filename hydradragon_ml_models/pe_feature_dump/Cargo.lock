@@ -4198,7 +4198,6 @@ dependencies = [
  "hydradragonextractor",
  "hydradragonunicorn",
  "openedr_static",
- "rayon",
 ]
 
 [[package]]

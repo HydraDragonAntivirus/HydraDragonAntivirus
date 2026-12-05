@@ -16,19 +16,18 @@
 //! `line` is the 0-based line of the file in the list.
 
 use std::io::Write;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openedr_static::ml::features::PeFeatureVector;
 use openedr_static::ml::pe_combined::{extract_pe_features_v2, inner_of, pe_v2_feature_names, InnerSource};
 use openedr_static::ml::pe_features::extract_pe_features;
-use rayon::prelude::*;
 
 /// Emulation and archive parsing go deep; give every worker room.
 const STACK: usize = 64 * 1024 * 1024;
 
 fn main() {
     openedr_static::ml::pe_string_ml::enable_multron_training_whitelist();
-    rayon::ThreadPoolBuilder::new().stack_size(STACK).build_global().expect("thread pool");
     let worker = std::thread::Builder::new().stack_size(STACK).spawn(run).expect("work thread");
     if worker.join().is_err() {
         std::process::exit(1);
@@ -45,7 +44,6 @@ fn usage() -> ! {
 /// `u32 count` + `count x u64` records. `xorfilter_writer --build-pe-malicious-from-harvest`
 /// turns them into `pe_strings_malicious.xf`. Plain std threads, one emulation per worker.
 fn harvest_strings(list: &str, out: &str) {
-    use std::sync::Mutex;
     let text = std::fs::read_to_string(list).unwrap_or_else(|e| {
         eprintln!("cannot read file list {list}: {e}");
         std::process::exit(2);
@@ -106,6 +104,67 @@ fn harvest_strings(list: &str, out: &str) {
     );
 }
 
+/// Plain std threads, one emulation per worker (no rayon).
+fn extract(files: &[&str], v2: bool) -> Vec<(usize, Vec<f32>)> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let total = files.len();
+    let num_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(8)
+        .min(total)
+        .max(1);
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(total));
+    std::thread::scope(|s| {
+        for _ in 0..num_threads {
+            std::thread::Builder::new()
+                .stack_size(STACK)
+                .spawn_scoped(s, || {
+                    let mut local = Vec::with_capacity(512);
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(p) = files.get(i).copied() else { break };
+                        if p.is_empty() {
+                            continue;
+                        }
+                        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+                        if n % 2000 == 0 || n == total {
+                            eprintln!("  {n}/{total}");
+                        }
+                        let Ok(bytes) = std::fs::read(p) else { continue };
+                        let f = if v2 {
+                            std::panic::catch_unwind(|| extract_pe_features_v2(&bytes))
+                                .ok()
+                                .flatten()
+                                .map(|v| v.to_vec())
+                        } else {
+                            std::panic::catch_unwind(|| extract_pe_features(&bytes))
+                                .ok()
+                                .flatten()
+                                .map(|v| v.to_array().to_vec())
+                        };
+                        openedr_static::ml::pe_combined::forget_emulation();
+                        if let Some(f) = f {
+                            local.push((i, f));
+                            if local.len() >= 512 {
+                                results.lock().unwrap().append(&mut local);
+                            }
+                        }
+                    }
+                    if !local.is_empty() {
+                        results.lock().unwrap().append(&mut local);
+                    }
+                })
+                .expect("worker");
+        }
+    });
+    let mut guard = results.lock().unwrap();
+    std::mem::take(&mut *guard)
+}
+
 fn run() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     if a.first().map(String::as_str) == Some("--show") {
@@ -133,25 +192,7 @@ fn run() {
     let files: Vec<&str> = text.lines().map(str::trim).collect();
     std::panic::set_hook(Box::new(|_| {})); // malformed PE: skip the file quietly
 
-    let done = AtomicUsize::new(0);
-    let rows: Vec<(usize, Vec<f32>)> = files
-        .par_iter()
-        .enumerate()
-        .filter(|(_, p)| !p.is_empty())
-        .filter_map(|(i, p)| {
-            let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if n % 2000 == 0 {
-                eprintln!("  {n}/{}", files.len());
-            }
-            let bytes = std::fs::read(p).ok()?;
-            let f = if v2 {
-                std::panic::catch_unwind(|| extract_pe_features_v2(&bytes)).ok()??.to_vec()
-            } else {
-                std::panic::catch_unwind(|| extract_pe_features(&bytes)).ok()??.to_array().to_vec()
-            };
-            Some((i, f))
-        })
-        .collect();
+    let rows = extract(&files, v2);
 
     let mut w = std::io::BufWriter::new(std::fs::File::create(out).unwrap_or_else(|e| {
         eprintln!("cannot create {out}: {e}");
