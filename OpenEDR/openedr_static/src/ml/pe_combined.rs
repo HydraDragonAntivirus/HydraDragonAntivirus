@@ -28,14 +28,28 @@ use super::url_ml_metrics::UrlMlMetrics;
 
 /// Strings shorter than this are not counted (`pe_strings::MIN_LEN`).
 const MIN_STRING: usize = crate::pe_strings::MIN_LEN;
-/// Instructions the unpacker may run on one file (deterministic bound).
+/// Instructions the emulator may run on one file (deterministic bound): 20M, no extension.
 pub const UNPACK_MAX_INSTRUCTIONS: usize = 20_000_000;
-/// Safety stop for a file that runs very slowly per instruction (microseconds).
+/// Hard wall-clock stop (microseconds): 20 s, no extension.
 const UNPACK_TIMEOUT_US: u64 = 20_000_000;
-/// More for a run that used its budget while still unpacking (it wrote into code
-/// or allocated memory and has not run it yet): a big UPX payload needs ~100M.
-const UNPACK_EXTRA_INSTRUCTIONS: usize = 80_000_000;
-const UNPACK_EXTRA_TIMEOUT_US: u64 = 40_000_000;
+
+/// A PE is emulated only when one of these says it looks suspicious (see `emulation_reason`).
+/// Section entropy (bits per byte) at or above which a section counts as packed / encrypted.
+const EMU_ENTROPY_MIN: f64 = 6.5;
+/// Sections with less raw data than this are not judged by entropy (too noisy).
+const EMU_ENTROPY_MIN_RAW: usize = 512;
+/// Bytes read from the entry point and decoded to look at the mov / add density.
+const EMU_CODE_WINDOW: usize = 4096;
+/// Decoded instructions needed in that window before the density means anything.
+const EMU_MOVADD_MIN_INSNS: usize = 64;
+/// Share of `mov` + `add` among the decoded instructions at or above which the entry
+/// code is junk-like. Compiled code is mostly mov already: calibrate on clean files.
+const EMU_MOVADD_RATIO: f64 = 0.50;
+/// Bytes scanned at the start (and at the end, for an overlay) for script keywords.
+const EMU_SCRIPT_SCAN_BYTES: usize = 4 * 1024 * 1024;
+/// A run of base64 characters this long counts as an encoded blob.
+const EMU_B64_RUN: usize = 256;
+
 /// Inner bytes looked at (all extracted members together).
 pub(crate) const INNER_MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -156,14 +170,193 @@ pub fn has_code(data: &[u8]) -> bool {
     pe.optional_header.address_of_entry_point != 0 || pe.sections.iter().any(|s| s.characteristics & IMAGE_SCN_MEM_EXECUTE != 0)
 }
 
-/// Every PE big enough to have a packer stub is emulated: whether it was packed is
-/// decided by what the code did (`unpack`), not guessed from section names or entropy,
-/// which missed packers they did not list (PECompact, MPRESS, Enigma, ...) and took
-/// compressed resources for packing.
+/// A PE is emulated only when it looks suspicious (`emulation_reason`); a PE that
+/// looks ordinary is not run, so it costs nothing and its inner part is `none`.
 pub fn should_unpack(data: &[u8]) -> bool {
-    // Entry point 0: a resource-only DLL (`.mui` and the like). There is no code; the
-    // emulator would run the MZ header as instructions.
-    data.len() >= 0x1000 && pefile_rs::PE::parse(data).is_ok_and(|pe| pe.optional_header.address_of_entry_point != 0)
+    emulation_reason(data).is_some()
+}
+
+struct Sec {
+    name: [u8; 8],
+    vsize: usize,
+    va: usize,
+    raw_size: usize,
+    raw: usize,
+    chars: u32,
+}
+
+/// Entry point RVA and the section table, read from the headers by hand.
+fn pe_sections(data: &[u8]) -> Option<(usize, bool, Vec<Sec>)> {
+    let rd16 = |o: usize| data.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let rd32 = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    if data.get(..2)? != b"MZ" {
+        return None;
+    }
+    let pe = rd32(0x3c)?;
+    if data.get(pe..pe + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let count = rd16(pe + 6)?;
+    let opt = pe + 24;
+    let table = opt + rd16(pe + 20)?;
+    let ep = rd32(opt + 16)?;
+    let is_64 = rd16(opt)? == 0x20b;
+    let mut secs = Vec::with_capacity(count.min(96));
+    for i in 0..count.min(96) {
+        let s = table + i * 40;
+        let mut name = [0u8; 8];
+        name.copy_from_slice(data.get(s..s + 8)?);
+        secs.push(Sec { name, vsize: rd32(s + 8)?, va: rd32(s + 12)?, raw_size: rd32(s + 16)?, raw: rd32(s + 20)?, chars: rd32(s + 36)? as u32 });
+    }
+    Some((ep, is_64, secs))
+}
+
+fn shannon(b: &[u8]) -> f64 {
+    if b.is_empty() {
+        return 0.0;
+    }
+    let mut h = [0usize; 256];
+    for &x in b {
+        h[x as usize] += 1;
+    }
+    let n = b.len() as f64;
+    h.iter().filter(|&&c| c > 0).map(|&c| {
+        let p = c as f64 / n;
+        -p * p.log2()
+    }).sum()
+}
+
+/// Share of `mov` and `add` among the instructions `iced-x86` decodes from `code`, or
+/// `None` when there are too few to say. Zero padding (`add [rax], al` from `00 00`) is
+/// not counted, and decoding stops at an undecodable byte run.
+fn mov_add_ratio(code: &[u8], is_64: bool) -> Option<f64> {
+    use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic};
+    let mut dec = Decoder::new(if is_64 { 64 } else { 32 }, code, DecoderOptions::NONE);
+    let mut ins = Instruction::default();
+    let (mut total, mut hits, mut invalid) = (0usize, 0usize, 0usize);
+    while dec.can_decode() {
+        let pos = dec.position();
+        dec.decode_out(&mut ins);
+        if ins.is_invalid() {
+            invalid += 1;
+            if invalid > 8 {
+                break;
+            }
+            continue;
+        }
+        if ins.len() == 2 && code[pos] == 0 && code[pos + 1] == 0 {
+            continue;
+        }
+        total += 1;
+        hits += matches!(ins.mnemonic(), Mnemonic::Mov | Mnemonic::Add) as usize;
+    }
+    (total >= EMU_MOVADD_MIN_INSNS).then(|| hits as f64 / total as f64)
+}
+
+/// Whether any of `needles` (lowercase ASCII) is in `lower` (already lowercased), as
+/// ASCII or as UTF-16LE. Returns how many different needles were found.
+fn count_keywords(lower: &[u8], needles: &[&[u8]]) -> usize {
+    use memchr::memmem;
+    needles
+        .iter()
+        .filter(|k| {
+            let wide: Vec<u8> = k.iter().flat_map(|&c| [c, 0]).collect();
+            memmem::find(lower, k).is_some() || memmem::find(lower, &wide).is_some()
+        })
+        .count()
+}
+
+fn has_long_base64_run(hay: &[u8]) -> bool {
+    let mut run = 0usize;
+    for &b in hay {
+        if b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' {
+            run += 1;
+            if run >= EMU_B64_RUN {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+/// Script content that looks encrypted or obfuscated: two or more different
+/// decode / eval / shell keywords, or one of them next to a long base64 blob.
+fn has_obfuscated_script(data: &[u8]) -> bool {
+    const KEYWORDS: [&[u8]; 14] = [
+        b"eval(", b"fromcharcode", b"charcodeat", b"unescape(", b"atob(", b"frombase64string", b"-encodedcommand",
+        b"invoke-expression", b"iex(", b"[convert]::", b"wscript.shell", b"powershell", b"mshta", b"execute(",
+    ];
+    let n = EMU_SCRIPT_SCAN_BYTES;
+    let head = &data[..data.len().min(n)];
+    let tail = if data.len() > 2 * n { &data[data.len() - n..] } else { &[][..] };
+    // One lowercase copy per region (a few MB), then memchr's searcher per keyword.
+    let (head_l, tail_l) = (head.to_ascii_lowercase(), tail.to_ascii_lowercase());
+    let hits = KEYWORDS.iter().filter(|k| count_keywords(&head_l, &[k]) + count_keywords(&tail_l, &[k]) > 0).count();
+    hits >= 2 || (hits >= 1 && (has_long_base64_run(head) || has_long_base64_run(tail)))
+}
+
+/// Why this PE is worth emulating, or `None` to leave it alone. Cheap checks first:
+///  1. the entry point is outside every section, in a section that is not executable,
+///     writable and executable, the last section, or one with an unusual name;
+///  2. a section with entropy >= `EMU_ENTROPY_MIN` (resources are skipped: compressed
+///     resources are normal);
+///  3. too many mov / add instructions (decoded with iced-x86) at the entry point;
+///  4. encrypted or obfuscated script content in the file.
+pub fn emulation_reason(data: &[u8]) -> Option<&'static str> {
+    const EXEC: u32 = 0x2000_0000;
+    const WRITE: u32 = 0x8000_0000;
+    // Entry point 0: a resource-only DLL (`.mui` and the like). There is no code.
+    if data.len() < 0x1000 || !pefile_rs::PE::parse(data).is_ok_and(|pe| pe.optional_header.address_of_entry_point != 0) {
+        return None;
+    }
+    // Headers the hand parser cannot read: cannot judge, so keep the old behaviour.
+    let Some((ep, is_64, secs)) = pe_sections(data) else { return Some("unreadable section table") };
+    let ep_sec = secs.iter().position(|s| ep >= s.va && ep < s.va + s.vsize.max(s.raw_size));
+    match ep_sec {
+        None => return Some("entry point outside sections"),
+        Some(i) => {
+            let s = &secs[i];
+            if s.chars & EXEC == 0 {
+                return Some("entry point in non-executable section");
+            }
+            if s.chars & WRITE != 0 {
+                return Some("entry point in writable+executable section");
+            }
+            if secs.len() > 1 && i == secs.len() - 1 {
+                return Some("entry point in last section");
+            }
+            let name = String::from_utf8_lossy(&s.name).trim_end_matches('\0').to_ascii_lowercase();
+            if !matches!(name.as_str(), ".text" | "text" | "code" | ".code" | ".itext" | ".textbss") {
+                return Some("entry point in unusual section");
+            }
+        }
+    }
+    for s in &secs {
+        let name = String::from_utf8_lossy(&s.name).trim_end_matches('\0').to_ascii_lowercase();
+        if name == ".rsrc" || s.raw_size < EMU_ENTROPY_MIN_RAW {
+            continue;
+        }
+        if let Some(raw) = data.get(s.raw..s.raw.saturating_add(s.raw_size).min(data.len())) {
+            if shannon(raw) >= EMU_ENTROPY_MIN {
+                return Some("high-entropy section");
+            }
+        }
+    }
+    if let Some(s) = ep_sec.map(|i| &secs[i]) {
+        let start = s.raw.saturating_add(ep - s.va);
+        let end = start.saturating_add(EMU_CODE_WINDOW).min(s.raw.saturating_add(s.raw_size)).min(data.len());
+        if let Some(code) = data.get(start..end) {
+            if mov_add_ratio(code, is_64).is_some_and(|r| r >= EMU_MOVADD_RATIO) {
+                return Some("mov/add heavy entry code");
+            }
+        }
+    }
+    if has_obfuscated_script(data) {
+        return Some("obfuscated script content");
+    }
+    None
 }
 
 /// What is inside `data`: extracted members of an archive / installer first, else the
@@ -363,7 +556,6 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
     let _ = eng.emu_from(ep, UNPACK_TIMEOUT_US, UNPACK_MAX_INSTRUCTIONS);
-    eng.continue_unpacking(UNPACK_EXTRA_TIMEOUT_US, UNPACK_EXTRA_INSTRUCTIONS);
     let trace = eng.behavior_trace().clone();
     // Code ran from memory it wrote: in the image, or in VirtualAlloc'd memory.
     let unpacked = eng.wx_hit.is_some();
