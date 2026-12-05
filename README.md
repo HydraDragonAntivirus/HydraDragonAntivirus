@@ -141,17 +141,19 @@ Please do not run this installer if any of the following programs are already in
 
 Installing HydraDragon Antivirus on a system where these components are already installed may cause version conflicts, path issues, service conflicts, or unexpected installer behavior.
 
-### Recommended Usage
+~~### Recommended Usage~~
 
-Use this installer on:
+~~Use this installer on:~~
 
-- Fresh Windows installations
-- Clean test machines
-- Virtual machines
-- PCs without existing antivirus engine dependencies
+~~- Fresh Windows installations~~
+~~- Clean test machines~~
+~~- Virtual machines~~
+~~- PCs without existing antivirus engine dependencies~~
 
-If you already have any of the required components installed, uninstall them first or use a clean Windows environment before installing HydraDragon Antivirus.
+~~If you already have any of the required components installed, uninstall them first or use a clean Windows environment before installing HydraDragon Antivirus.~~
 
+Edit: You no longer need fresh Windows install.
+ 
 ## Important Notes & Limitations
 
 ### Project Scope
