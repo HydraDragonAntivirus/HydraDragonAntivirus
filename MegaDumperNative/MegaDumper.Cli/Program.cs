@@ -32,6 +32,10 @@ namespace Mega_Dumper
                 string outputPath = null;
                 bool waitForKey = false; // --wait to pause at the end so user can read messages
                 bool restoreFilename = true;
+                string injectDll = null;
+                string launchExe = null;
+                string launchArgs = null;
+                string launchCwd = null;
 
                 // Simple parsing loop
                 for (int i = 0; i < args.Length; i++)
@@ -71,6 +75,58 @@ namespace Mega_Dumper
                             }
                             break;
 
+                        case "--inject":
+                            if (i + 1 < args.Length)
+                            {
+                                injectDll = args[++i];
+                            }
+                            else
+                            {
+                                Console.Error.WriteLine("Error: --inject requires a DLL path.");
+                                PrintUsage();
+                                return 2;
+                            }
+                            break;
+
+                        case "--launch":
+                            if (i + 1 < args.Length)
+                            {
+                                launchExe = args[++i];
+                            }
+                            else
+                            {
+                                Console.Error.WriteLine("Error: --launch requires an executable path.");
+                                PrintUsage();
+                                return 2;
+                            }
+                            break;
+
+                        case "--args":
+                            if (i + 1 < args.Length)
+                            {
+                                launchArgs = args[++i];
+                            }
+                            else
+                            {
+                                Console.Error.WriteLine("Error: --args requires a command line string.");
+                                PrintUsage();
+                                return 2;
+                            }
+                            break;
+
+                        case "--cwd":
+                            if (i + 1 < args.Length)
+                            {
+                                launchCwd = args[++i];
+                            }
+                            else
+                            {
+                                Console.Error.WriteLine("Error: --cwd requires a directory path.");
+                                PrintUsage();
+                                return 2;
+                            }
+                            break;
+
                         case "--wait":
                             waitForKey = true;
                             break;
@@ -88,6 +144,28 @@ namespace Mega_Dumper
 
                 var logic = new Dumper();
                 logic.EnableDebuggerPrivileges();
+
+                if (!string.IsNullOrEmpty(injectDll) && !string.IsNullOrEmpty(launchExe))
+                {
+                    if (Injector.LaunchAndInject(launchExe, launchArgs, injectDll, launchCwd, out int injectedPid, out string injectError))
+                    {
+                        Console.WriteLine($"Launched {launchExe} (PID={injectedPid}) and injected {Path.GetFullPath(injectDll)}");
+                        return 0;
+                    }
+                    Console.Error.WriteLine($"Inject failed: {injectError}");
+                    return 1;
+                }
+
+                if (!string.IsNullOrEmpty(injectDll) && pid > 0)
+                {
+                    if (Injector.InjectDll((int)pid, injectDll, out string injectError))
+                    {
+                        Console.WriteLine($"Injected {Path.GetFullPath(injectDll)} into PID={pid}");
+                        return 0;
+                    }
+                    Console.Error.WriteLine($"Inject failed: {injectError}");
+                    return 1;
+                }
 
                 // Dumping a process: require both pid and output path
                 if (pid > 0 && !string.IsNullOrWhiteSpace(outputPath))
@@ -145,6 +223,12 @@ namespace Mega_Dumper
             Console.WriteLine();
             Console.WriteLine("To dump a process by its PID:");
             Console.WriteLine("  MegaDumper.exe --pid <ProcessID> --output <TargetDirectoryPath> [--no-restore-filename] [--wait]");
+            Console.WriteLine();
+            Console.WriteLine("To inject a DLL into a running process:");
+            Console.WriteLine("  MegaDumper.exe --pid <ProcessID> --inject <DllPath>");
+            Console.WriteLine();
+            Console.WriteLine("To launch a process suspended and inject a DLL before it runs:");
+            Console.WriteLine("  MegaDumper.exe --launch <ExePath> --inject <DllPath> [--args \"<arguments>\"] [--cwd <Directory>]");
             Console.WriteLine();
             Console.WriteLine("Options:");
             Console.WriteLine("  --no-restore-filename    Keep rawdump_*/vdump_* filenames and skip sorted filename restoration");
