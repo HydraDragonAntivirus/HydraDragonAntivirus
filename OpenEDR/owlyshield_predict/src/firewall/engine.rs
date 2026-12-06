@@ -4770,27 +4770,29 @@ impl FirewallEngine {
             } else {
                 (base_fw_key.clone(), None)
             };
-            if let Some(finding) = web_filter.check_cloud_firewall_nonblocking(&lookup_key, promote_key, || {
-                use base64::Engine as _;
-                let sample = &payload[..payload.len().min(4096)];
-                let payload_b64 = (!sample.is_empty())
-                    .then(|| base64::engine::general_purpose::STANDARD.encode(sample));
-                serde_json::json!({
-                    "protocol": proto_str,
-                    "ip_proto": info.ip_proto,
-                    "src_ip": info.src_ip.to_string(),
-                    "dst_ip": info.dst_ip.to_string(),
-                    "src_port": info.src_port,
-                    "dst_port": info.dst_port,
-                    "domain": dom_or_dns,
-                    "url": info.full_url.as_deref(),
-                    "payload_b64": payload_b64,
-                    "payload_len": info.size,
-                    "tcp_flags": info.tcp_flags,
-                    "ja3": info.ja3.as_deref(),
-                    "ja3s": info.ja3s.as_deref(),
+            if let Some(finding) =
+                web_filter.check_cloud_firewall_nonblocking(&lookup_key, promote_key, || {
+                    use base64::Engine as _;
+                    let sample = &payload[..payload.len().min(4096)];
+                    let payload_b64 = (!sample.is_empty())
+                        .then(|| base64::engine::general_purpose::STANDARD.encode(sample));
+                    serde_json::json!({
+                        "protocol": proto_str,
+                        "ip_proto": info.ip_proto,
+                        "src_ip": info.src_ip.to_string(),
+                        "dst_ip": info.dst_ip.to_string(),
+                        "src_port": info.src_port,
+                        "dst_port": info.dst_port,
+                        "domain": dom_or_dns,
+                        "url": info.full_url.as_deref(),
+                        "payload_b64": payload_b64,
+                        "payload_len": info.size,
+                        "tcp_flags": info.tcp_flags,
+                        "ja3": info.ja3.as_deref(),
+                        "ja3s": info.ja3s.as_deref(),
+                    })
                 })
-            }) {
+            {
                 match finding.action.as_str() {
                     "block" => {
                         should_forward = false;

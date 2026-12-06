@@ -549,7 +549,9 @@ pub fn normalize_windows_path(raw: &str) -> Option<String> {
                 "programdata" | "allusersprofile" => Some(r"C:\ProgramData"),
                 "systemroot" | "windir" => Some(r"C:\Windows"),
                 "systemdrive" => Some("C:"),
-                "commonprogramfiles" | "commonprogramw6432" => Some(r"C:\Program Files\Common Files"),
+                "commonprogramfiles" | "commonprogramw6432" => {
+                    Some(r"C:\Program Files\Common Files")
+                }
                 "commonprogramfiles(x86)" => Some(r"C:\Program Files (x86)\Common Files"),
                 "public" => Some(r"C:\Users\Public"),
                 _ => None,
@@ -736,10 +738,13 @@ mod tests {
 
     #[test]
     fn normalize_windows_path_expands_system_env_vars() {
-        let p = normalize_windows_path(r"%programfiles%\google\chrome\application\chrome.exe")
-            .unwrap();
+        let p =
+            normalize_windows_path(r"%programfiles%\google\chrome\application\chrome.exe").unwrap();
         assert!(!p.contains('%'), "path still contains env var: {p}");
-        assert!(p.to_ascii_lowercase().ends_with(r"\google\chrome\application\chrome.exe"));
+        assert!(
+            p.to_ascii_lowercase()
+                .ends_with(r"\google\chrome\application\chrome.exe")
+        );
         let w = normalize_windows_path(r"%SystemRoot%\System32\cmd.exe").unwrap();
         assert!(!w.contains('%'), "path still contains env var: {w}");
         assert!(w.to_ascii_lowercase().ends_with(r"\system32\cmd.exe"));
