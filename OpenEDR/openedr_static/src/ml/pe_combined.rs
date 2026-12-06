@@ -23,8 +23,6 @@
 
 use super::features::PeFeatureVector;
 use super::pe_features::{extract_pe_features, extract_pe_infector, extract_pe_mimicry, PeInfectorMetrics, PeMimicryMetrics};
-use super::pe_string_ml::{extract_inner_pe_string_and_url_ml, extract_shell_pe_string_and_url_ml, PeStringMlMetrics};
-use super::url_ml_metrics::UrlMlMetrics;
 
 /// Strings shorter than this are not counted (`pe_strings::MIN_LEN`).
 const MIN_STRING: usize = crate::pe_strings::MIN_LEN;
@@ -636,22 +634,20 @@ pub fn dotnet_kind(data: &[u8]) -> u8 {
 }
 
 /// Shell 65 + shell strings 3 + inner 65 + inner strings 3 + meta 4 + combined strings 3
-/// + shell / inner `dotnet_kind` + shell / inner `PeMimicryMetrics` + inner `PeStringMlMetrics` (4)
-/// + shell `PeStringMlMetrics` (4) + inner / shell `total_unique_strings_log`
-/// + inner `UrlMlMetrics` (4) + shell `UrlMlMetrics` (4)
+/// + shell / inner `dotnet_kind` + shell / inner `PeMimicryMetrics`
 /// + shell `PeInfectorMetrics` (9: file-infector traces, so a virus-infected copy and
 ///   its clean original no longer share one vector)
 /// + shell `pe_signature` (1: intact signature whose digest no longer matches the file,
 ///   i.e. changed after signing)
 /// (each block appended last, so earlier positions never move: a model trained before
 /// a block was added reads it as unused columns).
-/// `unknown_str_ratio` (inner / shell) was removed: the string filters are built from the
-/// training corpus itself, so it measured "not seen in training" and flagged unseen clean
-/// files (signed vendor .NET tools). The positions after it moved down by 2; models from
-/// before the removal must be retrained (train_pe_lgbm drops the column from old chunks).
-/// `ben_str_hits` and `mal_ben_str_ratio` (inner / shell) went the same way: they read
-/// the same corpus-built benign filter, so they measured the same thing from the other
-/// side. The positions after them moved down by 4 (185 -> 181); retrain again.
+/// `unknown_str_ratio`, `ben_str_hits`, and `mal_ben_str_ratio` were removed first
+/// (corpus-leakage features), and later all 18 remaining String ML and URL ML features
+/// (inner/shell `mal_str_hits`, `mal_str_density`, `decompiler_strings`,
+/// `unicorn_trace_strings`, `total_unique_strings_log`, `url_unwhitelisted_count_log`,
+/// `url_ml_max_prob`, `url_ml_mean_prob`, `url_ml_high_count_log`) were retired from
+/// PE v2 so they are used only in VirusKovAlyzer. Positions after them moved down by
+/// 18 (181 -> 163); `train_pe_lgbm.py` drops them from old chunks via `RETIRED_V2_FEATURES`.
 /// The unified PE model (`pe_trees.bin`) reads all of it.
 pub const PE_V2_FEATURE_COUNT: usize = 65
     + 3
@@ -661,34 +657,15 @@ pub const PE_V2_FEATURE_COUNT: usize = 65
     + 3
     + 2
     + 2 * PeMimicryMetrics::LEN
-    + 2 * PeStringMlMetrics::BASE_LEN
-    + 2 // inner / shell total_unique_strings_log
-    + 2 * UrlMlMetrics::LEN
     + PeInfectorMetrics::LEN
     + super::pe_signature::LEN;
-/// Where the shell / inner `PeMimicryMetrics` and inner / shell `PeStringMlMetrics` start in the v2 vector.
+/// Where the shell / inner `PeMimicryMetrics` and shell `PeInfectorMetrics` start in the v2 vector.
 #[cfg(test)]
 const SHELL_MIMICRY: usize = 145;
 #[cfg(test)]
 const INNER_MIMICRY: usize = SHELL_MIMICRY + PeMimicryMetrics::LEN;
 #[cfg(test)]
-const INNER_STRING_ML: usize = INNER_MIMICRY + PeMimicryMetrics::LEN;
-#[cfg(test)]
-const SHELL_STRING_ML: usize = INNER_STRING_ML + PeStringMlMetrics::BASE_LEN;
-#[cfg(test)]
-const TOTAL_UNIQUE_STR_LOG: usize = SHELL_STRING_ML + PeStringMlMetrics::BASE_LEN;
-#[cfg(test)]
-const INNER_URL_ML: usize = TOTAL_UNIQUE_STR_LOG + 2;
-#[cfg(test)]
-const SHELL_URL_ML: usize = INNER_URL_ML + UrlMlMetrics::LEN;
-#[cfg(test)]
-const SHELL_INFECTOR: usize = SHELL_URL_ML + UrlMlMetrics::LEN;
-
-/// The inner part is content (unpacked, an installer member, or its own image) and
-/// parses as a PE: its strings are scored, and the file's own string block stays zero.
-fn inner_is_content_pe(source: f32, inner_is_pe: f32) -> bool {
-    InnerSource::is_content(source) && inner_is_pe == 1.0
-}
+const SHELL_INFECTOR: usize = INNER_MIMICRY + PeMimicryMetrics::LEN;
 
 /// The v2 vector of `data`; None when the file is not a PE the v1 extractor reads or a
 /// PE without code (`has_code`).
@@ -737,34 +714,6 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
     };
     put(&mimicry(data));
     put(&inner.pe.as_deref().map_or([0.0; PeMimicryMetrics::LEN], mimicry));
-    let extra_raw = (inner.source == InnerSource::Image).then_some(data);
-    let (inner_str_ml, inner_url_ml) = inner
-        .pe
-        .as_deref()
-        .map_or_else(Default::default, |p| {
-            let _t = crate::memtrack::stage("ml:string_url_ml");
-            extract_inner_pe_string_and_url_ml(p, extra_raw, inner.trace.as_ref())
-        });
-    put(&inner_str_ml.base_array());
-    // The file's own strings: only when there is no content PE whose strings were scored
-    // above (zeros otherwise), so a file is not string-scanned twice. Training sees the
-    // same zeros on those rows. The emulator trace is the run of this file, except for an
-    // archive (its trace is of a member). Bounded like the inner bytes.
-    // The file's URLs follow the same rule (`shell_url_*` zero when `inner_url_*` is set).
-    let (shell_str_ml, shell_url_ml) = if inner_is_content_pe(inner.source as u8 as f32, inner.pe.is_some() as u8 as f32) {
-        Default::default()
-    } else {
-        let trace = inner.trace.as_ref().filter(|_| inner.source != InnerSource::Extracted);
-        let _t = crate::memtrack::stage("ml:string_url_ml");
-        extract_shell_pe_string_and_url_ml(&data[..data.len().min(INNER_MAX_BYTES)], trace)
-    };
-    put(&shell_str_ml.base_array());
-    put(&[
-        inner_str_ml.total_unique_strings_log,
-        shell_str_ml.total_unique_strings_log,
-    ]);
-    put(&inner_url_ml.to_array());
-    put(&shell_url_ml.to_array());
     put(&{
         let _t = crate::memtrack::stage("ml:pe_header_features");
         extract_pe_infector(data).unwrap_or_default().to_array()
@@ -806,14 +755,6 @@ pub fn pe_v2_feature_names() -> Vec<String> {
     n.extend(["shell_is_dotnet", "inner_is_dotnet"].map(String::from));
     n.extend(PeMimicryMetrics::NAMES.iter().map(|s| format!("shell_{s}")));
     n.extend(PeMimicryMetrics::NAMES.iter().map(|s| format!("inner_{s}")));
-    n.extend(PeStringMlMetrics::BASE_NAMES.iter().map(|s| format!("inner_{s}")));
-    n.extend(PeStringMlMetrics::BASE_NAMES.iter().map(|s| format!("shell_{s}")));
-    n.extend([
-        "inner_total_unique_strings_log",
-        "shell_total_unique_strings_log",
-    ].map(String::from));
-    n.extend(UrlMlMetrics::NAMES.iter().map(|s| format!("inner_{s}")));
-    n.extend(UrlMlMetrics::NAMES.iter().map(|s| format!("shell_{s}")));
     n.extend(PeInfectorMetrics::NAMES.iter().map(|s| format!("shell_{s}")));
     n.extend(super::pe_signature::NAMES.iter().map(|s| format!("shell_{s}")));
     n
@@ -876,25 +817,29 @@ mod tests {
         assert_eq!(names[143], "shell_is_dotnet");
         assert_eq!(names[SHELL_MIMICRY], "shell_code_to_import_ratio");
         assert_eq!(names[INNER_MIMICRY], "inner_code_to_import_ratio");
-        assert_eq!(names[INNER_STRING_ML], "inner_mal_str_hits");
-        assert_eq!(names[SHELL_STRING_ML], "shell_mal_str_hits");
         assert_eq!(names[136], "inner_source");
         assert_eq!(names[137], "inner_is_pe");
-        assert_eq!(names[160], "shell_unicorn_trace_strings");
-        assert_eq!(names[TOTAL_UNIQUE_STR_LOG], "inner_total_unique_strings_log");
-        assert_eq!(names[162], "shell_total_unique_strings_log");
-        for removed in ["unknown_str_ratio", "ben_str_hits", "mal_ben_str_ratio"] {
-            assert!(!names.iter().any(|n| n.contains(removed)), "{removed} removed: leaks the training corpus");
+        for removed in [
+            "unknown_str_ratio",
+            "ben_str_hits",
+            "mal_ben_str_ratio",
+            "mal_str_hits",
+            "mal_str_density",
+            "decompiler_strings",
+            "unicorn_trace_strings",
+            "total_unique_strings_log",
+            "url_unwhitelisted_count_log",
+            "url_ml_max_prob",
+            "url_ml_mean_prob",
+            "url_ml_high_count_log",
+        ] {
+            assert!(!names.iter().any(|n| n.contains(removed)), "{removed} removed from PE ML");
         }
-        assert_eq!(PE_V2_FEATURE_COUNT, 181);
-        assert_eq!(INNER_URL_ML, 163);
-        assert_eq!(names[INNER_URL_ML], "inner_url_unwhitelisted_count_log");
-        assert_eq!(names[SHELL_URL_ML], "shell_url_unwhitelisted_count_log");
-        assert_eq!(names[SHELL_INFECTOR - 1], "shell_url_ml_high_count_log");
-        assert_eq!(SHELL_INFECTOR, 171);
+        assert_eq!(PE_V2_FEATURE_COUNT, 163);
+        assert_eq!(SHELL_INFECTOR, 153);
         assert_eq!(names[SHELL_INFECTOR], "shell_inf_ep_section_position");
-        assert_eq!(names[179], "shell_inf_overlay_pe_share");
-        assert_eq!(names[180], "shell_signature_tampered");
+        assert_eq!(names[161], "shell_inf_overlay_pe_share");
+        assert_eq!(names[162], "shell_signature_tampered");
         assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_signature_tampered");
         assert_eq!(pe_v2_feature_names_static().len(), PE_V2_FEATURE_COUNT);
         assert!(extract_pe_features_v2(b"not a pe").is_none());

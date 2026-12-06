@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 HydraDragon Pure ONNX Scanner - Zero Automata, Instant Inference.
-PE (unified v2 vector with Multron Dynamic String WL + yarGen .xf + Unicorn + Disassembler)
-+ Generic Whole-Buffer (20) + JS (51) + APK (24) + URL (32) + Master (8) -> all ONNX.
+PE (unified v2 vector with Unicorn + Disassembler)
++ Generic Whole-Buffer (20) + JS (48) + APK (52) + URL (32) + Master (8) -> all ONNX.
 """
 
 import csv
@@ -17,7 +17,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(BASE_DIR), "OpenEDR", "openedr_web", "tools"))
 
-from train_pe_lgbm import PE_DUMP_EXE, UNICORN_DIR, PE_STRING_ML_NAMES  # noqa: E402 (after sys.path.insert)
+from train_pe_lgbm import PE_DUMP_EXE, UNICORN_DIR  # noqa: E402 (after sys.path.insert)
 from train_js_lgbm import extract_js_features_from_source  # noqa: E402 (after sys.path.insert)
 from train_url_lgbm import extract_url_features  # noqa: E402 (after sys.path.insert)
 from train_generic_lgbm import featurize_buffer  # noqa: E402 (after sys.path.insert)
@@ -70,7 +70,7 @@ def predict_prob(kind, feats):
 
 
 def evaluate_pe_v2(filepath: str):
-    """Runs pe_feature_dump.exe --v2 (Unicorn + Disassembler + Multron Dynamic String WL + yarGen .xf)
+    """Runs pe_feature_dump.exe --v2 (Unicorn + Disassembler)
     and predicts with the unified pe_model.onnx on the full v2 feature vector."""
     if not filepath or not os.path.isfile(filepath) or not os.path.isfile(PE_DUMP_EXE):
         return None
@@ -94,8 +94,7 @@ def evaluate_pe_v2(filepath: str):
             row = [float(v) for v in row_raw[1:]]
 
     prob = predict_prob("pe", row)
-    str_metrics = {n: row[names.index(f"inner_{n}")] for n in PE_STRING_ML_NAMES if f"inner_{n}" in names}
-    return {"kind": "pe_v2", "prob": prob, "str_metrics": str_metrics}
+    return {"kind": "pe_v2", "prob": prob}
 
 
 def detect_type(data: bytes, path: str):
@@ -150,8 +149,6 @@ def scan_bytes_pure_onnx(data: bytes, path_hint=""):
             v2_info = evaluate_pe_v2(path_hint)
             if v2_info is not None:
                 detail[v2_info["kind"]] = v2_info["prob"]
-                if v2_info["str_metrics"]:
-                    detail["inner_string_ml"] = v2_info["str_metrics"]
                 pe_prob = v2_info["prob"]
     elif ftype == "apk":
         try:
@@ -287,15 +284,6 @@ def scan_file_pure_onnx(target_path, model_path=None):
         f"Gen:{r['experts']['generic']*100:.1f}% JS:{r['experts']['js']*100:.1f}% "
         f"APK:{r['experts']['apk']*100:.1f}% URL:{r['experts']['url']*100:.1f}%)"
     )
-    if "inner_string_ml" in r["detail"]:
-        sm = r["detail"]["inner_string_ml"]
-        print(
-            f" INNER STR ML: mal_hits={sm.get('mal_str_hits', 0):.2f} "
-            f"ben_hits={sm.get('ben_str_hits', 0):.2f} "
-            f"ratio={sm.get('mal_ben_str_ratio', 0):.3f} "
-            f"decomp={sm.get('decompiler_strings', 0):.2f} "
-            f"unicorn={sm.get('unicorn_trace_strings', 0):.2f}"
-        )
     print("=" * 70)
     return r
 

@@ -7,8 +7,7 @@
 //! `files.lst` is a UTF-8 list of files, one path per line (train_pe_lgbm.py writes one
 //! per feature chunk). Calls openedr_static's `extract_pe_features` (v1) or
 //! `extract_pe_features_v2` (v2: the content an archive / installer holds or a packed PE
-//! unpacks to, kept apart from the shell, plus ASCII / UTF-16LE string counts over both,
-//! string ML and the whitelist-gated URL ML blocks `inner_url_*` / `shell_url_*`;
+//! unpacks to, kept apart from the shell, plus ASCII / UTF-16LE string counts over both;
 //! see openedr_static/src/ml/pe_combined.rs), so the features the model learns from are
 //! byte for byte what the engine computes at scan time. Files the extractor rejects
 //! (not a PE) are left out.
@@ -27,7 +26,6 @@ use openedr_static::ml::pe_features::extract_pe_features;
 const STACK: usize = 64 * 1024 * 1024;
 
 fn main() {
-    openedr_static::ml::pe_string_ml::enable_multron_training_whitelist();
     let worker = std::thread::Builder::new().stack_size(STACK).spawn(run).expect("work thread");
     if worker.join().is_err() {
         std::process::exit(1);
@@ -44,6 +42,7 @@ fn usage() -> ! {
 /// `u32 count` + `count x u64` records. `xorfilter_writer --build-pe-malicious-from-harvest`
 /// turns them into `pe_strings_malicious.xf`. Plain std threads, one emulation per worker.
 fn harvest_strings(list: &str, out: &str) {
+    openedr_static::ml::pe_string_ml::enable_multron_training_whitelist();
     let text = std::fs::read_to_string(list).unwrap_or_else(|e| {
         eprintln!("cannot read file list {list}: {e}");
         std::process::exit(2);

@@ -254,19 +254,6 @@ impl StaticEngine {
             }};
         }
 
-        // The PE string ML filters (pe_strings_benign.xf is ~0.6 GB) load once per
-        // process. Started here in the background, so the first PE scan does not wait
-        // for them (on a slow disk that was over a minute charged to one file's scan).
-        // A scan that comes before they are ready waits only for the rest of the load.
-        static STRING_FILTERS_WARMUP: std::sync::Once = std::sync::Once::new();
-        STRING_FILTERS_WARMUP.call_once(|| {
-            let _ = std::thread::Builder::new().name("pe-string-filters".into()).spawn(|| {
-                let t0 = std::time::Instant::now();
-                let _ = crate::ml::pe_string_ml::PeStringMlEngine::global();
-                diagnostics::log("init-step", &format!("pe_string_filters={}ms (background)", t0.elapsed().as_millis()));
-            });
-        });
-
         let database_dir = base.join("database");
         let rules_dir = if base.join("yara_rules").is_dir() {
             base.join("yara_rules")
@@ -1343,6 +1330,24 @@ impl StaticEngine {
                 append_string_breakdown(&mut m, b, k);
             }
             out.push(m);
+        } else if is_pe {
+            if let Some(b) = &string_breakdown {
+                let mut m = MatchExplain {
+                    engine: "HydraDragonML",
+                    score: 0.85,
+                    rule: "ML.PE.StringsInfo".to_string(),
+                    kind: "PE inner/decompiled strings (analyst view)".to_string(),
+                    source: None,
+                    line: None,
+                    definition: None,
+                    object_path: None,
+                    view: None,
+                    evidence: Vec::new(),
+                    ranges: Vec::new(),
+                };
+                append_string_breakdown(&mut m, b, "PE");
+                out.push(m);
+            }
         } else if is_js_content(data) {
             if let Some(b) = &string_breakdown {
                 let mut m = MatchExplain {
@@ -1458,16 +1463,10 @@ impl StaticEngine {
         // 3. HydraDragonSig (strings + PE imports/exports/sections + behavior trace)
         let strings = pe_strings::extract_strings(pe_strings::decompile_slice(bytes));
         // ML results for the rules (hydradragonsig FORMAT.md section 9), only when a loaded
-        // rule reads one: scoring the file's URLs is not free.
+        // rule reads one (URL ML is reserved for VirusKovAlyzer only).
         let ml_results: Vec<(String, f64)> = if self.string_rules.wants_ml() {
             let p = hydradragonsig::report::ML_FEATURE_PREFIX;
-            let url = crate::ml::url_ml_metrics::url_ml_metrics_of_strings(strings.iter().map(String::as_str));
-            let mut v = vec![
-                (format!("{p}url_unwhitelisted_count_log"), url.url_unwhitelisted_count_log as f64),
-                (format!("{p}url_max_prob"), url.url_ml_max_prob as f64),
-                (format!("{p}url_mean_prob"), url.url_ml_mean_prob as f64),
-                (format!("{p}url_high_count_log"), url.url_ml_high_count_log as f64),
-            ];
+            let mut v = Vec::new();
             if let Some(prob) = pe_prob {
                 v.push((format!("{p}pe_probability"), prob as f64));
             }

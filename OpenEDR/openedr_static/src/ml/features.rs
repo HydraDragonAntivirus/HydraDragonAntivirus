@@ -347,22 +347,14 @@ pub struct JsFeatureVector {
     pub avg_identifier_length: f32,
     pub suspicious_naming: f32,
     pub random_like_identifiers: f32,
-    pub mal_str_hits: f32,
-    pub mal_str_density: f32,
     pub deob_modifications: f32,
     pub deob_unpacked: f32,
-    pub total_unique_strings_log: f32,
-    /// URL ML block (`super::url_ml_metrics::UrlMlMetrics`), indices 51..=54.
-    pub url_unwhitelisted_count_log: f32,
-    pub url_ml_max_prob: f32,
-    pub url_ml_mean_prob: f32,
-    pub url_ml_high_count_log: f32,
 }
 
 impl JsFeatureVector {
-    pub const LEN: usize = 55;
+    pub const LEN: usize = 48;
     /// Feature names in `to_array` order (for ML explanations).
-    pub const NAMES: [&'static str; 55] = [
+    pub const NAMES: [&'static str; 48] = [
         "file_size",
         "entropy",
         "function_count",
@@ -409,15 +401,8 @@ impl JsFeatureVector {
         "avg_identifier_length",
         "suspicious_naming",
         "random_like_identifiers",
-        "mal_str_hits",
-        "mal_str_density",
         "deob_modifications",
         "deob_unpacked",
-        "total_unique_strings_log",
-        "url_unwhitelisted_count_log",
-        "url_ml_max_prob",
-        "url_ml_mean_prob",
-        "url_ml_high_count_log",
     ];
 
     pub fn to_array(&self) -> [f32; Self::LEN] {
@@ -468,15 +453,8 @@ impl JsFeatureVector {
             self.avg_identifier_length,
             self.suspicious_naming,
             self.random_like_identifiers,
-            self.mal_str_hits,
-            self.mal_str_density,
             self.deob_modifications,
             self.deob_unpacked,
-            self.total_unique_strings_log,
-            self.url_unwhitelisted_count_log,
-            self.url_ml_max_prob,
-            self.url_ml_mean_prob,
-            self.url_ml_high_count_log,
         ]
     }
 
@@ -530,15 +508,8 @@ impl JsFeatureVector {
             ("avg_identifier_length", self.avg_identifier_length),
             ("suspicious_naming", self.suspicious_naming),
             ("random_like_identifiers", self.random_like_identifiers),
-            ("mal_str_hits", self.mal_str_hits),
-            ("mal_str_density", self.mal_str_density),
             ("deob_modifications", self.deob_modifications),
             ("deob_unpacked", self.deob_unpacked),
-            ("total_unique_strings_log", self.total_unique_strings_log),
-            ("url_unwhitelisted_count_log", self.url_unwhitelisted_count_log),
-            ("url_ml_max_prob", self.url_ml_max_prob),
-            ("url_ml_mean_prob", self.url_ml_mean_prob),
-            ("url_ml_high_count_log", self.url_ml_high_count_log),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
@@ -828,25 +799,18 @@ mod tests {
             avg_identifier_length: 46.0,
             suspicious_naming: 47.0,
             random_like_identifiers: 48.0,
-            mal_str_hits: 49.0,
-            mal_str_density: 52.0,
             deob_modifications: 53.0,
             deob_unpacked: 54.0,
-            total_unique_strings_log: 56.0,
-            url_unwhitelisted_count_log: 57.0,
-            url_ml_max_prob: 0.75,
-            url_ml_mean_prob: 0.5,
-            url_ml_high_count_log: 58.0,
         };
         let map = f.to_map();
         assert_eq!(map.len(), JsFeatureVector::LEN);
         assert_eq!(map["entropy"], 7.5);
         assert_eq!(map["is_obfuscated"], 0.0);
         assert_eq!(map["suspicious_score"], 28.0);
-        assert_eq!(map["total_unique_strings_log"], 56.0);
-        assert_eq!(map["url_ml_max_prob"], 0.75);
-        assert_eq!(map["url_ml_high_count_log"], 58.0);
-        assert_eq!(JsFeatureVector::NAMES[51], "url_unwhitelisted_count_log");
-        assert_eq!(f.to_array()[54], 58.0);
+        assert_eq!(map["deob_modifications"], 53.0);
+        assert_eq!(map["deob_unpacked"], 54.0);
+        assert_eq!(JsFeatureVector::NAMES[46], "deob_modifications");
+        assert_eq!(JsFeatureVector::NAMES[47], "deob_unpacked");
+        assert_eq!(f.to_array()[47], 54.0);
     }
 }

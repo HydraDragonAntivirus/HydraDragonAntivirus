@@ -102,13 +102,8 @@ JS_FEATURE_NAMES = [
     "blank_lines", "avg_line_length", "max_line_length", "cyclomatic_complexity", "total_identifiers",
     "short_identifiers", "long_identifiers", "avg_identifier_length", "suspicious_naming",
     "random_like_identifiers",
-    # No ben_str_hits / mal_ben_str_ratio / unknown_str_ratio: the benign string filter is
-    # built from the training corpus, so they measured "seen in training".
-    "mal_str_hits", "mal_str_density",
-    "deob_modifications", "deob_unpacked", "total_unique_strings_log",
-    # 51..54: URL ML (url_ml_metrics.rs): whitelist-gated url_trees.bin scores of the
-    # script's URLs (raw source, deobfuscated code, decoded string literals).
-    "url_unwhitelisted_count_log", "url_ml_max_prob", "url_ml_mean_prob", "url_ml_high_count_log",
+    # String ML and URL ML features were retired (used only in VirusKovAlyzer).
+    "deob_modifications", "deob_unpacked",
 ]
 
 

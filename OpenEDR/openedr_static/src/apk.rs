@@ -13,12 +13,11 @@
 use std::collections::HashSet;
 
 /// Tree-model feature count. Features 0..23 are frozen for full backward compatibility
-/// with existing 24-feature forests; features 24..54 provide deep Dalvik API invocation,
-/// native ELF symbols, protector detection, and XOR filter String ML metrics; features
-/// 55..58 are the URL ML block (`crate::ml::url_ml_metrics::UrlMlMetrics`).
-/// No benign-filter features (ben_str_hits, mal_ben_str_ratio, unknown_str_ratio): the
-/// filter is built from the training corpus, so they measured "seen in training".
-pub const APK_TREE_FEATURE_COUNT: usize = 59;
+/// with existing 24-feature forests; features 24..51 provide native ELF symbols,
+/// manifest permissions, deep Dalvik API invocation, and packaging/protector signals.
+/// String ML and URL ML features were retired from the APK model so they are used
+/// only in VirusKovAlyzer.
+pub const APK_TREE_FEATURE_COUNT: usize = 52;
 
 pub const APK_TREE_FEATURE_NAMES: [&str; APK_TREE_FEATURE_COUNT] = [
     // 0..23: Original frozen features
@@ -82,17 +81,6 @@ pub const APK_TREE_FEATURE_NAMES: [&str; APK_TREE_FEATURE_COUNT] = [
     "has_hidden_payload_in_assets",
     "is_protector_packed",
     "has_non_standard_dex",
-
-    // 52..54: String ML & Threat density metrics
-    "mal_str_hits",
-    "mal_str_density",
-    "total_unique_strings_log",
-
-    // 55..58: URL ML (whitelist-gated `url_trees.bin` scores of embedded URLs)
-    "url_unwhitelisted_count_log",
-    "url_ml_max_prob",
-    "url_ml_mean_prob",
-    "url_ml_high_count_log",
 ];
 
 /// Per-entry / total decompression caps so a hostile 200 MB APK cannot OOM
@@ -464,7 +452,7 @@ pub fn parse_dex_method_signatures(buf: &[u8], strings: &[String]) -> Vec<String
     methods
 }
 
-pub fn parse_elf_strings_and_symbols(buf: &[u8], out: &mut Vec<String>) -> Option<(bool, bool, bool, bool, usize, usize, usize)> {
+pub fn parse_elf_strings_and_symbols(buf: &[u8], mut out: Option<&mut Vec<String>>) -> Option<(bool, bool, bool, bool, usize, usize, usize)> {
     if buf.len() < 0x34 || &buf[0..4] != b"\x7fELF" {
         return None;
     }
@@ -498,8 +486,10 @@ pub fn parse_elf_strings_and_symbols(buf: &[u8], out: &mut Vec<String>) -> Optio
                             imported += 1;
                             suspicious += 1;
                         }
-                        if out.len() < 15_000 {
-                            out.push(s.to_string());
+                        if let Some(ref mut v) = out {
+                            if v.len() < 15_000 {
+                                v.push(s.to_string());
+                            }
                         }
                     }
                 }
@@ -997,9 +987,8 @@ fn profile_apk(apk: &[u8]) -> Option<ApkProfile> {
 
 /// Our own tree-model feature vector (59 features).
 /// Features 0..23 preserve exact parity with the original 24-feature forest;
-/// features 24..54 provide native ELF, manifest high-risk permissions, Dalvik API calls,
-/// protector signals, and pure XOR filter String ML metrics; features 55..58 score the
-/// non-whitelisted URLs of the DEX / ELF / manifest strings with the URL model.
+/// features 24..51 provide native ELF, manifest high-risk permissions, Dalvik API calls,
+/// and packaging/protector signals.
 pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
     let p = profile_apk(apk)?;
     let ratio = if p.uncomp_total > 0 {
@@ -1046,8 +1035,6 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
     let mut is_protector = 0.0f32;
     let mut has_non_standard_dex = 0.0f32;
 
-    let mut all_strings = Vec::new();
-
     if let Ok(extracted) = hydradragonextractor::extract_archive_from_bytes(apk, true) {
         for e in &extracted {
             let l = e.name.to_ascii_lowercase();
@@ -1086,11 +1073,9 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
                         if m.contains("getInstalledPackages") || m.contains("getInstalledApplications") { api_pkg_manager += 1; }
                         if m.contains("su") || m.contains("isDebuggerConnected") { api_anti_debug += 1; }
                     }
-                    all_strings.extend(methods);
-                    all_strings.extend(strs);
                 }
             } else if l.starts_with("lib/") && l.ends_with(".so") {
-                if let Some((arm64, arm32, x86, x86_64, exp_jni, imp, susp)) = parse_elf_strings_and_symbols(&e.data, &mut all_strings) {
+                if let Some((arm64, arm32, x86, x86_64, exp_jni, imp, susp)) = parse_elf_strings_and_symbols(&e.data, None) {
                     if arm64 { has_arm64 = 1.0; }
                     if arm32 { has_arm32 = 1.0; }
                     if x86 { has_x86 = 1.0; }
@@ -1108,26 +1093,9 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
                 if text.contains("android.permission.request_install_packages") { perm_install = 1.0; }
                 if text.contains("android.permission.read_phone_state") { perm_phone_state = 1.0; }
                 if text.contains("android.permission.write_external_storage") { perm_storage = 1.0; }
-
-                if let Some(pool) = parse_axml_string_pool_from_bytes(&e.data) {
-                    all_strings.extend(pool);
-                }
             }
         }
     }
-
-    // URL ML metrics over the same strings (taken before they move into the filter pass):
-    let url_ml = crate::ml::url_ml_metrics::url_ml_metrics_of_strings(all_strings.iter().map(String::as_str));
-
-    // String ML filter metrics:
-    let (mal_hits, mal_density, tot_log) = if !all_strings.is_empty() {
-        let str_breakdown = crate::ml::pe_string_ml::classify_string_list(all_strings);
-        let mal_f = str_breakdown.malicious.len() as f32;
-        let tot_f = str_breakdown.total_unique as f32;
-        (ln1p(mal_f), mal_f / (tot_f + 1.0), ln1p(tot_f))
-    } else {
-        (0.0, 0.0, 0.0)
-    };
 
     Some([
         // 0..23 (Frozen original features)
@@ -1191,17 +1159,6 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
         hidden_payload_assets,
         is_protector,
         has_non_standard_dex,
-
-        // 52..54: String ML & Threat density metrics
-        mal_hits,
-        mal_density,
-        tot_log,
-
-        // 55..58: URL ML
-        url_ml.url_unwhitelisted_count_log,
-        url_ml.url_ml_max_prob,
-        url_ml.url_ml_mean_prob,
-        url_ml.url_ml_high_count_log,
     ])
 }
 
@@ -1298,7 +1255,7 @@ pub fn apk_deobfuscated_string_breakdown(apk_data: &[u8]) -> Option<crate::ml::p
                 }
             }
         } else if l.starts_with("lib/") && l.ends_with(".so") {
-            parse_elf_strings_and_symbols(data, &mut candidates);
+            parse_elf_strings_and_symbols(data, Some(&mut candidates));
         }
     }
 
@@ -1662,11 +1619,20 @@ pub(crate) mod test_helpers {
         assert_eq!(f[3], 1.0);
         assert_eq!(f[18], 1.0);
         assert_eq!(f[19], 1.0);
-        // no URLs in the test APK: the URL ML block is all zeros.
-        assert_eq!(&f[55..59], &[0.0; 4]);
-        assert_eq!(APK_TREE_FEATURE_NAMES[55], "url_unwhitelisted_count_log");
-        assert_eq!(APK_TREE_FEATURE_NAMES[58], "url_ml_high_count_log");
-        for removed in ["ben_str_hits", "mal_ben_str_ratio", "unknown_str_ratio"] {
+        assert_eq!(APK_TREE_FEATURE_COUNT, 52);
+        assert_eq!(APK_TREE_FEATURE_NAMES[51], "has_non_standard_dex");
+        for removed in [
+            "mal_str_hits",
+            "mal_str_density",
+            "total_unique_strings_log",
+            "url_unwhitelisted_count_log",
+            "url_ml_max_prob",
+            "url_ml_mean_prob",
+            "url_ml_high_count_log",
+            "ben_str_hits",
+            "mal_ben_str_ratio",
+            "unknown_str_ratio",
+        ] {
             assert!(!APK_TREE_FEATURE_NAMES.contains(&removed), "{removed} removed");
         }
         // garbage is not an APK profile.

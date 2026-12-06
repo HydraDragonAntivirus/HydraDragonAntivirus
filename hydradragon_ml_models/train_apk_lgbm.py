@@ -114,19 +114,6 @@ APK_FEATURE_NAMES = [
     "has_hidden_payload_in_assets",
     "is_protector_packed",
     "has_non_standard_dex",
-
-    # 52..54: String ML & Threat density metrics (no ben_str_hits / mal_ben_str_ratio /
-    # unknown_str_ratio: the benign string filter is built from the training corpus, so
-    # they measured "seen in training")
-    "mal_str_hits",
-    "mal_str_density",
-    "total_unique_strings_log",
-
-    # 55..58: URL ML (url_ml_metrics.rs)
-    "url_unwhitelisted_count_log",
-    "url_ml_max_prob",
-    "url_ml_mean_prob",
-    "url_ml_high_count_log",
 ]
 
 

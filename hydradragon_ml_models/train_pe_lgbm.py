@@ -415,6 +415,16 @@ RETIRED_V2_FEATURES = {
     "inner_unknown_str_ratio", "shell_unknown_str_ratio",
     "inner_ben_str_hits", "shell_ben_str_hits",
     "inner_mal_ben_str_ratio", "shell_mal_ben_str_ratio",
+    # String ML and URL ML retired from file ML models (used only in VirusKovAlyzer).
+    "inner_mal_str_hits", "shell_mal_str_hits",
+    "inner_mal_str_density", "shell_mal_str_density",
+    "inner_decompiler_strings", "shell_decompiler_strings",
+    "inner_unicorn_trace_strings", "shell_unicorn_trace_strings",
+    "inner_total_unique_strings_log", "shell_total_unique_strings_log",
+    "inner_url_unwhitelisted_count_log", "shell_url_unwhitelisted_count_log",
+    "inner_url_ml_max_prob", "shell_url_ml_max_prob",
+    "inner_url_ml_mean_prob", "shell_url_ml_mean_prob",
+    "inner_url_ml_high_count_log", "shell_url_ml_high_count_log",
 }
 
 
@@ -627,21 +637,6 @@ def extract_chunks_to_disk(file_list, executor, label_name, label_val, chunk_dir
 # chunks dumped before they existed simply lack them).
 PE_MIMICRY_NAMES = ("code_to_import_ratio", "compiler_dissonance_flag",
                     "non_standard_section_entropy_max", "fake_debug_directory_flag")
-
-# pe_string_ml.rs PeStringMlMetrics::NAMES: inner_ over the unpacked/content PE for the inner model,
-# shell_ over the file itself for the shell model (chunks dumped before shell_ existed lack them).
-# Uses Multron Server dynamic string whitelist (C:\Users\semae\OneDrive\Belgeler\stringwhitelist)
-# + ALL yarGen benign/malicious DBs + Unicorn trace + Disassembler strings.
-PE_STRING_ML_NAMES = ("mal_str_hits", "mal_str_density", "decompiler_strings",
-                      "unicorn_trace_strings", "total_unique_strings_log")
-
-# url_ml_metrics.rs UrlMlMetrics::NAMES: inner_url_* (169..172) over the inner PE's bytes,
-# decompiler and Unicorn trace strings; shell_url_* (173..176) over the file itself, only when
-# there is no content PE (zeros otherwise, like shell_ string ML). Embedded URLs are scored by
-# url_trees.bin after the URL whitelist (CIDR + Tranco url_whitelist.xf + url_threat_rules.yaml);
-# they are model features only, never a verdict on their own.
-PE_URL_ML_NAMES = ("url_unwhitelisted_count_log", "url_ml_max_prob",
-                   "url_ml_mean_prob", "url_ml_high_count_log")
 
 
 def read_excluded_rows(path):

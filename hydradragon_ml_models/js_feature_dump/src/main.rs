@@ -9,7 +9,7 @@
 //! Uses openedr_static's `extract_js_features`, so the features train_js_lgbm.py learns from
 //! are byte for byte what the engine computes at scan time. Files the extractor rejects
 //! (not valid JS) are skipped, as in the engine.
-//! Output: CSV with `label,path,<63 features>` (label 1 = malicious).
+//! Output: CSV with `label,path,<48 features>` (label 1 = malicious).
 //!
 //! Pure standard library parallelism (no rayon).
 
@@ -128,8 +128,6 @@ fn extract(files: &[PathBuf], label: u8) -> Vec<(u8, String, [f32; JsFeatureVect
 }
 
 fn main() {
-    // Enable the Multron disk whitelist during training extraction:
-    openedr_static::ml::pe_string_ml::enable_multron_training_whitelist();
     let worker = std::thread::Builder::new().stack_size(STACK).spawn(run).expect("work thread");
     if worker.join().is_err() {
         std::process::exit(1);

@@ -268,12 +268,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if !args.archive {
             eprintln!(
-                "[handoff] engine ready after {} s; waiting for PE string filters, kept index, datasets, archived, string whitelist and stats before hand-over",
+                "[handoff] engine ready after {} s; waiting for kept index, datasets, archived, string whitelist, firewall rules and stats before hand-over",
                 waited.elapsed().as_secs()
             );
             let eng = Arc::clone(&engine);
             if let Err(e) = tokio::task::spawn_blocking(move || {
-                let _ = openedr_static::ml::pe_string_ml::PeStringMlEngine::global();
                 eng.ensure_kept_index();
                 if let Some(h) = standby_dataset {
                     let _ = h.join();
