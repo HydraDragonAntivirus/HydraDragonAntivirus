@@ -441,8 +441,7 @@ pub fn query_cloud_firewall(packet: &serde_json::Value) -> Option<CloudFirewallV
             let h = GetModuleHandleW(PCWSTR(wide.as_ptr()))
                 .or_else(|_| LoadLibraryW(PCWSTR(wide.as_ptr())))
                 .ok()?;
-            let check_proc =
-                GetProcAddress(h, PCSTR(b"openedr_cloud_check_firewall\0".as_ptr()))?;
+            let check_proc = GetProcAddress(h, PCSTR(b"openedr_cloud_check_firewall\0".as_ptr()))?;
             let free_proc = GetProcAddress(h, PCSTR(b"openedr_cloud_free_string\0".as_ptr()))?;
             Some((
                 std::mem::transmute::<_, CheckFwFn>(check_proc),

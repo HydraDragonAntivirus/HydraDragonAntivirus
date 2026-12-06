@@ -890,13 +890,12 @@ async fn handle_proxy_request(
             "http_referer": referer,
             "http_request_body": &req_body_sample,
         });
-        let verdict = tokio::task::spawn_blocking(move || {
-            super::web_filter::query_cloud_firewall(&req_json)
-        })
-        .await
-        .ok()
-        .flatten()
-        .filter(|v| v.matched);
+        let verdict =
+            tokio::task::spawn_blocking(move || super::web_filter::query_cloud_firewall(&req_json))
+                .await
+                .ok()
+                .flatten()
+                .filter(|v| v.matched);
         let mut b = false;
         let mut override_body: Option<String> = None;
         if let Some(v) = verdict {
