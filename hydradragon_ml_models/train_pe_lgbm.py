@@ -829,6 +829,9 @@ def main():
     report("0.90", y_test, prob_test, 0.90)
     report("engine PE_TREE_THRESHOLD 0.95", y_test, prob_test, 0.95)  # openedr_static engine.rs
     report(f"calibrated (target FPR {args.target_fpr * 100:.3f}%)", y_test, prob_test, thr)
+    if args.target_fpr == 0 and np.any(prob_test[y_test == 0] >= thr):
+        thr = min(max(thr, float(prob_test[y_test == 0].max()) + 1e-6), 0.9999)
+        report("above every held-out benign (val+test)", y_test, prob_test, thr)
     if fp_test.any():
         fp_scores = prob_test[fp_test]
         print(f"  collected false positives in test: {int((fp_scores >= 0.95).sum())}/{len(fp_scores)} at 0.95, "

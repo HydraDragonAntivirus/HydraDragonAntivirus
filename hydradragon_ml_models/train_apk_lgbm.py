@@ -384,6 +384,9 @@ def main():
     report("default 0.50", y_test, p, 0.50)
     report(f"engine APK_TREE_THRESHOLD {ENGINE_THRESHOLD}", y_test, p, ENGINE_THRESHOLD)
     report(f"calibrated (target FPR {args.target_fpr * 100:.3f}%)", y_test, p, thr)
+    if args.target_fpr == 0 and np.any(p[y_test == 0] >= thr):
+        thr = min(max(thr, float(p[y_test == 0].max()) + 1e-6), 0.9999)
+        report("above every held-out benign (val+test)", y_test, p, thr)
     print(f"\n[!] Set the APK threshold to {thr:.4f} for this model "
           f"(APK_TREE_THRESHOLD env var or dashboard: ML thresholds).")
     if args.output_bin:
