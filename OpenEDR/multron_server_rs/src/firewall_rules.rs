@@ -822,10 +822,17 @@ impl CompiledRule {
         ja3s_hashes.extend(r.ja3s_hashes.iter().filter_map(|h| normalize_md5_hash(h)));
 
         let mut contents: Vec<CompiledHexContent> = Vec::new();
-        for c in r.contents.into_iter().filter_map(CompiledHexContent::from_yaml) {
+        for c in r
+            .contents
+            .into_iter()
+            .filter_map(CompiledHexContent::from_yaml)
+        {
             if !c.negated {
                 if let Some(ref buf_name) = c.buffer {
-                    if let Some(hash) = std::str::from_utf8(&c.bytes).ok().and_then(normalize_md5_hash) {
+                    if let Some(hash) = std::str::from_utf8(&c.bytes)
+                        .ok()
+                        .and_then(normalize_md5_hash)
+                    {
                         match buf_name.as_str() {
                             "ja3_hash" | "ja3.hash" => {
                                 ja3_hashes.push(hash);
@@ -1569,7 +1576,10 @@ pub fn monitored_sites() -> Vec<String> {
 }
 
 /// Evaluates one client packet or HTTP proxy request/response against a specific rule index.
-pub fn evaluate_in_index(guard: &FirewallRuleIndex, req: &FirewallCheckRequest) -> FirewallCheckResult {
+pub fn evaluate_in_index(
+    guard: &FirewallRuleIndex,
+    req: &FirewallCheckRequest,
+) -> FirewallCheckResult {
     if guard.rules.is_empty() {
         return FirewallCheckResult::default();
     }
@@ -1693,7 +1703,12 @@ pub fn lookup_tls_fingerprint_in_index(
     if guard.ja3_map.is_empty() && guard.ja3s_map.is_empty() {
         return None;
     }
-    let checks: [(&'static str, Option<String>, &HashMap<String, Vec<usize>>, bool); 2] = [
+    let checks: [(
+        &'static str,
+        Option<String>,
+        &HashMap<String, Vec<usize>>,
+        bool,
+    ); 2] = [
         (
             "JA3",
             ja3.and_then(normalize_md5_hash),
@@ -1799,11 +1814,8 @@ rules:
         assert_eq!(res.rule_name, "TLS.CobaltStrike.MalleableC2");
         assert_eq!(res.action, "block");
 
-        let hit = lookup_tls_fingerprint_in_index(
-            &idx,
-            None,
-            Some("ae4edc6faf64d08308082ad26be60767"),
-        );
+        let hit =
+            lookup_tls_fingerprint_in_index(&idx, None, Some("ae4edc6faf64d08308082ad26be60767"));
         assert_eq!(hit.as_ref().map(|(k, _, _)| *k), Some("JA3S"));
         assert_eq!(
             hit.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
@@ -1811,11 +1823,8 @@ rules:
         );
 
         // Suricata `ja3_hash` field matches either ja3 or ja3s.
-        let suri = lookup_tls_fingerprint_in_index(
-            &idx,
-            Some("8916410db85077a5460817142dcbc8de"),
-            None,
-        );
+        let suri =
+            lookup_tls_fingerprint_in_index(&idx, Some("8916410db85077a5460817142dcbc8de"), None);
         assert_eq!(
             suri.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
             Some("TLS.Suricata.Legacy")
