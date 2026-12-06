@@ -93,6 +93,7 @@ type
     FUpdateChecking: Boolean;
     FUpdateManual: Boolean;
     FUpdatePending: Boolean;
+    FNotifiedUpdateTag: string;
     FPendingUpdate: TUpdateInfo;
     procedure StartUpdateCheck(AManual: Boolean);
     procedure UpdateTimerTick(Sender: TObject);
@@ -238,7 +239,7 @@ begin
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuReputation) + 1,
     MenuCheckUpdates);
   FUpdateTimer := TTimer.Create(Self);
-  FUpdateTimer.Interval := 60 * 1000;          // first check a minute after start
+  FUpdateTimer.Interval := 10 * 1000;          // first check shortly after start
   FUpdateTimer.OnTimer := @UpdateTimerTick;
   FUpdateTimer.Enabled := True;
 
@@ -421,6 +422,9 @@ begin
     LoadStateIcon('off');
     TrayIcon1.Hint := TrayIcon1.Hint + LineEnding + 'Protection: PAUSED';
   end;
+  if FUpdatePending then
+    TrayIcon1.Hint := TrayIcon1.Hint + LineEnding +
+      'Update available: ' + FPendingUpdate.Tag;
   SetPauseCaption(ReadProtectionPaused);
 
   // Only query engine RPC status if the service is actively running
@@ -442,9 +446,14 @@ begin
 end;
 
 procedure TForm1.TrayIcon1DblClick(Sender: TObject);
+var
+  StatusMsg: string;
 begin
-  TAlertForm.ShowAlert('HydraDragon EDR Agent',
-    'Current status: ' + SvcStateToStr(FLastState), asInfo, 4000);
+  StatusMsg := 'Current status: ' + SvcStateToStr(FLastState);
+  if FUpdatePending then
+    StatusMsg := StatusMsg + LineEnding +
+      'Update available: ' + FPendingUpdate.Tag + ' (use "Install update" in the tray menu)';
+  TAlertForm.ShowAlert('HydraDragon EDR Agent', StatusMsg, asInfo, 4000);
 end;
 
 // Runs on the main thread (via Synchronize) whenever the notifier thread
@@ -1516,17 +1525,25 @@ begin
         FUpdatePending := True;
         FPendingUpdate := AInfo;
         MenuCheckUpdates.Caption := 'Install update (' + AInfo.Tag + ')';
+        RefreshStatus(False);
         if FUpdateManual then
           OfferUpdateInstall
-        else
-          TAlertForm.ShowAlert('Update available',
-            AInfo.Tag + ' is downloaded and ready. Use "Install update" in the tray menu.',
-            asInfo, 10000);
+        else if not SameText(FNotifiedUpdateTag, AInfo.Tag) then
+        begin
+          FNotifiedUpdateTag := AInfo.Tag;
+          TAlertForm.ShowUpdatePrompt('Update available',
+            'A new version (' + AInfo.Tag + ') is downloaded and ready to install.' +
+            LineEnding +
+            'The agent updates in place; Windows will ask for administrator rights.',
+            AInfo.MsiPath);
+        end;
       end;
     urUpToDate:
       begin
         FUpdatePending := False;
+        FNotifiedUpdateTag := '';
         MenuCheckUpdates.Caption := 'Check for updates';
+        RefreshStatus(False);
         if FUpdateManual then
           TAlertForm.ShowAlert('Updates', 'You have the latest release (' + AInfo.Tag + ').',
             asSuccess, 4000);

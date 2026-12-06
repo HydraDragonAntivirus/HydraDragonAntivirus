@@ -121,6 +121,11 @@
         <ResourceBaseClass Value="Form"/>
         <UnitName Value="UScan"/>
       </Unit>
+      <Unit>
+        <Filename Value="uupdate.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="UUpdate"/>
+      </Unit>
     </Units>
   </ProjectOptions>
   <CompilerOptions>

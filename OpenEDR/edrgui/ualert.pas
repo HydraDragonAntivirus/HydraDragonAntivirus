@@ -31,6 +31,8 @@ type
     AutoCloseMs: Integer;
     IsPrompt: Boolean;
     IsRestartPrompt: Boolean;
+    IsUpdatePrompt: Boolean;
+    UpdateMsiPath: string;
     RequestId: string;
     ExePath: string;
     Resolved: Boolean;
@@ -65,6 +67,8 @@ type
     BtnQuarantine: TButton;
     BtnRestartNow: TButton;
     BtnRestartLater: TButton;
+    BtnInstallUpdate: TButton;
+    BtnUpdateLater: TButton;
     MemoPromptLog: TMemo;
     FSeverity: TAlertSeverity;
     FAutoCloseMs: Integer;
@@ -85,11 +89,14 @@ type
     procedure BtnQuarantineClick(Sender: TObject);
     procedure BtnRestartNowClick(Sender: TObject);
     procedure BtnRestartLaterClick(Sender: TObject);
+    procedure BtnInstallUpdateClick(Sender: TObject);
+    procedure BtnUpdateLaterClick(Sender: TObject);
   public
     class procedure ShowAlert(const ATitle, AMsg: string;
       ASeverity: TAlertSeverity = asInfo; AAutoCloseMs: Integer = 6000);
     class procedure ShowInteractivePrompt(const ATitle, AMsg, ARequestId, AExePath: string);
     class procedure ShowRestartPrompt(const ATitle, AMsg: string);
+    class procedure ShowUpdatePrompt(const ATitle, AMsg, AMsiPath: string);
     class procedure LoadHistory;
     class procedure SaveHistory;
     class procedure AppendLastHistoryItem;
@@ -98,7 +105,7 @@ type
 implementation
 
 uses
-  UHipPipe;
+  UHipPipe, UUpdate;
 
 {$R *.lfm}
 
@@ -125,7 +132,8 @@ begin
   if IOResult <> 0 then Exit;
   
   Item.Title := ''; Item.Msg := ''; Item.Severity := asInfo; Item.AutoCloseMs := 0;
-  Item.IsPrompt := False; Item.IsRestartPrompt := False; Item.RequestId := ''; Item.ExePath := ''; Item.Resolved := True;
+  Item.IsPrompt := False; Item.IsRestartPrompt := False; Item.IsUpdatePrompt := False;
+  Item.UpdateMsiPath := ''; Item.RequestId := ''; Item.ExePath := ''; Item.Resolved := True;
   
   while not EOF(F) do
   begin
@@ -138,7 +146,8 @@ begin
         FHistory[Length(FHistory) - 1] := Item;
       end;
       Item.Title := ''; Item.Msg := ''; Item.Severity := asInfo; Item.AutoCloseMs := 0;
-      Item.IsPrompt := False; Item.IsRestartPrompt := False; Item.RequestId := ''; Item.ExePath := ''; Item.Resolved := True;
+      Item.IsPrompt := False; Item.IsRestartPrompt := False; Item.IsUpdatePrompt := False;
+      Item.UpdateMsiPath := ''; Item.RequestId := ''; Item.ExePath := ''; Item.Resolved := True;
     end
     else if Item.Title = '' then
       Item.Title := Line
@@ -228,6 +237,8 @@ begin
   Item.AutoCloseMs := AAutoCloseMs;
   Item.IsPrompt := False;
   Item.IsRestartPrompt := False;
+  Item.IsUpdatePrompt := False;
+  Item.UpdateMsiPath := '';
   Item.RequestId := '';
   Item.ExePath := '';
   Item.Resolved := True;
@@ -431,6 +442,27 @@ begin
   BtnRestartLater.Anchors := [akRight, akBottom];
   BtnRestartLater.Visible := False;
   BtnRestartLater.OnClick := @BtnRestartLaterClick;
+
+  BtnInstallUpdate := TButton.Create(Self);
+  BtnInstallUpdate.Parent := Self;
+  BtnInstallUpdate.Caption := 'Install Now';
+  BtnInstallUpdate.Width := 130;
+  BtnInstallUpdate.Height := 34;
+  BtnInstallUpdate.Font.Name := 'Segoe UI';
+  BtnInstallUpdate.Font.Style := [fsBold];
+  BtnInstallUpdate.Anchors := [akRight, akBottom];
+  BtnInstallUpdate.Visible := False;
+  BtnInstallUpdate.OnClick := @BtnInstallUpdateClick;
+
+  BtnUpdateLater := TButton.Create(Self);
+  BtnUpdateLater.Parent := Self;
+  BtnUpdateLater.Caption := 'Later';
+  BtnUpdateLater.Width := 96;
+  BtnUpdateLater.Height := 34;
+  BtnUpdateLater.Font.Name := 'Segoe UI';
+  BtnUpdateLater.Anchors := [akRight, akBottom];
+  BtnUpdateLater.Visible := False;
+  BtnUpdateLater.OnClick := @BtnUpdateLaterClick;
 end;
 
 procedure TAlertForm.FormDestroy(Sender: TObject);
@@ -563,6 +595,8 @@ begin
     BtnRestricted.Visible := False;
     BtnBlock.Visible := False;
     BtnQuarantine.Visible := False;
+    BtnInstallUpdate.Visible := False;
+    BtnUpdateLater.Visible := False;
 
     BtnRestartNow.Left := ClientWidth - BtnRestartNow.Width - 14;
     BtnRestartNow.Top := ClientHeight - BtnRestartNow.Height - 10;
@@ -580,6 +614,8 @@ begin
   begin
     BtnRestartNow.Visible := False;
     BtnRestartLater.Visible := False;
+    BtnInstallUpdate.Visible := False;
+    BtnUpdateLater.Visible := False;
 
     BtnQuarantine.Width := 105;
     BtnQuarantine.Left := ClientWidth - BtnQuarantine.Width - 14;
@@ -625,10 +661,58 @@ begin
 
     TimerAutoClose.Enabled := False;
   end
+  else if Item.IsUpdatePrompt then
+  begin
+    BtnRestartNow.Visible := False;
+    BtnRestartLater.Visible := False;
+    BtnAllowAlways.Visible := False;
+    BtnAllowOnce.Visible := False;
+    BtnRestricted.Visible := False;
+    BtnBlock.Visible := False;
+    BtnQuarantine.Visible := False;
+
+    if Item.Resolved then
+      LblTitle.Caption := Item.Title + ' [DISMISSED]'
+    else
+      LblTitle.Caption := Item.Title;
+
+    if HasAnyPromptOrRestart then
+    begin
+      LblMessage.Visible := False;
+      if MemoPromptLog <> nil then
+      begin
+        MemoPromptLog.Visible := True;
+        MemoPromptLog.Font.Name := 'Segoe UI';
+        MemoPromptLog.Font.Height := -12;
+        MemoPromptLog.Text := Item.Msg;
+      end;
+    end
+    else
+    begin
+      if MemoPromptLog <> nil then
+        MemoPromptLog.Visible := False;
+      LblMessage.Caption := Item.Msg;
+      LblMessage.Visible := True;
+    end;
+
+    BtnInstallUpdate.Left := ClientWidth - BtnInstallUpdate.Width - 14;
+    BtnInstallUpdate.Top := ClientHeight - BtnInstallUpdate.Height - 10;
+    BtnInstallUpdate.Enabled := not Item.Resolved;
+    BtnInstallUpdate.Visible := True;
+
+    BtnUpdateLater.Left := BtnInstallUpdate.Left - BtnUpdateLater.Width - 8;
+    BtnUpdateLater.Top := BtnInstallUpdate.Top;
+    BtnUpdateLater.Enabled := not Item.Resolved;
+    BtnUpdateLater.Visible := True;
+
+    TimerAutoClose.Enabled := False;
+  end
   else
   begin
     BtnRestartNow.Visible := False;
     BtnRestartLater.Visible := False;
+    BtnInstallUpdate.Visible := False;
+    BtnUpdateLater.Visible := False;
     BtnAllowAlways.Visible := False;
     BtnAllowOnce.Visible := False;
     BtnRestricted.Visible := False;
@@ -671,6 +755,8 @@ begin
   Item.AutoCloseMs := 0;
   Item.IsPrompt := True;
   Item.IsRestartPrompt := False;
+  Item.IsUpdatePrompt := False;
+  Item.UpdateMsiPath := '';
   Item.RequestId := ARequestId;
   Item.ExePath := AExePath;
   Item.Resolved := False;
@@ -723,6 +809,8 @@ begin
   Item.AutoCloseMs := 0;
   Item.IsPrompt := False;
   Item.IsRestartPrompt := True;
+  Item.IsUpdatePrompt := False;
+  Item.UpdateMsiPath := '';
   Item.RequestId := '';
   Item.ExePath := '';
   Item.Resolved := False;
@@ -755,6 +843,57 @@ begin
     SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
 end;
 
+class procedure TAlertForm.ShowUpdatePrompt(const ATitle, AMsg, AMsiPath: string);
+var
+  Item: TAlertItem;
+  NewIndex: Integer;
+begin
+  Item.Title := Trim(ATitle);
+  Item.Msg := Trim(AMsg);
+  Item.Severity := asInfo;
+  Item.AutoCloseMs := 0;
+  Item.IsPrompt := False;
+  Item.IsRestartPrompt := False;
+  Item.IsUpdatePrompt := True;
+  Item.UpdateMsiPath := AMsiPath;
+  Item.RequestId := '';
+  Item.ExePath := '';
+  Item.Resolved := False;
+
+  if FInstance = nil then
+    FInstance := TAlertForm.Create(Application);
+
+  if Length(FHistory) >= 100 then
+  begin
+    for NewIndex := 0 to Length(FHistory) - 2 do
+      FHistory[NewIndex] := FHistory[NewIndex + 1];
+    SetLength(FHistory, Length(FHistory) - 1);
+    if FCurrentIndex > 0 then
+      Dec(FCurrentIndex);
+  end;
+
+  NewIndex := Length(FHistory);
+  SetLength(FHistory, NewIndex + 1);
+  FHistory[NewIndex] := Item;
+
+  if FInstance.Visible and (FCurrentIndex >= 0) and (FCurrentIndex < NewIndex) and
+     (FHistory[FCurrentIndex].IsPrompt) and (not FHistory[FCurrentIndex].Resolved) then
+  begin
+    FInstance.UpdateNavigation;
+    Exit;
+  end;
+
+  FCurrentIndex := NewIndex;
+  FInstance.ShowCurrentAlert;
+  FInstance.PositionAtCorner;
+  FInstance.AlphaBlend := True;
+  FInstance.AlphaBlendValue := 255;
+  FInstance.Show;
+  FInstance.BringToFront;
+  SetWindowPos(FInstance.Handle, HWND_TOPMOST, 0, 0, 0, 0,
+    SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
+end;
+
 function TAlertForm.FindNextUnresolvedPrompt: Integer;
 var
   i: Integer;
@@ -762,13 +901,13 @@ begin
   // Search from current position forward first
   for i := FCurrentIndex + 1 to High(FHistory) do
   begin
-    if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt) and (not FHistory[i].Resolved) then
+    if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt or FHistory[i].IsUpdatePrompt) and (not FHistory[i].Resolved) then
       Exit(i);
   end;
   // Then search from beginning up to current position
   for i := 0 to FCurrentIndex - 1 do
   begin
-    if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt) and (not FHistory[i].Resolved) then
+    if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt or FHistory[i].IsUpdatePrompt) and (not FHistory[i].Resolved) then
       Exit(i);
   end;
   Result := -1;
@@ -883,6 +1022,41 @@ begin
   AdvanceOrClose;
 end;
 
+procedure TAlertForm.BtnInstallUpdateClick(Sender: TObject);
+var
+  MsiPath: string;
+begin
+  if (FCurrentIndex < 0) or (FCurrentIndex >= Length(FHistory)) or
+     FHistory[FCurrentIndex].Resolved then
+    Exit;
+  MsiPath := FHistory[FCurrentIndex].UpdateMsiPath;
+  if not FileExists(MsiPath) then
+  begin
+    FHistory[FCurrentIndex].Resolved := True;
+    AdvanceOrClose;
+    TAlertForm.ShowAlert('Install update',
+      'The downloaded update file is no longer present: ' + MsiPath,
+      asWarning, 8000);
+    Exit;
+  end;
+  if InstallUpdate(MsiPath) then
+  begin
+    FHistory[FCurrentIndex].Resolved := True;
+    AdvanceOrClose;
+  end
+  else
+    TAlertForm.ShowAlert('Install update',
+      'The installer could not be started (cancelled or blocked): ' + MsiPath,
+      asWarning, 8000);
+end;
+
+procedure TAlertForm.BtnUpdateLaterClick(Sender: TObject);
+begin
+  if (FCurrentIndex >= 0) and (FCurrentIndex < Length(FHistory)) then
+    FHistory[FCurrentIndex].Resolved := True;
+  AdvanceOrClose;
+end;
+
 procedure TAlertForm.UpdateNavigation;
 var
   UnresolvedCount: Integer;
@@ -900,7 +1074,7 @@ begin
   begin
     UnresolvedCount := 0;
     for i := 0 to High(FHistory) do
-      if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt) and (not FHistory[i].Resolved) then
+      if (FHistory[i].IsPrompt or FHistory[i].IsRestartPrompt or FHistory[i].IsUpdatePrompt) and (not FHistory[i].Resolved) then
         Inc(UnresolvedCount);
 
     if FCurrentIndex < 0 then
@@ -964,6 +1138,12 @@ begin
      (FHistory[FCurrentIndex].IsPrompt) and (not FHistory[FCurrentIndex].Resolved) then
   begin
     SendHipDecision(FHistory[FCurrentIndex].RequestId, 'block', FHistory[FCurrentIndex].ExePath);
+    FHistory[FCurrentIndex].Resolved := True;
+    AdvanceOrClose;
+  end
+  else if (FCurrentIndex >= 0) and (FCurrentIndex < Length(FHistory)) and
+          (FHistory[FCurrentIndex].IsUpdatePrompt) and (not FHistory[FCurrentIndex].Resolved) then
+  begin
     FHistory[FCurrentIndex].Resolved := True;
     AdvanceOrClose;
   end
