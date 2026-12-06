@@ -4080,7 +4080,10 @@ async fn handle_signature_save(
             "Saved and active.".to_string()
         }
     } else if kind == SigKind::Firewall {
-        format!("Saved and active ({count} firewall rule(s)).")
+        let summary = tokio::task::spawn_blocking(crate::firewall_rules::reload)
+            .await
+            .unwrap_or_default();
+        format!("Saved and active ({count} firewall rule(s)). {summary}")
     } else {
         let engine = Arc::clone(&app.engine);
         let summary = tokio::task::spawn_blocking(move || engine.analyst.reload())
@@ -4207,6 +4210,11 @@ async fn handle_signature_delete(
         )
     } else if kind == SigKind::Yara {
         "Deleted. It stays loaded until the next engine reload.".to_string()
+    } else if kind == SigKind::Firewall {
+        let summary = tokio::task::spawn_blocking(crate::firewall_rules::reload)
+            .await
+            .unwrap_or_default();
+        format!("Deleted and unloaded. {summary}")
     } else {
         let engine = Arc::clone(&app.engine);
         tokio::task::spawn_blocking(move || engine.analyst.reload())

@@ -58,3 +58,6 @@ hydradragondecompiler = { path = "../../hydradragondecompiler" }
 hydradragonunicorn = { path = "../../hydradragonunicorn" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 yaml_serde = "0.10.7"
+base64 = "0.22"
+daachorse = "5"
+regex = "1"

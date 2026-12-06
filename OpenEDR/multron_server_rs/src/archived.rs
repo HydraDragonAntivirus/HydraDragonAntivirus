@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -175,15 +175,30 @@ fn sha_from_name(path: &Path) -> Option<String> {
         .then(|| sha.to_ascii_uppercase())
 }
 
+fn standby_pending() -> &'static Mutex<Vec<ArchivedFile>> {
+    static PENDING: OnceLock<Mutex<Vec<ArchivedFile>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// Remembers every file of the folders that is not remembered yet. Folders that are not
 /// reachable are skipped (their entries stay). Returns (new entries, files seen).
 pub fn index_dirs(dirs: &[ArchivedDir]) -> (u64, u64) {
+    let (added, seen, _) = index_dirs_inner(dirs, true);
+    (added, seen)
+}
+
+fn index_dirs_inner(dirs: &[ArchivedDir], persist: bool) -> (u64, u64, Vec<ArchivedFile>) {
     let index = index_path();
-    let mut out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&index)
-        .ok();
+    let mut out = if persist {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&index)
+            .ok()
+    } else {
+        None
+    };
+    let mut pending = Vec::new();
     let (mut added, mut seen) = (0u64, 0u64);
     for dir in dirs {
         if !dir.path.is_dir() {
@@ -248,8 +263,12 @@ pub fn index_dirs(dirs: &[ArchivedDir]) -> (u64, u64) {
                     c => c,
                 },
             };
-            if let (Some(f), Ok(line)) = (out.as_mut(), serde_json::to_string(&a)) {
-                let _ = writeln!(f, "{line}");
+            if persist {
+                if let (Some(f), Ok(line)) = (out.as_mut(), serde_json::to_string(&a)) {
+                    let _ = writeln!(f, "{line}");
+                }
+            } else {
+                pending.push(a.clone());
             }
             store().write().unwrap().insert(sha, a);
             added += 1;
@@ -258,7 +277,7 @@ pub fn index_dirs(dirs: &[ArchivedDir]) -> (u64, u64) {
             }
         }
     }
-    (added, seen)
+    (added, seen, pending)
 }
 
 fn count_group(group: &str) -> usize {
@@ -268,6 +287,50 @@ fn count_group(group: &str) -> usize {
         .values()
         .filter(|a| a.group == group)
         .count()
+}
+
+/// Standby (seamless update): loads `kept_archived.jsonl` and walks `archived_dirs.json`
+/// read-only in a background thread; new entries are held in memory until `flush_standby`.
+pub fn start_standby() -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("archived-standby".into())
+        .spawn(move || {
+            let _ = store();
+            let dirs = configured_dirs();
+            if dirs.is_empty() {
+                return;
+            }
+            let started = std::time::Instant::now();
+            let (added, seen, pending) = index_dirs_inner(&dirs, false);
+            if !pending.is_empty() {
+                standby_pending().lock().unwrap().extend(pending);
+            }
+            eprintln!(
+                "[archived] standby: {} remembered files ({added} new, {seen} on disk now) in {:.1}s",
+                store().read().unwrap().len(),
+                started.elapsed().as_secs_f64()
+            );
+        })
+        .ok()
+}
+
+/// Appends entries discovered during standby to `kept_archived.jsonl` after takeover.
+pub fn flush_standby() {
+    let pending = std::mem::take(&mut *standby_pending().lock().unwrap());
+    if pending.is_empty() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(index_path())
+    {
+        for a in &pending {
+            if let Ok(line) = serde_json::to_string(a) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
 }
 
 /// Indexes the configured folders in the background (normal start, not on the

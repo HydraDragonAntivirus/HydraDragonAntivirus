@@ -3487,6 +3487,39 @@ impl FirewallEngine {
             message: "Firewall Engine ACTIVE (RADICAL Parallel Mode Enabled)".into(),
         });
 
+        {
+            let sdk_sites = Arc::clone(&self.sdk);
+            let settings_sites = Arc::clone(&self.settings);
+            let stop_sites = Arc::clone(&self.stop_signal);
+            let _ = std::thread::Builder::new()
+                .name("fw_cloud_sites".to_string())
+                .spawn(move || {
+                    let mut synced_once = false;
+                    while !stop_sites.load(Ordering::Relaxed) {
+                        if let Some(sites) = super::web_filter::fetch_cloud_firewall_monitored_sites()
+                        {
+                            if !sites.is_empty() {
+                                sdk_sites.write().unwrap().set_monitored_sites(sites.clone());
+                                let mut s_guard = settings_sites.write().unwrap();
+                                for site in &sites {
+                                    if !s_guard.tls_proxy.monitored_hosts.contains(site) {
+                                        s_guard.tls_proxy.monitored_hosts.push(site.clone());
+                                    }
+                                }
+                                synced_once = true;
+                            }
+                        }
+                        let wait_secs = if synced_once { 900 } else { 15 };
+                        for _ in 0..wait_secs {
+                            if stop_sites.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                    }
+                });
+        }
+
         let tls_proxy_cfg = {
             let settings = settings_arc.read().unwrap();
             settings.tls_proxy.clone()
@@ -4697,64 +4730,91 @@ impl FirewallEngine {
             info.payload_entropy = Some(Self::shannon_entropy(payload));
         }
 
-        // 9. SDK Rule Evaluation
+        // 9. Cloud Firewall Rule Evaluation (non-blocking; rules live in the cloud)
+        if !is_private_or_local
+            && (!payload.is_empty() || info.hostname.is_some() || info.dns_query.is_some())
         {
-            let s_lock = sdk.read().unwrap();
-            let first_match = s_lock.evaluate_first_match(&info, payload, late_blocking_mode);
-
-            if let Some(finding) = first_match {
-                match finding.action {
-                    super::sdk::RuleAction::Block => {
+            let proto_str = match info.protocol {
+                Protocol::TCP => "tcp",
+                Protocol::UDP => "udp",
+                Protocol::ICMP => "icmp",
+                _ => "any",
+            };
+            let dom_or_dns = info.hostname.as_deref().or(info.dns_query.as_deref());
+            let fw_key = format!(
+                "{}:{}:{}:{}",
+                proto_str,
+                remote_ip,
+                info.dst_port,
+                dom_or_dns.unwrap_or("")
+            );
+            if let Some(finding) = web_filter.check_cloud_firewall_nonblocking(&fw_key, || {
+                use base64::Engine as _;
+                let sample = &payload[..payload.len().min(4096)];
+                let payload_b64 = (!sample.is_empty())
+                    .then(|| base64::engine::general_purpose::STANDARD.encode(sample));
+                serde_json::json!({
+                    "protocol": proto_str,
+                    "ip_proto": info.ip_proto,
+                    "src_ip": info.src_ip.to_string(),
+                    "dst_ip": info.dst_ip.to_string(),
+                    "src_port": info.src_port,
+                    "dst_port": info.dst_port,
+                    "domain": dom_or_dns,
+                    "url": info.full_url.as_deref(),
+                    "payload_b64": payload_b64,
+                    "payload_len": info.size,
+                    "tcp_flags": info.tcp_flags,
+                })
+            }) {
+                match finding.action.as_str() {
+                    "block" => {
                         should_forward = false;
                         reason = Some(format!(
-                            "SDK Rule [{}]: {}",
+                            "Cloud Firewall Rule [{}]: {}",
                             finding.rule_name, finding.description
                         ));
                     }
-                    super::sdk::RuleAction::Allow => {
+                    "allow" => {
                         should_forward = true;
-                        reason = Some(format!("SDK Rule [{}]: Allowed", finding.rule_name));
+                        reason = Some(format!(
+                            "Cloud Firewall Rule [{}]: Allowed",
+                            finding.rule_name
+                        ));
                     }
-                    super::sdk::RuleAction::TrafficAttack => {
-                        // Log as attack but still forward (monitoring).
-                        // Skip informational-severity rules (e.g. ET P2P
-                        // detections) to reduce alert noise.
-                        let is_informational = finding
-                            .severity
-                            .as_deref()
-                            .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
-                        if !is_informational {
-                            emit_log_event(LogEntry {
-                                id: format!("{}-attack", Self::now_ts()),
-                                timestamp: Self::now_ts(),
-                                level: LogLevel::Warning,
-                                message: format!(
-                                    "Attack detected by [{}]: {}",
-                                    finding.rule_name, finding.description
-                                ),
-                            });
-                        }
+                    "traffic_attack" => {
+                        // Logged once by background worker when verdict resolves.
                     }
-                    super::sdk::RuleAction::Terminate => {
+                    "terminate" => {
                         should_forward = false;
                         Self::terminate_process(pid);
-                        reason = Some(format!("SDK Rule [{}]: Terminated", finding.rule_name));
+                        reason = Some(format!(
+                            "Cloud Firewall Rule [{}]: Terminated",
+                            finding.rule_name
+                        ));
                     }
-                    super::sdk::RuleAction::Quarantine => {
+                    "quarantine" => {
                         should_forward = false;
-                        let quarantine_reason =
-                            format!("SDK Rule [{}]: {}", finding.rule_name, finding.description);
-                        Self::quarantine_file(&app_info.path, &quarantine_reason);
-                        reason = Some(format!("SDK Rule [{}]: Quarantined", finding.rule_name));
-                    }
-                    super::sdk::RuleAction::KillAndRemove => {
-                        should_forward = false;
-                        Self::terminate_process(pid);
-                        let quarantine_reason =
-                            format!("SDK Rule [{}]: {}", finding.rule_name, finding.description);
+                        let quarantine_reason = format!(
+                            "Cloud Firewall Rule [{}]: {}",
+                            finding.rule_name, finding.description
+                        );
                         Self::quarantine_file(&app_info.path, &quarantine_reason);
                         reason = Some(format!(
-                            "SDK Rule [{}]: Killed and Removed",
+                            "Cloud Firewall Rule [{}]: Quarantined",
+                            finding.rule_name
+                        ));
+                    }
+                    "kill_and_remove" => {
+                        should_forward = false;
+                        Self::terminate_process(pid);
+                        let quarantine_reason = format!(
+                            "Cloud Firewall Rule [{}]: {}",
+                            finding.rule_name, finding.description
+                        );
+                        Self::quarantine_file(&app_info.path, &quarantine_reason);
+                        reason = Some(format!(
+                            "Cloud Firewall Rule [{}]: Killed and Removed",
                             finding.rule_name
                         ));
                     }
@@ -5185,34 +5245,11 @@ impl FirewallEngine {
     }
 
     pub fn get_rules_raw(&self) -> String {
-        if let Some(path) = self.get_sdk_rules_path_from_registry() {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                return content;
-            }
-        }
-        std::fs::read_to_string("rules/rules.yaml").unwrap_or_default()
+        String::new()
     }
 
-    pub fn save_rules_raw(&self, content: String) -> Result<(), String> {
-        if let Err(e) = serde_yaml::from_str::<super::sdk::SdkRuleFile>(&content) {
-            return Err(format!("Invalid YAML: {}", e));
-        }
-
-        if let Some(path) = self.get_sdk_rules_path_from_registry() {
-            return std::fs::write(&path, content).map_err(|e| e.to_string());
-        }
-        let _ = std::fs::create_dir_all("rules");
-        std::fs::write("rules/rules.yaml", content).map_err(|e| e.to_string())
-    }
-
-    fn get_sdk_rules_path_from_registry(&self) -> Option<PathBuf> {
-        use winreg::RegKey;
-        use winreg::enums::HKEY_LOCAL_MACHINE;
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        hklm.open_subkey(r"SOFTWARE\Owlyshield\SDK")
-            .ok()
-            .and_then(|key| key.get_value::<String, _>("RULES_PATH").ok())
-            .map(PathBuf::from)
+    pub fn save_rules_raw(&self, _content: String) -> Result<(), String> {
+        Err("Firewall rules are managed in the cloud.".to_string())
     }
 
     pub fn validate_rules_raw(&self, content: String) -> Result<String, String> {

@@ -443,6 +443,8 @@ pub struct Dataset {
     duplicates_removed: AtomicU64,
     /// Off only in tests that count duplicates on purpose.
     remove_dups: AtomicBool,
+    /// Digest cache rows collected during read-only standby indexing, flushed after takeover.
+    standby_fresh: Mutex<Option<Vec<CacheLine>>>,
     /// Where conflicts and the digest cache go (app_dir normally; a temp dir in tests).
     state_dir: PathBuf,
 }
@@ -457,6 +459,21 @@ impl Dataset {
             .name("dataset-index".into())
             .spawn(move || bg.build_index());
         Some(ds)
+    }
+
+    /// Standby (seamless update): walks and hashes dataset folders read-only in a
+    /// background thread and waits to write `dataset_index.jsonl`, dedupe, or move
+    /// files until `finalize_takeover` runs after the old server exits.
+    pub fn load_standby() -> Option<(Arc<Self>, std::thread::JoinHandle<()>)> {
+        let ds = Arc::new(Self::from_config()?);
+        let bg = Arc::clone(&ds);
+        match std::thread::Builder::new()
+            .name("dataset-standby".into())
+            .spawn(move || bg.build_index_standby())
+        {
+            Ok(handle) => Some((ds, handle)),
+            Err(_) => None,
+        }
     }
 
     /// Indexes the folders of `dataset_paths.json` now and writes `dataset_index.jsonl`
@@ -500,6 +517,7 @@ impl Dataset {
             moved_by_human: AtomicU64::new(0),
             duplicates_removed: AtomicU64::new(0),
             remove_dups: AtomicBool::new(true),
+            standby_fresh: Mutex::new(None),
             state_dir,
         }
     }
@@ -933,10 +951,8 @@ impl Dataset {
         }
     }
 
-    /// Hashes every file in the configured folders (reusing cached digests), records
-    /// the conflicts already in the data, then writes the copies that waited.
-    pub fn build_index(&self) {
-        let started = std::time::Instant::now();
+    /// Read-only walk and SHA-256 pass over the configured folders (reusing cached digests).
+    fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64) {
         let mut cache: HashMap<String, (u64, u64, String)> = HashMap::new();
         if let Ok(f) = std::fs::File::open(self.cache_file()) {
             for line in BufReader::new(f).lines().map_while(Result::ok) {
@@ -1041,9 +1057,26 @@ impl Dataset {
                 }
             }
         }
+        (map, fresh, hashed, empty)
+    }
+
+    fn finalize_index(
+        &self,
+        mut map: HashMap<String, Vec<Entry>>,
+        fresh: &[CacheLine],
+        prune_missing: bool,
+        timing: Option<(std::time::Instant, u64, u64)>,
+    ) {
+        if prune_missing {
+            for entries in map.values_mut() {
+                if entries.len() > 1 {
+                    entries.retain(|e| e.offline || e.path.exists());
+                }
+            }
+        }
         // Rewrite the cache with what exists now (drops deleted files).
         if let Ok(mut f) = std::fs::File::create(self.cache_file()) {
-            for c in &fresh {
+            for c in fresh {
                 if let Ok(s) = serde_json::to_string(c) {
                     let _ = writeln!(f, "{s}");
                 }
@@ -1084,11 +1117,13 @@ impl Dataset {
         let total = self.indexed_files.load(Ordering::Relaxed);
         *self.index.lock().unwrap() = map;
         self.ready.store(true, Ordering::Relaxed);
-        eprintln!(
-            "[dataset] index ready: {total} files ({hashed} hashed, {} from cache, {empty} empty files skipped) in {:.1}s",
-            total.saturating_sub(hashed),
-            started.elapsed().as_secs_f64()
-        );
+        if let Some((started, hashed, empty)) = timing {
+            eprintln!(
+                "[dataset] index ready: {total} files ({hashed} hashed, {} from cache, {empty} empty files skipped) in {:.1}s",
+                total.saturating_sub(hashed),
+                started.elapsed().as_secs_f64()
+            );
+        }
         // Human verdicts first: the queued copies then find their files in place.
         let human = std::mem::take(&mut *self.pending_human.lock().unwrap());
         let moved: usize = human
@@ -1100,6 +1135,39 @@ impl Dataset {
                 "[dataset] {moved} files moved to the folder of their human verdict (dataset_moves.jsonl)"
             );
         }
+    }
+
+    /// Hashes every file in the configured folders (reusing cached digests), records
+    /// the conflicts already in the data, then writes the copies that waited.
+    pub fn build_index(&self) {
+        let started = std::time::Instant::now();
+        let (map, fresh, hashed, empty) = self.scan_index();
+        self.finalize_index(map, &fresh, false, Some((started, hashed, empty)));
+    }
+
+    /// Read-only index build for standby mode (no cache rewrite, dedupe, or moves).
+    fn build_index_standby(&self) {
+        let started = std::time::Instant::now();
+        let (map, fresh, hashed, empty) = self.scan_index();
+        let total = self.indexed_files.load(Ordering::Relaxed);
+        *self.index.lock().unwrap() = map;
+        self.ready.store(true, Ordering::Relaxed);
+        *self.standby_fresh.lock().unwrap() = Some(fresh);
+        eprintln!(
+            "[dataset] standby index ready: {total} files ({hashed} hashed, {} from cache, {empty} empty files skipped) in {:.1}s",
+            total.saturating_sub(hashed),
+            started.elapsed().as_secs_f64()
+        );
+    }
+
+    /// Finishes writes deferred during standby (digest cache, dedupe, conflict pruning,
+    /// queued human verdicts) after the old server has exited.
+    pub fn finalize_takeover(&self) {
+        let Some(fresh) = self.standby_fresh.lock().unwrap().take() else {
+            return;
+        };
+        let map = std::mem::take(&mut *self.index.lock().unwrap());
+        self.finalize_index(map, &fresh, true, None);
     }
 
     /// Human verdicts (sha256, verdict) for files that may be in the datasets, e.g.

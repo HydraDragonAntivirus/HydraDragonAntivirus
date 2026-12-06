@@ -75,7 +75,6 @@
     <Exec Command="xcopy /Y /D &quot;$(ProjectDir)..\..\..\..\WinDivert\WinDivert64.sys&quot; &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)\&quot;" />
     <!-- owlyshield_ransom.dll always from edrgui (the CI build, owlyshield-predict.yml, lands there), never a local target\release build -->
     <Exec Condition="Exists('$(ProjectDir)..\..\..\..\..\edrgui\owlyshield_ransom.dll')" Command="xcopy /Y &quot;$(ProjectDir)..\..\..\..\..\edrgui\owlyshield_ransom.dll&quot; &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)\&quot;" />
-    <Exec Command="xcopy /Y /D /E /I &quot;$(ProjectDir)..\..\..\..\firewall-rules&quot; &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)\firewall-rules\&quot;" />
     <!-- MegaDumper.dll process dumper (MegaDumperNative, NativeAOT: no .NET runtime), from edrgui like owlyshield_ransom.dll -->
     <Exec Condition="Exists('$(ProjectDir)..\..\..\..\..\edrgui\MegaDumper.dll')" Command="xcopy /Y &quot;$(ProjectDir)..\..\..\..\..\edrgui\MegaDumper.dll&quot; &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)\&quot;" />
     <!-- openedr_cloud.dll cloud engine (viruskov.com cloud scan): staged portable DLL with fallback to target\release -->

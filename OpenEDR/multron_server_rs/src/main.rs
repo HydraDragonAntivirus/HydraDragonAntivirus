@@ -17,6 +17,7 @@ mod edr_telemetry;
 mod engine_adapter;
 mod events;
 mod fingerprint;
+mod firewall_rules;
 mod folder_wl;
 mod fp_ignore;
 mod handoff;
@@ -207,6 +208,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !args.archive {
         engine.start_loading(custom_rules);
     }
+    let standby_dataset = if standby && !args.archive {
+        engine.start_dataset_standby()
+    } else {
+        None
+    };
+    let standby_archived = if standby && !args.archive {
+        archived::start_standby()
+    } else {
+        None
+    };
 
     let lengths = standby.then(handoff::lengths);
     let threat_intel = openedr_static::memtrack::measure(
@@ -215,11 +226,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         0,
         || threat_intel::ThreatIntelStore::new(None),
     );
-    verdict_history::start();
+    if !standby {
+        verdict_history::start();
+    }
     let preloaded_cache = ScanServer::load_cache(&args);
 
-    // Standby: wait for the engine (calling the running server every few seconds and
-    // following what it writes), then ask it to hand over and take its ports.
+    // Standby: wait for the engine and all read-only preloads (calling the running server
+    // every few seconds and following what it writes), then ask it to hand over and take
+    // its ports.
     let mut early_dashboard: Option<tokio::net::TcpListener> = None;
     let mut old_listening = false;
     let mut switch_started: Option<std::time::Instant> = None;
@@ -251,6 +265,47 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     follow.catch_up_fast(&threat_intel, Some(&preloaded_cache))
                 });
             }
+        }
+        if !args.archive {
+            eprintln!(
+                "[handoff] engine ready after {} s; waiting for PE string filters, kept index, datasets, archived, string whitelist and stats before hand-over",
+                waited.elapsed().as_secs()
+            );
+            let eng = Arc::clone(&engine);
+            if let Err(e) = tokio::task::spawn_blocking(move || {
+                let _ = openedr_static::ml::pe_string_ml::PeStringMlEngine::global();
+                eng.ensure_kept_index();
+                if let Some(h) = standby_dataset {
+                    let _ = h.join();
+                }
+                if let Some(h) = standby_archived {
+                    let _ = h.join();
+                }
+                string_wl::preload_readonly();
+                firewall_rules::preload();
+                yara_classes::apply();
+            })
+            .await
+            {
+                eprintln!("[handoff] preload failed: {e}");
+            }
+            tokio::task::block_in_place(|| {
+                follow.catch_up_fast(&threat_intel, Some(&preloaded_cache))
+            });
+        }
+        {
+            let eng = Arc::clone(&engine);
+            let ti = Arc::clone(&threat_intel);
+            if let Err(e) = tokio::task::spawn_blocking(move || {
+                crate::scan_server::warm_public_stats_sync(&eng, &ti);
+            })
+            .await
+            {
+                eprintln!("[handoff] stats warmup failed: {e}");
+            }
+            tokio::task::block_in_place(|| {
+                follow.catch_up_fast(&threat_intel, Some(&preloaded_cache))
+            });
         }
         if let Some(b) = beater.take() {
             b.stop();
@@ -292,8 +347,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
         takeover_follow = Some(follow);
         uptime::start();
+        verdict_history::start();
         if !args.archive {
-            archived::start();
+            archived::flush_standby();
         }
         eprintln!(
             "[handoff] took over from pid {old_pid} ({lines} new lines read, {} ms since the hand-over started)",
@@ -302,7 +358,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Analyst YARA rule classes (e.g. RAT_VNC -> suspicious) before the first scan.
-    yara_classes::apply();
+    if !standby || args.archive {
+        yara_classes::apply();
+    }
     if standby && !args.archive {
         let started = std::time::Instant::now();
         let ti = Arc::clone(&threat_intel);
@@ -325,6 +383,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     } else if !args.archive {
         startup_upkeep(&engine, &threat_intel);
+        let _ = std::thread::Builder::new()
+            .name("firewall-rules-load".into())
+            .spawn(firewall_rules::preload);
     }
     if !args.archive {
         // VirusKovAlyzer string whitelist: strings of the human clean files.
@@ -339,7 +400,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     memwatch::spawn(Arc::clone(&scan_server));
     // Website statistics computed now, in the background, not by the first visitor.
-    crate::scan_server::warm_public_stats(&scan_server);
+    if !standby {
+        crate::scan_server::warm_public_stats(&scan_server);
+    }
     if args.archive {
         crate::archive::spawn_reloader(Arc::clone(&scan_server));
     } else {

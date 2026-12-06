@@ -424,6 +424,112 @@ pub fn check_intel(target: &str) -> Option<bool> {
     }
 }
 
+/// Fetches configured `monitored_sites` from the cloud firewall rule set over `INTEL_CLIENT`.
+pub fn get_firewall_monitored_sites() -> String {
+    let mut guard = INTEL_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let session = guard.get_or_insert_with(CloudSession::new);
+    let req_id = session.next_request_id();
+    let Ok(socket) = session.ensure_connected() else {
+        return "[]".to_string();
+    };
+
+    let req = serde_json::json!({ "type": "get_firewall_monitored_sites", "id": req_id });
+    if socket.send(Message::Text(req.to_string().into())).is_err() {
+        session.drop_connection();
+        return "[]".to_string();
+    }
+
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_secs(5) {
+            session.drop_connection();
+            return "[]".to_string();
+        }
+        let msg = match socket.read() {
+            Ok(m) => m,
+            Err(_) => {
+                session.drop_connection();
+                return "[]".to_string();
+            }
+        };
+        match msg {
+            Message::Text(txt) => {
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                    continue;
+                };
+                if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
+                    continue;
+                }
+                if val.get("type").and_then(|x| x.as_str())
+                    == Some("firewall_monitored_sites_result")
+                {
+                    return val
+                        .get("sites")
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "[]".to_string());
+                }
+                return "[]".to_string();
+            }
+            Message::Ping(p) => {
+                let _ = socket.send(Message::Pong(p));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Evaluates one client packet or HTTP proxy transaction against cloud firewall rules.
+pub fn check_firewall(packet_json: &str) -> String {
+    let Ok(packet_val) = serde_json::from_str::<serde_json::Value>(packet_json) else {
+        return r#"{"matched":false}"#.to_string();
+    };
+    let mut guard = INTEL_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let session = guard.get_or_insert_with(CloudSession::new);
+    let req_id = session.next_request_id();
+    let Ok(socket) = session.ensure_connected() else {
+        return r#"{"matched":false}"#.to_string();
+    };
+
+    let req = serde_json::json!({ "type": "check_firewall", "id": req_id, "packet": packet_val });
+    if socket.send(Message::Text(req.to_string().into())).is_err() {
+        session.drop_connection();
+        return r#"{"matched":false}"#.to_string();
+    }
+
+    let start = Instant::now();
+    loop {
+        if start.elapsed() > Duration::from_secs(5) {
+            session.drop_connection();
+            return r#"{"matched":false}"#.to_string();
+        }
+        let msg = match socket.read() {
+            Ok(m) => m,
+            Err(_) => {
+                session.drop_connection();
+                return r#"{"matched":false}"#.to_string();
+            }
+        };
+        match msg {
+            Message::Text(txt) => {
+                let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                    continue;
+                };
+                if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
+                    continue;
+                }
+                if val.get("type").and_then(|x| x.as_str()) == Some("firewall_result") {
+                    return val.get("result").unwrap_or(&val).to_string();
+                }
+                return r#"{"matched":false}"#.to_string();
+            }
+            Message::Ping(p) => {
+                let _ = socket.send(Message::Pong(p));
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Computes SHA256 hex string for a given reader.
 pub fn compute_sha256<R: Read>(mut reader: R) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();

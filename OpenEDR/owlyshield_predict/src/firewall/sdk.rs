@@ -2262,46 +2262,60 @@ impl SdkRuleFile {
         let mut final_monitored_sites = Vec::new();
         let base_dir = path_ref.parent().unwrap_or(Path::new("."));
 
-        // Pre-process: Filter out !include lines to parse the rest as valid YAML
-        let sanitized_content: String = content
-            .lines()
-            .filter(|line| !line.trim().starts_with("!include "))
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Pre-process: Filter out !include lines only when present to avoid duplicating large files.
+        let has_includes = content.lines().any(|line| line.trim().starts_with("!include "));
+        let sanitized_owned: String;
+        let sanitized_content: &str = if has_includes {
+            sanitized_owned = content
+                .lines()
+                .filter(|line| !line.trim().starts_with("!include "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            &sanitized_owned
+        } else {
+            &content
+        };
 
         if !sanitized_content.trim().is_empty() {
-            let current_file: SdkRuleFile = serde_yaml::from_str(&sanitized_content)
+            let current_file: SdkRuleFile = serde_yaml::from_str(sanitized_content)
                 .map_err(|e| format!("Failed to parse rules YAML {}: {}", path_ref.display(), e))?;
             final_rules.extend(current_file.rules);
             final_monitored_sites.extend(current_file.monitored_sites);
         }
 
         // Process includes
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("!include ") {
-                // First whitespace-separated token is the filename; a trailing
-                // `metadata_only` modifier means: merge monitored_sites but do
-                // NOT enforce its rules per packet (index/metadata only).
-                // Example: `!include emerging-all.yaml metadata_only`
-                let rest = trimmed["!include ".len()..].trim();
-                let include_path_str = rest
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or(rest)
-                    .trim_matches('"')
-                    .trim_matches('\'');
-                let metadata_only = rest
-                    .split_whitespace()
-                    .skip(1)
-                    .any(|t| t == "metadata_only");
-                let include_path = base_dir.join(include_path_str);
+        if has_includes {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("!include ") {
+                    // First whitespace-separated token is the filename; a trailing
+                    // `metadata_only` modifier means: merge monitored_sites but do
+                    // NOT enforce its rules per packet (index/metadata only).
+                    // Example: `!include emerging-all.yaml metadata_only`
+                    let rest = trimmed["!include ".len()..].trim();
+                    let include_path_str = rest
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or(rest)
+                        .trim_matches('"')
+                        .trim_matches('\'');
+                    let metadata_only = rest
+                        .split_whitespace()
+                        .skip(1)
+                        .any(|t| t == "metadata_only");
+                    let include_path = base_dir.join(include_path_str);
 
-                let included_file = Self::load_from_file(&include_path)?;
-                if !metadata_only {
-                    final_rules.extend(included_file.rules);
+                    if metadata_only {
+                        if include_path.exists() {
+                            final_monitored_sites
+                                .extend(Self::load_monitored_sites_only(&include_path)?);
+                        }
+                    } else {
+                        let included_file = Self::load_from_file(&include_path)?;
+                        final_rules.extend(included_file.rules);
+                        final_monitored_sites.extend(included_file.monitored_sites);
+                    }
                 }
-                final_monitored_sites.extend(included_file.monitored_sites);
             }
         }
 
@@ -2310,6 +2324,84 @@ impl SdkRuleFile {
             metadata_only: false,
             monitored_sites: final_monitored_sites,
         })
+    }
+
+    /// Streams `path` line-by-line to extract only top-level `monitored_sites`
+    /// without parsing `rules:` into memory (avoids huge RAM spikes on `metadata_only`
+    /// rule files such as `emerging-all.yaml`).
+    fn load_monitored_sites_only(path: &Path) -> Result<Vec<String>, String> {
+        use std::io::{BufRead, BufReader};
+
+        let file = fs::File::open(path)
+            .map_err(|e| format!("Failed to read rules file {}: {}", path.display(), e))?;
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
+        let base_dir = path.parent().unwrap_or(Path::new("."));
+        let mut sites = Vec::new();
+        let mut line = String::new();
+        let mut in_monitored_sites = false;
+
+        let clean_entry = |raw: &str| -> Option<String> {
+            let unquoted = raw.trim().trim_matches('"').trim_matches('\'').trim();
+            (!unquoted.is_empty()).then(|| unquoted.to_string())
+        };
+
+        loop {
+            line.clear();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| format!("Failed to read rules file {}: {}", path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            let raw = line.trim_end_matches(&['\r', '\n'][..]);
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+
+            if let Some(rest) = trimmed.strip_prefix("!include ") {
+                let inc_str = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or(rest)
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                let inc_path = base_dir.join(inc_str);
+                if inc_path.exists() {
+                    sites.extend(Self::load_monitored_sites_only(&inc_path)?);
+                }
+                continue;
+            }
+
+            let is_top_level = !raw.starts_with(' ') && !raw.starts_with('\t') && !trimmed.starts_with('-');
+            if is_top_level {
+                in_monitored_sites = false;
+                if let Some(after) = trimmed.strip_prefix("monitored_sites:") {
+                    let val = after.split('#').next().unwrap_or("").trim();
+                    if val.starts_with('[') && val.ends_with(']') {
+                        for item in val[1..val.len() - 1].split(',') {
+                            if let Some(s) = clean_entry(item) {
+                                sites.push(s);
+                            }
+                        }
+                    } else if val.is_empty() {
+                        in_monitored_sites = true;
+                    }
+                }
+                continue;
+            }
+
+            if in_monitored_sites {
+                if let Some(item) = trimmed.strip_prefix('-') {
+                    let val = item.split('#').next().unwrap_or("").trim();
+                    if let Some(s) = clean_entry(val) {
+                        sites.push(s);
+                    }
+                }
+            }
+        }
+
+        Ok(sites)
     }
 
     /// Load rules from YAML string (legacy support)
@@ -2404,76 +2496,14 @@ impl SdkRegistry {
     }
 
     pub fn load_default_rules(&mut self) {
-        {
-            if let Some(path) = super::get_firewall_sdk_rules_path() {
-                let rules_file = if path.is_dir() {
-                    path.join("rules.yaml")
-                } else {
-                    path.clone()
-                };
-                if rules_file.is_file() {
-                    let path_str = rules_file.to_string_lossy().to_string();
-                    if self.load_rules_from_file(&path_str).is_ok() {
-                        let now = sdk_now_ms();
-                        emit_log_event(LogEntry {
-                            id: format!("{}-sdk-rules-loaded", now),
-                            timestamp: now,
-                            level: LogLevel::Info,
-                            message: format!(
-                                "[SDK] Loaded {} rules from registry-defined path",
-                                self.rules.len()
-                            ),
-                        });
-                        return;
-                    }
-                }
-            }
-        }
+        // Firewall rules and monitored_sites live exclusively in the cloud (`openedr_cloud`).
+        // Endpoints do not ship or load local YAML rule sets.
+        self.rules.clear();
+        self.rebuild_match_index();
+    }
 
-        // Load from rules.yaml if it exists
-        match SdkRuleFile::load_from_file("firewall-rules/rules.yaml") {
-            Ok(rule_file) => {
-                let rule_count = rule_file.rules.len();
-                self.monitored_sites = rule_file.monitored_sites;
-                self.rules = Self::sanitize_rules(rule_file.rules);
-                self.rebuild_match_index();
-                let now = sdk_now_ms();
-                emit_log_event(LogEntry {
-                    id: format!("{}-sdk-rules-loaded", now),
-                    timestamp: now,
-                    level: LogLevel::Info,
-                    message: format!(
-                        "[SDK] Loaded {} rules from firewall-rules/rules.yaml",
-                        rule_count
-                    ),
-                });
-            }
-            Err(e) => {
-                let now = sdk_now_ms();
-                emit_log_event(LogEntry {
-                    id: format!("{}-sdk-rules-load", now),
-                    timestamp: now,
-                    level: LogLevel::Warning,
-                    message: format!("[SDK] Failed to load firewall-rules/rules.yaml: {}", e),
-                });
-            }
-        }
-
-        // Fallback for monitored_sites if not included via rules.yaml
-        if self.monitored_sites.is_empty() {
-            for fallback in &[
-                "firewall-rules/monitored_sites.yaml",
-                "edrav2/firewall-rules/monitored_sites.yaml",
-                "../edrav2/firewall-rules/monitored_sites.yaml",
-            ] {
-                if let Ok(file) = SdkRuleFile::load_from_file(fallback) {
-                    if !file.monitored_sites.is_empty() {
-                        self.monitored_sites = file.monitored_sites;
-                        break;
-                    }
-                }
-            }
-        }
+    pub fn set_monitored_sites(&mut self, sites: Vec<String>) {
+        self.monitored_sites = sites;
     }
 
     pub fn load_rules_from_file<P: AsRef<Path>>(&mut self, path: P) -> Result<(), String> {

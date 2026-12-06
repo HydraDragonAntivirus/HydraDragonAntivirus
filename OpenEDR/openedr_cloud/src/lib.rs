@@ -173,6 +173,26 @@ pub extern "C" fn openedr_cloud_check_intel(target: *const c_char) -> i32 {
     }
 }
 
+/// Fetches configured `monitored_sites` JSON array from the cloud firewall rule set.
+/// Caller must free returned string with `openedr_cloud_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn openedr_cloud_get_firewall_monitored_sites() -> *mut c_char {
+    to_c_string(cloud_client::get_firewall_monitored_sites())
+}
+
+/// Evaluates one firewall packet / HTTP proxy JSON payload against cloud firewall rules.
+/// Caller must free returned string with `openedr_cloud_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn openedr_cloud_check_firewall(packet_json: *const c_char) -> *mut c_char {
+    if packet_json.is_null() {
+        return to_c_string(r#"{"matched":false}"#.to_string());
+    }
+    let Ok(json_str) = (unsafe { CStr::from_ptr(packet_json) }).to_str() else {
+        return to_c_string(r#"{"matched":false}"#.to_string());
+    };
+    to_c_string(cloud_client::check_firewall(json_str))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn openedr_cloud_scan_url(url: *const c_char) -> *mut c_char {
     if url.is_null() {

@@ -261,16 +261,27 @@ impl EngineAdapter {
             .expect("cannot start engine loader");
     }
 
+    /// Seamless update standby: starts indexing the ML datasets read-only while the
+    /// running server is still up; writes wait for `after_takeover`.
+    pub fn start_dataset_standby(&self) -> Option<std::thread::JoinHandle<()>> {
+        if self.dataset.get().is_some() {
+            return None;
+        }
+        let (d, handle) = crate::dataset::Dataset::load_standby()?;
+        let _ = self.dataset.set(d);
+        Some(handle)
+    }
+
     /// Seamless update, right after the takeover (the old server has exited): its
-    /// temporary uploads are leftovers now, and the ML datasets can be indexed.
+    /// temporary uploads are leftovers now, and the ML dataset writes can finish.
     pub fn after_takeover(&self) {
         if let Some(dir) = self.work_dir.as_ref() {
-            remove_leftover_uploads(dir, true);
+            delete_leftover_temp_files(dir);
         }
-        if self.dataset.get().is_none() {
-            if let Some(d) = crate::dataset::Dataset::load() {
-                let _ = self.dataset.set(d);
-            }
+        if let Some(d) = self.dataset.get() {
+            d.finalize_takeover();
+        } else if let Some(d) = crate::dataset::Dataset::load() {
+            let _ = self.dataset.set(d);
         }
     }
 
@@ -428,7 +439,7 @@ impl EngineAdapter {
         self.kept_path_of(sha).is_some()
     }
 
-    fn ensure_kept_index(&self) {
+    pub fn ensure_kept_index(&self) {
         if self.kept_index.read().unwrap().is_some() {
             return;
         }
@@ -2669,13 +2680,9 @@ fn type_folder(cl_type: &str) -> Option<String> {
         .then_some(name)
 }
 
-/// At startup: deletes temp files of interrupted scans, creates the category folders
-/// and counts what is kept (bytes outside clean/, files, bytes in clean/).
-fn remove_leftover_uploads(dir: &Path, remove: bool) -> (u64, i64, u64) {
-    for cat in KeptFile::CATEGORIES {
-        let _ = std::fs::create_dir_all(dir.join(cat));
-    }
-    if let Some(entries) = remove.then(|| std::fs::read_dir(dir).ok()).flatten() {
+/// Deletes temporary upload files left in the work folder root by an interrupted scan.
+fn delete_leftover_temp_files(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -2690,6 +2697,17 @@ fn remove_leftover_uploads(dir: &Path, remove: bool) -> (u64, i64, u64) {
                 let _ = std::fs::remove_file(&path);
             }
         }
+    }
+}
+
+/// At startup: deletes temp files of interrupted scans, creates the category folders
+/// and counts what is kept (bytes outside clean/, files, bytes in clean/).
+fn remove_leftover_uploads(dir: &Path, remove: bool) -> (u64, i64, u64) {
+    for cat in KeptFile::CATEGORIES {
+        let _ = std::fs::create_dir_all(dir.join(cat));
+    }
+    if remove {
+        delete_leftover_temp_files(dir);
     }
     let mut kept = (0u64, 0i64, 0u64);
     let mut count = |rd: std::fs::ReadDir, cat: Option<&'static str>| {

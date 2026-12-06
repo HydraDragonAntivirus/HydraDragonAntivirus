@@ -115,9 +115,8 @@
 					<RegistryValue Name="TRUST_COMODO_CLOUD" Value="1" Type="string" />
 					<RegistryValue Name="MONITOR_ALL_APIS" Value="C:\Windows" Type="string" />
 				</RegistryKey>
-				<!-- Firewall SDK rule path (the only RULES_PATH kept) -->
+				<!-- Firewall SDK configuration -->
 				<RegistryKey Root="HKLM" Key="Software\Owlyshield\SDK">
-						<RegistryValue Name="RULES_PATH" Value="[INSTALLDIR]firewall-rules" Type="string" KeyPath="no" />
 						<RegistryValue Name="THREAT_INTEL_PATH" Value="[INSTALLDIR]threat_intel" Type="string" KeyPath="no" />
 					<RegistryValue Name="SANCTUM_PATH" Value="[INSTALLDIR]Sanctum" Type="string" KeyPath="no" />
 					<RegistryValue Name="TRAINING_MODE" Value="1" Type="string" KeyPath="no" />
@@ -137,6 +136,7 @@
 				<Exclude Files="$(var.SourceBinDir)Sanctum\AppData\sanctum.sys" />
 				<Exclude Files="$(var.SourceBinDir)Sanctum\sanctum.dll" />
 				<Exclude Files="$(var.SourceBinDir)Sanctum\elam_installer.exe" />
+				<Exclude Files="$(var.SourceBinDir)firewall-rules\**" />
 			</Files>
 		</ComponentGroup>
 	</Fragment>

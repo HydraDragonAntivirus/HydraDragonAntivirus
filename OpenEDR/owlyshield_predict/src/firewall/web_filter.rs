@@ -1,10 +1,27 @@
+use super::engine::{LogEntry, LogLevel, emit_log_event};
 use moka::sync::Cache;
-use std::fs::File;
-use std::io::{BufRead, BufReader};
+use serde::Deserialize;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, Debug, Deserialize, Default)]
+pub struct CloudFirewallVerdict {
+    #[serde(default)]
+    pub matched: bool,
+    #[serde(default)]
+    pub rule_name: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub change_request_body: Option<String>,
+    #[serde(default)]
+    pub change_response_body: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct WebFilter {
@@ -17,6 +34,10 @@ pub struct WebFilter {
     /// lost lookup is retried).
     cloud_inflight: Cache<String, ()>,
     cloud_tx: crossbeam_channel::Sender<String>,
+    /// Resolved cloud firewall rule verdicts (flow key -> Some(verdict) | None).
+    cloud_fw_verdicts: Cache<String, Option<CloudFirewallVerdict>>,
+    cloud_fw_inflight: Cache<String, ()>,
+    cloud_fw_tx: crossbeam_channel::Sender<(String, serde_json::Value)>,
 }
 
 impl Default for WebFilter {
@@ -59,10 +80,67 @@ impl WebFilter {
                 });
         }
 
+        let cloud_fw_verdicts: Cache<String, Option<CloudFirewallVerdict>> = Cache::builder()
+            .max_capacity(4096)
+            .time_to_live(Duration::from_secs(120))
+            .build();
+        let cloud_fw_inflight: Cache<String, ()> = Cache::builder()
+            .max_capacity(4096)
+            .time_to_live(Duration::from_secs(30))
+            .build();
+        let (cloud_fw_tx, cloud_fw_rx) =
+            crossbeam_channel::bounded::<(String, serde_json::Value)>(256);
+
+        {
+            let verdicts = cloud_fw_verdicts.clone();
+            let inflight = cloud_fw_inflight.clone();
+            let _ = std::thread::Builder::new()
+                .name("fw_cloud_rules".to_string())
+                .spawn(move || {
+                    for (key, payload) in cloud_fw_rx {
+                        let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            query_cloud_firewall(&payload)
+                        }))
+                        .ok()
+                        .flatten()
+                        .filter(|v| v.matched);
+                        if let Some(ref v) = hit {
+                            if v.action == "traffic_attack" {
+                                let is_info = v
+                                    .severity
+                                    .as_deref()
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
+                                if !is_info {
+                                    let now = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .unwrap_or_default()
+                                        .as_millis()
+                                        as u64;
+                                    emit_log_event(LogEntry {
+                                        id: format!("{}-attack", now),
+                                        timestamp: now,
+                                        level: LogLevel::Warning,
+                                        message: format!(
+                                            "Attack detected by [{}]: {}",
+                                            v.rule_name, v.description
+                                        ),
+                                    });
+                                }
+                            }
+                        }
+                        verdicts.insert(key.clone(), hit);
+                        inflight.invalidate(&key);
+                    }
+                });
+        }
+
         Self {
             cloud_verdicts,
             cloud_inflight,
             cloud_tx,
+            cloud_fw_verdicts,
+            cloud_fw_inflight,
+            cloud_fw_tx,
             clean_flow_cache: Cache::builder()
                 .max_capacity(8192)
                 .time_to_live(Duration::from_secs(300))
@@ -99,6 +177,27 @@ impl WebFilter {
             && self.cloud_tx.try_send(target.to_string()).is_ok()
         {
             self.cloud_inflight.insert(target.to_string(), ());
+        }
+        None
+    }
+
+    /// Non-blocking cloud rule lookup for WinDivert packet workers.
+    /// Returns `Some(verdict)` once cached; queues a background lookup and returns `None` otherwise.
+    pub fn check_cloud_firewall_nonblocking(
+        &self,
+        flow_key: &str,
+        build_payload: impl FnOnce() -> serde_json::Value,
+    ) -> Option<CloudFirewallVerdict> {
+        if let Some(v) = self.cloud_fw_verdicts.get(flow_key) {
+            return v;
+        }
+        if !self.cloud_fw_inflight.contains_key(flow_key)
+            && self
+                .cloud_fw_tx
+                .try_send((flow_key.to_string(), build_payload()))
+                .is_ok()
+        {
+            self.cloud_fw_inflight.insert(flow_key.to_string(), ());
         }
         None
     }
@@ -148,45 +247,10 @@ impl WebFilter {
         }
     }
 
-    /// No local CIDR blocklist is loaded: IP reputation lives in the cloud
-    /// only (the in-memory CIDR index just burned RAM). Locally we keep the
-    /// firewall rule set (SDK rules) and the small SSL certificate blacklist.
+    /// No local rule or blacklist files are loaded: IP reputation, SSLBL, and
+    /// all firewall YAML rules live in the cloud (`openedr_cloud`).
     pub fn load_default() -> Self {
-        let filter = Self::new();
-        filter.load_ssl_blacklist(&Self::get_threat_intel_path());
-        filter
-    }
-
-    fn get_threat_intel_path() -> PathBuf {
-        #[cfg(target_os = "windows")]
-        {
-            use winreg::RegKey;
-            use winreg::enums::HKEY_LOCAL_MACHINE;
-            let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-            if let Ok(key) = hklm.open_subkey(r"SOFTWARE\Owlyshield\SDK") {
-                if let Ok(p) = key.get_value::<String, _>("THREAT_INTEL_PATH") {
-                    let path = PathBuf::from(p);
-                    if path.exists() {
-                        return path;
-                    }
-                }
-            }
-        }
-        PathBuf::from(r"C:\Program Files\HydraDragonAntivirus\OpenEDR\threat_intel")
-    }
-
-    /// Loads `ssl_blacklist.txt` (one SHA-1 per line) from the threat-intel folder.
-    fn load_ssl_blacklist(&self, base_path: &std::path::Path) {
-        let Ok(file) = File::open(base_path.join("ssl_blacklist.txt")) else {
-            return;
-        };
-        let mut ssl_set = self.ssl_blacklist.write().unwrap();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let trimmed = line.trim().replace(':', "").to_ascii_lowercase();
-            if trimmed.len() == 40 && !trimmed.starts_with('#') {
-                ssl_set.insert(trimmed);
-            }
-        }
+        Self::new()
     }
 
     pub fn is_blocked_ip(&self, ip: IpAddr) -> bool {
@@ -307,6 +371,104 @@ pub fn query_cloud_threat_target(target: &str) -> Option<WebThreatMatch> {
         }
     }
     None
+}
+
+/// Fetches `monitored_sites` from `openedr_cloud.dll` for proxy steering.
+pub fn fetch_cloud_firewall_monitored_sites() -> Option<Vec<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleW, GetProcAddress, LoadLibraryW,
+        };
+        use windows::core::{PCSTR, PCWSTR};
+
+        type FetchSitesFn = unsafe extern "C" fn() -> *mut std::os::raw::c_char;
+        type FreeFn = unsafe extern "C" fn(*mut std::os::raw::c_char);
+
+        static SITES_PAIR: std::sync::OnceLock<Option<(FetchSitesFn, FreeFn)>> =
+            std::sync::OnceLock::new();
+        let pair = SITES_PAIR.get_or_init(|| unsafe {
+            let wide: Vec<u16> = "openedr_cloud.dll\0".encode_utf16().collect();
+            let h = GetModuleHandleW(PCWSTR(wide.as_ptr()))
+                .or_else(|_| LoadLibraryW(PCWSTR(wide.as_ptr())))
+                .ok()?;
+            let get_proc = GetProcAddress(
+                h,
+                PCSTR(b"openedr_cloud_get_firewall_monitored_sites\0".as_ptr()),
+            )?;
+            let free_proc = GetProcAddress(h, PCSTR(b"openedr_cloud_free_string\0".as_ptr()))?;
+            Some((
+                std::mem::transmute::<_, FetchSitesFn>(get_proc),
+                std::mem::transmute::<_, FreeFn>(free_proc),
+            ))
+        });
+
+        let (fetch_fn, free_fn) = (*pair)?;
+        let ptr = unsafe { fetch_fn() };
+        if ptr.is_null() {
+            return None;
+        }
+        let json_str = unsafe {
+            let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            free_fn(ptr);
+            s
+        };
+        return serde_json::from_str::<Vec<String>>(&json_str).ok();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Evaluates one packet or HTTP proxy payload against cloud firewall rules via `openedr_cloud.dll`.
+pub fn query_cloud_firewall(packet: &serde_json::Value) -> Option<CloudFirewallVerdict> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleW, GetProcAddress, LoadLibraryW,
+        };
+        use windows::core::{PCSTR, PCWSTR};
+
+        type CheckFwFn =
+            unsafe extern "C" fn(*const std::os::raw::c_char) -> *mut std::os::raw::c_char;
+        type FreeFn = unsafe extern "C" fn(*mut std::os::raw::c_char);
+
+        static FW_PAIR: std::sync::OnceLock<Option<(CheckFwFn, FreeFn)>> =
+            std::sync::OnceLock::new();
+        let pair = FW_PAIR.get_or_init(|| unsafe {
+            let wide: Vec<u16> = "openedr_cloud.dll\0".encode_utf16().collect();
+            let h = GetModuleHandleW(PCWSTR(wide.as_ptr()))
+                .or_else(|_| LoadLibraryW(PCWSTR(wide.as_ptr())))
+                .ok()?;
+            let check_proc =
+                GetProcAddress(h, PCSTR(b"openedr_cloud_check_firewall\0".as_ptr()))?;
+            let free_proc = GetProcAddress(h, PCSTR(b"openedr_cloud_free_string\0".as_ptr()))?;
+            Some((
+                std::mem::transmute::<_, CheckFwFn>(check_proc),
+                std::mem::transmute::<_, FreeFn>(free_proc),
+            ))
+        });
+
+        let (check_fn, free_fn) = (*pair)?;
+        let req_str = serde_json::to_string(packet).ok()?;
+        let c_req = std::ffi::CString::new(req_str).ok()?;
+        let ptr = unsafe { check_fn(c_req.as_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        let json_str = unsafe {
+            let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            free_fn(ptr);
+            s
+        };
+        return serde_json::from_str::<CloudFirewallVerdict>(&json_str).ok();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = packet;
+        None
+    }
 }
 
 #[derive(Clone, Debug)]

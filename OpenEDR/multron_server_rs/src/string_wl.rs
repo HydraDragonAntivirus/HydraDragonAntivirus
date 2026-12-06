@@ -287,6 +287,24 @@ impl StringWhitelist {
         out
     }
 
+    /// Read-only load for standby: opens the existing generation without creating
+    /// folders or deleting older generations while the running server uses them.
+    fn load_readonly(&self) {
+        let man: Option<Manifest> = std::fs::read(self.dir.join("whitelist.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if let Some(m) = man.filter(|m| m.min_len == MIN_LEN && m.format == FORMAT) {
+            match Disk::open(&self.dir, m.generation, m.keys) {
+                Ok(d) => {
+                    *self.disk.write().unwrap() = Some(Arc::new(d));
+                    self.files.lock().unwrap().merged = m.files.into_iter().collect();
+                    self.loaded.store(true, Ordering::Relaxed);
+                }
+                Err(e) => eprintln!("[string-wl] {e}: will rebuild after takeover"),
+            }
+        }
+    }
+
     /// Loads the last generation; leftovers of an interrupted build are removed.
     fn load(&self) {
         let _ = std::fs::create_dir_all(&self.dir);
@@ -557,6 +575,16 @@ pub fn get() -> Option<&'static Arc<StringWhitelist>> {
     GLOBAL.get()
 }
 
+/// Preloads the existing string whitelist generation read-only during standby.
+pub fn preload_readonly() {
+    let wl = Arc::clone(GLOBAL.get_or_init(|| {
+        Arc::new(StringWhitelist::new(
+            crate::config::app_dir().join("string_whitelist"),
+        ))
+    }));
+    wl.load_readonly();
+}
+
 /// Starts keeping `string_whitelist/` in line with the human clean verdicts (main
 /// server only; the archive server has no kept files to read).
 pub fn start(
@@ -573,6 +601,9 @@ pub fn start(
         .spawn(move || {
             // Let the start-up work finish first.
             std::thread::sleep(Duration::from_secs(30));
+            if wl.loaded.load(Ordering::Relaxed) {
+                wl.remove_old_files();
+            }
             loop {
                 let desired: HashSet<String> = ti
                     .reviews

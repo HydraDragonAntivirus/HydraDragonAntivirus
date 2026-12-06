@@ -18,7 +18,7 @@ use rcgen::{
 };
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{
@@ -28,8 +28,8 @@ use std::sync::{
 use std::task::Poll;
 use tokio::sync::oneshot;
 
-use super::engine::{FirewallSettings, LogEntry, LogLevel, PacketInfo, Protocol, emit_log_event};
-use super::sdk::{PacketContext, RuleAction, SdkRegistry};
+use super::engine::{FirewallSettings, LogEntry, LogLevel, emit_log_event};
+use super::sdk::SdkRegistry;
 
 /// Steer/accept counters: steer increments in engine.rs, accept increments at
 /// the doorbell below (post-TLS-HTTP-parse). No per-event logging (flood).
@@ -858,78 +858,67 @@ async fn handle_proxy_request(
         }
     }
 
-    // ── Create mock packet for SDK evaluation ────────────────────────────────
-    let mock_packet = PacketInfo {
-        timestamp: now_ts(),
-        protocol: Protocol::TCP,
-        ip_proto: 6,
-        src_ip: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-        dst_ip: IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-        src_port: client_port,
-        dst_port: port,
-        size: 0,
-        outbound: true,
-        process_id: resolved_pid,
-        dns_query: None,
-        hostname: Some(host.clone()),
-        full_url: Some(full_url.clone()),
-        tls_handshake: false,
-        http_method: Some(method.clone()),
-        http_path: Some(path.clone()),
-        http_user_agent: user_agent.clone(),
-        http_content_type: content_type.clone(),
-        http_referer: referer.clone(),
-        payload_entropy: None,
-        payload_sample: None,
-        payload_urls: vec![],
-        payload_domains: vec![],
-        image_path: app_path.clone(),
-        detected_file_type: None,
-        http_request_body: request_body.clone(),
-        http_response_body: None,
-        tcp_flags: None,
-        ja3: None,
-        ja3s: None,
+    // ── Cloud Firewall Rule Evaluation (request) ─────────────────────────────
+    let _ = &sdk;
+    let truncate_utf8 = |s: &str, max_bytes: usize| -> String {
+        if s.len() <= max_bytes {
+            return s.to_string();
+        }
+        let mut end = max_bytes;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].to_string()
     };
-
-    let _mock_context = PacketContext {
-        process_id: resolved_pid,
-        process_name: app_name.clone(),
-        process_path: app_path.clone(),
-    };
-
-    // ── SDK Rule Evaluation (request) ───────────────────────────────────────
-    let (blocked, req_body_override) = {
-        let sdk_guard = sdk.read().unwrap();
-        let first_match = sdk_guard.evaluate_first_match(&mock_packet, &[], false);
-        // CIDR hits enter as a synthetic RuleAction::Block finding so the
-        // stop below goes through the Block arm, not a separate raw return.
-        let cidr_finding = cidr_hit.then(|| super::sdk::RuleMatchResult {
-            rule_name: "CIDRBlacklist".to_string(),
-            action: RuleAction::Block,
-            description: format!("Listed CIDR host: {}", host),
-            severity: Some("high".to_string()),
-            change_data: None,
-            change_request_body: None,
-            change_response_body: None,
-            is_private_rule_match: false,
-            detected_subdomain: None,
-            detected_domain: None,
-            used_public_suffix_list: false,
-            matched_private_rules: Vec::new(),
+    let req_body_sample = request_body.as_deref().map(|s| truncate_utf8(s, 65_536));
+    let (blocked, req_body_override) = if cidr_hit {
+        (true, None)
+    } else {
+        let req_json = serde_json::json!({
+            "protocol": scheme,
+            "ip_proto": 6u8,
+            "src_ip": "127.0.0.1",
+            "dst_ip": "127.0.0.1",
+            "src_port": client_port,
+            "dst_port": port,
+            "domain": host,
+            "url": full_url,
+            "http_method": method,
+            "http_path": path,
+            "http_user_agent": user_agent,
+            "http_content_type": content_type,
+            "http_referer": referer,
+            "http_request_body": &req_body_sample,
         });
-        let effective_match = first_match.or(cidr_finding);
+        let verdict = tokio::task::spawn_blocking(move || {
+            super::web_filter::query_cloud_firewall(&req_json)
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|v| v.matched);
         let mut b = false;
         let mut override_body: Option<String> = None;
-
-        if let Some(finding) = effective_match {
-            match finding.action {
-                RuleAction::Block => {
-                    b = true;
-                }
-                RuleAction::ChangeRequestBody => {
-                    if let Some(new_body) = finding.change_request_body {
-                        override_body = Some(new_body);
+        if let Some(v) = verdict {
+            match v.action.as_str() {
+                "block" | "terminate" | "quarantine" | "kill_and_remove" => b = true,
+                "change_request_body" => override_body = v.change_request_body,
+                "traffic_attack" => {
+                    let is_info = v
+                        .severity
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
+                    if !is_info {
+                        let ts = now_ts();
+                        emit_log_event(LogEntry {
+                            id: format!("{}-proxy-attack", ts),
+                            timestamp: ts,
+                            level: LogLevel::Warning,
+                            message: format!(
+                                "Attack detected by [{}]: {}",
+                                v.rule_name, v.description
+                            ),
+                        });
                     }
                 }
                 _ => {}
@@ -939,7 +928,7 @@ async fn handle_proxy_request(
     };
 
     if blocked {
-        return Err("Blocked by SDK rule (request)".to_string());
+        return Err("Blocked by cloud firewall rule (request)".to_string());
     }
 
     // ── Apply request body override + ALWAYS rewrite headers ────────────────
@@ -1123,21 +1112,55 @@ async fn handle_proxy_request(
         })
     };
 
-    // ── SDK Rule Evaluation (response) ──────────────────────────────────────
-    let (resp_blocked, resp_body_override) = if response_body.is_some() {
-        let mut resp_packet = mock_packet.clone();
-        resp_packet.http_response_body = response_body.clone();
-        let sdk_guard = sdk.read().unwrap();
-        let first_match = sdk_guard.evaluate_first_match(&resp_packet, &[], false);
+    // ── Cloud Firewall Rule Evaluation (response) ────────────────────────────
+    let (resp_blocked, resp_body_override) = if let Some(ref body_str) = response_body {
+        let resp_body_sample = truncate_utf8(body_str, 65_536);
+        let resp_json = serde_json::json!({
+            "protocol": scheme,
+            "ip_proto": 6u8,
+            "src_ip": "127.0.0.1",
+            "dst_ip": "127.0.0.1",
+            "src_port": client_port,
+            "dst_port": port,
+            "domain": host,
+            "url": full_url,
+            "http_method": method,
+            "http_path": path,
+            "http_user_agent": user_agent,
+            "http_content_type": content_type,
+            "http_referer": referer,
+            "http_request_body": &req_body_sample,
+            "http_response_body": resp_body_sample,
+        });
+        let verdict = tokio::task::spawn_blocking(move || {
+            super::web_filter::query_cloud_firewall(&resp_json)
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|v| v.matched);
         let mut b = false;
         let mut override_body: Option<String> = None;
-
-        if let Some(finding) = first_match {
-            match finding.action {
-                RuleAction::Block => b = true,
-                RuleAction::ChangeResponseBody => {
-                    if let Some(new_body) = finding.change_response_body {
-                        override_body = Some(new_body);
+        if let Some(v) = verdict {
+            match v.action.as_str() {
+                "block" | "terminate" | "quarantine" | "kill_and_remove" => b = true,
+                "change_response_body" => override_body = v.change_response_body,
+                "traffic_attack" => {
+                    let is_info = v
+                        .severity
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
+                    if !is_info {
+                        let ts = now_ts();
+                        emit_log_event(LogEntry {
+                            id: format!("{}-proxy-attack", ts),
+                            timestamp: ts,
+                            level: LogLevel::Warning,
+                            message: format!(
+                                "Attack detected by [{}]: {}",
+                                v.rule_name, v.description
+                            ),
+                        });
                     }
                 }
                 _ => {}
@@ -1149,7 +1172,7 @@ async fn handle_proxy_request(
     };
 
     if resp_blocked {
-        return Err("Blocked by SDK rule (response)".to_string());
+        return Err("Blocked by cloud firewall rule (response)".to_string());
     }
 
     // ── Apply response body override + ALWAYS rewrite headers ────────────────

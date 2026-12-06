@@ -129,6 +129,9 @@ struct ClientMessage {
     /// stringified it (REG_SZ as-is, REG_DWORD/QWORD as decimal text).
     #[serde(default)]
     pub value_data: String,
+    /// `check_firewall`: serialized `FirewallCheckRequest`.
+    #[serde(default)]
+    pub packet: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1091,6 +1094,10 @@ impl<T: Clone + Send + 'static> SwrCache<T> {
         }
     }
 
+    fn prime(&self, v: T) {
+        *self.value.lock().unwrap() = Some((std::time::Instant::now(), v));
+    }
+
     fn get(
         &'static self,
         server: &Arc<ScanServer>,
@@ -1151,6 +1158,30 @@ pub fn warm_public_stats(server: &Arc<ScanServer>) {
                 t.elapsed().as_millis()
             );
         });
+}
+
+/// Standby (seamless update): computes and primes every public-statistics cache
+/// synchronously before hand-over while `ScanServer` does not exist yet.
+pub fn warm_public_stats_sync(
+    engine: &crate::engine_adapter::EngineAdapter,
+    threat_intel: &crate::threat_intel::ThreatIntelStore,
+) {
+    let t = std::time::Instant::now();
+    INTEL_STATS.prime(threat_intel.stats());
+    ABSENT_UNKNOWN.prime(
+        threat_intel
+            .unknown_hashes()
+            .iter()
+            .filter(|h| !engine.is_kept(h))
+            .count(),
+    );
+    TYPE_STATS.prime(threat_intel.type_stats(7));
+    HUMAN_STATS.prime(threat_intel.reviews.public_stats());
+    DATASET_STATS.prime(compute_dataset_stats_from(engine, threat_intel));
+    eprintln!(
+        "[stats] public statistics ready in {} ms",
+        t.elapsed().as_millis()
+    );
 }
 
 /// Human / AI review numbers for the website (`ReviewStore::public_stats` walks
@@ -1603,6 +1634,32 @@ async fn session_loop(
                         send_json(out, &res_msg);
                     }
                     Err(err) => send_error(out, Some(msg.id), &err),
+                }
+            }
+            "get_firewall_monitored_sites" => {
+                let sites = crate::firewall_rules::monitored_sites();
+                let res_msg = serde_json::json!({
+                    "type": "firewall_monitored_sites_result",
+                    "id": msg.id,
+                    "sites": sites,
+                });
+                send_json(out, &res_msg);
+            }
+            "check_firewall" => {
+                let packet_val = msg.packet.unwrap_or(serde_json::Value::Null);
+                match serde_json::from_value::<crate::firewall_rules::FirewallCheckRequest>(
+                    packet_val,
+                ) {
+                    Ok(req) => {
+                        let result = crate::firewall_rules::evaluate(&req);
+                        let res_msg = serde_json::json!({
+                            "type": "firewall_result",
+                            "id": msg.id,
+                            "result": result,
+                        });
+                        send_json(out, &res_msg);
+                    }
+                    Err(err) => send_error(out, Some(msg.id), &format!("check_firewall: {err}")),
                 }
             }
             "check_registry" => {
@@ -4894,10 +4951,17 @@ fn cached_dataset_stats(server: &Arc<ScanServer>) -> serde_json::Value {
 }
 
 fn compute_dataset_stats(server: &ScanServer) -> serde_json::Value {
-    match server.engine.dataset.get() {
+    compute_dataset_stats_from(&server.engine, &server.threat_intel)
+}
+
+fn compute_dataset_stats_from(
+    engine: &crate::engine_adapter::EngineAdapter,
+    threat_intel: &crate::threat_intel::ThreatIntelStore,
+) -> serde_json::Value {
+    match engine.dataset.get() {
         None => serde_json::json!({ "status": "success", "enabled": false, "ready": false }),
         Some(ds) => match ds.public_stats_with(
-            &server.threat_intel.user_files(),
+            &threat_intel.user_files(),
             &crate::archived::dataset_samples(),
         ) {
             None => serde_json::json!({ "status": "success", "enabled": true, "ready": false }),
