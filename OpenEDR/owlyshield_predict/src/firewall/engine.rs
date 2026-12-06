@@ -3496,10 +3496,14 @@ impl FirewallEngine {
                 .spawn(move || {
                     let mut synced_once = false;
                     while !stop_sites.load(Ordering::Relaxed) {
-                        if let Some(sites) = super::web_filter::fetch_cloud_firewall_monitored_sites()
+                        if let Some(sites) =
+                            super::web_filter::fetch_cloud_firewall_monitored_sites()
                         {
                             if !sites.is_empty() {
-                                sdk_sites.write().unwrap().set_monitored_sites(sites.clone());
+                                sdk_sites
+                                    .write()
+                                    .unwrap()
+                                    .set_monitored_sites(sites.clone());
                                 let mut s_guard = settings_sites.write().unwrap();
                                 for site in &sites {
                                     if !s_guard.tls_proxy.monitored_hosts.contains(site) {
