@@ -2263,7 +2263,9 @@ impl SdkRuleFile {
         let base_dir = path_ref.parent().unwrap_or(Path::new("."));
 
         // Pre-process: Filter out !include lines only when present to avoid duplicating large files.
-        let has_includes = content.lines().any(|line| line.trim().starts_with("!include "));
+        let has_includes = content
+            .lines()
+            .any(|line| line.trim().starts_with("!include "));
         let sanitized_owned: String;
         let sanitized_content: &str = if has_includes {
             sanitized_owned = content
@@ -2373,7 +2375,8 @@ impl SdkRuleFile {
                 continue;
             }
 
-            let is_top_level = !raw.starts_with(' ') && !raw.starts_with('\t') && !trimmed.starts_with('-');
+            let is_top_level =
+                !raw.starts_with(' ') && !raw.starts_with('\t') && !trimmed.starts_with('-');
             if is_top_level {
                 in_monitored_sites = false;
                 if let Some(after) = trimmed.strip_prefix("monitored_sites:") {
