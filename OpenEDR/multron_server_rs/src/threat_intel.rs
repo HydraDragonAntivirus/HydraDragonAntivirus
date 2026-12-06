@@ -337,6 +337,7 @@ pub struct ThreatIntelStore {
     /// `threat_insights.db` (the archive server: `threat_insights_archive.db`, filled
     /// from the mirrored `.jsonl`).
     db: Arc<crate::insight_db::InsightDb>,
+    takeover_synced: Arc<Mutex<bool>>,
     /// Human analysis queue and verdicts (override the engine verdict).
     pub reviews: HumanReviewStore,
     /// TLSH index of analysed files (smart whitelist, similar files).
@@ -370,10 +371,12 @@ impl ThreatIntelStore {
         let reviews =
             HumanReviewStore::new(&crate::human_review::analyst_dir().join("human_verdicts.jsonl"));
         let hot = Arc::new(RwLock::new(HashMap::new()));
+        let takeover_synced = Arc::new(Mutex::new(!crate::config::is_standby()));
         let writer = Some(start_batch_writer(
             Arc::clone(&db),
             Arc::clone(&hot),
             Arc::clone(&counts),
+            Arc::clone(&takeover_synced),
         ));
 
         Arc::new(Self {
@@ -381,6 +384,7 @@ impl ThreatIntelStore {
             counts,
             writer,
             db,
+            takeover_synced,
             reviews,
             similarity: crate::similarity::SimilarityIndex::load(),
         })
@@ -425,7 +429,8 @@ impl ThreatIntelStore {
     /// are filled. The counts are counted again.
     pub fn resync_external(&self) {
         if !crate::config::is_standby() {
-            fill_stale_columns(&self.db);
+            sync_after_takeover(&self.db, &self.hot, &self.counts, &self.takeover_synced);
+            return;
         }
         resync(&self.db, &self.hot, &self.counts, true);
     }
@@ -1691,6 +1696,25 @@ fn resync(
     *counts.lock().unwrap() = recount(db);
 }
 
+/// One-time sync after a seamless-update takeover: builds any missing indexes,
+/// fills stale columns and recounts once, even when both `finish_heavy` and the
+/// writer thread wake up after `set_standby(false)`.
+fn sync_after_takeover(
+    db: &crate::insight_db::InsightDb,
+    hot: &RwLock<HashMap<Sha, ThreatInsight>>,
+    counts: &Mutex<Counts>,
+    synced: &Mutex<bool>,
+) {
+    let mut done = synced.lock().unwrap();
+    if *done {
+        return;
+    }
+    db.ensure_indexes();
+    fill_stale_columns(db);
+    resync(db, hot, counts, true);
+    *done = true;
+}
+
 /// The records marked `dirty`, as rows to write; the mark is cleared.
 fn take_dirty(g: &mut HashMap<Sha, ThreatInsight>) -> Vec<(Sha, ThreatInsight)> {
     g.iter_mut()
@@ -1999,6 +2023,7 @@ fn start_batch_writer(
     db: Arc<crate::insight_db::InsightDb>,
     hot: Arc<RwLock<HashMap<Sha, ThreatInsight>>>,
     counts: Arc<Mutex<Counts>>,
+    takeover_synced: Arc<Mutex<bool>>,
 ) -> mpsc::Sender<WriterMsg> {
     let (tx, rx) = mpsc::channel::<WriterMsg>();
 
@@ -2034,8 +2059,7 @@ fn start_batch_writer(
                     && !crate::config::is_standby()
                 {
                     if !filled {
-                        fill_stale_columns(&db);
-                        resync(&db, &hot, &counts, true);
+                        sync_after_takeover(&db, &hot, &counts, &takeover_synced);
                         filled = true;
                     }
                     flush(&db, &hot);

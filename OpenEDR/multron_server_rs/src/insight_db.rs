@@ -37,6 +37,8 @@ const UPGRADE_CACHE_KIB: i64 = 512 * 1024;
 const INSIGHT_INDEXES: &str = "CREATE INDEX IF NOT EXISTS insights_seq ON insights(seq);
      CREATE INDEX IF NOT EXISTS insights_verdict ON insights(verdict, sha);
      CREATE INDEX IF NOT EXISTS insights_first_seen ON insights(first_seen);";
+const FAST_INDEXES: &str = "CREATE INDEX IF NOT EXISTS insights_counts ON insights(verdict, seen_count);
+     CREATE INDEX IF NOT EXISTS insights_stale ON insights(sha) WHERE cols_seq IS NOT seq OR not_scanned IS NULL;";
 
 pub struct InsightDb {
     path: PathBuf,
@@ -189,6 +191,13 @@ impl InsightDb {
         conn.execute_batch(INSIGHT_INDEXES)?;
         if upgrade {
             upgrade_layout(&conn, path);
+        } else if conn
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM insights LIMIT 1)", [], |r| {
+                r.get::<_, bool>(0)
+            })
+            .unwrap_or(false)
+        {
+            conn.execute_batch(FAST_INDEXES)?;
         }
         let n = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -214,6 +223,15 @@ impl InsightDb {
             lookup: vec![Mutex::new(lookup)],
             last_truncate: Mutex::new(std::time::Instant::now()),
         })
+    }
+
+    /// Creates any missing lookup indexes once (called after a seamless-update
+    /// takeover, since standby skips schema writes while the old server runs).
+    pub fn ensure_indexes(&self) {
+        if let Ok(c) = self.writer() {
+            widen_verdict_index(&c);
+            ensure_fast_indexes(&c);
+        }
     }
 
     /// After a write: at most once a minute, the WAL is copied into the database and
@@ -375,8 +393,9 @@ impl InsightDb {
                 "UPDATE insights SET verdict = ?3, threat = ?4, first_seen = ?5, last_seen = ?6, seen_count = ?7, not_scanned = ?8, cols_seq = ?2
                  WHERE sha = ?1 AND seq = ?2",
             )?;
-            let mut done =
-                tx.prepare_cached("UPDATE insights SET cols_seq = ?2 WHERE sha = ?1 AND seq = ?2")?;
+            let mut done = tx.prepare_cached(
+                "UPDATE insights SET cols_seq = ?2, not_scanned = COALESCE(not_scanned, 0) WHERE sha = ?1 AND seq = ?2",
+            )?;
             for (seq, sha, row) in rows {
                 match row {
                     Some(row) => {
@@ -456,6 +475,31 @@ fn widen_verdict_index(conn: &Connection) {
     }
 }
 
+fn ensure_fast_indexes(conn: &Connection) {
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('insights_counts', 'insights_stale')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(2);
+    if present >= 2 {
+        return;
+    }
+    let started = std::time::Instant::now();
+    eprintln!("[telemetry] building fast lookup indexes (once)...");
+    let _ = conn.pragma_update(None, "cache_size", -UPGRADE_CACHE_KIB);
+    if let Err(e) = conn.execute_batch(FAST_INDEXES) {
+        eprintln!("[telemetry] fast lookup indexes failed: {e}");
+    } else {
+        eprintln!(
+            "[telemetry] fast lookup indexes ready in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+    }
+    let _ = conn.pragma_update(None, "cache_size", -WRITE_CACHE_KIB);
+}
+
 fn upgrade_layout(conn: &Connection, path: &Path) {
     let without_rowid = conn
         .query_row(
@@ -470,6 +514,7 @@ fn upgrade_layout(conn: &Connection, path: &Path) {
         .unwrap_or(PAGE_SIZE);
     if !without_rowid {
         widen_verdict_index(conn);
+        ensure_fast_indexes(conn);
     }
     if !without_rowid && page >= PAGE_SIZE {
         return;
@@ -500,6 +545,7 @@ fn upgrade_layout(conn: &Connection, path: &Path) {
              DROP TABLE insights;
              ALTER TABLE insights_new RENAME TO insights;
              {INSIGHT_INDEXES}
+             {FAST_INDEXES}
              COMMIT;"
         ));
         if let Err(e) = moved {
@@ -845,6 +891,48 @@ mod tests {
             .lookup(|c| c.query_row("EXPLAIN QUERY PLAN SELECT sha, verdict FROM insights INDEXED BY insights_verdict WHERE verdict IN ('malicious')", [], |r| r.get(3)))
             .unwrap();
         assert!(plan.contains("COVERING INDEX insights_verdict"), "{plan}");
+    }
+
+    #[test]
+    fn fast_indexes_cover_recount_and_stale_rows() {
+        let p = tmp("fast_indexes");
+        {
+            let db = InsightDb::open(&p).unwrap();
+            db.upsert_batch(&[row([1u8; 32], "a", "malicious", &[])])
+                .unwrap();
+            db.writer()
+                .unwrap()
+                .execute_batch("DROP INDEX insights_counts; DROP INDEX insights_stale;")
+                .unwrap();
+        }
+        let db = InsightDb::open(&p).unwrap();
+        db.ensure_indexes();
+        let recount_plan: String = db
+            .lookup(|c| {
+                c.query_row(
+                    "EXPLAIN QUERY PLAN SELECT verdict, COUNT(*), COALESCE(SUM(seen_count), 0) FROM insights WHERE verdict IS NOT NULL GROUP BY verdict",
+                    [],
+                    |r| r.get(3),
+                )
+            })
+            .unwrap();
+        assert!(
+            recount_plan.contains("COVERING INDEX insights_counts"),
+            "{recount_plan}"
+        );
+        let stale_plan: String = db
+            .lookup(|c| {
+                c.query_row(
+                    "EXPLAIN QUERY PLAN SELECT sha, seq, data FROM insights WHERE sha > ?1 AND (cols_seq IS NOT seq OR not_scanned IS NULL) ORDER BY sha LIMIT ?2",
+                    params![&[0u8; 32][..], 5000i64],
+                    |r| r.get(3),
+                )
+            })
+            .unwrap();
+        assert!(
+            stale_plan.contains("INDEX insights_stale"),
+            "{stale_plan}"
+        );
     }
 
     #[test]
