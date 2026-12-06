@@ -903,6 +903,7 @@ impl EdrTelemetryStore {
         Ok(n)
     }
 
+    #[cfg(test)]
     pub fn export_edr_events(
         &self,
         event_type: Option<&str>,
@@ -2400,6 +2401,7 @@ impl EdrTelemetryStore {
     /// Every stored kill chain event as JSON lines (see `EdrDb::export_killchain`),
     /// or one machine's own chain when `machine` is given
     /// (`EdrDb::export_killchain_machine`).
+    #[cfg(test)]
     pub fn export_killchain(&self, machine: Option<&str>) -> Result<(Vec<u8>, u64), String> {
         let mut out = Vec::new();
         let n = self.stream_export_killchain_to(machine, None, None, None, &mut out)?;
