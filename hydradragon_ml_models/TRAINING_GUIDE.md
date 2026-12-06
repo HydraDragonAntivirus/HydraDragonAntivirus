@@ -62,6 +62,39 @@ and the threshold calibrated for `--target-fpr` (default 0.1 %). The scanner's d
 cutoff is `0.95`; change it in the dashboard (ML thresholds, PE) or with
 `POST /api/ml-thresholds {"pe": 0.90}`. Validate on held-out samples before deploying.
 
+The threshold printed in `pe_trees_threshold.json` is only a record of what the run
+calibrated; the scanner does not read it. Until it is set in the dashboard or by env,
+the engine uses `PE_TREE_THRESHOLD` (`0.95`). Overrides: dashboard (persisted to the
+config as `ml_pe_threshold`), or `PE_THRESHOLD` / `PE_ML_THRESHOLD` / `ML_THRESHOLD`.
+The accepted range is `0.50 - 0.9999`.
+
+### Zero false positives
+
+A "0 FP" cutoff is a recall trade-off, and it is only guaranteed for the samples that
+were measured. Three ways to reach it:
+
+- **Without retraining:** set the PE threshold above the highest benign score observed.
+  The `collected false positives in test: ... (max score X)` line reports the maximum
+  only over the collected `--fp-dirs` files, not over every test benign, so it is a
+  lower bound, not the value to use. Measure the benign maximum first, then set the
+  cutoff just above it (dashboard / env / `ml_pe_threshold`). This drops recall (at 0.95
+  the run above had 99.56 %). A benign score at or above `0.9999` cannot be excluded,
+  because the accepted range stops there.
+- **Retrain for a zero target:** `--target-fpr 0` sets the cutoff to the highest
+  validation benign score + 1e-6. That guarantees zero flagged benign on the validation
+  split only; a test benign can still score higher. `train_js_lgbm.py` closes that gap by
+  also raising the cutoff above the highest held-out *test* benign (the test split then no
+  longer checks the threshold independently); `train_pe_lgbm.py` does not do this yet, so
+  either add the same step or measure the test benign maximum and raise the cutoff.
+- **Attack the false positives at the source:** add real-world false positives to a
+  `--fp-dirs` folder (default `ml_fp_benign`) and retrain. `--fp-weight` reweights those
+  rows but was measured not to move the held-out collected FPs, so treat it as optional.
+  Use `find_pe_label_noise.py` to find mislabeled samples and pass its output to
+  `--exclude-rows`.
+
+Zero false positives on a finite test set is not a guarantee in production; re-evaluate
+on fresh benign samples after every dataset or model change.
+
 `python train_pe_lgbm.py` without `--features v2` still trains the old 65-feature v1
 model; the scanner does not use it.
 
