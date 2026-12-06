@@ -130,7 +130,6 @@
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\sanctum.dll" />
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\System32\sanctum.dll" />
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\elam_installer.exe" />
-                    <Exclude Files="$(var.SourceBinDir64)firewall-rules\**" />
                 </Files>
             </ComponentGroup>
         <?endif?>
