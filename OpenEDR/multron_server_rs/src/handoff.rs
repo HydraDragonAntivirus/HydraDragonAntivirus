@@ -417,7 +417,7 @@ impl Follow {
     }
 
     /// Reads the lines appended since `lengths()` without heavy SQLite `resync_external`
-    /// or TLSH reloads (`finish_heavy` runs those once in the background after takeover).
+    /// or TLSH reloads (`finish_heavy` runs those once after takeover, before serving).
     pub fn catch_up_fast(
         &mut self,
         ti: &ThreatIntelStore,

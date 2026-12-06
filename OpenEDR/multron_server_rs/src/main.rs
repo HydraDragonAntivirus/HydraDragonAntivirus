@@ -304,21 +304,25 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Analyst YARA rule classes (e.g. RAT_VNC -> suspicious) before the first scan.
     yara_classes::apply();
     if standby && !args.archive {
-        // Upkeep the old server already did at its start: in the background, so the
-        // listener comes up at once. Analyst signatures, TLSH, SQLite resync and
-        // dataset loading run here without delaying the takeover.
+        let started = std::time::Instant::now();
         let ti = Arc::clone(&threat_intel);
         let eng = Arc::clone(&engine);
-        let _ = std::thread::Builder::new()
-            .name("handoff-upkeep".into())
-            .spawn(move || {
-                if let Some(mut f) = takeover_follow {
-                    f.finish_heavy(&ti);
-                }
-                eng.after_takeover();
-                eng.analyst.reload();
-                startup_upkeep(&eng, &ti);
-            });
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            if let Some(mut f) = takeover_follow {
+                f.finish_heavy(&ti);
+            }
+            eng.after_takeover();
+            eng.analyst.reload();
+            startup_upkeep(&eng, &ti);
+        })
+        .await
+        {
+            eprintln!("[handoff] upkeep failed: {e}");
+        }
+        eprintln!(
+            "[handoff] fully loaded after {} ms",
+            started.elapsed().as_millis()
+        );
     } else if !args.archive {
         startup_upkeep(&engine, &threat_intel);
     }
@@ -467,7 +471,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Kept-file and review-queue upkeep at start (legacy layouts, human verdicts,
-/// duplicates). After a seamless-update takeover it runs in the background.
+/// duplicates).
 fn startup_upkeep(engine: &Arc<EngineAdapter>, ti: &Arc<threat_intel::ThreatIntelStore>) {
     // One-off: verdict history from the existing append-only logs (background).
     verdict_history::backfill_if_missing();
