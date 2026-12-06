@@ -1502,8 +1502,8 @@ mod win_impl {
             } else {
                 norm_path
             };
-            let disk_path = crate::pe_hashes::normalize_windows_path(&resolved_path)
-                .unwrap_or(resolved_path);
+            let disk_path =
+                crate::pe_hashes::normalize_windows_path(&resolved_path).unwrap_or(resolved_path);
 
             let finding = unsafe { inspect_process_tampering(h_proc, f_nt_query, &disk_path) };
             unsafe {
