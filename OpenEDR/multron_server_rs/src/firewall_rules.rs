@@ -878,7 +878,7 @@ impl CompiledRule {
         }
         if let Some((ref needle, ci)) = self.content {
             let decoded = self.encoding.decode(ctx.payload).unwrap_or_default();
-            let hay = if *ci {
+            let hay = if ci {
                 decoded.iter().map(|b| b.to_ascii_lowercase()).collect::<Vec<_>>()
             } else {
                 decoded
