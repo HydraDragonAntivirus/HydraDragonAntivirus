@@ -156,6 +156,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             handoff::Begin::NoServer => {
                 eprintln!("[handoff] no server is running on {ui_addr}: normal start")
             }
+            handoff::Begin::TimedOut => {
+                eprintln!("[handoff] running server on {ui_addr} timed out: normal start")
+            }
             handoff::Begin::Unsupported => {
                 eprintln!(
                     "[handoff] the running server does not support seamless updates; exiting (the updater restarts it the usual way)"
@@ -268,7 +271,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if !args.archive {
             eprintln!(
-                "[handoff] engine ready after {} s; waiting for kept index, datasets, archived, string whitelist, firewall rules and stats before hand-over",
+                "[handoff] engine ready after {} s; waiting for kept index, datasets, archived, string whitelist and firewall rules before hand-over",
                 waited.elapsed().as_secs()
             );
             let eng = Arc::clone(&engine);
@@ -287,20 +290,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .await
             {
                 eprintln!("[handoff] preload failed: {e}");
-            }
-            tokio::task::block_in_place(|| {
-                follow.catch_up_fast(&threat_intel, Some(&preloaded_cache))
-            });
-        }
-        {
-            let eng = Arc::clone(&engine);
-            let ti = Arc::clone(&threat_intel);
-            if let Err(e) = tokio::task::spawn_blocking(move || {
-                crate::scan_server::warm_public_stats_sync(&eng, &ti);
-            })
-            .await
-            {
-                eprintln!("[handoff] stats warmup failed: {e}");
             }
             tokio::task::block_in_place(|| {
                 follow.catch_up_fast(&threat_intel, Some(&preloaded_cache))
@@ -349,6 +338,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         verdict_history::start();
         if !args.archive {
             archived::flush_standby();
+            engine.cleanup_leftover_temp_files();
         }
         eprintln!(
             "[handoff] took over from pid {old_pid} ({lines} new lines read, {} ms since the hand-over started)",
@@ -360,27 +350,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if !standby || args.archive {
         yara_classes::apply();
     }
-    if standby && !args.archive {
-        let started = std::time::Instant::now();
-        let ti = Arc::clone(&threat_intel);
-        let eng = Arc::clone(&engine);
-        if let Err(e) = tokio::task::spawn_blocking(move || {
-            if let Some(mut f) = takeover_follow {
-                f.finish_heavy(&ti);
-            }
-            eng.after_takeover();
-            eng.analyst.reload();
-            startup_upkeep(&eng, &ti);
-        })
-        .await
-        {
-            eprintln!("[handoff] upkeep failed: {e}");
-        }
-        eprintln!(
-            "[handoff] fully loaded after {} ms",
-            started.elapsed().as_millis()
-        );
-    } else if !args.archive {
+    if !standby && !args.archive {
         startup_upkeep(&engine, &threat_intel);
         let _ = std::thread::Builder::new()
             .name("firewall-rules-load".into())
@@ -399,9 +369,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     memwatch::spawn(Arc::clone(&scan_server));
     // Website statistics computed now, in the background, not by the first visitor.
-    if !standby {
-        crate::scan_server::warm_public_stats(&scan_server);
-    }
+    crate::scan_server::warm_public_stats(&scan_server);
     if args.archive {
         crate::archive::spawn_reloader(Arc::clone(&scan_server));
     } else {
@@ -457,6 +425,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
+        }
+        if !args.archive {
+            let started = std::time::Instant::now();
+            let ti = Arc::clone(&threat_intel);
+            let eng = Arc::clone(&engine);
+            let mut follow = takeover_follow;
+            let _ = std::thread::Builder::new()
+                .name("handoff-upkeep".into())
+                .spawn(move || {
+                    let sigs_changed = follow.as_mut().is_some_and(|f| f.finish_heavy(&ti));
+                    eng.after_takeover();
+                    if sigs_changed {
+                        eng.analyst.reload();
+                    }
+                    startup_upkeep(&eng, &ti);
+                    eprintln!(
+                        "[handoff] post-takeover upkeep finished in {} ms",
+                        started.elapsed().as_millis()
+                    );
+                });
         }
     }
 
@@ -539,13 +527,13 @@ fn startup_upkeep(engine: &Arc<EngineAdapter>, ti: &Arc<threat_intel::ThreatInte
     verdict_history::backfill_if_missing();
     engine.sort_legacy_kept(|sha| ti.get(sha).map(|i| i.verdict.to_string()));
     // Kept files follow human verdicts (e.g. bulk whitelists made by older builds).
-    let queued = ti.sync_review_queue(&|s| engine.is_kept(s));
+    let queued = ti.sync_review_queue(&|s| engine.is_kept_in_index(s));
     if queued > 0 {
         eprintln!("[review] {queued} open files added to the human analysis queue");
     }
     // Without a work folder nothing is kept: leave the queue alone.
     let pruned = if engine.work_dir().is_some() {
-        ti.prune_queue_without_file(&|s| engine.is_kept(s))
+        ti.prune_queue_without_file(&|s| engine.is_kept_in_index(s))
     } else {
         0
     };

@@ -222,6 +222,8 @@ pub enum Begin {
     Accepted { pid: u32 },
     /// No server answers on the dashboard address: start normally.
     NoServer,
+    /// The dashboard port accepted the connection but did not reply before the timeout.
+    TimedOut,
     /// It answers but does not know the handoff (older version).
     Unsupported,
 }
@@ -241,6 +243,7 @@ pub async fn begin(ui: SocketAddr) -> Begin {
             pid: v["pid"].as_u64().unwrap_or(0) as u32,
         },
         Ok(_) => Begin::Unsupported,
+        Err(e) if e == "timed out" => Begin::TimedOut,
         Err(_) => Begin::NoServer,
     }
 }
@@ -447,7 +450,7 @@ impl Follow {
         n
     }
 
-    pub fn finish_heavy(&mut self, ti: &ThreatIntelStore) {
+    pub fn finish_heavy(&mut self, ti: &ThreatIntelStore) -> bool {
         let seq = ti.db().max_seq().unwrap_or(self.insights_seq);
         if seq != self.insights_seq || !crate::config::is_standby() {
             ti.resync_external();
@@ -459,6 +462,9 @@ impl Follow {
             ti.similarity.reload_corpus_refs();
             ti.similarity.reload_analyst_sigs();
             self.sig_fp = fp;
+            true
+        } else {
+            false
         }
     }
 }

@@ -1160,30 +1160,6 @@ pub fn warm_public_stats(server: &Arc<ScanServer>) {
         });
 }
 
-/// Standby (seamless update): computes and primes every public-statistics cache
-/// synchronously before hand-over while `ScanServer` does not exist yet.
-pub fn warm_public_stats_sync(
-    engine: &crate::engine_adapter::EngineAdapter,
-    threat_intel: &crate::threat_intel::ThreatIntelStore,
-) {
-    let t = std::time::Instant::now();
-    INTEL_STATS.prime(threat_intel.stats());
-    ABSENT_UNKNOWN.prime(
-        threat_intel
-            .unknown_hashes()
-            .iter()
-            .filter(|h| !engine.is_kept(h))
-            .count(),
-    );
-    TYPE_STATS.prime(threat_intel.type_stats(7));
-    HUMAN_STATS.prime(threat_intel.reviews.public_stats());
-    DATASET_STATS.prime(compute_dataset_stats_from(engine, threat_intel));
-    eprintln!(
-        "[stats] public statistics ready in {} ms",
-        t.elapsed().as_millis()
-    );
-}
-
 /// Human / AI review numbers for the website (`ReviewStore::public_stats` walks
 /// every review; it ran on the async runtime on every request).
 fn cached_human_stats(server: &Arc<ScanServer>) -> serde_json::Value {
@@ -1206,7 +1182,7 @@ fn cached_absent_unknown(server: &Arc<ScanServer>) -> usize {
         s.threat_intel
             .unknown_hashes()
             .iter()
-            .filter(|h| !s.engine.is_kept(h))
+            .filter(|h| !s.engine.is_kept_in_index(h))
             .count()
     })
 }

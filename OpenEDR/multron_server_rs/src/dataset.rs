@@ -1166,6 +1166,7 @@ impl Dataset {
         let Some(fresh) = self.standby_fresh.lock().unwrap().take() else {
             return;
         };
+        self.ready.store(false, Ordering::Relaxed);
         let map = std::mem::take(&mut *self.index.lock().unwrap());
         self.finalize_index(map, &fresh, true, None);
     }

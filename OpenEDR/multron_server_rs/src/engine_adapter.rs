@@ -272,12 +272,17 @@ impl EngineAdapter {
         Some(handle)
     }
 
-    /// Seamless update, right after the takeover (the old server has exited): its
-    /// temporary uploads are leftovers now, and the ML dataset writes can finish.
-    pub fn after_takeover(&self) {
+    /// Fast cleanup of interrupted temporary upload files in the work folder root
+    /// right after the old server exits and before the scan listener starts.
+    pub fn cleanup_leftover_temp_files(&self) {
         if let Some(dir) = self.work_dir.as_ref() {
             delete_leftover_temp_files(dir);
         }
+    }
+
+    /// Seamless update, after takeover: finishes the deferred ML dataset writes in the
+    /// background without blocking the scan listener.
+    pub fn after_takeover(&self) {
         if let Some(d) = self.dataset.get() {
             d.finalize_takeover();
         } else if let Some(d) = crate::dataset::Dataset::load() {
@@ -437,6 +442,19 @@ impl EngineAdapter {
     /// Whether the file of `sha` is kept here (through the kept index; cheap).
     pub fn is_kept(&self, sha: &str) -> bool {
         self.kept_path_of(sha).is_some()
+    }
+
+    /// Fast in-memory check against `kept_index` (no per-file `Path::exists()` or
+    /// directory re-walk). Use in bulk loops (`ABSENT_UNKNOWN`, `sync_review_queue`,
+    /// `prune_queue_without_file`) after `ensure_kept_index()`.
+    pub fn is_kept_in_index(&self, sha: &str) -> bool {
+        self.ensure_kept_index();
+        let sha = sha.to_ascii_uppercase();
+        self.kept_index
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|idx| idx.contains_key(&sha))
     }
 
     pub fn ensure_kept_index(&self) {
