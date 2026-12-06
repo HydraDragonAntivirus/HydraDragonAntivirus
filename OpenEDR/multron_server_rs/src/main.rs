@@ -305,8 +305,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let switch = std::time::Instant::now();
         switch_started = Some(switch);
         // Re-announce right before release in case BEAT_TIMEOUT elapsed during a stall.
-        let _ = handoff::begin(ui_addr).await;
-        match handoff::release(ui_addr, args.handoff_drain_secs).await {
+        for _ in 0..3 {
+            match handoff::begin(ui_addr).await {
+                handoff::Begin::TimedOut => tokio::time::sleep(Duration::from_secs(1)).await,
+                _ => break,
+            }
+        }
+        let mut rel = handoff::release(ui_addr, args.handoff_drain_secs).await;
+        if let Err(ref e) = rel {
+            if e.starts_with("release refused") && e.contains("standby: None") {
+                let _ = handoff::begin(ui_addr).await;
+                rel = handoff::release(ui_addr, args.handoff_drain_secs).await;
+            }
+        }
+        match rel {
             Ok(r) => old_listening = r.listening,
             Err(e) if e.starts_with("release refused") => {
                 eprintln!("[handoff] {e}; the running server stays (update cancelled)");

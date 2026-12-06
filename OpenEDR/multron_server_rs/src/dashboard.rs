@@ -2185,7 +2185,11 @@ async fn handle_handoff_begin(
             ),
         );
     }
-    let listening = app.listener_handle.lock().await.is_some();
+    let listening = app
+        .listener_handle
+        .try_lock()
+        .map(|g| g.is_some())
+        .unwrap_or(true);
     Json(
         serde_json::json!({ "ok": true, "pid": std::process::id(), "listening": listening, "mode": app.scan_server.maintenance_mode() }),
     )
@@ -2217,12 +2221,15 @@ async fn handle_handoff_release(
     Json(req): Json<HandoffReq>,
 ) -> Response {
     let standby = app.scan_server.handoff.standby_pid();
-    if standby != Some(req.pid) {
+    if req.pid == 0 || matches!(standby, Some(other) if other != req.pid) {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "ok": false, "error": format!("no seamless update from pid {} (standby: {:?})", req.pid, standby) })),
         )
             .into_response();
+    }
+    if standby.is_none() {
+        app.scan_server.handoff.begin(&app.scan_server, req.pid);
     }
     let started = std::time::Instant::now();
     let listening = app.listener_handle.lock().await.is_some();
