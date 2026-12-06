@@ -192,9 +192,11 @@ impl InsightDb {
         if upgrade {
             upgrade_layout(&conn, path);
         } else if conn
-            .query_row("SELECT NOT EXISTS(SELECT 1 FROM insights LIMIT 1)", [], |r| {
-                r.get::<_, bool>(0)
-            })
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM insights LIMIT 1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
             .unwrap_or(false)
         {
             conn.execute_batch(FAST_INDEXES)?;
@@ -929,10 +931,7 @@ mod tests {
                 )
             })
             .unwrap();
-        assert!(
-            stale_plan.contains("INDEX insights_stale"),
-            "{stale_plan}"
-        );
+        assert!(stale_plan.contains("INDEX insights_stale"), "{stale_plan}");
     }
 
     #[test]
