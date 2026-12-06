@@ -53,6 +53,9 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 flate2 = "1.0"
 brotli = "8.0"
+iced-x86 = "1.21"
+memchr = "2"
+pefile-rs = { path = "../../pefile-rs" }
 
 
 #Windows

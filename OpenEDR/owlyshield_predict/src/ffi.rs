@@ -1192,6 +1192,66 @@ pub extern "C" fn owlyshield_free_string(ptr: *mut std::os::raw::c_char) {
     }
 }
 
+fn write_c_reason(reason: Option<&str>, buf: *mut u8, cap: u32) {
+    if buf.is_null() || cap == 0 {
+        return;
+    }
+    let Some(r) = reason else {
+        unsafe { *buf = 0 };
+        return;
+    };
+    let bytes = r.as_bytes();
+    let max = (cap as usize).saturating_sub(1);
+    let n = bytes.len().min(max);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf, n);
+        *buf.add(n) = 0;
+    }
+}
+
+/// Checks whether a PE file on disk matches `openedr_static`'s emulation-worthiness
+/// heuristic (`emulation_reason`). Returns 1=emulate/dump, 0=skip, -1=bad arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn owlyshield_should_emulate_file(
+    path_ptr: *const u16,
+    path_len: u32,
+    reason_buf: *mut u8,
+    reason_cap: u32,
+) -> i32 {
+    if path_ptr.is_null() || path_len == 0 || path_len > 32768 {
+        return -1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(path_ptr, path_len as usize) };
+    let path_buf = std::path::PathBuf::from(String::from_utf16_lossy(slice));
+    let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::pe_emulation::emulation_reason_for_file(&path_buf)
+    }))
+    .unwrap_or(None);
+    write_c_reason(reason, reason_buf, reason_cap);
+    i32::from(reason.is_some())
+}
+
+/// Checks whether in-memory PE bytes match `openedr_static`'s emulation-worthiness
+/// heuristic (`emulation_reason`). Returns 1=emulate/dump, 0=skip, -1=bad arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owlyshield_should_emulate_bytes(
+    data: *const u8,
+    len: u32,
+    reason_buf: *mut u8,
+    reason_cap: u32,
+) -> i32 {
+    if data.is_null() || len == 0 || (len as u64) > crate::pe_emulation::MAX_FILE_BYTES {
+        return -1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(data, len as usize) };
+    let reason = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::pe_emulation::emulation_reason(slice)
+    }))
+    .unwrap_or(None);
+    write_c_reason(reason, reason_buf, reason_cap);
+    i32::from(reason.is_some())
+}
+
 #[cfg(test)]
 mod quarantine_reason_tests {
     use super::*;

@@ -16,6 +16,7 @@ pub mod globals;
 pub mod killchain_upload;
 pub mod logging;
 pub mod notifications;
+pub mod pe_emulation;
 pub mod pe_hashes;
 pub mod predictions;
 pub mod process;

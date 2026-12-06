@@ -1349,6 +1349,7 @@ namespace {
 
 	static void AsyncRescanAndQuarantine(std::string dos, uint32_t nPid, bool fHighPriority = false, bool fIsProcess = false);
 	static void EnqueueUntrustedProcessDump(uint32_t nPid, const std::string& sImage, const char* szReason);
+	static bool ShouldDumpFileViaOwlyshield(const std::string& sPath, std::string& sReasonOut);
 
 	namespace DriverPortHips
 	{
@@ -4229,8 +4230,14 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 			const bool isSelfTrusted = (trustMode == 1) ? isFlsClean
 				: (trustMode == 2) ? isVkClean
 				: (isFlsClean && isVkClean);
-			if (!isSelfTrusted)
-				EnqueueUntrustedProcessDump(nPid, dos, "untrusted process (post-scan)");
+			std::string emuReason;
+			if (!isSelfTrusted && ShouldDumpFileViaOwlyshield(dos, emuReason))
+			{
+				std::string sReason = emuReason.empty()
+					? "untrusted process (post-scan)"
+					: ("untrusted process (post-scan: " + emuReason + ")");
+				EnqueueUntrustedProcessDump(nPid, dos, sReason.c_str());
+			}
 		};
 
 		// Already confirmed Clean (e.g. Comodo FLS Safe) - finish immediately
@@ -5142,6 +5149,91 @@ static void enqueue(uint32_t nPid, const std::string& sImage, const char* szReas
 static void EnqueueUntrustedProcessDump(uint32_t nPid, const std::string& sImage, const char* szReason)
 {
 	DumpQueue::enqueue(nPid, sImage, szReason);
+}
+
+static bool ShouldDumpFileViaOwlyshield(const std::string& sPath, std::string& sReasonOut)
+{
+	sReasonOut.clear();
+	typedef int32_t (*ShouldEmulateFileFn)(const wchar_t*, uint32_t, char*, uint32_t);
+	static ShouldEmulateFileFn s_fnShouldEmulate = nullptr;
+	static std::once_flag s_initFlag;
+	static std::atomic<bool> s_loggedMissing{ false };
+
+	std::call_once(s_initFlag, []() {
+		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		if (!hDll) hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		if (!hDll)
+		{
+			wchar_t szMod[MAX_PATH] = {};
+			if (::GetModuleFileNameW(nullptr, szMod, MAX_PATH) > 0)
+			{
+				std::filesystem::path p(szMod);
+				hDll = ::LoadLibraryW((p.parent_path() / L"owlyshield_ransom.dll").c_str());
+			}
+		}
+		if (!hDll)
+			hDll = ::LoadLibraryW(L"C:\\Program Files\\HydraDragonAntivirus\\OpenEDR\\owlyshield_ransom.dll");
+		if (hDll != nullptr)
+			s_fnShouldEmulate = reinterpret_cast<ShouldEmulateFileFn>(::GetProcAddress(hDll, "owlyshield_should_emulate_file"));
+	});
+
+	if (s_fnShouldEmulate == nullptr)
+	{
+		if (!s_loggedMissing.exchange(true))
+			LOGLVL(Detailed, "enricher: [DUMP] owlyshield_should_emulate_file unavailable; falling back to untrusted dump");
+		return true;
+	}
+
+	std::wstring wsPath = NormalizeToDosPath(Widen(sPath));
+	if (wsPath.empty())
+		return false;
+
+	std::wstring wsKey = wsPath;
+	for (auto& c : wsKey)
+		c = static_cast<wchar_t>(::towlower(c));
+
+	struct CachedDecision
+	{
+		bool shouldDump = false;
+		std::string reason;
+		std::chrono::steady_clock::time_point at;
+	};
+	static std::mutex s_cacheMtx;
+	static std::unordered_map<std::wstring, CachedDecision> s_cache;
+	constexpr auto kCacheTtl = std::chrono::seconds(60);
+	const auto now = std::chrono::steady_clock::now();
+	{
+		std::scoped_lock lk(s_cacheMtx);
+		auto it = s_cache.find(wsKey);
+		if (it != s_cache.end() && (now - it->second.at) < kCacheTtl)
+		{
+			sReasonOut = it->second.reason;
+			return it->second.shouldDump;
+		}
+	}
+
+	char szReason[128] = {};
+	const int32_t rc = s_fnShouldEmulate(
+		wsPath.c_str(),
+		static_cast<uint32_t>(wsPath.size()),
+		szReason,
+		static_cast<uint32_t>(sizeof(szReason)));
+	const bool shouldDump = (rc == 1);
+	if (shouldDump && szReason[0] != '\0')
+		sReasonOut = szReason;
+
+	{
+		std::scoped_lock lk(s_cacheMtx);
+		if (s_cache.size() > 8192)
+		{
+			for (auto it = s_cache.begin(); it != s_cache.end(); )
+				it = ((now - it->second.at) >= kCacheTtl) ? s_cache.erase(it) : std::next(it);
+			if (s_cache.size() > 8192)
+				s_cache.clear();
+		}
+		s_cache[std::move(wsKey)] = CachedDecision{ shouldDump, sReasonOut, now };
+	}
+	return shouldDump;
 }
 } // namespace
 
@@ -6447,11 +6539,28 @@ void EventEnricher::put(const Variant& vEventRef)
 	const bool isProcImageSelfTrusted = (trustMode == 1) ? isProcFlsClean
 	                                  : (trustMode == 2) ? isProcViruskovClean
 	                                  : (isProcFlsClean && isProcViruskovClean);
-	const bool shouldDumpUntrusted =
-		(procCached != 0 && !isProcImageSelfTrusted) || modRes.hasEvaluatedUnknownDll;
+	const bool isProcUntrusted = (procCached != 0 && !isProcImageSelfTrusted);
+	const bool shouldDumpUntrusted = isProcUntrusted || modRes.hasEvaluatedUnknownDll;
 	if (!isProcessTrusted && DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed) &&
 		shouldDumpUntrusted)
-		DumpQueue::enqueue(nActorPid, sProcPath, modRes.isDotNet ? "untrusted managed process" : "untrusted native process");
+	{
+		std::string emuReason;
+		bool fShouldDump = false;
+		if (isProcUntrusted)
+			fShouldDump = ShouldDumpFileViaOwlyshield(sProcPath, emuReason);
+		if (!fShouldDump && modRes.hasEvaluatedUnknownDll && !primaryUnknownDll.empty())
+			fShouldDump = ShouldDumpFileViaOwlyshield(primaryUnknownDll, emuReason);
+		if (!fShouldDump && modRes.isDotNetLoader && !modRes.loaderTargetDll.empty() &&
+			modRes.loaderTargetDll != primaryUnknownDll)
+			fShouldDump = ShouldDumpFileViaOwlyshield(modRes.loaderTargetDll, emuReason);
+		if (fShouldDump)
+		{
+			std::string sReason = modRes.isDotNet ? "untrusted managed process" : "untrusted native process";
+			if (!emuReason.empty())
+				sReason += " (" + emuReason + ")";
+			DumpQueue::enqueue(nActorPid, sProcPath, sReason.c_str());
+		}
+	}
 
 	vEvent.put("process", vProcess);
 	Variant vToken = getByPath(vProcess, "token.tokenObj", {});
