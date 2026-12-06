@@ -152,12 +152,20 @@ impl CompiledIpMatcher {
             };
             if let Ok(ip4) = net.parse::<Ipv4Addr>() {
                 if prefix <= 32 {
-                    let mask = if prefix == 0 { 0 } else { !0u32 << (32 - prefix) };
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        !0u32 << (32 - prefix)
+                    };
                     v4_nets.push((u32::from(ip4) & mask, mask));
                 }
             } else if let Ok(ip6) = net.parse::<Ipv6Addr>() {
                 if prefix <= 128 {
-                    let mask = if prefix == 0 { 0 } else { !0u128 << (128 - prefix) };
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        !0u128 << (128 - prefix)
+                    };
                     v6_nets.push((u128::from(ip6) & mask, mask));
                 }
             }
@@ -457,12 +465,14 @@ impl CompiledHexContent {
             };
             m.then(|| (end - nlen, end))
         } else if self.case_insensitive {
-            window.windows(nlen).position(|w| {
-                w.iter()
-                    .map(|b| b.to_ascii_lowercase())
-                    .eq(self.lower_bytes.iter().copied())
-            })
-            .map(|idx| (base_start + idx, base_start + idx + nlen))
+            window
+                .windows(nlen)
+                .position(|w| {
+                    w.iter()
+                        .map(|b| b.to_ascii_lowercase())
+                        .eq(self.lower_bytes.iter().copied())
+                })
+                .map(|idx| (base_start + idx, base_start + idx + nlen))
         } else {
             window
                 .windows(nlen)
@@ -748,17 +758,14 @@ impl CompiledRule {
         let dst_ip = r.dst_ip.and_then(CompiledIpMatcher::from_yaml);
         let src_port = r.src_port.filter(|p| !p.is_trivial());
         let dst_port = r.dst_port.filter(|p| !p.is_trivial());
-        let content = r
-            .content
-            .filter(|c| !c.literal.is_empty())
-            .map(|c| {
-                let b = if c.case_insensitive {
-                    c.literal.to_ascii_lowercase().into_bytes()
-                } else {
-                    c.literal.into_bytes()
-                };
-                (b, c.case_insensitive)
-            });
+        let content = r.content.filter(|c| !c.literal.is_empty()).map(|c| {
+            let b = if c.case_insensitive {
+                c.literal.to_ascii_lowercase().into_bytes()
+            } else {
+                c.literal.into_bytes()
+            };
+            (b, c.case_insensitive)
+        });
         let contents: Vec<CompiledHexContent> = r
             .contents
             .into_iter()
@@ -879,11 +886,15 @@ impl CompiledRule {
         if let Some((ref needle, ci)) = self.content {
             let decoded = self.encoding.decode(ctx.payload).unwrap_or_default();
             let hay = if ci {
-                decoded.iter().map(|b| b.to_ascii_lowercase()).collect::<Vec<_>>()
+                decoded
+                    .iter()
+                    .map(|b| b.to_ascii_lowercase())
+                    .collect::<Vec<_>>()
             } else {
                 decoded
             };
-            let hit = !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_slice());
+            let hit =
+                !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_slice());
             if let Some(done) = check(hit, &mut any_cond) {
                 return done;
             }
@@ -894,23 +905,38 @@ impl CompiledRule {
             for c in &self.contents {
                 let target_buf: &[u8] = match c.buffer.as_deref() {
                     Some("http_method") => ctx.req.http_method.as_deref().unwrap_or("").as_bytes(),
-                    Some("http_path") | Some("http_uri") => {
-                        ctx.req.http_path.as_deref().or(ctx.effective_url).unwrap_or("").as_bytes()
-                    }
+                    Some("http_path") | Some("http_uri") => ctx
+                        .req
+                        .http_path
+                        .as_deref()
+                        .or(ctx.effective_url)
+                        .unwrap_or("")
+                        .as_bytes(),
                     Some("http_host") => ctx.req.domain.as_deref().unwrap_or("").as_bytes(),
                     Some("http_user_agent") => {
                         ctx.req.http_user_agent.as_deref().unwrap_or("").as_bytes()
                     }
-                    Some("http_referer") => ctx.req.http_referer.as_deref().unwrap_or("").as_bytes(),
-                    Some("http_content_type") => {
-                        ctx.req.http_content_type.as_deref().unwrap_or("").as_bytes()
+                    Some("http_referer") => {
+                        ctx.req.http_referer.as_deref().unwrap_or("").as_bytes()
                     }
-                    Some("http_request_body") => {
-                        ctx.req.http_request_body.as_deref().unwrap_or("").as_bytes()
-                    }
-                    Some("http_response_body") => {
-                        ctx.req.http_response_body.as_deref().unwrap_or("").as_bytes()
-                    }
+                    Some("http_content_type") => ctx
+                        .req
+                        .http_content_type
+                        .as_deref()
+                        .unwrap_or("")
+                        .as_bytes(),
+                    Some("http_request_body") => ctx
+                        .req
+                        .http_request_body
+                        .as_deref()
+                        .unwrap_or("")
+                        .as_bytes(),
+                    Some("http_response_body") => ctx
+                        .req
+                        .http_response_body
+                        .as_deref()
+                        .unwrap_or("")
+                        .as_bytes(),
                     _ => ctx.payload,
                 };
                 if let Some((_, m_end)) = c.find_match_in(target_buf, last_end) {
@@ -1011,11 +1037,7 @@ impl CompiledRule {
             }
         }
 
-        if self.or_logic {
-            false
-        } else {
-            any_cond
-        }
+        if self.or_logic { false } else { any_cond }
     }
 }
 
@@ -1364,9 +1386,7 @@ fn load_yaml_recursive(
 
     for r in parsed_rules {
         if let Some(c) = CompiledRule::from_yaml(r) {
-            if !is_emerging
-                && matches!(c.protocol, RuleProto::Http | RuleProto::Https)
-            {
+            if !is_emerging && matches!(c.protocol, RuleProto::Http | RuleProto::Https) {
                 if let Some(ref dm) = c.domain {
                     for d in &dm.domains {
                         push_site(d);
@@ -1413,16 +1433,8 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
         .as_deref()
         .and_then(|b| STANDARD.decode(b.trim()).ok())
         .unwrap_or_default();
-    let body_len = req
-        .http_request_body
-        .as_deref()
-        .map(str::len)
-        .unwrap_or(0)
-        + req
-            .http_response_body
-            .as_deref()
-            .map(str::len)
-            .unwrap_or(0);
+    let body_len = req.http_request_body.as_deref().map(str::len).unwrap_or(0)
+        + req.http_response_body.as_deref().map(str::len).unwrap_or(0);
     let payload_len = req.payload_len.unwrap_or_else(|| {
         if !payload_owned.is_empty() {
             payload_owned.len()
@@ -1430,10 +1442,7 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
             body_len
         }
     });
-    let effective_url = req
-        .url
-        .as_deref()
-        .or(req.http_path.as_deref());
+    let effective_url = req.url.as_deref().or(req.http_path.as_deref());
     let src_ip = req.src_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok());
     let dst_ip = req.dst_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok());
     let ctx = EvalCtx {
@@ -1454,14 +1463,20 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
     candidates.extend_from_slice(&guard.fallback_rules);
 
     if let Some(ref dom) = req.domain {
-        guard.domain_ac.collect(dom.to_ascii_lowercase().as_bytes(), &mut candidates);
+        guard
+            .domain_ac
+            .collect(dom.to_ascii_lowercase().as_bytes(), &mut candidates);
     }
     if let Some(u) = effective_url {
-        guard.url_ac.collect(u.to_ascii_lowercase().as_bytes(), &mut candidates);
+        guard
+            .url_ac
+            .collect(u.to_ascii_lowercase().as_bytes(), &mut candidates);
     }
     if let Some(ref p) = req.http_path {
         if Some(p.as_str()) != effective_url {
-            guard.url_ac.collect(p.to_ascii_lowercase().as_bytes(), &mut candidates);
+            guard
+                .url_ac
+                .collect(p.to_ascii_lowercase().as_bytes(), &mut candidates);
         }
     }
 
