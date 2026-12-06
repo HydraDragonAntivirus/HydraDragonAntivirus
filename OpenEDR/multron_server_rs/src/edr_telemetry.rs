@@ -1630,7 +1630,11 @@ fn ingest_flows_with_lookup(
     tls_lookup: impl Fn(
         Option<&str>,
         Option<&str>,
-    ) -> Option<(&'static str, String, crate::firewall_rules::FirewallCheckResult)>,
+    ) -> Option<(
+        &'static str,
+        String,
+        crate::firewall_rules::FirewallCheckResult,
+    )>,
 ) -> serde_json::Value {
     let count = batch.flows.len();
 
@@ -1657,7 +1661,10 @@ fn ingest_flows_with_lookup(
                 &rule_name,
                 0.85,
                 vec![format!("{kind}:{hash}"), format!("Dst:{remote}")],
-                format!("Matched malicious {kind} fingerprint ({}) -> {remote}", hit.rule_name),
+                format!(
+                    "Matched malicious {kind} fingerprint ({}) -> {remote}",
+                    hit.rule_name
+                ),
                 serde_json::json!({
                     "kind": kind,
                     "hash": hash,
