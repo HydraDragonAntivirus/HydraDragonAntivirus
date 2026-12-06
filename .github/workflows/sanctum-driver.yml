@@ -86,6 +86,9 @@ jobs:
           $sourceFile = Join-Path $wdkBuildPath "rust-driver-makefile.toml"
           $destFile = "target\rust-driver-makefile.toml"
           if (Test-Path $sourceFile) { Copy-Item $sourceFile $destFile -Force }
+      - name: Cargo check
+        working-directory: Sanctum/driver
+        run: cargo check
       # Run from Sanctum/driver (not Sanctum/) so rustup picks the driver's
       # pinned nightly. Starting in Sanctum/ exports RUSTUP_TOOLCHAIN=nightly
       # (latest) to children; its deeper build-dir layout pushes rust-script's
@@ -163,6 +166,9 @@ jobs:
           $sourceFile = Join-Path $wdkBuildPath "rust-driver-makefile.toml"
           $destFile = "target\rust-driver-makefile.toml"
           if (Test-Path $sourceFile) { Copy-Item $sourceFile $destFile -Force }
+      - name: Cargo check
+        working-directory: Sanctum/driver
+        run: cargo check
       - name: Build and Sign Driver (with ELAM Hash Sync)
         id: build_driver
         working-directory: Sanctum/driver

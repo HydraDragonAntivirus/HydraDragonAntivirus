@@ -29,6 +29,10 @@ jobs:
           rustup component add rustfmt
           cargo fmt --all
 
+      - name: Cargo check
+        working-directory: hydradragon_yara_x_compile
+        run: cargo check
+
       - name: Build validation tool
         run: cargo build --release
         working-directory: hydradragon_yara_x_compile

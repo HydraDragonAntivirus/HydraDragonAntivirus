@@ -72,6 +72,10 @@ jobs:
           rustup component add rustfmt
           cargo fmt --all
 
+      - name: Cargo check
+        working-directory: OpenEDR/multron_server_rs
+        run: cargo check --verbose
+
       - name: Build multron_server (Release)
         working-directory: OpenEDR/multron_server_rs
         run: cargo build --release --verbose

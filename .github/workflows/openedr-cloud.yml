@@ -49,6 +49,10 @@ jobs:
           rustup component add rustfmt
           cargo fmt --all
 
+      - name: Cargo check
+        working-directory: OpenEDR/openedr_cloud
+        run: cargo check --verbose
+
       - name: Build openedr_cloud (Release)
         working-directory: OpenEDR/openedr_cloud
         run: cargo build --release --verbose
