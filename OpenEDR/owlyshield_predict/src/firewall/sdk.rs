@@ -1062,9 +1062,7 @@ impl RuleCondition {
                 }
             }
             RuleCondition::Entropy(matcher) => matcher.matches(packet.payload_entropy),
-            RuleCondition::SanctumDetected => {
-                crate::edr_rules::is_pid_sanctum_detected(packet.process_id)
-            }
+            RuleCondition::SanctumDetected => false,
             RuleCondition::JsonMatch(matcher) => matcher.matches(payload),
         }
     }

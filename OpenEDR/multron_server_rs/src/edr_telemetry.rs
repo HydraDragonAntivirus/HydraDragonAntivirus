@@ -1020,125 +1020,6 @@ const SERVER_ALERT_DEDUP_CAP: usize = 8192;
 static SERVER_ALERT_DEDUP: OnceLock<Mutex<HashMap<(String, String, u32, String), Instant>>> =
     OnceLock::new();
 
-const SERVER_MALICIOUS_TLS_FINGERPRINTS: &[(&str, &str)] = &[
-    (
-        "eb88d0b3e1961a0562f006e5ce2a0b87",
-        "CobaltStrike.MalleableC2",
-    ),
-    (
-        "ae4edc6faf64d08308082ad26be60767",
-        "CobaltStrike.Server.JA3S",
-    ),
-    (
-        "aa29d305dff6e6ac9cd244a62c6ad0c2",
-        "CobaltStrike.Server.JA3S",
-    ),
-    ("8916410db85077a5460817142dcbc8de", "Metasploit.Meterpreter"),
-    ("72a589da586844d7f0818ce684948eea", "Metasploit.Meterpreter"),
-    ("e564ee1b7bcae4467d8c759df910ed9c", "DeimosC2.Agent"),
-    ("f4febc55ea12b31ae17cfb7e614afda8", "DeimosC2.Agent"),
-    ("f6dfdd25d1522e4e1c7cd09bd37ce619", "RustyBuer.Server.JA3S"),
-    ("16f17c896273d1d098314a02e87dd4cb", "Metasploit.HttpScanner"),
-    ("950ccdd64d360a7b24c70678ac116a44", "Metasploit.CcsScanner"),
-    (
-        "ee031b874122d97ab269e0d8740be31a",
-        "Metasploit.HeartbleedScanner",
-    ),
-    ("6825b330bf9de50ccc8745553cb61b2f", "Metasploit.SslScanner"),
-    ("1aa7bf8b97e540ca5edd75f7b8384bfa", "AbuseCh.Trickbot"),
-    ("e62a5f4d538cbf169c2af71bec2399b4", "AbuseCh.Trickbot"),
-    ("fb00055a1196aeea8d1bc609885ba953", "AbuseCh.Trickbot"),
-    ("c50f6a8b9173676b47ba6085bd0c6cee", "AbuseCh.Trickbot"),
-    ("3cda52da4ade09f1f781ad2e82dcfa20", "AbuseCh.QakBot"),
-    ("7dd50e112cd23734a310b90f6f44a7cd", "AbuseCh.QakBot"),
-    ("51c64c77e60f3980eea90869b68c58a8", "AbuseCh.Dridex"),
-    ("cb98a24ee4b9134448ffb5714fd870ac", "AbuseCh.Dridex"),
-    ("b386946a5a44d1ddcc843bc75336dfce", "AbuseCh.Dridex"),
-    ("d6f04b5a910115f4b50ecec09d40a1df", "AbuseCh.Dridex"),
-    ("57f3642b4e37e28f5cbe3020c9331b4c", "AbuseCh.Gozi"),
-    ("c201b92f8b483fa388be174d6689f534", "AbuseCh.Gozi"),
-    ("1be3ecebe5aa9d3654e6e703d81f6928", "AbuseCh.Troldesh"),
-    ("1712287800ac91b34cadd5884ce85568", "AbuseCh.TorrentLocker"),
-    ("c5235d3a8b9934b7fbbd204d50bc058d", "AbuseCh.Gootkit"),
-    ("decfb48a53789ebe081b88aabb58ee34", "AbuseCh.Adwind"),
-];
-
-const SERVER_BYOVD_DRIVERS: &[&str] = &[
-    "iqvw64e.sys",
-    "rtcore64.sys",
-    "rtcore32.sys",
-    "dbutil_2_3.sys",
-    "dbutildrv2.sys",
-    "procexp152.sys",
-    "gdrv.sys",
-    "aswarpot.sys",
-    "mhyprot2.sys",
-    "zam64.sys",
-    "zamguard64.sys",
-    "truesight.sys",
-    "bs_def64.sys",
-    "capcom.sys",
-    "speedfan.sys",
-    "winring0x64.sys",
-    "winring0.sys",
-    "phymemx64.sys",
-    "kprocesshacker.sys",
-    "processhacker.sys",
-    "ene.sys",
-    "atszio64.sys",
-    "glckio2.sys",
-    "msio64.sys",
-    "asio64.sys",
-    "viragt64.sys",
-    "echo_driver.sys",
-    "k7rkscan.sys",
-];
-
-const SERVER_SECURITY_DRIVERS: &[&str] = &[
-    "edrdrv.sys",
-    "wdfilter.sys",
-    "sysmondrv.sys",
-    "windivert",
-    "sanctum.sys",
-    "sanctum_elam.sys",
-    "mbrfilter.sys",
-    "hyperhv.sys",
-    "reddbgdrv.sys",
-];
-
-const SERVER_MALICIOUS_PIPES: &[&str] = &[
-    "\\msagent_",
-    "\\postex_",
-    "\\psexesvc",
-    "\\remcom_",
-    "\\paexec_",
-    "\\csexecsvc",
-    "\\meterpreter",
-    "\\gruntsvc",
-    "\\sliver_",
-    "\\lsadump",
-    "\\cachedump",
-    "\\wceservicepipe",
-    "\\ahexec",
-    "\\badpotato",
-    "\\godpotato",
-    "\\juicypotato",
-    "\\sweetpotato",
-    "\\efspotato",
-    "\\printspoofer",
-];
-
-fn lookup_server_malicious_tls(hash: &str) -> Option<&'static str> {
-    let trimmed = hash.trim();
-    if trimmed.len() != 32 {
-        return None;
-    }
-    SERVER_MALICIOUS_TLS_FINGERPRINTS
-        .iter()
-        .find(|(fp, _)| fp.eq_ignore_ascii_case(trimmed))
-        .map(|(_, label)| *label)
-}
-
 fn should_emit_server_alert(machine_id: &str, rule_name: &str, pid: u32, subject: &str) -> bool {
     let hub = SERVER_ALERT_DEDUP.get_or_init(|| Mutex::new(HashMap::new()));
     let Ok(mut map) = hub.lock() else {
@@ -1329,32 +1210,6 @@ fn evaluate_server_edr_event(
                 rec.raw.clone(),
             );
         }
-        "DRIVER_UNLOADED" => {
-            let drv = raw_first_str(&rec.raw, &["/driver_path", "/file/rawPath", "/file/path"]);
-            let check = if drv.is_empty() {
-                rec.details.as_deref().unwrap_or("")
-            } else {
-                drv
-            };
-            let low = check.to_ascii_lowercase();
-            if SERVER_SECURITY_DRIVERS.iter().any(|d| low.contains(d)) {
-                emit_server_rule_alert(
-                    store,
-                    events,
-                    machine_id,
-                    rec.pid,
-                    &rec.process_name,
-                    &rec.exe_path,
-                    sha256,
-                    check,
-                    "Server.EDR.SecurityDriverUnloaded",
-                    1.00,
-                    vec!["MITRE:T1562.001".to_string(), format!("Driver:{check}")],
-                    format!("Security or packet filter driver unloaded: {check}"),
-                    rec.raw.clone(),
-                );
-            }
-        }
         "DRIVER_LOADED" | "LLE_DRIVER_LOAD" | "DRIVER_MODIFIED" => {
             let drv = raw_first_str(
                 &rec.raw,
@@ -1389,77 +1244,6 @@ fn evaluate_server_edr_event(
                     1.00,
                     vec!["MITRE:T1068".to_string(), format!("Driver:{check}")],
                     format!("Sanctum HVCI/blocklist blocked driver load: {check}"),
-                    rec.raw.clone(),
-                );
-                return;
-            }
-            let low = check.to_ascii_lowercase();
-            let base = check
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let is_byovd = SERVER_BYOVD_DRIVERS
-                .iter()
-                .any(|d| base == *d || low.contains(d));
-            let is_writable = [
-                "\\temp\\",
-                "\\appdata\\",
-                "\\users\\public\\",
-                "\\downloads\\",
-            ]
-            .iter()
-            .any(|p| low.contains(p));
-            if is_byovd || is_writable {
-                emit_server_rule_alert(
-                    store,
-                    events,
-                    machine_id,
-                    rec.pid,
-                    &rec.process_name,
-                    &rec.exe_path,
-                    sha256,
-                    check,
-                    "Server.EDR.BYOVDVulnerableDriver",
-                    0.95,
-                    vec!["MITRE:T1068".to_string(), format!("Driver:{check}")],
-                    format!("Vulnerable BYOVD or user-writable driver loaded: {check}"),
-                    rec.raw.clone(),
-                );
-            }
-        }
-        "LLE_NAMED_PIPE_SERVER_CREATE" | "LLE_NAMED_PIPE_CREATE" => {
-            let pipe = raw_first_str(
-                &rec.raw,
-                &[
-                    "/file/rawPath",
-                    "/file/abstractPath",
-                    "/file/path",
-                    "/pipe_name",
-                ],
-            );
-            let check = if pipe.is_empty() {
-                rec.details.as_deref().unwrap_or("")
-            } else {
-                pipe
-            };
-            let low = check.to_ascii_lowercase();
-            if SERVER_MALICIOUS_PIPES.iter().any(|p| low.contains(p))
-                || (low.contains("\\msse-") && low.contains("-server"))
-            {
-                emit_server_rule_alert(
-                    store,
-                    events,
-                    machine_id,
-                    rec.pid,
-                    &rec.process_name,
-                    &rec.exe_path,
-                    sha256,
-                    check,
-                    "Server.EDR.MaliciousNamedPipe",
-                    0.90,
-                    vec!["MITRE:T1071".to_string(), format!("NamedPipe:{check}")],
-                    format!("Malicious C2 or exploit named pipe observed: {check}"),
                     rec.raw.clone(),
                 );
             }
@@ -1602,15 +1386,8 @@ fn evaluate_server_edr_event(
                 );
             }
         }
-        "MBR_SECTOR0_RAW_WRITE" | "LLE_DISK_RAW_WRITE_ACCESS" => {
+        "MBR_SECTOR0_RAW_WRITE" => {
             let alert = raw_first_str(&rec.raw, &["/mbrAlert"]);
-            let sector = raw_first_u64(&rec.raw, &["/sector"]);
-            if rec.event_type == "LLE_DISK_RAW_WRITE_ACCESS"
-                && sector != Some(0)
-                && alert.is_empty()
-            {
-                return;
-            }
             let disk = raw_first_str(&rec.raw, &["/disk", "/path"]);
             let subj = if !rec.exe_path.is_empty() {
                 rec.exe_path.as_str()
@@ -1656,57 +1433,54 @@ fn evaluate_server_edr_event(
                 rec.raw.clone(),
             );
         }
-        "LLE_DEVICE_IOCTL" => {
-            let hv_ts = raw_first_u64(&rec.raw, &["/owlyHv/timestamp"]).unwrap_or(0);
-            if hv_ts == 0 || rec.pid <= 4 {
-                return;
-            }
+        "MLE_HYPERVISOR_EPT_VIOLATION" => {
+            let addr = raw_first_u64(&rec.raw, &["/owlyHv/memoryAddress"]).unwrap_or(0);
             let evt_type = raw_first_u64(&rec.raw, &["/owlyHook/eventType", "/owlyHookEventType"])
                 .unwrap_or(0);
             let ctx = raw_first_u64(&rec.raw, &["/owlyHv/context"]).unwrap_or(0);
-            let is_crit_msr = matches!(ctx, 0x176 | 0xC000_0080 | 0xC000_0082 | 0xC000_0083);
-            if evt_type == 65 && is_crit_msr {
-                let subj = format!("MSR 0x{ctx:x}");
-                emit_server_rule_alert(
-                    store,
-                    events,
-                    machine_id,
-                    rec.pid,
-                    &rec.process_name,
-                    &rec.exe_path,
-                    sha256,
-                    &subj,
-                    "Server.Hypervisor.SyscallMsrTamper",
-                    1.00,
-                    vec!["MITRE:T1014".to_string(), format!("TargetMsr:0x{ctx:x}")],
-                    format!(
-                        "Hypervisor trapped syscall MSR / EFER write outside System context: {subj}"
-                    ),
-                    rec.raw.clone(),
-                );
-            } else if evt_type == 0x10 || (0x90..=0x94).contains(&evt_type) {
-                let addr = raw_first_u64(&rec.raw, &["/owlyHv/memoryAddress"]).unwrap_or(0);
-                let subj = format!("0x{addr:x}");
-                emit_server_rule_alert(
-                    store,
-                    events,
-                    machine_id,
-                    rec.pid,
-                    &rec.process_name,
-                    &rec.exe_path,
-                    sha256,
-                    &subj,
-                    "Server.Hypervisor.EptViolation",
-                    0.90,
-                    vec![
-                        "MITRE:T1014".to_string(),
-                        format!("HypervisorEvent:0x{evt_type:x}"),
-                        format!("Context:0x{ctx:x}"),
-                    ],
-                    format!("Hypervisor detected EPT violation or hidden hook event at {subj}"),
-                    rec.raw.clone(),
-                );
-            }
+            let subj = format!("0x{addr:x}");
+            emit_server_rule_alert(
+                store,
+                events,
+                machine_id,
+                rec.pid,
+                &rec.process_name,
+                &rec.exe_path,
+                sha256,
+                &subj,
+                "Server.Hypervisor.EptViolation",
+                0.90,
+                vec![
+                    "MITRE:T1014".to_string(),
+                    format!("HypervisorEvent:0x{evt_type:x}"),
+                    format!("Context:0x{ctx:x}"),
+                ],
+                format!("Hypervisor detected EPT violation or hidden hook event at {subj}"),
+                rec.raw.clone(),
+            );
+        }
+        "MLE_SECURITY_DRIVER_TAMPER" => {
+            let cmd = raw_first_str(&rec.raw, &["/process/cmdLine"]);
+            let subj = if cmd.is_empty() {
+                rec.details.as_deref().unwrap_or(rec.exe_path.as_str())
+            } else {
+                cmd
+            };
+            emit_server_rule_alert(
+                store,
+                events,
+                machine_id,
+                rec.pid,
+                &rec.process_name,
+                &rec.exe_path,
+                sha256,
+                subj,
+                "Server.EDR.SecurityDriverTamper",
+                1.00,
+                vec!["MITRE:T1562.001".to_string(), format!("Command:{subj}")],
+                format!("Security driver unload/tamper command observed: {subj}"),
+                rec.raw.clone(),
+            );
         }
         _ => {}
     }
@@ -1841,19 +1615,36 @@ pub fn ingest_flows(
     events: &EventLog,
     batch: &NetworkFlowBatch,
 ) -> serde_json::Value {
+    ingest_flows_with_lookup(
+        store,
+        events,
+        batch,
+        crate::firewall_rules::lookup_tls_fingerprint,
+    )
+}
+
+fn ingest_flows_with_lookup(
+    store: &EdrTelemetryStore,
+    events: &EventLog,
+    batch: &NetworkFlowBatch,
+    tls_lookup: impl Fn(
+        Option<&str>,
+        Option<&str>,
+    ) -> Option<(&'static str, String, crate::firewall_rules::FirewallCheckResult)>,
+) -> serde_json::Value {
     let count = batch.flows.len();
 
     // Store in structured telemetry store
     store.add_flows(&batch.machine_id, &batch.flows);
 
     for flow in &batch.flows {
-        for (kind, val_opt) in [("JA3", flow.ja3.as_deref()), ("JA3S", flow.ja3s.as_deref())] {
-            let Some(hash) = val_opt else { continue };
-            let Some(family) = lookup_server_malicious_tls(hash) else {
-                continue;
-            };
+        if let Some((kind, hash, hit)) = tls_lookup(flow.ja3.as_deref(), flow.ja3s.as_deref()) {
             let remote = format!("{}:{}", flow.dst_ip, flow.dst_port);
-            let rule_name = format!("Server.TLS.{family}");
+            let rule_name = if hit.rule_name.starts_with("Server.") {
+                hit.rule_name.clone()
+            } else {
+                format!("Server.{}", hit.rule_name)
+            };
             emit_server_rule_alert(
                 store,
                 events,
@@ -1866,11 +1657,11 @@ pub fn ingest_flows(
                 &rule_name,
                 0.85,
                 vec![format!("{kind}:{hash}"), format!("Dst:{remote}")],
-                format!("Matched malicious {kind} fingerprint ({family}) -> {remote}"),
+                format!("Matched malicious {kind} fingerprint ({}) -> {remote}", hit.rule_name),
                 serde_json::json!({
                     "kind": kind,
                     "hash": hash,
-                    "family": family,
+                    "rule_name": hit.rule_name,
                     "dst_ip": flow.dst_ip,
                     "dst_port": flow.dst_port,
                     "hostname": flow.hostname,
@@ -3231,7 +3022,7 @@ mod tests {
     }
 
     #[test]
-    fn ingest_edr_events_flags_process_tampering_shadow_delete_and_byovd() {
+    fn ingest_edr_events_promotes_sensor_alerts_without_hardcoded_raw_rules() {
         let store = EdrTelemetryStore::new();
         let events = EventLog::new(false);
         let batch = EdrEventBatch {
@@ -3301,20 +3092,22 @@ mod tests {
                 .iter()
                 .any(|b| b.detection == "Server.EDR.ShadowCopyDeletion")
         );
-        assert!(
-            behaviors
-                .iter()
-                .any(|b| b.detection == "Server.EDR.BYOVDVulnerableDriver")
-        );
-        assert!(
-            behaviors
-                .iter()
-                .any(|b| b.detection == "Server.EDR.MaliciousNamedPipe")
-        );
+        // Raw LLE_* events are evaluated in PTM (ptm.local.src), not hardcoded in Rust.
+        assert!(!behaviors.iter().any(|b| b.pid == 4));
+        assert!(!behaviors.iter().any(|b| b.pid == 5102));
     }
 
     #[test]
     fn ingest_flows_flags_malicious_ja3_and_ignores_benign_ja3() {
+        let yaml = r#"
+rules:
+  - name: "TLS.CobaltStrike.MalleableC2"
+    protocol: tcp
+    action: block
+    ja3_hashes:
+      - "eb88d0b3e1961a0562f006e5ce2a0b87"
+"#;
+        let idx = crate::firewall_rules::build_index_from_yaml_str(yaml).unwrap();
         let store = EdrTelemetryStore::new();
         let events = EventLog::new(false);
         let mut malicious = flow("198.51.100.50");
@@ -3322,13 +3115,14 @@ mod tests {
         let mut benign = flow("93.184.216.34");
         benign.ja3 = Some("0123456789abcdef0123456789abcdef".to_string());
 
-        ingest_flows(
+        ingest_flows_with_lookup(
             &store,
             &events,
             &NetworkFlowBatch {
                 machine_id: "machine-tls-rules".to_string(),
                 flows: vec![malicious, benign],
             },
+            |ja3, ja3s| crate::firewall_rules::lookup_tls_fingerprint_in_index(&idx, ja3, ja3s),
         );
         let behaviors = store.get_behaviors(20, None, None);
         assert_eq!(behaviors.len(), 1);
@@ -3535,19 +3329,6 @@ mod tests {
                     }),
                 },
                 EdrEventRecord {
-                    timestamp: 1700000303,
-                    time_iso: "2026-11-26T00:06:03Z".to_string(),
-                    event_type: "LLE_DEVICE_IOCTL".to_string(),
-                    pid: 4,
-                    process_name: "System".to_string(),
-                    exe_path: "System".to_string(),
-                    details: None,
-                    raw: serde_json::json!({
-                        "owlyHook": { "eventType": 65 },
-                        "owlyHv": { "timestamp": 133800000000000000u64, "context": 0xC0000082u64 }
-                    }),
-                },
-                EdrEventRecord {
                     timestamp: 1700000304,
                     time_iso: "2026-11-26T00:06:04Z".to_string(),
                     event_type: "MLE_HYPERVISOR_MSR_TAMPER".to_string(),
@@ -3560,7 +3341,7 @@ mod tests {
                 EdrEventRecord {
                     timestamp: 1700000305,
                     time_iso: "2026-11-26T00:06:05Z".to_string(),
-                    event_type: "LLE_DEVICE_IOCTL".to_string(),
+                    event_type: "MLE_HYPERVISOR_EPT_VIOLATION".to_string(),
                     pid: 7105,
                     process_name: "ept_probe.exe".to_string(),
                     exe_path: r"C:\Temp\ept_probe.exe".to_string(),
@@ -3573,12 +3354,12 @@ mod tests {
                 EdrEventRecord {
                     timestamp: 1700000306,
                     time_iso: "2026-11-26T00:06:06Z".to_string(),
-                    event_type: "DRIVER_UNLOADED".to_string(),
+                    event_type: "MLE_SECURITY_DRIVER_TAMPER".to_string(),
                     pid: 7106,
-                    process_name: "services.exe".to_string(),
-                    exe_path: "services.exe".to_string(),
+                    process_name: "fltmc.exe".to_string(),
+                    exe_path: r"C:\Windows\System32\fltmc.exe".to_string(),
                     details: None,
-                    raw: serde_json::json!({ "driver_path": r"C:\Windows\System32\drivers\MBRFilter.sys" }),
+                    raw: serde_json::json!({ "process": { "cmdLine": "fltmc unload MBRFilter" } }),
                 },
                 EdrEventRecord {
                     timestamp: 1700000307,
@@ -3590,20 +3371,10 @@ mod tests {
                     details: None,
                     raw: serde_json::json!({ "driver_path": r"C:\Windows\System32\drivers\hyperhv.sys" }),
                 },
-                EdrEventRecord {
-                    timestamp: 1700000308,
-                    time_iso: "2026-11-26T00:06:08Z".to_string(),
-                    event_type: "DRIVER_UNLOADED".to_string(),
-                    pid: 7108,
-                    process_name: "services.exe".to_string(),
-                    exe_path: "services.exe".to_string(),
-                    details: None,
-                    raw: serde_json::json!({ "driver_path": r"C:\Windows\System32\drivers\RedDbgDrv.sys" }),
-                },
             ],
         };
         let resp = ingest_edr_events(&store, &events, &batch);
-        assert_eq!(resp["ingested"], 9);
+        assert_eq!(resp["ingested"], 7);
 
         let behaviors = store.get_behaviors(30, None, None);
         assert!(
@@ -3612,16 +3383,7 @@ mod tests {
                 .any(|b| b.pid == 7100 && b.detection == "Server.EDR.MbrSector0RawWrite")
         );
         assert!(!behaviors.iter().any(|b| b.pid == 7101));
-        assert!(
-            behaviors
-                .iter()
-                .any(|b| b.pid == 7102 && b.detection == "Server.Hypervisor.SyscallMsrTamper")
-        );
-        assert!(
-            !behaviors
-                .iter()
-                .any(|b| b.pid == 4 && b.detection == "Server.Hypervisor.SyscallMsrTamper")
-        );
+        assert!(!behaviors.iter().any(|b| b.pid == 7102));
         assert!(
             behaviors
                 .iter()
@@ -3632,14 +3394,12 @@ mod tests {
                 .iter()
                 .any(|b| b.pid == 7105 && b.detection == "Server.Hypervisor.EptViolation")
         );
-        for tamper_pid in [7106u32, 7107, 7108] {
-            assert!(
-                behaviors
-                    .iter()
-                    .any(|b| b.pid == tamper_pid
-                        && b.detection == "Server.EDR.SecurityDriverUnloaded")
-            );
-        }
+        assert!(
+            behaviors
+                .iter()
+                .any(|b| b.pid == 7106 && b.detection == "Server.EDR.SecurityDriverTamper")
+        );
+        assert!(!behaviors.iter().any(|b| b.pid == 7107));
     }
 
     #[test]

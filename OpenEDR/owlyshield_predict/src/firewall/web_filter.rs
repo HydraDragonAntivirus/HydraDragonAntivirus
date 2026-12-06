@@ -37,7 +37,7 @@ pub struct WebFilter {
     /// Resolved cloud firewall rule verdicts (flow key -> Some(verdict) | None).
     cloud_fw_verdicts: Cache<String, Option<CloudFirewallVerdict>>,
     cloud_fw_inflight: Cache<String, ()>,
-    cloud_fw_tx: crossbeam_channel::Sender<(String, serde_json::Value)>,
+    cloud_fw_tx: crossbeam_channel::Sender<(String, Option<String>, serde_json::Value)>,
 }
 
 impl Default for WebFilter {
@@ -89,7 +89,7 @@ impl WebFilter {
             .time_to_live(Duration::from_secs(30))
             .build();
         let (cloud_fw_tx, cloud_fw_rx) =
-            crossbeam_channel::bounded::<(String, serde_json::Value)>(256);
+            crossbeam_channel::bounded::<(String, Option<String>, serde_json::Value)>(256);
 
         {
             let verdicts = cloud_fw_verdicts.clone();
@@ -97,7 +97,7 @@ impl WebFilter {
             let _ = std::thread::Builder::new()
                 .name("fw_cloud_rules".to_string())
                 .spawn(move || {
-                    for (key, payload) in cloud_fw_rx {
+                    for (key, promote_key, payload) in cloud_fw_rx {
                         let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             query_cloud_firewall(&payload)
                         }))
@@ -128,7 +128,12 @@ impl WebFilter {
                                 }
                             }
                         }
-                        verdicts.insert(key.clone(), hit);
+                        verdicts.insert(key.clone(), hit.clone());
+                        if hit.is_some() {
+                            if let Some(flow_key) = promote_key {
+                                verdicts.insert(flow_key, hit);
+                            }
+                        }
                         inflight.invalidate(&key);
                     }
                 });
@@ -185,19 +190,29 @@ impl WebFilter {
     /// Returns `Some(verdict)` once cached; queues a background lookup and returns `None` otherwise.
     pub fn check_cloud_firewall_nonblocking(
         &self,
-        flow_key: &str,
+        lookup_key: &str,
+        promote_flow_key: Option<&str>,
         build_payload: impl FnOnce() -> serde_json::Value,
     ) -> Option<CloudFirewallVerdict> {
-        if let Some(v) = self.cloud_fw_verdicts.get(flow_key) {
+        if let Some(base) = promote_flow_key {
+            if let Some(Some(v)) = self.cloud_fw_verdicts.get(base) {
+                return Some(v);
+            }
+        }
+        if let Some(v) = self.cloud_fw_verdicts.get(lookup_key) {
             return v;
         }
-        if !self.cloud_fw_inflight.contains_key(flow_key)
+        if !self.cloud_fw_inflight.contains_key(lookup_key)
             && self
                 .cloud_fw_tx
-                .try_send((flow_key.to_string(), build_payload()))
+                .try_send((
+                    lookup_key.to_string(),
+                    promote_flow_key.map(str::to_string),
+                    build_payload(),
+                ))
                 .is_ok()
         {
-            self.cloud_fw_inflight.insert(flow_key.to_string(), ());
+            self.cloud_fw_inflight.insert(lookup_key.to_string(), ());
         }
         None
     }

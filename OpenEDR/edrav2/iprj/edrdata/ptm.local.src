@@ -4187,13 +4187,20 @@
 			"MLE_ROOTKIT_KERNEL_FRAME": 1000017
 		},
 		"hypervisorEventBaseType": {
-			"MLE_HYPERVISOR_MSR_TAMPER": 1000030
+			"MLE_HYPERVISOR_MSR_TAMPER": 1000030,
+			"MLE_HYPERVISOR_EPT_VIOLATION": 1000054
 		},
 		// Raw event types of the hypervisor bridge (HvSendEventToOwlyshield in
 		// OpenEDR/HyperDbg hyperhv). They arrive in @event.owlyHook.eventType
 		// of an LLE_DEVICE_IOCTL event that also carries the @event.owlyHv dict.
 		"hypervisorRawEvent": {
-			"WRMSR": 65
+			"WRMSR": 65,
+			"EPT_VIOLATION": 16,
+			"EPT_HOOK_0": 144,
+			"EPT_HOOK_1": 145,
+			"EPT_HOOK_2": 146,
+			"EPT_HOOK_3": 147,
+			"EPT_HOOK_4": 148
 		},
 		// MSRs that hold the system call entry points and the mode switches.
 		// The kernel writes them only while it initializes a processor (boot,
@@ -4284,7 +4291,16 @@
 			"MLE_BYOVD_DRIVER_LOAD": 1000041,
 			"MLE_SUSPICIOUS_DLL_SIDELOAD": 1000042,
 			"MLE_REMOTE_THREAD_INJECTION": 1000043,
-			"MLE_MALICIOUS_NAMED_PIPE": 1000044
+			"MLE_MALICIOUS_NAMED_PIPE": 1000044,
+			"MLE_WMI_PERSISTENCE": 1000045,
+			"MLE_BITS_ABUSE": 1000046,
+			"MLE_SCHEDULED_TASK_PERSISTENCE": 1000047,
+			"MLE_SUSPICIOUS_SERVICE_PERSISTENCE": 1000048,
+			"MLE_PRIVILEGED_ACCOUNT_TAMPER": 1000049,
+			"MLE_DEFENSE_POLICY_TAMPER": 1000050,
+			"MLE_MBR_RAW_WRITE": 1000051,
+			"MLE_SUSPICIOUS_PAYLOAD_DROP": 1000052,
+			"MLE_SECURITY_DRIVER_TAMPER": 1000053
 		},
 		"byovdDriverNames": [
 			"*\\iqvw64e.sys",
@@ -4376,6 +4392,160 @@
 			"%systemroot%\\system32\\msbuild.exe",
 			"%systemroot%\\system32\\cmstp.exe",
 			"%systemroot%\\system32\\odbcconf.exe"
+		],
+		"psMaliciousPatterns": [
+			"*amsiscanbuffer*",
+			"*amsiinitfailed*",
+			"*amsicontext*",
+			"*system.management.automation.amsiutils*",
+			"*etweventwrite*",
+			"*system.reflection.assembly]::load(*frombase64string*",
+			"*assembly]::load(*downloaddata*",
+			"*virtualalloc*createthread*",
+			"*virtualalloc*marshal::copy*",
+			"*virtualalloc*getdelegateforfunctionpointer*",
+			"*invoke-mimikatz*",
+			"*sekurlsa::*",
+			"*logonpasswords*",
+			"*lsadump::*",
+			"*get-gpppassword*",
+			"*invoke-kerberoast*",
+			"*comsvcs.dll*minidump*",
+			"*set-mppreference*-disablerealtimemonitoring*",
+			"*add-mppreference*-exclusionpath*",
+			"*stop-service*edrsvc*",
+			"*stop-service*windefend*",
+			"*iex*downloadstring*",
+			"*iex*downloaddata*",
+			"*iex*net.webclient*",
+			"*invoke-expression*downloadstring*",
+			"*invoke-expression*frombase64string*"
+		],
+		"wmiPersistencePatterns": [
+			"*__eventfilter*",
+			"*__eventconsumer*",
+			"*commandlineeventconsumer*",
+			"*activescripteventconsumer*",
+			"*__filtertoconsumerbinding*"
+		],
+		"bitsAbusePatterns": [
+			"*bitsadmin*/transfer*",
+			"*bitsadmin*/addfile*",
+			"*bitsadmin*/setnotifycmdline*",
+			"*start-bitstransfer*"
+		],
+		"lolbinOrWritableCmdPatterns": [
+			"*powershell*",
+			"*pwsh*",
+			"*cmd.exe*",
+			"*cmd /c*",
+			"*cmd /k*",
+			"*mshta*",
+			"*wscript*",
+			"*cscript*",
+			"*rundll32*",
+			"*regsvr32*",
+			"*certutil*",
+			"*bitsadmin*",
+			"*\\temp\\*",
+			"*\\appdata\\*",
+			"*\\users\\public\\*",
+			"*\\downloads\\*",
+			"*\\programdata\\*"
+		],
+		"offensiveServicePatterns": [
+			"*psexesvc*",
+			"*paexec*",
+			"*remcomsvc*",
+			"*csexecsvc*"
+		],
+		"serviceModifyRegKeys": [
+			"*\\services\\*\\imagepath",
+			"*\\services\\*\\servicedll",
+			"*\\services\\*\\failurecommand"
+		],
+		"scheduledTaskDirs": [
+			"*\\windows\\system32\\tasks\\*",
+			"*\\windows\\tasks\\*",
+			"%systemroot%\\system32\\tasks\\*",
+			"%systemroot%\\tasks\\*"
+		],
+		"privAccountTamperPatterns": [
+			"*localgroup*administrators*/add*",
+			"*localgroup*remote desktop users*/add*",
+			"*localgroup*backup operators*/add*",
+			"*group*domain admins*/add*",
+			"*group*enterprise admins*/add*",
+			"*add-localgroupmember*administrators*",
+			"*user*$*/add*",
+			"*user*support_388945a0*/add*"
+		],
+		"defensePolicyRegKeys": [
+			"*\\policies\\microsoft\\windows defender*",
+			"*\\policies\\microsoft\\windows\\powershell\\scriptblocklogging*",
+			"*\\policies\\system\\enablelua",
+			"*\\policies\\system\\disableregistrytools",
+			"*\\policies\\system\\disabletaskmgr",
+			"*\\policies\\system\\disablecmd"
+		],
+		"mbrRawPaths": [
+			"*\\physicaldrive0*",
+			"*\\device\\harddisk0\\dr0*"
+		],
+		"doubleExtPayloadPatterns": [
+			"*.pdf.exe",
+			"*.doc.exe",
+			"*.docx.exe",
+			"*.xls.exe",
+			"*.xlsx.exe",
+			"*.jpg.exe",
+			"*.jpeg.exe",
+			"*.png.exe",
+			"*.txt.exe",
+			"*.pdf.scr",
+			"*.doc.scr",
+			"*.pdf.js",
+			"*.doc.js",
+			"*.pdf.vbs",
+			"*.pdf.hta",
+			"*.pdf.lnk",
+			"*.doc.lnk",
+			"*.pdf.bat",
+			"*.pdf.cmd",
+			"*.pdf.pif",
+			"*.pdf.com"
+		],
+		"motwHighRiskExtensions": [
+			"*.hta",
+			"*.vbs",
+			"*.vbe",
+			"*.jse",
+			"*.wsf",
+			"*.scr",
+			"*.pif",
+			"*.cpl",
+			"*.iso",
+			"*.img",
+			"*.vhd",
+			"*.vhdx"
+		],
+		"securityDriverNames": [
+			"*edrdrv*",
+			"*wdfilter*",
+			"*sysmondrv*",
+			"*windivert*",
+			"*sanctum*",
+			"*mbrfilter*",
+			"*hyperhv*",
+			"*reddbgdrv*"
+		],
+		"securityDriverUnloadCmds": [
+			"*fltmc*unload*",
+			"*sc*stop*",
+			"*sc*delete*",
+			"*net*stop*",
+			"*pnputil*/delete-driver*",
+			"*stop-service*"
 		]
 	},
 
@@ -8222,6 +8392,56 @@
 					]
 				}
 			}
+		},
+		{
+			"eventType": "LLE_DEVICE_IOCTL",
+			"rule": {
+				"name": "HypervisorEptViolationDetection",
+				"condition": {
+					"$operation": "and",
+					"args": [
+						{
+							"$operation": "greater",
+							"args": [ "@event.owlyHv.timestamp", 0 ]
+						},
+						{
+							"$operation": "greater",
+							"args": [ "@event.process.pid", 4 ]
+						},
+						{
+							"$operation": "or",
+							"args": [
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_VIOLATION" ] },
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_HOOK_0" ] },
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_HOOK_1" ] },
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_HOOK_2" ] },
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_HOOK_3" ] },
+								{ "$operation": "equal", "args": [ "@event.owlyHook.eventType", "@const.hypervisorRawEvent.EPT_HOOK_4" ] }
+							]
+						}
+					]
+				},
+				"createEvent": {
+					"eventType": "MLE_HYPERVISOR_EPT_VIOLATION",
+					"destination": "OUT",
+					"clone": false,
+					"data": [
+						{ "name": "baseType", "value": "@const.hypervisorEventBaseType.MLE_HYPERVISOR_EPT_VIOLATION" },
+						{ "name": "threatName", "value": "Rootkit.Win64.HypervisorEptViolation" },
+						{ "name": "threatType", "value": "HYPERVISOR_EPT_VIOLATION" },
+						{ "name": "verdict", "value": 2 },
+						{ "name": "flsVerdict", "value": 2 },
+						{ "name": "process", "value": "@event.process" },
+						{ "name": "processes", "value": "@event.processes" },
+						{ "name": "owlyHv", "value": "@event.owlyHv" },
+						{ "name": "owlyHook", "value": "@event.owlyHook" },
+						{ "name": "time", "value": "@event.time" },
+						{ "name": "tickTime", "value": "@event.tickTime" },
+						{ "name": "should_trust_viruskov_cloud", "value": false },
+						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+					]
+				}
+			}
 		}
 		], // HYPERVISOR_MSR_TAMPER
 
@@ -9265,6 +9485,857 @@
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"POWERSHELL_MALICIOUS_BEHAVIOR": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "PowerShellMaliciousCommandLine",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*powershell*.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*powershell*.exe*",
+										"args": [ "@event.childProcess.imageFile.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*pwsh*.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*pwsh*.exe*",
+										"args": [ "@event.childProcess.imageFile.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.psMaliciousPatterns",
+								"args": [ "@event.childProcess.cmdLine" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_POWERSHELL_MALICIOUS",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.powershellEventBaseType.MLE_POWERSHELL_MALICIOUS" },
+							{ "name": "threatName", "value": "Behavior.Win32.PowerShell.MaliciousScript" },
+							{ "name": "threatType", "value": "POWERSHELL_MALICIOUS" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": false },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"WMI_PERSISTENCE_ACTIVITY": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "WmiPermanentEventPersistenceCommand",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*\\wmic.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*\\mofcomp.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*powershell*.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*pwsh*.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									}
+								]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.wmiPersistencePatterns",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_WMI_PERSISTENCE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_WMI_PERSISTENCE" },
+							{ "name": "threatName", "value": "Behavior.Win32.WMI.PermanentEventConsumer" },
+							{ "name": "threatType", "value": "WMI_PERSISTENCE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"BITS_ABUSE_ACTIVITY": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "BitsSuspiciousTransferOrNotifyCommand",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "@const.bitsAbusePatterns",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_BITS_ABUSE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_BITS_ABUSE" },
+							{ "name": "threatName", "value": "Behavior.Win32.BITS.SuspiciousTransfer" },
+							{ "name": "threatType", "value": "BITS_ABUSE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"SCHEDULED_TASK_PERSISTENCE": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "ScheduledTaskLolbinOrWritableCreate",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*\\schtasks.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*schtasks*/create*",
+										"args": [ "@event.childProcess.cmdLine" ]
+									}
+								]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "*create*",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.lolbinOrWritableCmdPatterns",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SCHEDULED_TASK_PERSISTENCE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SCHEDULED_TASK_PERSISTENCE" },
+							{ "name": "threatName", "value": "Behavior.Win32.ScheduledTask.Persistence" },
+							{ "name": "threatType", "value": "SCHEDULED_TASK_PERSISTENCE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			{
+				"eventType": "LLE_FILE_CREATE",
+				"rule": {
+					"name": "UntrustedScheduledTaskFileDrop",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.scheduledTaskDirs",
+										"args": [ "@event.file.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.scheduledTaskDirs",
+										"args": [ "@event.file.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverTrustedInstallers",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SCHEDULED_TASK_PERSISTENCE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SCHEDULED_TASK_PERSISTENCE" },
+							{ "name": "threatName", "value": "Behavior.Win32.ScheduledTask.FileDrop" },
+							{ "name": "threatType", "value": "SCHEDULED_TASK_PERSISTENCE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"SUSPICIOUS_SERVICE_PERSISTENCE": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "SuspiciousServiceCommandLine",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*\\sc.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*sc *create*",
+										"args": [ "@event.childProcess.cmdLine" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*sc *config*",
+										"args": [ "@event.childProcess.cmdLine" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*create*",
+										"args": [ "@event.childProcess.cmdLine" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*config*",
+										"args": [ "@event.childProcess.cmdLine" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.offensiveServicePatterns",
+										"args": [ "@event.childProcess.cmdLine" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.lolbinOrWritableCmdPatterns",
+										"args": [ "@event.childProcess.cmdLine" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SUSPICIOUS_SERVICE_PERSISTENCE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SUSPICIOUS_SERVICE_PERSISTENCE" },
+							{ "name": "threatName", "value": "Behavior.Win32.Service.SuspiciousBinaryPath" },
+							{ "name": "threatType", "value": "SUSPICIOUS_SERVICE_PERSISTENCE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			{
+				"eventType": "LLE_REGISTRY_VALUE_SET",
+				"rule": {
+					"name": "SuspiciousServiceRegistryBinaryPath",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.serviceModifyRegKeys",
+										"args": [ "@event.registry.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.serviceModifyRegKeys",
+										"args": [ "@event.registry.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.offensiveServicePatterns",
+										"args": [ "@event.registry.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.lolbinOrWritableCmdPatterns",
+										"args": [ "@event.registry.data" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverTrustedInstallers",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SUSPICIOUS_SERVICE_PERSISTENCE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SUSPICIOUS_SERVICE_PERSISTENCE" },
+							{ "name": "threatName", "value": "Behavior.Win32.Service.SuspiciousRegistryPath" },
+							{ "name": "threatType", "value": "SUSPICIOUS_SERVICE_PERSISTENCE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "registry", "value": "@event.registry" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"PRIVILEGED_ACCOUNT_TAMPER": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "PrivilegedGroupOrHiddenAccountTamper",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*\\net.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*\\net1.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*powershell*.exe*",
+										"args": [ "@event.childProcess.imagePath" ]
+									}
+								]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.privAccountTamperPatterns",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_PRIVILEGED_ACCOUNT_TAMPER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_PRIVILEGED_ACCOUNT_TAMPER" },
+							{ "name": "threatName", "value": "Behavior.Win32.Account.PrivilegedTamper" },
+							{ "name": "threatType", "value": "PRIVILEGED_ACCOUNT_TAMPER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"DEFENSE_POLICY_TAMPER": [
+			{
+				"eventType": "LLE_REGISTRY_VALUE_SET",
+				"rule": {
+					"name": "SecurityDefensePolicyTamper",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.defensePolicyRegKeys",
+										"args": [ "@event.registry.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.defensePolicyRegKeys",
+										"args": [ "@event.registry.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverTrustedInstallers",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_DEFENSE_POLICY_TAMPER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_DEFENSE_POLICY_TAMPER" },
+							{ "name": "threatName", "value": "Behavior.Win32.Policy.SecurityDefenseTamper" },
+							{ "name": "threatType", "value": "DEFENSE_POLICY_TAMPER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "registry", "value": "@event.registry" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"MBR_RAW_DISK_WRITE": [
+			{
+				"eventType": "LLE_DISK_RAW_WRITE_ACCESS",
+				"rule": {
+					"name": "UntrustedRawDiskSectorWrite",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverTrustedInstallers",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_MBR_RAW_WRITE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_MBR_RAW_WRITE" },
+							{ "name": "threatName", "value": "Behavior.Win32.Ransomware.MbrRawWrite" },
+							{ "name": "threatType", "value": "MBR_RAW_WRITE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": false },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			{
+				"eventType": "LLE_FILE_DATA_WRITE_FULL",
+				"rule": {
+					"name": "PhysicalDrive0RawWrite",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.mbrRawPaths",
+										"args": [ "@event.file.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.mbrRawPaths",
+										"args": [ "@event.file.abstractPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_MBR_RAW_WRITE",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_MBR_RAW_WRITE" },
+							{ "name": "threatName", "value": "Behavior.Win32.Ransomware.PhysicalDrive0Write" },
+							{ "name": "threatType", "value": "MBR_RAW_WRITE" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": false },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			}
+		],
+		"SUSPICIOUS_PAYLOAD_DROP": [
+			{
+				"eventType": "LLE_FILE_CREATE",
+				"rule": {
+					"name": "DoubleExtensionExecutableDrop",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.doubleExtPayloadPatterns",
+										"args": [ "@event.file.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.doubleExtPayloadPatterns",
+										"args": [ "@event.file.abstractPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SUSPICIOUS_PAYLOAD_DROP",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SUSPICIOUS_PAYLOAD_DROP" },
+							{ "name": "threatName", "value": "Behavior.Win32.Dropper.DoubleExtension" },
+							{ "name": "threatType", "value": "SUSPICIOUS_PAYLOAD_DROP" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.file.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
+						]
+					}
+				}
+			},
+			{
+				"eventType": "LLE_FILE_CREATE",
+				"rule": {
+					"name": "UntrustedHighRiskScriptOrImageDrop",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.motwHighRiskExtensions",
+										"args": [ "@event.file.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.motwHighRiskExtensions",
+										"args": [ "@event.file.abstractPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.driverSuspiciousPaths",
+										"args": [ "@event.file.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.driverSuspiciousPaths",
+										"args": [ "@event.file.abstractPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SUSPICIOUS_PAYLOAD_DROP",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SUSPICIOUS_PAYLOAD_DROP" },
+							{ "name": "threatName", "value": "Behavior.Win32.Dropper.HighRiskScriptOrContainer" },
+							{ "name": "threatType", "value": "SUSPICIOUS_PAYLOAD_DROP" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.file.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
+						]
+					}
+				}
+			}
+		],
+		"SECURITY_DRIVER_TAMPER": [
+			{
+				"eventType": "LLE_PROCESS_CREATE",
+				"rule": {
+					"name": "SecurityDriverUnloadAttempt",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "@const.securityDriverUnloadCmds",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.securityDriverNames",
+								"args": [ "@event.childProcess.cmdLine" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverSelfPaths",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.driverTrustedInstallers",
+								"args": [ "@event.process.imageFile.abstractPath" ]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_SECURITY_DRIVER_TAMPER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.telemetryRuleEventBaseType.MLE_SECURITY_DRIVER_TAMPER" },
+							{ "name": "threatName", "value": "Tamper.Win32.SecurityDriverUnload" },
+							{ "name": "threatType", "value": "SECURITY_DRIVER_TAMPER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.childProcess" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_viruskov_cloud", "value": false },
 							{ "name": "should_trust_comodo_fls_cloud", "value": false }
 						]
 					}

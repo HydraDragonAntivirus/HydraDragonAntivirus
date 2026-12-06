@@ -3588,7 +3588,6 @@ impl FirewallEngine {
                         match flow_telemetry_rx.recv_timeout(std::time::Duration::from_millis(200))
                         {
                             Ok(rec) => {
-                                crate::edr_rules::evaluate_and_dispatch_flow(&rec);
                                 batch.push(rec);
                                 if batch.len() >= MAX_BATCH
                                     || last_flush.elapsed() >= FLUSH_INTERVAL
@@ -4736,7 +4735,11 @@ impl FirewallEngine {
 
         // 9. Cloud Firewall Rule Evaluation (non-blocking; rules live in the cloud)
         if !is_private_or_local
-            && (!payload.is_empty() || info.hostname.is_some() || info.dns_query.is_some())
+            && (!payload.is_empty()
+                || info.hostname.is_some()
+                || info.dns_query.is_some()
+                || info.ja3.is_some()
+                || info.ja3s.is_some())
         {
             let proto_str = match info.protocol {
                 Protocol::TCP => "tcp",
@@ -4745,14 +4748,29 @@ impl FirewallEngine {
                 _ => "any",
             };
             let dom_or_dns = info.hostname.as_deref().or(info.dns_query.as_deref());
-            let fw_key = format!(
+            let remote_port = if info.outbound {
+                info.dst_port
+            } else {
+                info.src_port
+            };
+            let base_fw_key = format!(
                 "{}:{}:{}:{}",
                 proto_str,
                 remote_ip,
-                info.dst_port,
+                remote_port,
                 dom_or_dns.unwrap_or("")
             );
-            if let Some(finding) = web_filter.check_cloud_firewall_nonblocking(&fw_key, || {
+            let (lookup_key, promote_key) = if let Some(ref j) = info.ja3 {
+                (format!("{base_fw_key}:ja3:{j}"), Some(base_fw_key.as_str()))
+            } else if let Some(ref js) = info.ja3s {
+                (
+                    format!("{base_fw_key}:ja3s:{js}"),
+                    Some(base_fw_key.as_str()),
+                )
+            } else {
+                (base_fw_key.clone(), None)
+            };
+            if let Some(finding) = web_filter.check_cloud_firewall_nonblocking(&lookup_key, promote_key, || {
                 use base64::Engine as _;
                 let sample = &payload[..payload.len().min(4096)];
                 let payload_b64 = (!sample.is_empty())
@@ -4769,6 +4787,8 @@ impl FirewallEngine {
                     "payload_b64": payload_b64,
                     "payload_len": info.size,
                     "tcp_flags": info.tcp_flags,
+                    "ja3": info.ja3.as_deref(),
+                    "ja3s": info.ja3s.as_deref(),
                 })
             }) {
                 match finding.action.as_str() {

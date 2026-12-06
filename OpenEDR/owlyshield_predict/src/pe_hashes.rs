@@ -539,6 +539,36 @@ pub fn normalize_windows_path(raw: &str) -> Option<String> {
         return found;
     }
 
+    if let Some(after_pct) = norm.strip_prefix('%') {
+        if let Some(end) = after_pct.find('%').filter(|&i| i > 0) {
+            let var_name = &after_pct[..end];
+            let rest = &after_pct[end + 1..];
+            let fallback: Option<&str> = match var_name.to_ascii_lowercase().as_str() {
+                "programfiles" | "programw6432" => Some(r"C:\Program Files"),
+                "programfiles(x86)" => Some(r"C:\Program Files (x86)"),
+                "programdata" | "allusersprofile" => Some(r"C:\ProgramData"),
+                "systemroot" | "windir" => Some(r"C:\Windows"),
+                "systemdrive" => Some("C:"),
+                "commonprogramfiles" | "commonprogramw6432" => Some(r"C:\Program Files\Common Files"),
+                "commonprogramfiles(x86)" => Some(r"C:\Program Files (x86)\Common Files"),
+                "public" => Some(r"C:\Users\Public"),
+                _ => None,
+            };
+            if let Some(default_val) = fallback {
+                let base = std::env::var(var_name)
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| default_val.to_string());
+                let base_trimmed = base.trim_end_matches(['\\', '/']);
+                let rest_trimmed = rest.trim_start_matches(['\\', '/']);
+                if rest_trimmed.is_empty() {
+                    return Some(base_trimmed.to_string());
+                }
+                return Some(format!("{base_trimmed}\\{rest_trimmed}"));
+            }
+        }
+    }
+
     Some(norm)
 }
 
@@ -702,5 +732,16 @@ mod tests {
             compute_imphash_from_bytes(&pe).as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn normalize_windows_path_expands_system_env_vars() {
+        let p = normalize_windows_path(r"%programfiles%\google\chrome\application\chrome.exe")
+            .unwrap();
+        assert!(!p.contains('%'), "path still contains env var: {p}");
+        assert!(p.to_ascii_lowercase().ends_with(r"\google\chrome\application\chrome.exe"));
+        let w = normalize_windows_path(r"%SystemRoot%\System32\cmd.exe").unwrap();
+        assert!(!w.contains('%'), "path still contains env var: {w}");
+        assert!(w.to_ascii_lowercase().ends_with(r"\system32\cmd.exe"));
     }
 }

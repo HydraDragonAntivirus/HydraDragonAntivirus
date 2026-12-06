@@ -1487,7 +1487,25 @@ mod win_impl {
                 continue;
             };
 
-            let finding = unsafe { inspect_process_tampering(h_proc, f_nt_query, &norm_path) };
+            let mut img_buf = [0u16; MAX_PATH as usize * 2];
+            let mut img_len = img_buf.len() as u32;
+            let queried = unsafe {
+                QueryFullProcessImageNameW(
+                    h_proc,
+                    PROCESS_NAME_FORMAT(0),
+                    PWSTR(img_buf.as_mut_ptr()),
+                    &mut img_len,
+                )
+            };
+            let resolved_path = if queried.as_bool() && img_len > 0 {
+                String::from_utf16_lossy(&img_buf[..img_len as usize])
+            } else {
+                norm_path
+            };
+            let disk_path = crate::pe_hashes::normalize_windows_path(&resolved_path)
+                .unwrap_or(resolved_path);
+
+            let finding = unsafe { inspect_process_tampering(h_proc, f_nt_query, &disk_path) };
             unsafe {
                 let _ = CloseHandle(h_proc);
             }
@@ -1496,12 +1514,12 @@ mod win_impl {
                 crate::telemetry_stream::submit_structured(
                     "PROCESS_TAMPERING",
                     Some(pid),
-                    Some(norm_path.clone()),
+                    Some(disk_path.clone()),
                     Some(format!("{}: {}", f.technique, f.reason)),
                     json!({
                         "technique": f.technique,
                         "reason": f.reason,
-                        "image_path": norm_path,
+                        "image_path": disk_path,
                         "source": "pe_header_tamper_check",
                     }),
                 );
@@ -1567,6 +1585,17 @@ mod win_impl {
         let mut disk_file = match std::fs::File::open(disk_path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Only report missing/deleted image for concrete drive or UNC paths without
+                // unexpanded `%VAR%` placeholders.
+                let b = disk_path.as_bytes();
+                let is_drive = b.len() >= 3
+                    && b[0].is_ascii_alphabetic()
+                    && b[1] == b':'
+                    && matches!(b[2], b'\\' | b'/');
+                let is_unc = disk_path.starts_with("\\\\");
+                if disk_path.contains('%') || (!is_drive && !is_unc) {
+                    return None;
+                }
                 return Some(PeTamperingFinding {
                     technique: "process_ghosting_or_deleted_image".to_string(),
                     reason: format!("Process running from missing/deleted path: {disk_path}"),

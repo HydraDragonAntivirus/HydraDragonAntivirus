@@ -51,6 +51,10 @@ pub struct FirewallCheckRequest {
     pub payload_len: Option<usize>,
     #[serde(default)]
     pub tcp_flags: Option<u8>,
+    #[serde(default)]
+    pub ja3: Option<String>,
+    #[serde(default)]
+    pub ja3s: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -94,7 +98,14 @@ impl RuleProto {
         }
     }
 
-    fn matches(&self, req_proto: &str, ip_proto: Option<u8>, src_port: u16, dst_port: u16) -> bool {
+    fn matches(
+        &self,
+        req_proto: &str,
+        ip_proto: Option<u8>,
+        src_port: u16,
+        dst_port: u16,
+        has_tls: bool,
+    ) -> bool {
         let rp = req_proto.trim().to_ascii_lowercase();
         let is_tcp = rp == "tcp" || rp == "http" || rp == "https" || ip_proto == Some(6);
         let is_udp = rp == "udp" || ip_proto == Some(17);
@@ -105,7 +116,9 @@ impl RuleProto {
             Self::Udp => is_udp,
             Self::Icmp => is_icmp,
             Self::Http => rp == "http" || (is_tcp && (dst_port == 80 || src_port == 80)),
-            Self::Https => rp == "https" || (is_tcp && (dst_port == 443 || src_port == 443)),
+            Self::Https => {
+                rp == "https" || (is_tcp && (has_tls || dst_port == 443 || src_port == 443))
+            }
             Self::Arp => rp == "arp",
         }
     }
@@ -656,6 +669,14 @@ struct YamlRule {
     #[serde(default)]
     tcp_flags: Option<String>,
     #[serde(default)]
+    ja3_hash: Option<String>,
+    #[serde(default)]
+    ja3s_hash: Option<String>,
+    #[serde(default)]
+    ja3_hashes: Vec<String>,
+    #[serde(default)]
+    ja3s_hashes: Vec<String>,
+    #[serde(default)]
     change_request_body: Option<String>,
     #[serde(default)]
     change_response_body: Option<String>,
@@ -737,8 +758,19 @@ struct CompiledRule {
     urilen: Option<YamlDsizeMatcher>,
     isdataat: Vec<YamlIsDataAt>,
     tcp_flags: Option<String>,
+    ja3_any_hashes: Vec<String>,
+    ja3_hashes: Vec<String>,
+    ja3s_hashes: Vec<String>,
     change_request_body: Option<String>,
     change_response_body: Option<String>,
+}
+
+fn normalize_md5_hash(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if trimmed.len() != 32 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_lowercase())
 }
 
 impl CompiledRule {
@@ -766,15 +798,50 @@ impl CompiledRule {
             };
             (b, c.case_insensitive)
         });
-        let contents: Vec<CompiledHexContent> = r
-            .contents
-            .into_iter()
-            .filter_map(CompiledHexContent::from_yaml)
-            .collect();
         let regex_src = r
             .regex
             .filter(|re| !re.pattern.is_empty())
             .map(|re| (re.pattern, re.case_insensitive));
+        let ja3_any_hashes: Vec<String> = r
+            .ja3_hash
+            .as_deref()
+            .and_then(normalize_md5_hash)
+            .into_iter()
+            .collect();
+        let mut ja3_hashes: Vec<String> = r
+            .ja3_hashes
+            .iter()
+            .filter_map(|h| normalize_md5_hash(h))
+            .collect();
+        let mut ja3s_hashes: Vec<String> = r
+            .ja3s_hash
+            .as_deref()
+            .and_then(normalize_md5_hash)
+            .into_iter()
+            .collect();
+        ja3s_hashes.extend(r.ja3s_hashes.iter().filter_map(|h| normalize_md5_hash(h)));
+
+        let mut contents: Vec<CompiledHexContent> = Vec::new();
+        for c in r.contents.into_iter().filter_map(CompiledHexContent::from_yaml) {
+            if !c.negated {
+                if let Some(ref buf_name) = c.buffer {
+                    if let Some(hash) = std::str::from_utf8(&c.bytes).ok().and_then(normalize_md5_hash) {
+                        match buf_name.as_str() {
+                            "ja3_hash" | "ja3.hash" => {
+                                ja3_hashes.push(hash);
+                                continue;
+                            }
+                            "ja3s_hash" | "ja3s.hash" => {
+                                ja3s_hashes.push(hash);
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            contents.push(c);
+        }
 
         Some(Self {
             name: r.name,
@@ -803,6 +870,9 @@ impl CompiledRule {
             urilen: r.urilen,
             isdataat: r.isdataat,
             tcp_flags: r.tcp_flags,
+            ja3_any_hashes,
+            ja3_hashes,
+            ja3s_hashes,
             change_request_body: r.change_request_body,
             change_response_body: r.change_response_body,
         })
@@ -841,12 +911,14 @@ impl CompiledRule {
         let mut any_cond = false;
 
         if self.protocol != RuleProto::Any {
+            let has_tls = ctx.ja3_lower.is_some() || ctx.ja3s_lower.is_some();
             if let Some(done) = check(
                 self.protocol.matches(
                     &ctx.req.protocol,
                     ctx.req.ip_proto,
                     ctx.req.src_port,
                     ctx.req.dst_port,
+                    has_tls,
                 ),
                 &mut any_cond,
             ) {
@@ -937,6 +1009,10 @@ impl CompiledRule {
                         .as_deref()
                         .unwrap_or("")
                         .as_bytes(),
+                    Some("ja3_hash") | Some("ja3.hash") => ctx.ja3_lower.unwrap_or("").as_bytes(),
+                    Some("ja3s_hash") | Some("ja3s.hash") => {
+                        ctx.ja3s_lower.unwrap_or("").as_bytes()
+                    }
                     _ => ctx.payload,
                 };
                 if let Some((_, m_end)) = c.find_match_in(target_buf, last_end) {
@@ -1036,6 +1112,33 @@ impl CompiledRule {
                 return done;
             }
         }
+        if !self.ja3_any_hashes.is_empty() {
+            let hit = ctx
+                .ja3_lower
+                .is_some_and(|j| self.ja3_any_hashes.iter().any(|h| h == j))
+                || ctx
+                    .ja3s_lower
+                    .is_some_and(|js| self.ja3_any_hashes.iter().any(|h| h == js));
+            if let Some(done) = check(hit, &mut any_cond) {
+                return done;
+            }
+        }
+        if !self.ja3_hashes.is_empty() {
+            let hit = ctx
+                .ja3_lower
+                .is_some_and(|j| self.ja3_hashes.iter().any(|h| h == j));
+            if let Some(done) = check(hit, &mut any_cond) {
+                return done;
+            }
+        }
+        if !self.ja3s_hashes.is_empty() {
+            let hit = ctx
+                .ja3s_lower
+                .is_some_and(|js| self.ja3s_hashes.iter().any(|h| h == js));
+            if let Some(done) = check(hit, &mut any_cond) {
+                return done;
+            }
+        }
 
         if self.or_logic { false } else { any_cond }
     }
@@ -1085,6 +1188,8 @@ struct EvalCtx<'a> {
     effective_url: Option<&'a str>,
     payload: &'a [u8],
     payload_len: usize,
+    ja3_lower: Option<&'a str>,
+    ja3s_lower: Option<&'a str>,
 }
 
 struct AcIndex {
@@ -1126,13 +1231,15 @@ impl AcIndex {
     }
 }
 
-struct FirewallRuleIndex {
+pub struct FirewallRuleIndex {
     rules: Vec<CompiledRule>,
     monitored_sites: Vec<String>,
     domain_ac: AcIndex,
     url_ac: AcIndex,
     bytes_ac_cs: AcIndex,
     bytes_ac_ci: AcIndex,
+    ja3_map: HashMap<String, Vec<usize>>,
+    ja3s_map: HashMap<String, Vec<usize>>,
     fallback_rules: Vec<usize>,
 }
 
@@ -1157,6 +1264,8 @@ impl Default for FirewallRuleIndex {
                 ac: None,
                 rules: Vec::new(),
             },
+            ja3_map: HashMap::new(),
+            ja3s_map: HashMap::new(),
             fallback_rules: Vec::new(),
         }
     }
@@ -1171,66 +1280,13 @@ fn longest_literal(pattern: &str, trim_dots: bool) -> Option<String> {
     Some(best.to_ascii_lowercase())
 }
 
-fn build_index() -> FirewallRuleIndex {
-    let started = Instant::now();
-    let mut rules = Vec::new();
-    let mut monitored_sites = Vec::new();
-    let mut seen_sites: HashSet<String> = HashSet::new();
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-
-    let mut push_site = |site: &str| {
-        let clean = site.trim();
-        if clean.is_empty() || clean == "*" || clean.eq_ignore_ascii_case("any") {
-            return;
-        }
-        if seen_sites.insert(clean.to_ascii_lowercase()) {
-            monitored_sites.push(clean.to_string());
-        }
-    };
-
-    let shipped_dir = crate::sslbl::firewall_signatures_dir();
-    if shipped_dir.is_dir() {
-        let entry = shipped_dir.join("rules.yaml");
-        if entry.is_file() {
-            load_yaml_recursive(&entry, &mut visited, &mut rules, &mut push_site);
-        }
-        if let Ok(rd) = std::fs::read_dir(&shipped_dir) {
-            let mut rest: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            rest.sort();
-            for p in rest {
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
-                {
-                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
-                }
-            }
-        }
-    }
-
-    let analyst_dir =
-        crate::human_review::analyst_dir().join(crate::analyst_engine::SigKind::Firewall.folder());
-    if analyst_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&analyst_dir) {
-            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            files.sort();
-            for p in files {
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
-                {
-                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
-                }
-            }
-        }
-    }
-
+fn compile_index(rules: Vec<CompiledRule>, monitored_sites: Vec<String>) -> FirewallRuleIndex {
     let mut domain_map: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
     let mut url_map: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
     let mut bytes_cs_map: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
     let mut bytes_ci_map: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    let mut ja3_map: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut ja3s_map: HashMap<String, Vec<usize>> = HashMap::new();
     let mut fallback_rules = Vec::new();
 
     for (idx, r) in rules.iter().enumerate() {
@@ -1240,19 +1296,31 @@ fn build_index() -> FirewallRuleIndex {
         }
         let mut indexed = false;
 
-        if let Some(ref dm) = r.domain {
-            if !dm.domains.is_empty()
-                && dm
-                    .domains
-                    .iter()
-                    .all(|p| longest_literal(p, true).is_some())
-            {
-                for p in &dm.domains {
-                    if let Some(lit) = longest_literal(p, true) {
-                        domain_map.entry(lit.into_bytes()).or_default().push(idx);
+        if !r.ja3_any_hashes.is_empty() || !r.ja3_hashes.is_empty() || !r.ja3s_hashes.is_empty() {
+            for h in r.ja3_any_hashes.iter().chain(r.ja3_hashes.iter()) {
+                ja3_map.entry(h.clone()).or_default().push(idx);
+            }
+            for h in r.ja3_any_hashes.iter().chain(r.ja3s_hashes.iter()) {
+                ja3s_map.entry(h.clone()).or_default().push(idx);
+            }
+            indexed = true;
+        }
+
+        if !indexed {
+            if let Some(ref dm) = r.domain {
+                if !dm.domains.is_empty()
+                    && dm
+                        .domains
+                        .iter()
+                        .all(|p| longest_literal(p, true).is_some())
+                {
+                    for p in &dm.domains {
+                        if let Some(lit) = longest_literal(p, true) {
+                            domain_map.entry(lit.into_bytes()).or_default().push(idx);
+                        }
                     }
+                    indexed = true;
                 }
-                indexed = true;
             }
         }
 
@@ -1311,15 +1379,89 @@ fn build_index() -> FirewallRuleIndex {
         }
     }
 
-    let index = FirewallRuleIndex {
+    FirewallRuleIndex {
         domain_ac: AcIndex::build(domain_map),
         url_ac: AcIndex::build(url_map),
         bytes_ac_cs: AcIndex::build(bytes_cs_map),
         bytes_ac_ci: AcIndex::build(bytes_ci_map),
+        ja3_map,
+        ja3s_map,
         fallback_rules,
         rules,
         monitored_sites,
+    }
+}
+
+/// Builds an isolated rule index from raw YAML text (useful for tests or ad-hoc evaluation).
+#[cfg(test)]
+pub fn build_index_from_yaml_str(yaml_body: &str) -> Result<FirewallRuleIndex, String> {
+    let rf = yaml_serde::from_str::<YamlRuleFile>(yaml_body)
+        .map_err(|e| format!("firewall YAML parse error: {e}"))?;
+    let rules = rf
+        .rules
+        .into_iter()
+        .filter_map(CompiledRule::from_yaml)
+        .collect();
+    Ok(compile_index(rules, rf.monitored_sites))
+}
+
+fn build_index() -> FirewallRuleIndex {
+    let started = Instant::now();
+    let mut rules = Vec::new();
+    let mut monitored_sites = Vec::new();
+    let mut seen_sites: HashSet<String> = HashSet::new();
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+
+    let mut push_site = |site: &str| {
+        let clean = site.trim();
+        if clean.is_empty() || clean == "*" || clean.eq_ignore_ascii_case("any") {
+            return;
+        }
+        if seen_sites.insert(clean.to_ascii_lowercase()) {
+            monitored_sites.push(clean.to_string());
+        }
     };
+
+    let shipped_dir = crate::sslbl::firewall_signatures_dir();
+    if shipped_dir.is_dir() {
+        let entry = shipped_dir.join("rules.yaml");
+        if entry.is_file() {
+            load_yaml_recursive(&entry, &mut visited, &mut rules, &mut push_site);
+        }
+        if let Ok(rd) = std::fs::read_dir(&shipped_dir) {
+            let mut rest: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            rest.sort();
+            for p in rest {
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
+                {
+                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
+                }
+            }
+        }
+    }
+
+    let analyst_dir =
+        crate::human_review::analyst_dir().join(crate::analyst_engine::SigKind::Firewall.folder());
+    if analyst_dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(&analyst_dir) {
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for p in files {
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
+                {
+                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
+                }
+            }
+        }
+    }
+
+    let index = compile_index(rules, monitored_sites);
     eprintln!(
         "[firewall] loaded {} active rules ({} monitored sites, {} fallback) in {} ms",
         index.rules.len(),
@@ -1426,8 +1568,11 @@ pub fn monitored_sites() -> Vec<String> {
     index().read().unwrap().monitored_sites.clone()
 }
 
-/// Evaluates one client packet or HTTP proxy request/response against the loaded firewall rules.
-pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
+/// Evaluates one client packet or HTTP proxy request/response against a specific rule index.
+pub fn evaluate_in_index(guard: &FirewallRuleIndex, req: &FirewallCheckRequest) -> FirewallCheckResult {
+    if guard.rules.is_empty() {
+        return FirewallCheckResult::default();
+    }
     let payload_owned = req
         .payload_b64
         .as_deref()
@@ -1445,6 +1590,8 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
     let effective_url = req.url.as_deref().or(req.http_path.as_deref());
     let src_ip = req.src_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok());
     let dst_ip = req.dst_ip.as_deref().and_then(|s| s.parse::<IpAddr>().ok());
+    let ja3_norm = req.ja3.as_deref().and_then(normalize_md5_hash);
+    let ja3s_norm = req.ja3s.as_deref().and_then(normalize_md5_hash);
     let ctx = EvalCtx {
         req,
         src_ip,
@@ -1452,16 +1599,23 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
         effective_url,
         payload: &payload_owned,
         payload_len,
+        ja3_lower: ja3_norm.as_deref(),
+        ja3s_lower: ja3s_norm.as_deref(),
     };
-
-    let guard = index().read().unwrap();
-    if guard.rules.is_empty() {
-        return FirewallCheckResult::default();
-    }
 
     let mut candidates = Vec::with_capacity(64 + guard.fallback_rules.len());
     candidates.extend_from_slice(&guard.fallback_rules);
 
+    if let Some(ref j) = ja3_norm {
+        if let Some(ids) = guard.ja3_map.get(j) {
+            candidates.extend_from_slice(ids);
+        }
+    }
+    if let Some(ref js) = ja3s_norm {
+        if let Some(ids) = guard.ja3s_map.get(js) {
+            candidates.extend_from_slice(ids);
+        }
+    }
     if let Some(ref dom) = req.domain {
         guard
             .domain_ac
@@ -1522,4 +1676,149 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
         }
     }
     FirewallCheckResult::default()
+}
+
+/// Evaluates one client packet or HTTP proxy request/response against the loaded firewall rules.
+pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
+    let guard = index().read().unwrap();
+    evaluate_in_index(&guard, req)
+}
+
+/// Looks up a TLS `ja3` or `ja3s` fingerprint against an explicit firewall rule index.
+pub fn lookup_tls_fingerprint_in_index(
+    guard: &FirewallRuleIndex,
+    ja3: Option<&str>,
+    ja3s: Option<&str>,
+) -> Option<(&'static str, String, FirewallCheckResult)> {
+    if guard.ja3_map.is_empty() && guard.ja3s_map.is_empty() {
+        return None;
+    }
+    let checks: [(&'static str, Option<String>, &HashMap<String, Vec<usize>>, bool); 2] = [
+        (
+            "JA3",
+            ja3.and_then(normalize_md5_hash),
+            &guard.ja3_map,
+            true,
+        ),
+        (
+            "JA3S",
+            ja3s.and_then(normalize_md5_hash),
+            &guard.ja3s_map,
+            false,
+        ),
+    ];
+    for (kind, hash_opt, map, is_ja3) in checks {
+        let Some(hash) = hash_opt else { continue };
+        let Some(ids) = map.get(&hash) else { continue };
+        let req = FirewallCheckRequest {
+            protocol: "https".to_string(),
+            ip_proto: Some(6),
+            ja3: is_ja3.then(|| hash.clone()),
+            ja3s: (!is_ja3).then(|| hash.clone()),
+            ..Default::default()
+        };
+        let ctx = EvalCtx {
+            req: &req,
+            src_ip: None,
+            dst_ip: None,
+            effective_url: None,
+            payload: &[],
+            payload_len: 0,
+            ja3_lower: req.ja3.as_deref(),
+            ja3s_lower: req.ja3s.as_deref(),
+        };
+        for &idx in ids {
+            let rule = &guard.rules[idx];
+            if rule.matches(&ctx) {
+                return Some((
+                    kind,
+                    hash,
+                    FirewallCheckResult {
+                        matched: true,
+                        rule_name: rule.name.clone(),
+                        action: rule.action.clone(),
+                        description: rule.description.clone(),
+                        severity: rule.severity.clone(),
+                        change_request_body: rule.change_request_body.clone(),
+                        change_response_body: rule.change_response_body.clone(),
+                    },
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Looks up a TLS `ja3` or `ja3s` fingerprint against the loaded cloud firewall rules.
+pub fn lookup_tls_fingerprint(
+    ja3: Option<&str>,
+    ja3s: Option<&str>,
+) -> Option<(&'static str, String, FirewallCheckResult)> {
+    let guard = index().read().unwrap();
+    lookup_tls_fingerprint_in_index(&guard, ja3, ja3s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ja3_and_ja3s_rules_match_case_insensitively_across_ports() {
+        let yaml = r#"
+rules:
+  - name: "TLS.CobaltStrike.MalleableC2"
+    description: "CobaltStrike C2"
+    severity: "critical"
+    protocol: https
+    action: block
+    ja3_hashes:
+      - "eb88d0b3e1961a0562f006e5ce2a0b87"
+  - name: "TLS.CobaltStrike.Server.JA3S"
+    protocol: tcp
+    action: block
+    ja3s_hashes:
+      - "ae4edc6faf64d08308082ad26be60767"
+  - name: "TLS.Suricata.Legacy"
+    protocol: tcp
+    action: block
+    ja3_hash: "8916410db85077a5460817142dcbc8de"
+"#;
+        let idx = build_index_from_yaml_str(yaml).unwrap();
+        assert!(idx.fallback_rules.is_empty());
+
+        // Non-443 port (8443) still matches `protocol: https` when ja3 is present.
+        let req = FirewallCheckRequest {
+            protocol: "tcp".to_string(),
+            ip_proto: Some(6),
+            dst_port: 8443,
+            ja3: Some("EB88D0B3E1961A0562F006E5CE2A0B87".to_string()),
+            ..Default::default()
+        };
+        let res = evaluate_in_index(&idx, &req);
+        assert!(res.matched);
+        assert_eq!(res.rule_name, "TLS.CobaltStrike.MalleableC2");
+        assert_eq!(res.action, "block");
+
+        let hit = lookup_tls_fingerprint_in_index(
+            &idx,
+            None,
+            Some("ae4edc6faf64d08308082ad26be60767"),
+        );
+        assert_eq!(hit.as_ref().map(|(k, _, _)| *k), Some("JA3S"));
+        assert_eq!(
+            hit.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
+            Some("TLS.CobaltStrike.Server.JA3S")
+        );
+
+        // Suricata `ja3_hash` field matches either ja3 or ja3s.
+        let suri = lookup_tls_fingerprint_in_index(
+            &idx,
+            Some("8916410db85077a5460817142dcbc8de"),
+            None,
+        );
+        assert_eq!(
+            suri.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
+            Some("TLS.Suricata.Legacy")
+        );
+    }
 }
