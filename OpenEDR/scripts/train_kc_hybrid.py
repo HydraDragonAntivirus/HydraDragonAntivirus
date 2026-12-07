@@ -1,6 +1,16 @@
-import json, math, os, sys
-from collections import Counter
+import argparse, hashlib, json, math, os
+from collections import Counter, defaultdict
 import numpy as np
+
+DEFAULT_DATASET_PATH = r"C:\viruskov_archive\killchain_events.jsonl"
+DEFAULT_OUTPUT_PATH = r"C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus\OpenEDR\owlyshield_predict\models\kc_hybrid_model.json"
+
+SYSTEM_EXES = {
+    "explorer.exe", "svchost.exe", "taskmgr.exe", "consent.exe", "msmpeng.exe",
+    "sihost.exe", "searchprotocolhost.exe", "vmtoolsd.exe", "gamebarftserver.exe",
+    "dllhost.exe", "runtimebroker.exe", "conhost.exe", "cmd.exe", "powershell.exe",
+    "edrsvc.exe", "edrgui.exe",
+}
 
 IDENTITY_KEYS = {"imagefile", "imagepath", "cmdline", "commandline", "exepath", "appname"}
 EXCLUDE_SUB = {"verdict", "threat", "hash", "ticktime", "creationtime", "accesstime", "$$"}
@@ -146,107 +156,323 @@ def extract_features(event: str, details: str, raw: dict, dt_prev=None) -> dict:
     else: f["access=None"] = 1.0
     return f
 
-def is_malicious_record(exe: str, raw: dict) -> bool:
-    l_exe = exe.lower()
-    if "trojan" in l_exe or "yddqr" in l_exe or "malware" in l_exe: return True
-    if raw.get("flsVerdict") in (2, 3, "2", "3"): return True
-    if raw.get("threatName"): return True
-    return False
+def normalize_win_path(p: str) -> str:
+    s = (p or "").strip().lower().replace("/", "\\")
+    for var, target in (
+        ("%systemdrive%", "c:"),
+        ("%systemroot%", "c:\\windows"),
+        ("%programfiles%", "c:\\program files"),
+    ):
+        if s.startswith(var):
+            s = target + s[len(var):]
+    return s
 
-def main():
-    dataset_path = r"C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus\data\unknown_killchain_20260912.jsonl"
-    output_model_path = r"C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus\OpenEDR\owlyshield_predict\models\kc_hybrid_model.json"
-    if len(sys.argv) > 1: dataset_path = sys.argv[1]
-    if len(sys.argv) > 2: output_model_path = sys.argv[2]
-    print(f"[*] Loading dataset from: {dataset_path}")
-    benign_features = []
-    malware_features = []
-    feature_freq = Counter()
+def is_sha256_exe(basename: str) -> bool:
+    if len(basename) != 68 or not basename.endswith(".exe"):
+        return False
+    stem = basename[:-4]
+    return all(c in "0123456789abcdef" for c in stem)
+
+def collect_malicious_targets(dataset_path: str):
+    """Pass 1: collect confirmed malicious exe paths & 64-hex exe basenames without dense loading."""
+    mal_paths = set()
+    mal_sha256_exes = set()
     total_lines = 0
-    with open(dataset_path, "r", encoding="utf-8") as f:
+    bad_lines = 0
+    scan_rows = 0
+
+    with open(dataset_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
+            line = line.strip()
+            if not line:
+                continue
             total_lines += 1
-            try: d = json.loads(line)
-            except Exception: continue
-            exe = d.get("exe", "")
-            event = d.get("event", "")
-            details = d.get("details", "")
-            raw = d.get("raw", {})
-            feats = extract_features(event, details, raw)
-            for k in feats: feature_freq[k] += 1
-            if is_malicious_record(exe, raw): malware_features.append(feats)
-            else: benign_features.append(feats)
-    print(f"[*] Total parsed: {total_lines}")
-    print(f"    - Benign events: {len(benign_features)}")
-    print(f"    - Malware events: {len(malware_features)}")
-    vocab = [k for k, count in feature_freq.items() if count >= 3]
-    vocab.sort()
+            try:
+                d = json.loads(line)
+            except Exception:
+                bad_lines += 1
+                continue
+            event = str(d.get("event") or "")
+            raw = d.get("raw")
+            if not isinstance(raw, dict):
+                raw = {}
+
+            if event == "SCAN_RESULT":
+                scan_rows += 1
+                if (
+                    raw.get("scanResult") == "Malicious"
+                    or raw.get("viruskov") == "Malicious"
+                    or raw.get("comodoFls") == "Malicious"
+                ):
+                    fobj = raw.get("file") if isinstance(raw.get("file"), dict) else {}
+                    fp = normalize_win_path(str(fobj.get("path") or d.get("exe") or ""))
+                    if fp and not fp.endswith(".yarac") and "\\dumps\\" not in fp:
+                        bn = os.path.basename(fp)
+                        if bn not in SYSTEM_EXES:
+                            mal_paths.add(fp)
+                            if is_sha256_exe(bn):
+                                mal_sha256_exes.add(bn)
+                continue
+
+            # Confirmed detections on behavioral events ONLY (flsVerdict==2 MALWARE; 3 is UNKNOWN).
+            fv = raw.get("flsVerdict")
+            has_threat = bool(raw.get("threatName")) or (fv in (2, "2"))
+            if has_threat:
+                exe = normalize_win_path(str(d.get("exe") or ""))
+                bn = os.path.basename(exe)
+                if exe and bn not in SYSTEM_EXES:
+                    mal_paths.add(exe)
+                    if is_sha256_exe(bn):
+                        mal_sha256_exes.add(bn)
+
+    return mal_paths, mal_sha256_exes, total_lines, bad_lines, scan_rows
+
+def row_is_val_split(d: dict, idx: int) -> bool:
+    key = str(d.get("key") or f"{d.get('exe', '')}|{d.get('event', '')}|{idx}")
+    digest = hashlib.md5(key.encode("utf-8", errors="ignore")).hexdigest()[:8]
+    return (int(digest, 16) % 5) == 0
+
+def iter_behavioral_rows(dataset_path: str, mal_paths: set, mal_sha256_exes: set):
+    with open(dataset_path, "r", encoding="utf-8", errors="replace") as f:
+        for idx, line in enumerate(f):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            event = str(d.get("event") or "")
+            if event == "SCAN_RESULT":
+                continue
+            exe_raw = str(d.get("exe") or "")
+            exe_norm = normalize_win_path(exe_raw)
+            bn = os.path.basename(exe_norm)
+            raw = d.get("raw")
+            if not isinstance(raw, dict):
+                raw = {}
+            details = str(d.get("details") or "")
+            is_mal = (exe_norm in mal_paths) or (bn in mal_sha256_exes)
+            yield idx, d, event, details, raw, is_mal
+
+def accumulate_benign_stats(dataset_path: str, mal_paths: set, mal_sha256_exes: set, split_filter: str):
+    """Stream benign feature stats (`df`, `sum_x`, `sum_x2`) without dense matrices."""
+    df = Counter()
+    sum_x = defaultdict(float)
+    sum_x2 = defaultdict(float)
+    n_benign = 0
+    n_mal_holdout = 0
+
+    for idx, d, event, details, raw, is_mal in iter_behavioral_rows(dataset_path, mal_paths, mal_sha256_exes):
+        if is_mal:
+            n_mal_holdout += 1
+            continue
+        in_val = row_is_val_split(d, idx)
+        if split_filter == "train" and in_val:
+            continue
+        feats = extract_features(event, details, raw)
+        n_benign += 1
+        for k, v in feats.items():
+            if v == 0.0:
+                continue
+            df[k] += 1
+            sum_x[k] += v
+            sum_x2[k] += v * v
+
+    return n_benign, n_mal_holdout, df, sum_x, sum_x2
+
+def build_sparse_centroid(n_benign: int, df: Counter, sum_x: dict, sum_x2: dict, min_df: int, max_vocab: int):
+    EPS = 1e-4
+    candidates = [(c, k) for k, c in df.items() if c >= min_df]
+    if len(candidates) > max_vocab:
+        candidates.sort(key=lambda x: (-x[0], x[1]))
+        candidates = candidates[:max_vocab]
+    vocab = sorted(k for _, k in candidates)
     feat_to_idx = {k: i for i, k in enumerate(vocab)}
     n_features = len(vocab)
-    print(f"[*] Vocabulary size: {n_features}")
-    def build_matrix(feature_list):
-        mat = np.zeros((len(feature_list), n_features), dtype=np.float32)
-        for row_idx, f_dict in enumerate(feature_list):
-            for k, v in f_dict.items():
-                if k in feat_to_idx: mat[row_idx, feat_to_idx[k]] = v
-        return mat
-    print("[*] Building feature matrices...")
-    X_benign = build_matrix(benign_features)
-    X_malware = build_matrix(malware_features)
-    EPS = 1e-4
-    mu_benign = np.mean(X_benign, axis=0)
-    sd_benign = np.std(X_benign, axis=0) + EPS
-    mu_malware = np.mean(X_malware, axis=0)
-    sd_malware = np.std(X_malware, axis=0) + EPS
-    def compute_distances(X, mu, sd):
-        z = np.abs(X - mu) / sd
-        return np.sum(z, axis=1)
-    print("[*] Computing centroid distance distributions...")
-    dist_benign_to_benign = compute_distances(X_benign, mu_benign, sd_benign)
-    dist_benign_to_malware = compute_distances(X_benign, mu_malware, sd_malware)
-    dist_malware_to_malware = compute_distances(X_malware, mu_malware, sd_malware)
-    dist_malware_to_benign = compute_distances(X_malware, mu_benign, sd_benign)
-    benign_threshold = float(np.percentile(dist_benign_to_benign, 95))
-    malware_threshold = float(np.percentile(dist_malware_to_malware, 95))
-    print(f"[*] Distance Metrics:")
-    print(f"    - Benign intra-distance (mean / 95th): {np.mean(dist_benign_to_benign):.2f} / {benign_threshold:.2f}")
-    print(f"    - Benign to Malware-centroid: {np.mean(dist_benign_to_malware):.2f}")
-    print(f"    - Malware intra-distance (mean / 95th): {np.mean(dist_malware_to_malware):.2f} / {malware_threshold:.2f}")
-    print(f"    - Malware to Benign-centroid: {np.mean(dist_malware_to_benign):.2f}")
-    benign_correct = sum(1 for d_b, d_m in zip(dist_benign_to_benign, dist_benign_to_malware) if d_b <= benign_threshold and d_b < d_m)
-    benign_false_pos = sum(1 for d_b, d_m in zip(dist_benign_to_benign, dist_benign_to_malware) if d_m <= malware_threshold and d_m < d_b)
-    benign_unknown = len(benign_features) - benign_correct - benign_false_pos
-    malware_correct = sum(1 for d_m, d_b in zip(dist_malware_to_malware, dist_malware_to_benign) if d_m <= malware_threshold and d_m < d_b)
-    malware_false_neg = sum(1 for d_m, d_b in zip(dist_malware_to_malware, dist_malware_to_benign) if d_b <= benign_threshold and d_b < d_m)
-    malware_unknown = len(malware_features) - malware_correct - malware_false_neg
-    print("\n=== Validation Evaluation (Tri-State Decision) ===")
-    print(f"Benign Samples ({len(benign_features)}):")
-    print(f"  -> Clean (Recognized White): {benign_correct} ({benign_correct / len(benign_features):.1%})")
-    print(f"  -> Unknown / Anomaly (HIPS Candidate): {benign_unknown} ({benign_unknown / len(benign_features):.1%})")
-    print(f"  -> False Positive (Classified Malware): {benign_false_pos} ({benign_false_pos / len(benign_features):.1%})")
-    print(f"Malware Samples ({len(malware_features)}):")
-    print(f"  -> Malware (Recognized Black / Quarantine): {malware_correct} ({malware_correct / len(malware_features):.1%})")
-    print(f"  -> Unknown / Anomaly (HIPS Candidate): {malware_unknown} ({malware_unknown / len(malware_features):.1%})")
-    print(f"  -> False Negative (Classified Clean): {malware_false_neg} ({malware_false_neg / len(malware_features):.1%})")
+
+    mu = np.zeros(n_features, dtype=np.float64)
+    sd = np.full(n_features, EPS, dtype=np.float64)
+    for j, k in enumerate(vocab):
+        m = sum_x[k] / n_benign
+        var = max(0.0, sum_x2[k] / n_benign - m * m)
+        mu[j] = m
+        sd[j] = math.sqrt(var) + EPS
+
+    base_weights = np.abs(mu) / sd
+    base_dist = float(np.sum(base_weights))
+    return vocab, feat_to_idx, mu, sd, base_weights, base_dist
+
+def score_sparse(feats: dict, feat_to_idx: dict, mu: np.ndarray, sd: np.ndarray, base_weights: np.ndarray, base_dist: float):
+    z_dist = base_dist
+    oov_count = 0
+    for k, v in feats.items():
+        if v == 0.0:
+            continue
+        j = feat_to_idx.get(k)
+        if j is None:
+            oov_count += 1
+        else:
+            z_dist += abs(v - mu[j]) / sd[j] - base_weights[j]
+    return float(max(0.0, z_dist)), oov_count
+
+def summarize_percentiles(scores: list):
+    arr = np.asarray(scores, dtype=np.float64)
+    return {
+        "mean": round(float(np.mean(arr)), 4),
+        "p95": round(float(np.percentile(arr, 95.0)), 4),
+        "p99": round(float(np.percentile(arr, 99.0)), 4),
+        "p995": round(float(np.percentile(arr, 99.5)), 4),
+        "p999": round(float(np.percentile(arr, 99.9)), 4),
+    }
+
+def evaluate_split(dataset_path: str, mal_paths: set, mal_sha256_exes: set, feat_to_idx: dict, mu: np.ndarray, sd: np.ndarray, base_weights: np.ndarray, base_dist: float, only_val: bool):
+    benign_scores = []
+    benign_oov = []
+    benign_by_event = defaultdict(list)
+    benign_oov_by_event = defaultdict(list)
+    mal_scores = []
+    mal_oov = []
+    mal_events = []
+
+    for idx, d, event, details, raw, is_mal in iter_behavioral_rows(dataset_path, mal_paths, mal_sha256_exes):
+        if is_mal:
+            feats = extract_features(event, details, raw)
+            z, oov = score_sparse(feats, feat_to_idx, mu, sd, base_weights, base_dist)
+            mal_scores.append(z)
+            mal_oov.append(oov)
+            mal_events.append(event)
+            continue
+        if only_val and not row_is_val_split(d, idx):
+            continue
+        feats = extract_features(event, details, raw)
+        z, oov = score_sparse(feats, feat_to_idx, mu, sd, base_weights, base_dist)
+        benign_scores.append(z)
+        benign_oov.append(oov)
+        benign_by_event[event].append(z)
+        benign_oov_by_event[event].append(oov)
+
+    return benign_scores, benign_oov, benign_by_event, benign_oov_by_event, mal_scores, mal_oov, mal_events
+
+def main():
+    parser = argparse.ArgumentParser(description="Train One-Class Benign HIPS Unknown-Behavior model from killchain JSONL")
+    parser.add_argument("dataset", nargs="?", default=DEFAULT_DATASET_PATH, help="Input killchain JSONL file")
+    parser.add_argument("output", nargs="?", default=DEFAULT_OUTPUT_PATH, help="Output model JSON path")
+    parser.add_argument("--min-df", type=int, default=5, help="Minimum benign document frequency for vocab")
+    parser.add_argument("--max-vocab", type=int, default=8192, help="Maximum vocabulary size")
+    parser.add_argument("--hips-percentile", type=float, default=99.5, help="Primary global/per-event HIPS percentile")
+    args = parser.parse_args()
+
+    print(f"[*] Pass 1: scanning confirmed malicious exclusions in {args.dataset}")
+    mal_paths, mal_sha256_exes, total_lines, bad_lines, scan_rows = collect_malicious_targets(args.dataset)
+    print(
+        f"    total={total_lines:,}, bad_json={bad_lines:,}, SCAN_RESULT_skipped={scan_rows:,}, "
+        f"confirmed_mal_paths={len(mal_paths)}, sha256_exes={len(mal_sha256_exes)}"
+    )
+
+    # Honest validation split (80% benign train -> evaluate unseen 20% benign + confirmed malicious holdout)
+    print("[*] Pass 2 (80/20 split): streaming sparse benign train statistics...")
+    tr_n, mal_n, tr_df, tr_sx, tr_sx2 = accumulate_benign_stats(args.dataset, mal_paths, mal_sha256_exes, "train")
+    _, tr_f2i, tr_mu, tr_sd, tr_bw, tr_base = build_sparse_centroid(tr_n, tr_df, tr_sx, tr_sx2, args.min_df, args.max_vocab)
+    print(f"    train_benign={tr_n:,}, malware_holdout={mal_n:,}, vocab={len(tr_f2i):,}, base_dist={tr_base:.2f}")
+
+    val_b, val_b_oov, val_ev_b, _, val_m, val_m_oov, val_m_ev = evaluate_split(
+        args.dataset, mal_paths, mal_sha256_exes, tr_f2i, tr_mu, tr_sd, tr_bw, tr_base, only_val=True
+    )
+    if len(val_b) < 100:
+        raise RuntimeError(f"Too few unseen benign validation events: {len(val_b)}")
+
+    val_stats = summarize_percentiles(val_b)
+    val_oov_p99 = int(math.ceil(float(np.percentile(val_b_oov, 99.0))))
+    tr_ev_thresh = {
+        ev: float(np.percentile(scores, args.hips_percentile))
+        for ev, scores in val_ev_b.items()
+        if len(scores) >= 20
+    }
+    print(f"[*] Unseen benign validation ({len(val_b):,} events): {val_stats}, oov_p99={val_oov_p99}")
+
+    p95, p99, p995, p999 = val_stats["p95"], val_stats["p99"], val_stats["p995"], val_stats["p999"]
+    primary_key = f"p{str(args.hips_percentile).replace('.0', '').replace('.', '')}"
+    primary_thresh = float(np.percentile(val_b, args.hips_percentile))
+
+    for label, thr in [("p95", p95), ("p99", p99), ("p99.5", p995), ("p99.9", p999)]:
+        b_rate = sum(1 for x in val_b if x > thr) / len(val_b)
+        m_rate = (sum(1 for x in val_m if x > thr) / len(val_m)) if val_m else 0.0
+        print(f"    Global [{label} > {thr:.2f}] -> Benign HIPS rate: {b_rate:.2%} | Malware holdout flag rate: {m_rate:.2%}")
+
+    ev_b_flags = sum(
+        1 for ev, scores in val_ev_b.items()
+        for x in scores if x > tr_ev_thresh.get(ev, primary_thresh)
+    )
+    ev_m_flags = sum(
+        1 for ev, x in zip(val_m_ev, val_m)
+        if x > tr_ev_thresh.get(ev, primary_thresh)
+    )
+    val_benign_ev_rate = ev_b_flags / len(val_b)
+    val_mal_ev_rate = (ev_m_flags / len(val_m)) if val_m else 0.0
+    print(
+        f"    Per-event [p{args.hips_percentile:g}] -> Benign HIPS rate: {val_benign_ev_rate:.2%} "
+        f"| Malware holdout flag rate: {val_mal_ev_rate:.2%} ({ev_m_flags}/{len(val_m)})"
+    )
+
+    # Final model fit on 100% of benign behavioral rows (thresholds keep unseen-val calibration ratio)
+    print("[*] Pass 3 (final 100% benign): accumulating full benign centroid & per-event thresholds...")
+    full_n, _, full_df, full_sx, full_sx2 = accumulate_benign_stats(args.dataset, mal_paths, mal_sha256_exes, "all")
+    vocab, feat_to_idx, mu, sd, base_weights, base_dist = build_sparse_centroid(
+        full_n, full_df, full_sx, full_sx2, args.min_df, args.max_vocab
+    )
+    full_b, full_oov, full_ev_b, full_ev_oov, _, _, _ = evaluate_split(
+        args.dataset, mal_paths, mal_sha256_exes, feat_to_idx, mu, sd, base_weights, base_dist, only_val=False
+    )
+    full_stats = summarize_percentiles(full_b)
+    oov_threshold = int(math.ceil(float(np.percentile(full_oov, 99.0))))
+    event_thresholds = {}
+    for ev, scores in sorted(full_ev_b.items()):
+        if len(scores) < 20:
+            continue
+        ev_stats = summarize_percentiles(scores)
+        ev_stats["oov_p99"] = int(math.ceil(float(np.percentile(full_ev_oov[ev], 99.0))))
+        ev_stats["count"] = len(scores)
+        event_thresholds[ev] = ev_stats
+
     model_data = {
-        "kind": "hybrid_centroid",
-        "n_features": n_features,
+        "kind": "benign_hips_anomaly",
+        "n_features": len(vocab),
         "vocab": vocab,
-        "mu_benign": [float(x) for x in mu_benign],
-        "sd_benign": [float(x) for x in sd_benign],
-        "mu_malware": [float(x) for x in mu_malware],
-        "sd_malware": [float(x) for x in sd_malware],
+        "mu_benign": [round(float(x), 6) for x in mu],
+        "sd_benign": [round(float(x), 6) for x in sd],
+        "base_dist": round(base_dist, 6),
+        "event_thresholds": event_thresholds,
         "meta": {
-            "benign_threshold": benign_threshold,
-            "malware_threshold": malware_threshold,
+            "source_file": args.dataset,
+            "min_df": args.min_df,
+            "max_vocab": args.max_vocab,
+            "hips_percentile": args.hips_percentile,
+            "primary_threshold_key": primary_key,
+            "benign_threshold": full_stats.get(primary_key, full_stats["p995"]),
+            "benign_p95": full_stats["p95"],
+            "benign_p99": full_stats["p99"],
+            "benign_p995": full_stats["p995"],
+            "benign_p999": full_stats["p999"],
+            "oov_threshold": oov_threshold,
             "training_samples": total_lines,
-            "benign_count": len(benign_features),
-            "malware_count": len(malware_features),
+            "scan_result_skipped": scan_rows,
+            "benign_count": full_n,
+            "malware_holdout_count": mal_n,
+            "val_benign_count": len(val_b),
+            "val_benign_hips_rate_global": round(sum(1 for x in val_b if x > primary_thresh) / len(val_b), 6),
+            "val_benign_hips_rate_per_event": round(val_benign_ev_rate, 6),
+            "val_malware_hips_rate_global": round((sum(1 for x in val_m if x > primary_thresh) / len(val_m)) if val_m else 0.0, 6),
+            "val_malware_hips_rate_per_event": round(val_mal_ev_rate, 6),
         },
     }
-    os.makedirs(os.path.dirname(output_model_path), exist_ok=True)
-    with open(output_model_path, "w", encoding="utf-8") as f:
-        json.dump(model_data, f, indent=2)
-    print(f"\n[+] Successfully saved trained hybrid model to: {output_model_path}")
+    os.makedirs(os.path.dirname(args.output), exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
+        json.dump(model_data, f, separators=(",", ":"))
+    size_mb = os.path.getsize(args.output) / (1024 * 1024)
+    print(f"[+] Saved One-Class Benign HIPS model to: {args.output} ({size_mb:.2f} MB, vocab={len(vocab):,}, events={len(event_thresholds)})")
+
+if __name__ == "__main__":
+    main()
 
 if __name__ == "__main__": main()
