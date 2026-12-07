@@ -854,14 +854,14 @@ impl SystemReport {
             Err(_) => return,
         }
         let Ok(locator): Result<IWbemLocator, _> =
-            unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
+            (unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) })
         else {
             return;
         };
         let ns = BSTR::from(r"ROOT\subscription");
         let empty = BSTR::new();
         let Ok(services) =
-            unsafe { locator.ConnectServer(&ns, &empty, &empty, &empty, 0, &empty, None) }
+            (unsafe { locator.ConnectServer(&ns, &empty, &empty, &empty, 0, &empty, None) })
         else {
             return;
         };
@@ -897,14 +897,14 @@ impl SystemReport {
 
         for &(cat, wql) in queries {
             let query = BSTR::from(wql);
-            let Ok(enumerator) = unsafe {
+            let Ok(enumerator) = (unsafe {
                 services.ExecQuery(
                     &lang,
                     &query,
                     WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                     None,
                 )
-            } else {
+            }) else {
                 continue;
             };
             loop {

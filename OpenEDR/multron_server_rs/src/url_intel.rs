@@ -358,6 +358,25 @@ fn path() -> PathBuf {
     crate::config::app_dir().join(FILE)
 }
 
+fn map() -> &'static RwLock<HashMap<String, UrlInsight>> {
+    static MAP: OnceLock<RwLock<HashMap<String, UrlInsight>>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut m = HashMap::new();
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                if let Ok(i) = serde_json::from_str::<UrlInsight>(&line) {
+                    m.insert(i.url.clone(), i);
+                }
+            }
+        }
+        RwLock::new(m)
+    })
+}
+
+fn is_threat(verdict: &str) -> bool {
+    matches!(verdict, "malicious" | "suspicious")
+}
+
 fn blacklist_index() -> &'static RwLock<BlacklistIndex> {
     static IDX: OnceLock<RwLock<BlacklistIndex>> = OnceLock::new();
     IDX.get_or_init(|| {
