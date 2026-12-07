@@ -1879,7 +1879,9 @@ impl EngineAdapter {
                     std::fs::File::open(p).ok().and_then(|f| {
                         let mut head = Vec::new();
                         let _ = f.take(KEEP_TYPE_SNIFF_BYTES as u64).read_to_end(&mut head);
-                        (!head.is_empty()).then(|| self.file_type_folder(&head)).flatten()
+                        (!head.is_empty())
+                            .then(|| self.file_type_folder(&head))
+                            .flatten()
                     })
                 } else {
                     None
