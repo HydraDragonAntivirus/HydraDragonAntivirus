@@ -289,25 +289,43 @@ pub fn verify_ecdsa_p256(pub_key: &str, message: &[u8], sig_b64u: &str) -> Resul
     blob[8..72].copy_from_slice(&raw_pub[1..65]);
 
     const ALG_ECDSA_P256: &[u16] = &[
-        b'E' as u16, b'C' as u16, b'D' as u16, b'S' as u16, b'A' as u16, b'_' as u16,
-        b'P' as u16, b'2' as u16, b'5' as u16, b'6' as u16, 0,
+        b'E' as u16,
+        b'C' as u16,
+        b'D' as u16,
+        b'S' as u16,
+        b'A' as u16,
+        b'_' as u16,
+        b'P' as u16,
+        b'2' as u16,
+        b'5' as u16,
+        b'6' as u16,
+        0,
     ];
     const BLOB_ECCPUBLIC: &[u16] = &[
-        b'E' as u16, b'C' as u16, b'C' as u16, b'P' as u16, b'U' as u16, b'B' as u16,
-        b'L' as u16, b'I' as u16, b'C' as u16, b'B' as u16, b'L' as u16, b'O' as u16,
-        b'B' as u16, 0,
+        b'E' as u16,
+        b'C' as u16,
+        b'C' as u16,
+        b'P' as u16,
+        b'U' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'I' as u16,
+        b'C' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'O' as u16,
+        b'B' as u16,
+        0,
     ];
 
     unsafe {
         let mut alg: *mut c_void = std::ptr::null_mut();
-        let st_alg = BCryptOpenAlgorithmProvider(
-            &mut alg,
-            ALG_ECDSA_P256.as_ptr(),
-            std::ptr::null(),
-            0,
-        );
+        let st_alg =
+            BCryptOpenAlgorithmProvider(&mut alg, ALG_ECDSA_P256.as_ptr(), std::ptr::null(), 0);
         if st_alg != 0 || alg.is_null() {
-            return Err(format!("BCryptOpenAlgorithmProvider failed: 0x{st_alg:08x}"));
+            return Err(format!(
+                "BCryptOpenAlgorithmProvider failed: 0x{st_alg:08x}"
+            ));
         }
         let mut key: *mut c_void = std::ptr::null_mut();
         let st_imp = BCryptImportKeyPair(
@@ -476,11 +494,7 @@ pub fn get_workspace(workspace_id: &str) -> Option<serde_json::Value> {
             })
         })
         .collect();
-    devices.sort_by(|a, b| {
-        b["last_seen"]
-            .as_i64()
-            .cmp(&a["last_seen"].as_i64())
-    });
+    devices.sort_by(|a, b| b["last_seen"].as_i64().cmp(&a["last_seen"].as_i64()));
     Some(serde_json::json!({
         "ok": true,
         "workspace_id": ws.workspace_id,

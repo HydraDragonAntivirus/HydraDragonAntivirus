@@ -4409,18 +4409,23 @@ async fn handle_console_get_workspace(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let ws_id =
-        match crate::remote_console::verify_request_auth("GET", uri.path(), pub_key, ts, nonce, sig)
-        {
-            Ok(id) => id,
-            Err(e) => {
-                return json_response(
-                    StatusCode::UNAUTHORIZED,
-                    serde_json::json!({"ok": false, "error": e}),
-                    "no-store",
-                );
-            }
-        };
+    let ws_id = match crate::remote_console::verify_request_auth(
+        "GET",
+        uri.path(),
+        pub_key,
+        ts,
+        nonce,
+        sig,
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({"ok": false, "error": e}),
+                "no-store",
+            );
+        }
+    };
     match crate::remote_console::get_workspace(&ws_id) {
         Some(v) => json_response(StatusCode::OK, v, "no-store"),
         None => json_response(
@@ -4450,18 +4455,23 @@ async fn handle_console_device_telemetry(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let ws_id =
-        match crate::remote_console::verify_request_auth("GET", uri.path(), pub_key, ts, nonce, sig)
-        {
-            Ok(id) => id,
-            Err(e) => {
-                return json_response(
-                    StatusCode::UNAUTHORIZED,
-                    serde_json::json!({"ok": false, "error": e}),
-                    "no-store",
-                );
-            }
-        };
+    let ws_id = match crate::remote_console::verify_request_auth(
+        "GET",
+        uri.path(),
+        pub_key,
+        ts,
+        nonce,
+        sig,
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({"ok": false, "error": e}),
+                "no-store",
+            );
+        }
+    };
     if !crate::remote_console::device_belongs_to_workspace(&ws_id, &machine_id) {
         return json_response(
             StatusCode::NOT_FOUND,
