@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
@@ -74,12 +74,29 @@ pub struct EngineStatus {
     pub reload_msg: String,
 }
 
+const KEEP_QUEUE_CAPACITY: usize = 64;
+const MAX_KEEP_QUEUE_BYTES: usize = 128 * 1024 * 1024;
+const KEEP_TYPE_SNIFF_BYTES: usize = 1024 * 1024;
+
 struct KeepJob {
     temp: Option<PathBuf>,
     data: Vec<u8>,
+    size: u64,
+    is_pe_or_apk: bool,
     res: ResultMessage,
     sha: String,
     name: String,
+    queued_bytes: Arc<AtomicUsize>,
+    accounted_bytes: usize,
+}
+
+impl Drop for KeepJob {
+    fn drop(&mut self) {
+        if self.accounted_bytes > 0 {
+            self.queued_bytes
+                .fetch_sub(self.accounted_bytes, Ordering::Relaxed);
+        }
+    }
 }
 
 pub struct EngineAdapter {
@@ -89,6 +106,8 @@ pub struct EngineAdapter {
     work_dir: Option<PathBuf>,
     file_seq: AtomicI64,
     keep_tx: OnceLock<std::sync::mpsc::SyncSender<KeepJob>>,
+    keep_queued_bytes: Arc<AtomicUsize>,
+    keep_pending: RwLock<std::collections::HashSet<String>>,
     malicious_sha256_xf: RwLock<Option<BinaryFuse32Filter>>,
     malicious_sha1_xf: RwLock<Option<BinaryFuse32Filter>>,
     malicious_md5_xf: RwLock<Option<BinaryFuse32Filter>>,
@@ -170,6 +189,8 @@ impl EngineAdapter {
             work_dir,
             file_seq: AtomicI64::new(0),
             keep_tx: OnceLock::new(),
+            keep_queued_bytes: Arc::new(AtomicUsize::new(0)),
+            keep_pending: RwLock::new(std::collections::HashSet::new()),
             malicious_sha256_xf: RwLock::new(None),
             malicious_sha1_xf: RwLock::new(None),
             malicious_md5_xf: RwLock::new(None),
@@ -196,7 +217,7 @@ impl EngineAdapter {
             kept_index_build: std::sync::Mutex::new(()),
             analyst: Default::default(),
         });
-        let (tx, rx) = std::sync::mpsc::sync_channel::<KeepJob>(512);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<KeepJob>(KEEP_QUEUE_CAPACITY);
         let _ = adapter.keep_tx.set(tx);
         let weak = Arc::downgrade(&adapter);
         let _ = std::thread::Builder::new()
@@ -204,14 +225,20 @@ impl EngineAdapter {
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
                     if let Some(a) = weak.upgrade() {
-                        a.keep_or_remove(
+                        a.keep_or_remove_inner(
                             job.temp.as_deref(),
                             &job.data,
+                            job.size,
+                            job.is_pe_or_apk,
                             &job.res,
                             &job.sha,
                             &job.name,
                         );
-                    } else if let Some(p) = job.temp {
+                        a.keep_pending
+                            .write()
+                            .unwrap()
+                            .remove(&job.sha.to_ascii_uppercase());
+                    } else if let Some(ref p) = job.temp {
                         let _ = std::fs::remove_file(p);
                     }
                 }
@@ -442,6 +469,21 @@ impl EngineAdapter {
     /// Whether the file of `sha` is kept here (through the kept index; cheap).
     pub fn is_kept(&self, sha: &str) -> bool {
         self.kept_path_of(sha).is_some()
+    }
+
+    /// Fast non-blocking check: true if the sample is queued to be written by
+    /// `keep-writer` or already present in the warmed `kept_index`. Never blocks
+    /// async workers on `ensure_kept_index()`, `Path::exists()`, or directory walks.
+    pub fn is_kept_fast(&self, sha: &str) -> bool {
+        let sha = sha.to_ascii_uppercase();
+        if self.keep_pending.read().unwrap().contains(&sha) {
+            return true;
+        }
+        self.kept_index
+            .read()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|idx| idx.contains_key(&sha))
     }
 
     /// Fast in-memory check against `kept_index` (no per-file `Path::exists()` or
@@ -1284,7 +1326,7 @@ impl EngineAdapter {
         if !self.collect_xorfilter.load(Ordering::Relaxed) || self.work_dir.is_none() {
             return false;
         }
-        if self.is_kept(sha_hex) {
+        if self.is_kept_fast(sha_hex) {
             return false;
         }
         const MAX_REQUESTED: usize = 1_000_000;
@@ -1604,11 +1646,11 @@ impl EngineAdapter {
         out
     }
 
-    fn keep_category_and_wanted(
+    fn keep_category_and_wanted_meta(
         &self,
-        data: &[u8],
+        size: u64,
+        pe_or_apk: bool,
         res: &ResultMessage,
-        name: &str,
     ) -> (&'static str, bool, bool) {
         let is_threat = res.verdict == "malicious" || res.verdict == "suspicious";
         let is_unknown = res.verdict == "unknown";
@@ -1616,16 +1658,44 @@ impl EngineAdapter {
         let is_possible_clean = res.verdict == "possible_clean";
         let category = KeptFile::category_for_result(res);
         let is_xorfilter = category.starts_with("xorfilter_");
-        let wanted = !data.is_empty()
+        let wanted = size > 0
             && (self.keep_all_unique.load(Ordering::Relaxed)
                 || (is_xorfilter && self.collect_xorfilter.load(Ordering::Relaxed))
                 || (self.keep_threats && is_threat)
                 || (self.keep_unknown && is_unknown)
-                || (is_clean
-                    && self.keep_clean.load(Ordering::Relaxed)
-                    && is_pe_or_apk(data, name))
+                || (is_clean && self.keep_clean.load(Ordering::Relaxed) && pe_or_apk)
                 || (self.keep_possible_clean.load(Ordering::Relaxed) && is_possible_clean));
         (category, is_xorfilter, wanted)
+    }
+
+    fn keep_category_and_wanted(
+        &self,
+        data: &[u8],
+        res: &ResultMessage,
+        name: &str,
+    ) -> (&'static str, bool, bool) {
+        self.keep_category_and_wanted_meta(data.len() as u64, is_pe_or_apk(data, name), res)
+    }
+
+    fn try_reserve_keep_bytes(&self, len: usize) -> bool {
+        let mut cur = self.keep_queued_bytes.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = cur.checked_add(len) else {
+                return false;
+            };
+            if next > MAX_KEEP_QUEUE_BYTES {
+                return false;
+            }
+            match self.keep_queued_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     /// Offloads sample keeping to the background `keep-writer` thread so scan workers
@@ -1638,7 +1708,10 @@ impl EngineAdapter {
         sha: &str,
         name: &str,
     ) {
-        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted(data, res, name);
+        let size = data.len() as u64;
+        let pe_or_apk = is_pe_or_apk(data, name);
+        let (category, is_xorfilter, wanted) =
+            self.keep_category_and_wanted_meta(size, pe_or_apk, res);
         if !wanted
             || crate::archived::is_archived(sha, category)
             || crate::sample_deletions::blocks_storing(sha)
@@ -1660,29 +1733,48 @@ impl EngineAdapter {
             }
         }
         if let Some(tx) = self.keep_tx.get() {
+            let (job_data, accounted_bytes) = if temp.is_some() {
+                (Vec::new(), 0)
+            } else if self.try_reserve_keep_bytes(data.len()) {
+                (data.to_vec(), data.len())
+            } else {
+                self.keep_or_remove_inner(None, data, size, pe_or_apk, res, sha, name);
+                return;
+            };
+            let sha_upper = sha.to_ascii_uppercase();
+            self.keep_pending.write().unwrap().insert(sha_upper.clone());
             let job = KeepJob {
                 temp,
-                data: data.to_vec(),
+                data: job_data,
+                size,
+                is_pe_or_apk: pe_or_apk,
                 res: res.clone(),
                 sha: sha.to_string(),
                 name: name.to_string(),
+                queued_bytes: Arc::clone(&self.keep_queued_bytes),
+                accounted_bytes,
             };
             match tx.try_send(job) {
                 Ok(()) => return,
-                Err(std::sync::mpsc::TrySendError::Full(job))
-                | Err(std::sync::mpsc::TrySendError::Disconnected(job)) => {
-                    self.keep_or_remove(
-                        job.temp.as_deref(),
-                        &job.data,
-                        &job.res,
-                        &job.sha,
-                        &job.name,
+                Err(std::sync::mpsc::TrySendError::Full(mut job))
+                | Err(std::sync::mpsc::TrySendError::Disconnected(mut job)) => {
+                    self.keep_pending.write().unwrap().remove(&sha_upper);
+                    let fallback_temp = job.temp.take();
+                    drop(job);
+                    self.keep_or_remove_inner(
+                        fallback_temp.as_deref(),
+                        data,
+                        size,
+                        pe_or_apk,
+                        res,
+                        sha,
+                        name,
                     );
                     return;
                 }
             }
         }
-        self.keep_or_remove(temp.as_deref(), data, res, sha, name);
+        self.keep_or_remove_inner(temp.as_deref(), data, size, pe_or_apk, res, sha, name);
     }
 
     /// Unknown, possible-clean (TLSH smart whitelist), suspicious and malicious (for
@@ -1699,8 +1791,29 @@ impl EngineAdapter {
         sha: &str,
         name: &str,
     ) {
-        let size = data.len() as u64;
-        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted(data, res, name);
+        self.keep_or_remove_inner(
+            temp,
+            data,
+            data.len() as u64,
+            is_pe_or_apk(data, name),
+            res,
+            sha,
+            name,
+        );
+    }
+
+    fn keep_or_remove_inner(
+        &self,
+        temp: Option<&Path>,
+        data: &[u8],
+        size: u64,
+        pe_or_apk: bool,
+        res: &ResultMessage,
+        sha: &str,
+        name: &str,
+    ) {
+        let (category, is_xorfilter, wanted) =
+            self.keep_category_and_wanted_meta(size, pe_or_apk, res);
         // Moved by hand to an archive folder under this category (archived_dirs.json):
         // remembered there, never stored here again. Deleted on request: not again
         // either, unless the dashboard turned "never store deleted samples again" off.
@@ -1759,7 +1872,19 @@ impl EngineAdapter {
             if let Some(dir) = &self.work_dir {
                 let name = if name.is_empty() { "file" } else { name };
                 // By ClamAV file type: `<category>/<type>/` (e.g. `malicious/msexe/`).
-                let cat_dir = match self.file_type_folder(data) {
+                let file_type = if !data.is_empty() {
+                    self.file_type_folder(data)
+                } else if let Some(p) = temp {
+                    use std::io::Read;
+                    std::fs::File::open(p).ok().and_then(|f| {
+                        let mut head = Vec::new();
+                        let _ = f.take(KEEP_TYPE_SNIFF_BYTES as u64).read_to_end(&mut head);
+                        (!head.is_empty()).then(|| self.file_type_folder(&head)).flatten()
+                    })
+                } else {
+                    None
+                };
+                let cat_dir = match file_type {
                     Some(kind) => dir.join(category).join(kind),
                     None => dir.join(category),
                 };

@@ -1493,23 +1493,29 @@ fn load_yaml_recursive(
         return;
     };
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut has_include = false;
-    let mut cleaned = String::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("!include") {
-            has_include = true;
-            if let Some(target) = rest.split_whitespace().next() {
-                let inc_path = parent.join(target);
-                if inc_path.is_file() {
-                    load_yaml_recursive(&inc_path, visited, out_rules, push_site);
+    let has_include = raw
+        .lines()
+        .any(|line| line.trim_start().starts_with("!include"));
+    let cleaned = if has_include {
+        let mut buf = String::with_capacity(raw.len());
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("!include") {
+                if let Some(target) = rest.split_whitespace().next() {
+                    let inc_path = parent.join(target);
+                    if inc_path.is_file() {
+                        load_yaml_recursive(&inc_path, visited, out_rules, push_site);
+                    }
                 }
+            } else {
+                buf.push_str(line);
+                buf.push('\n');
             }
-        } else {
-            cleaned.push_str(line);
-            cleaned.push('\n');
         }
-    }
+        buf
+    } else {
+        String::new()
+    };
     let body = if has_include { &cleaned } else { &raw };
     if body.trim().is_empty() {
         return;

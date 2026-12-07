@@ -1,8 +1,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::io::{BufWriter, Write};
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
 
 const EVENT_HISTORY: usize = 2000;
+const EVENT_WRITER_QUEUE: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
@@ -233,11 +236,57 @@ impl Event {
 pub struct EventLog {
     inner: Mutex<EventLogInner>,
     pub verbose: bool,
+    writer: Option<mpsc::SyncSender<String>>,
 }
 
 struct EventLogInner {
     seq: i64,
     events: Vec<Event>,
+}
+
+fn start_event_writer() -> Option<mpsc::SyncSender<String>> {
+    let (tx, rx) = mpsc::sync_channel::<String>(EVENT_WRITER_QUEUE);
+    std::thread::Builder::new()
+        .name("event-log-writer".into())
+        .spawn(move || {
+            let mut writer: Option<BufWriter<std::fs::File>> = None;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(2)) {
+                    Ok(line) => {
+                        if writer.is_none() {
+                            let name = if crate::config::is_archive() {
+                                // The main server's log is mirrored as multron_events.ecs.jsonl.
+                                "multron_events.archive.ecs.jsonl"
+                            } else {
+                                "multron_events.ecs.jsonl"
+                            };
+                            writer = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(crate::config::app_dir().join(name))
+                                .ok()
+                                .map(BufWriter::new);
+                        }
+                        if let Some(w) = writer.as_mut() {
+                            let _ = writeln!(w, "{line}");
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(w) = writer.as_mut() {
+                            let _ = w.flush();
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        if let Some(w) = writer.as_mut() {
+                            let _ = w.flush();
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
 }
 
 impl EventLog {
@@ -248,6 +297,7 @@ impl EventLog {
                 events: Vec::with_capacity(EVENT_HISTORY),
             }),
             verbose,
+            writer: start_event_writer(),
         }
     }
 
@@ -280,18 +330,10 @@ impl EventLog {
             eprintln!("[{}] {}", event_kind, line);
         }
 
-        // Append to multron_events.ecs.jsonl (Elasticsearch ECS Lite format)
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(
-            crate::config::app_dir().join(if crate::config::is_archive() {
-                // The main server's log is mirrored as multron_events.ecs.jsonl.
-                "multron_events.archive.ecs.jsonl"
-            } else {
-                "multron_events.ecs.jsonl"
-            }),
-        ) {
-            use std::io::Write;
+        // Append to multron_events.ecs.jsonl (Elasticsearch ECS Lite format) off async threads.
+        if let Some(w) = &self.writer {
             if let Ok(json_line) = serde_json::to_string(&ecs_json) {
-                let _ = writeln!(file, "{}", json_line);
+                let _ = w.try_send(json_line);
             }
         }
     }

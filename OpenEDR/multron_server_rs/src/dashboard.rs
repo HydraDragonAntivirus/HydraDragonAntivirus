@@ -2728,7 +2728,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         if let Some(k) = kept_memo.borrow().get(&key) {
             return *k;
         }
-        let k = app.engine.is_kept(&key);
+        let k = app.engine.is_kept_in_index(&key);
         kept_memo.borrow_mut().insert(key, k);
         k
     };

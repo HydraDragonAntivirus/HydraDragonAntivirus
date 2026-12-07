@@ -36,6 +36,11 @@ const MAX_WS_MESSAGE: usize = 1024 * 1024;
 const MIN_UPLOAD_BYTES_PER_SEC: i64 = 64 * 1024;
 /// Upload window per client = pipeline × this (see `session_loop`).
 const UPLOAD_WINDOW_FACTOR: usize = 4;
+/// Inline decompression ceiling: small compressed uploads (<= 256 KB) decode
+/// directly without competing for `spawn_blocking` threads under heavy load.
+const INLINE_DECOMPRESS_MAX: i64 = 256 * 1024;
+const REPORT_QUEUE_CAPACITY: usize = 32;
+const MAX_REPORT_QUEUE_BYTES: usize = 128 * 1024 * 1024;
 const LZMA_UPLOAD_MEM_LIMIT_KB: u32 = 64 * 1024;
 const EDR_MAX_REPORT_BYTES: usize = 10 * 1024 * 1024;
 const EDR_MAX_SAMPLE_BYTES: usize = 100 * 1024 * 1024;
@@ -238,6 +243,7 @@ pub struct ScanServer {
     pub engine: Arc<EngineAdapter>,
     pub scheduler: Arc<FairScheduler>,
     pub budget: Arc<ByteBudget>,
+    decomp_slots: Arc<Semaphore>,
     pub events: Arc<EventLog>,
     pub cache: VerdictCache,
     pub stats: Stats,
@@ -426,6 +432,7 @@ impl ScanServer {
         hydradragonclamav::cpu_budget::set_limit(cfg.cpu_budget);
         let scheduler = FairScheduler::new(cfg.workers, cfg.worker_stack_mb);
         let budget = ByteBudget::new(cfg.max_inflight_mb * 1024 * 1024);
+        let decomp_slots = Arc::new(Semaphore::new(cfg.workers.max(4)));
         let cache = preloaded_cache.unwrap_or_else(|| Self::load_cache(&cfg));
 
         let limits = Arc::new(LiveLimits::new(LimitSettings::from_args(&cfg)));
@@ -448,6 +455,7 @@ impl ScanServer {
             engine,
             scheduler,
             budget,
+            decomp_slots,
             events,
             cache,
             stats: Stats::default(),
@@ -1955,45 +1963,124 @@ async fn handle_scan_evtx(
     Ok(())
 }
 
+static REPORT_QUEUED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+struct ReportBytesGuard(usize);
+
+impl Drop for ReportBytesGuard {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            REPORT_QUEUED_BYTES.fetch_sub(self.0, Ordering::Relaxed);
+        }
+    }
+}
+
+fn try_reserve_report_bytes(len: usize) -> bool {
+    let mut cur = REPORT_QUEUED_BYTES.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = cur.checked_add(len) else {
+            return false;
+        };
+        if next > MAX_REPORT_QUEUE_BYTES {
+            return false;
+        }
+        match REPORT_QUEUED_BYTES.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
 struct PostScanReportJob {
     ti: Arc<ThreatIntelStore>,
     data: Vec<u8>,
     name: String,
     sha: String,
     report: Option<crate::analyzer::FileReport>,
+    _bytes: ReportBytesGuard,
 }
 
-fn enqueue_post_scan_report(job: PostScanReportJob) {
+fn enqueue_post_scan_report(
+    ti: Arc<ThreatIntelStore>,
+    data: Vec<u8>,
+    name: String,
+    sha: String,
+    report: Option<crate::analyzer::FileReport>,
+) {
+    let data = if report.is_some() { Vec::new() } else { data };
+    let len = data.len();
+    if len > 0 && !try_reserve_report_bytes(len) {
+        return;
+    }
+    let _bytes = ReportBytesGuard(len);
     static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<PostScanReportJob>> =
         std::sync::OnceLock::new();
     let tx = TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<PostScanReportJob>(64);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<PostScanReportJob>(REPORT_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new()
             .name("report-builder".into())
             .spawn(move || {
                 crate::scheduler::lower_thread_priority();
                 while let Ok(job) = rx.recv() {
-                    if crate::reports::exists(&job.sha) {
+                    let PostScanReportJob {
+                        ti,
+                        data,
+                        name,
+                        sha,
+                        report,
+                        _bytes,
+                    } = job;
+                    if crate::reports::exists(&sha) {
+                        drop(data);
+                        drop(_bytes);
                         continue;
                     }
-                    let report = job.report.or_else(|| {
+                    let report = report.or_else(|| {
                         let _slot = hydradragonclamav::cpu_budget::worker();
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            crate::analyzer::analyze(&job.data, &job.name)
+                            crate::analyzer::analyze(&data, &name)
                         }))
                         .ok()
                     });
+                    drop(data);
+                    drop(_bytes);
                     if let Some(rep) = report.as_ref() {
                         crate::reports::save(rep);
                         if let Some(t) = rep.hashes.similarity_tlsh() {
-                            job.ti.similarity.add(&rep.hashes.sha256, t, rep.size);
+                            ti.similarity.add(&rep.hashes.sha256, t, rep.size);
                         }
                     }
                 }
             });
         tx
     });
-    let _ = tx.try_send(job);
+    let _ = tx.try_send(PostScanReportJob {
+        ti,
+        data,
+        name,
+        sha,
+        report,
+        _bytes,
+    });
+}
+
+fn decompress_upload(packed: &[u8], size: i64, lzma: bool) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut plain: Vec<u8> = Vec::with_capacity(size as usize);
+    let res = if lzma {
+        lzma_rust2::LzmaReader::new_mem_limit(packed, LZMA_UPLOAD_MEM_LIMIT_KB, None)
+            .and_then(|r| r.take(size as u64 + 1).read_to_end(&mut plain))
+    } else {
+        brotli_decompressor::Decompressor::new(packed, 64 * 1024)
+            .take(size as u64 + 1)
+            .read_to_end(&mut plain)
+    };
+    (res.is_ok() && plain.len() as i64 == size).then_some(plain)
 }
 
 async fn handle_scan(
@@ -2095,7 +2182,10 @@ async fn handle_scan(
         .acquire_owned()
         .await
         .map_err(|e| e.to_string())?;
-    let budget = server.budget.acquire(size).await;
+    let mut budget = server
+        .budget
+        .acquire(if compressed { size + wire } else { size })
+        .await;
     let guard = InflightGuard::claim(server, sha);
     let slot_wait_ms = t_slot0.elapsed().as_secs_f64() * 1000.0;
 
@@ -2133,23 +2223,25 @@ async fn handle_scan(
     let t_decomp0 = std::time::Instant::now();
     if compressed {
         // Decode with a hard cap: one byte more than announced means a lie or a bomb.
-        let packed = std::mem::take(&mut data);
-        let decoded = tokio::task::spawn_blocking(move || {
-            use std::io::Read;
-            let mut plain: Vec<u8> = Vec::with_capacity(size as usize);
-            let res = if lzma {
-                lzma_rust2::LzmaReader::new_mem_limit(&packed[..], LZMA_UPLOAD_MEM_LIMIT_KB, None)
-                    .and_then(|r| r.take(size as u64 + 1).read_to_end(&mut plain))
+        let decoded = {
+            let packed = std::mem::take(&mut data);
+            if size <= INLINE_DECOMPRESS_MAX {
+                decompress_upload(&packed, size, lzma)
             } else {
-                brotli_decompressor::Decompressor::new(&packed[..], 64 * 1024)
-                    .take(size as u64 + 1)
-                    .read_to_end(&mut plain)
-            };
-            (res.is_ok() && plain.len() as i64 == size).then_some(plain)
-        })
-        .await
-        .ok()
-        .flatten();
+                let _decomp_permit = Arc::clone(&server.decomp_slots).acquire_owned().await.ok();
+                tokio::task::spawn_blocking(move || decompress_upload(&packed, size, lzma))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        };
+        let target_kb = ((size.max(0) / 1024) + 1) as usize;
+        let held_kb = budget.num_permits();
+        if held_kb > target_kb {
+            if let Some(extra) = budget.split(held_kb - target_kb) {
+                drop(extra);
+            }
+        }
         let Some(plain) = decoded else {
             server.limiter.strike(&session.address);
             reject_file(
@@ -2246,13 +2338,7 @@ async fn handle_scan(
                 // VirusKovAlyzer static report, offloaded off the scan worker so the
                 // scheduler thread is immediately free for the next scan.
                 if !crate::reports::exists(&job_sha) {
-                    enqueue_post_scan_report(PostScanReportJob {
-                        ti,
-                        data,
-                        name: job_name,
-                        sha: job_sha,
-                        report,
-                    });
+                    enqueue_post_scan_report(ti, data, job_name, job_sha, report);
                 }
             }),
         );
@@ -2419,7 +2505,7 @@ fn record_result(
     // Only when the file is kept here (not dropped by the keep quota).
     if res.source == "scan"
         && crate::human_review::AUTO_QUEUE_VERDICTS.contains(&res.verdict.as_str())
-        && server.engine.is_kept(&res.sha256)
+        && server.engine.is_kept_fast(&res.sha256)
     {
         let _ = server.threat_intel.reviews.enqueue(
             &res.sha256,
