@@ -388,6 +388,159 @@ pub fn query_cloud_threat_target(target: &str) -> Option<WebThreatMatch> {
     None
 }
 
+#[derive(Debug, Clone)]
+pub struct DownloadScanMatch {
+    pub verdict: String,
+    pub threat_name: String,
+    pub sha256: String,
+    pub detections: Vec<String>,
+    pub score: u32,
+    pub reason: String,
+}
+
+/// Scans in-memory bytes via `openedr_cloud_scan_bytes` (or `openedr_static_scan_bytes`).
+/// Returns `Some(DownloadScanMatch)` when the payload is convicted `"Malicious"` or
+/// `"Suspicious"`, or `None` otherwise.
+pub fn scan_bytes_with_cloud(data: &[u8], file_name: &str) -> Option<DownloadScanMatch> {
+    if data.is_empty() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleHandleW, GetProcAddress, LoadLibraryW,
+        };
+        use windows::core::{PCSTR, PCWSTR};
+
+        type ScanBytesFn = unsafe extern "C" fn(
+            *const u8,
+            usize,
+            *const std::os::raw::c_char,
+        ) -> *mut std::os::raw::c_char;
+        type FreeFn = unsafe extern "C" fn(*mut std::os::raw::c_char);
+
+        static SCAN_BYTES_PAIR: std::sync::OnceLock<Option<(ScanBytesFn, FreeFn)>> =
+            std::sync::OnceLock::new();
+        let pair = SCAN_BYTES_PAIR.get_or_init(|| unsafe {
+            for name in &["openedr_cloud.dll\0", "openedr_static.dll\0"] {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                let h = GetModuleHandleW(PCWSTR(wide.as_ptr()))
+                    .or_else(|_| LoadLibraryW(PCWSTR(wide.as_ptr())))
+                    .ok();
+                if let Some(mod_handle) = h {
+                    let scan_proc =
+                        GetProcAddress(mod_handle, PCSTR(b"openedr_cloud_scan_bytes\0".as_ptr()))
+                            .or_else(|| {
+                                GetProcAddress(
+                                    mod_handle,
+                                    PCSTR(b"openedr_static_scan_bytes\0".as_ptr()),
+                                )
+                            });
+                    let free_proc =
+                        GetProcAddress(mod_handle, PCSTR(b"openedr_cloud_free_string\0".as_ptr()))
+                            .or_else(|| {
+                                GetProcAddress(
+                                    mod_handle,
+                                    PCSTR(b"openedr_static_free_string\0".as_ptr()),
+                                )
+                            });
+                    if let (Some(s_proc), Some(f_proc)) = (scan_proc, free_proc) {
+                        return Some((std::mem::transmute(s_proc), std::mem::transmute(f_proc)));
+                    }
+                }
+            }
+            None
+        });
+
+        let (scan_fn, free_fn) = (*pair)?;
+        let c_name = std::ffi::CString::new(file_name)
+            .unwrap_or_else(|_| std::ffi::CString::new("download.bin").unwrap());
+        let ptr = unsafe { scan_fn(data.as_ptr(), data.len(), c_name.as_ptr()) };
+        if ptr.is_null() {
+            return None;
+        }
+        let json_str = unsafe {
+            let s = std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            free_fn(ptr);
+            s
+        };
+
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            let verdict = val.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
+            if verdict.eq_ignore_ascii_case("malicious")
+                || verdict.eq_ignore_ascii_case("suspicious")
+            {
+                let mut detections = Vec::new();
+                if let Some(arr) = val.get("detections").and_then(|d| d.as_array()) {
+                    for item in arr {
+                        let label = item
+                            .as_str()
+                            .or_else(|| item.get("name").and_then(|v| v.as_str()))
+                            .or_else(|| item.get("title").and_then(|v| v.as_str()))
+                            .or_else(|| item.get("rule_id").and_then(|v| v.as_str()))
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(l) = label {
+                            if !detections.iter().any(|existing: &String| existing == l) {
+                                detections.push(l.to_string());
+                            }
+                        }
+                    }
+                }
+                let fallback = if verdict.eq_ignore_ascii_case("malicious") {
+                    "Malware.UrlDownload"
+                } else {
+                    "Suspicious.UrlDownload"
+                };
+                let threat_name = detections
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| fallback.to_string());
+                let sha256 = val
+                    .get("sha256")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let score = val
+                    .get("score")
+                    .or_else(|| val.get("risk_score"))
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.min(100) as u32)
+                    .unwrap_or_else(|| {
+                        if verdict.eq_ignore_ascii_case("malicious") {
+                            95
+                        } else {
+                            60
+                        }
+                    });
+                let reason = val
+                    .get("reason")
+                    .or_else(|| val.get("verdict_reason"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Blocked malicious download payload ({threat_name}, detections: {})",
+                            detections.len().max(1)
+                        )
+                    });
+                return Some(DownloadScanMatch {
+                    verdict: verdict.to_string(),
+                    threat_name,
+                    sha256,
+                    detections,
+                    score,
+                    reason,
+                });
+            }
+        }
+    }
+    None
+}
+
 /// Fetches `monitored_sites` from `openedr_cloud.dll` for proxy steering.
 pub fn fetch_cloud_firewall_monitored_sites() -> Option<Vec<String>> {
     #[cfg(target_os = "windows")]

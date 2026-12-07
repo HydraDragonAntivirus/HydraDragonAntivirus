@@ -874,6 +874,124 @@ pub fn stream_behavior_telemetry_async(
     stream_behavior_telemetry_inner(payload, file_bytes, true);
 }
 
+/// Forwards a firewall / TLS-proxy malicious URL, IP, or download detection to:
+/// 1. Local OpenEDR telemetry stream (`URL_THREAT_BLOCKED` -> killchain + lossless events),
+/// 2. VirusKov EDR `behaviors` table, and
+/// 3. GUI `HydraHipEvent` pipe (`THREAT_ALERT`),
+/// deduplicated for 60 seconds per `(pid, detection, target)` and completely non-blocking.
+pub fn report_url_or_network_threat(
+    pid: u32,
+    process_name: &str,
+    exe_path: &str,
+    target: &str,
+    detection: &str,
+    source: &str,
+    action: &str,
+    details: serde_json::Value,
+) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    const COOLDOWN: Duration = Duration::from_secs(60);
+    const MAX_ENTRIES: usize = 1024;
+    static URL_THREAT_DEDUP: OnceLock<Mutex<HashMap<(u32, String, String), Instant>>> =
+        OnceLock::new();
+
+    let key = (pid, detection.to_string(), target.to_string());
+    {
+        let hub = URL_THREAT_DEDUP.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut map) = hub.lock() {
+            let now = Instant::now();
+            if map.len() >= MAX_ENTRIES {
+                map.retain(|_, ts| now.duration_since(*ts) < COOLDOWN);
+                if map.len() >= MAX_ENTRIES {
+                    map.clear();
+                }
+            }
+            if let Some(prev) = map.get(&key) {
+                if now.duration_since(*prev) < COOLDOWN {
+                    return;
+                }
+            }
+            map.insert(key, now);
+        }
+    }
+
+    crate::telemetry_stream::submit_structured(
+        "URL_THREAT_BLOCKED",
+        (pid > 0).then_some(pid),
+        (!exe_path.is_empty()).then(|| exe_path.to_string()),
+        Some(format!("{detection} [{action}] -> {target}")),
+        details.clone(),
+    );
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let proc_name = if !process_name.is_empty() {
+        process_name.to_string()
+    } else if !exe_path.is_empty() {
+        std::path::Path::new(exe_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string()
+    } else {
+        "network".to_string()
+    };
+
+    let payload_sha = details
+        .get("sha256")
+        .or_else(|| details.get("payload_sha256"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| s.len() == 64)
+        .unwrap_or("")
+        .to_string();
+    let risk_score = if details
+        .get("verdict")
+        .and_then(|v| v.as_str())
+        .is_some_and(|v| v.eq_ignore_ascii_case("suspicious"))
+    {
+        0.60
+    } else {
+        0.95
+    };
+
+    stream_behavior_telemetry_inner(
+        BehaviorTelemetryPayload {
+            machine_id: get_machine_guid(),
+            timestamp: ts,
+            pid,
+            gid: 0,
+            process_name: proc_name,
+            exe_path: exe_path.to_string(),
+            command_line: target.to_string(),
+            sha256: payload_sha,
+            parent_pid: None,
+            parent_name: None,
+            detection: detection.to_string(),
+            source: source.to_string(),
+            risk_score,
+            indicators: vec![format!("Target:{target}"), format!("Action:{action}")],
+            ops_summary: None,
+            details,
+        },
+        None,
+        false,
+    );
+
+    let det_owned = detection.to_string();
+    let target_owned = target.to_string();
+    let _ = std::thread::Builder::new()
+        .name("edr-url-alert".into())
+        .spawn(move || {
+            let _ = send_threat_alert(&det_owned, &target_owned, false);
+        });
+}
+
 /// `prompt_user`: forward the server's verdict to the Pascal HIPS prompt. Off for
 /// records of detections OpenEDR already acted on (killed / quarantined), so the user
 /// is not asked a second time about the same process.

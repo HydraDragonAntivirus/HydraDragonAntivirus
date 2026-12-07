@@ -871,8 +871,16 @@ async fn handle_proxy_request(
         s[..end].to_string()
     };
     let req_body_sample = request_body.as_deref().map(|s| truncate_utf8(s, 65_536));
-    let (blocked, req_body_override) = if cidr_hit {
-        (true, None)
+    let (blocked, block_info, req_body_override) = if cidr_hit {
+        (
+            true,
+            Some((
+                "Firewall.CIDRBlacklist".to_string(),
+                format!("Blocked malicious IP/CIDR {clean_host}"),
+                "block".to_string(),
+            )),
+            None,
+        )
     } else {
         let req_json = serde_json::json!({
             "protocol": scheme,
@@ -897,10 +905,14 @@ async fn handle_proxy_request(
                 .flatten()
                 .filter(|v| v.matched);
         let mut b = false;
+        let mut info: Option<(String, String, String)> = None;
         let mut override_body: Option<String> = None;
         if let Some(v) = verdict {
             match v.action.as_str() {
-                "block" | "terminate" | "quarantine" | "kill_and_remove" => b = true,
+                "block" | "terminate" | "quarantine" | "kill_and_remove" => {
+                    b = true;
+                    info = Some((v.rule_name, v.description, v.action));
+                }
                 "change_request_body" => override_body = v.change_request_body,
                 "traffic_attack" => {
                     let is_info = v
@@ -923,10 +935,36 @@ async fn handle_proxy_request(
                 _ => {}
             }
         }
-        (b, override_body)
+        (b, info, override_body)
     };
 
     if blocked {
+        if let Some((rule, desc, action)) = block_info {
+            crate::edr_feedback::report_url_or_network_threat(
+                resolved_pid,
+                &app_name,
+                &app_path,
+                &full_url,
+                &rule,
+                "firewall_proxy_url",
+                &action,
+                serde_json::json!({
+                    "url": &full_url,
+                    "scheme": &scheme,
+                    "domain": clean_host,
+                    "port": port,
+                    "path": &path,
+                    "http_method": &method,
+                    "referer": &referer,
+                    "user_agent": &user_agent,
+                    "content_type": &content_type,
+                    "rule": &rule,
+                    "description": &desc,
+                    "action": &action,
+                    "stage": "request",
+                }),
+            );
+        }
         return Err("Blocked by cloud firewall rule (request)".to_string());
     }
 
@@ -1112,7 +1150,7 @@ async fn handle_proxy_request(
     };
 
     // ── Cloud Firewall Rule Evaluation (response) ────────────────────────────
-    let (resp_blocked, resp_body_override) = if let Some(ref body_str) = response_body {
+    let (resp_blocked, resp_block_info, resp_body_override) = if let Some(ref body_str) = response_body {
         let resp_body_sample = truncate_utf8(body_str, 65_536);
         let resp_json = serde_json::json!({
             "protocol": scheme,
@@ -1139,10 +1177,14 @@ async fn handle_proxy_request(
         .flatten()
         .filter(|v| v.matched);
         let mut b = false;
+        let mut info: Option<(String, String, String)> = None;
         let mut override_body: Option<String> = None;
         if let Some(v) = verdict {
             match v.action.as_str() {
-                "block" | "terminate" | "quarantine" | "kill_and_remove" => b = true,
+                "block" | "terminate" | "quarantine" | "kill_and_remove" => {
+                    b = true;
+                    info = Some((v.rule_name, v.description, v.action));
+                }
                 "change_response_body" => override_body = v.change_response_body,
                 "traffic_attack" => {
                     let is_info = v
@@ -1165,13 +1207,179 @@ async fn handle_proxy_request(
                 _ => {}
             }
         }
-        (b, override_body)
+        (b, info, override_body)
     } else {
-        (false, None)
+        (false, None, None)
     };
 
     if resp_blocked {
+        if let Some((rule, desc, action)) = resp_block_info {
+            let resp_ctype = response_headers.get("content-type").cloned();
+            let content_disp = response_headers.get("content-disposition").cloned();
+            let redirect_loc = response_headers.get("location").cloned();
+            crate::edr_feedback::report_url_or_network_threat(
+                resolved_pid,
+                &app_name,
+                &app_path,
+                &full_url,
+                &rule,
+                "firewall_proxy_url",
+                &action,
+                serde_json::json!({
+                    "url": &full_url,
+                    "scheme": &scheme,
+                    "domain": clean_host,
+                    "port": port,
+                    "path": &path,
+                    "http_method": &method,
+                    "status": status,
+                    "referer": &referer,
+                    "user_agent": &user_agent,
+                    "content_type": resp_ctype,
+                    "content_disposition": content_disp,
+                    "content_length": res_content_length.and_then(|s| s.trim().parse::<u64>().ok()),
+                    "redirect_location": redirect_loc,
+                    "rule": &rule,
+                    "description": &desc,
+                    "action": &action,
+                    "stage": "response",
+                }),
+            );
+        }
         return Err("Blocked by cloud firewall rule (response)".to_string());
+    }
+
+    let content_disp = response_headers
+        .get("content-disposition")
+        .cloned()
+        .unwrap_or_default();
+    let redirect_location = response_headers.get("location").cloned();
+    let resp_ctype = response_headers
+        .get("content-type")
+        .map(|s| {
+            s.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default();
+    let path_no_q = path.split('?').next().unwrap_or(&path).to_ascii_lowercase();
+    let is_download = if (200..300).contains(&status) {
+        let disp_lower = content_disp.to_ascii_lowercase();
+        const DOWNLOAD_CTYPES: &[&str] = &[
+            "application/octet-stream",
+            "application/x-msdownload",
+            "application/x-dosexec",
+            "application/x-msi",
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/x-7z-compressed",
+            "application/x-rar-compressed",
+            "application/vnd.ms-cab-compressed",
+            "application/x-iso9660-image",
+            "application/pdf",
+            "application/hta",
+        ];
+        const DOWNLOAD_EXTS: &[&str] = &[
+            ".exe", ".dll", ".sys", ".msi", ".msp", ".ps1", ".psm1", ".bat", ".cmd", ".vbs",
+            ".vbe", ".js", ".jse", ".hta", ".scr", ".iso", ".vhd", ".vhdx", ".img", ".zip", ".rar",
+            ".7z", ".cab", ".lnk",
+        ];
+        disp_lower.contains("attachment")
+            || disp_lower.contains("filename=")
+            || DOWNLOAD_CTYPES.iter().any(|c| resp_ctype == *c)
+            || DOWNLOAD_EXTS.iter().any(|ext| path_no_q.ends_with(ext))
+    } else {
+        false
+    };
+
+    if is_download
+        && body_eof
+        && bytes_for_inspection.len() >= 16
+        && bytes_for_inspection.len() <= 16 * 1024 * 1024
+    {
+        let dl_name = extract_filename_from_disposition(&content_disp)
+            .or_else(|| {
+                path_no_q
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "download.bin".to_string());
+        let payload_magic = detect_payload_magic(bytes_for_inspection);
+        let payload_size = bytes_for_inspection.len() as u64;
+        let parsed_clen = res_content_length.and_then(|s| s.trim().parse::<u64>().ok());
+        let scan_buf = bytes_for_inspection.to_vec();
+        let dl_name_bg = dl_name.clone();
+        if let Ok(Some(scan_hit)) = tokio::task::spawn_blocking(move || {
+            super::web_filter::scan_bytes_with_cloud(&scan_buf, &dl_name_bg)
+        })
+        .await
+        {
+            let rich_details = serde_json::json!({
+                "url": &full_url,
+                "scheme": &scheme,
+                "domain": clean_host,
+                "port": port,
+                "path": &path,
+                "http_method": &method,
+                "status": status,
+                "referer": &referer,
+                "user_agent": &user_agent,
+                "content_type": (!resp_ctype.is_empty()).then_some(&resp_ctype),
+                "content_disposition": (!content_disp.is_empty()).then_some(&content_disp),
+                "content_length": parsed_clen.unwrap_or(payload_size),
+                "redirect_location": &redirect_location,
+                "file_name": &dl_name,
+                "sha256": &scan_hit.sha256,
+                "payload_sha256": &scan_hit.sha256,
+                "payload_size": payload_size,
+                "payload_magic": &payload_magic,
+                "verdict": &scan_hit.verdict,
+                "payload_verdict": &scan_hit.verdict,
+                "payload_threat": &scan_hit.threat_name,
+                "detections": &scan_hit.detections,
+                "score": scan_hit.score,
+                "reason": &scan_hit.reason,
+                "action": "block",
+                "process_name": &app_name,
+                "exe_path": &app_path,
+                "pid": (resolved_pid > 0).then_some(resolved_pid),
+                "stage": "download_scan",
+            });
+            crate::edr_feedback::report_url_or_network_threat(
+                resolved_pid,
+                &app_name,
+                &app_path,
+                &full_url,
+                &scan_hit.threat_name,
+                "firewall_proxy_download",
+                "block",
+                rich_details.clone(),
+            );
+            if !scan_hit.sha256.is_empty() {
+                let sample = (bytes_for_inspection.len() <= crate::edr_feedback::MAX_SAMPLE_BYTES)
+                    .then(|| bytes_for_inspection.to_vec());
+                crate::edr_feedback::report_threat_async(
+                    crate::edr_feedback::ThreatReport {
+                        sha256: scan_hit.sha256,
+                        file_name: dl_name,
+                        original_path: full_url.clone(),
+                        detection: scan_hit.threat_name.clone(),
+                        source: "firewall_proxy_download".to_string(),
+                        pid: (resolved_pid > 0).then_some(resolved_pid),
+                        details: rich_details,
+                    },
+                    sample,
+                );
+            }
+            return Err(format!(
+                "Blocked malicious download [{}]: {}",
+                scan_hit.threat_name, full_url
+            ));
+        }
     }
 
     // ── Apply response body override + ALWAYS rewrite headers ────────────────
@@ -1304,64 +1512,23 @@ async fn handle_proxy_request(
         super::engine::send_global_hydranet_line(req_line);
     }
 
-    if (200..300).contains(&status) {
-        let content_disp = response_headers
-            .get("content-disposition")
-            .cloned()
-            .unwrap_or_default();
-        let resp_ctype = response_headers
-            .get("content-type")
-            .map(|s| {
-                s.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .to_ascii_lowercase()
-            })
-            .unwrap_or_default();
-        let disp_lower = content_disp.to_ascii_lowercase();
-        let path_no_q = path.split('?').next().unwrap_or(&path).to_ascii_lowercase();
-        const DOWNLOAD_CTYPES: &[&str] = &[
-            "application/octet-stream",
-            "application/x-msdownload",
-            "application/x-dosexec",
-            "application/x-msi",
-            "application/zip",
-            "application/x-zip-compressed",
-            "application/x-7z-compressed",
-            "application/x-rar-compressed",
-            "application/vnd.ms-cab-compressed",
-            "application/x-iso9660-image",
-            "application/pdf",
-            "application/hta",
-        ];
-        const DOWNLOAD_EXTS: &[&str] = &[
-            ".exe", ".dll", ".sys", ".msi", ".msp", ".ps1", ".psm1", ".bat", ".cmd", ".vbs",
-            ".vbe", ".js", ".jse", ".hta", ".scr", ".iso", ".vhd", ".vhdx", ".img", ".zip", ".rar",
-            ".7z", ".cab", ".lnk",
-        ];
-        let is_download = disp_lower.contains("attachment")
-            || disp_lower.contains("filename=")
-            || DOWNLOAD_CTYPES.iter().any(|c| resp_ctype == *c)
-            || DOWNLOAD_EXTS.iter().any(|ext| path_no_q.ends_with(ext));
-        if is_download {
-            crate::telemetry_stream::submit_structured(
-                "FILE_DOWNLOADED",
-                Some(resolved_pid),
-                Some(app_path.clone()),
-                Some(format!("{} {}", method, full_url)),
-                serde_json::json!({
-                    "url": full_url,
-                    "hostname": clean_host,
-                    "http_method": method,
-                    "status": status,
-                    "content_type": resp_ctype,
-                    "content_disposition": content_disp,
-                    "content_length": res_content_length,
-                    "source": "tls_proxy",
-                }),
-            );
-        }
+    if is_download {
+        crate::telemetry_stream::submit_structured(
+            "FILE_DOWNLOADED",
+            Some(resolved_pid),
+            Some(app_path.clone()),
+            Some(format!("{} {}", method, full_url)),
+            serde_json::json!({
+                "url": full_url,
+                "hostname": clean_host,
+                "http_method": method,
+                "status": status,
+                "content_type": resp_ctype,
+                "content_disposition": content_disp,
+                "content_length": res_content_length,
+                "source": "tls_proxy",
+            }),
+        );
     }
 
     if !app_path.is_empty() {
@@ -1373,4 +1540,66 @@ async fn handle_proxy_request(
         res_parts,
         res_body_obj,
     ))
+}
+
+fn extract_filename_from_disposition(disp: &str) -> Option<String> {
+    if disp.is_empty() {
+        return None;
+    }
+    for part in disp.split(';') {
+        let p = part.trim();
+        let lower = p.to_ascii_lowercase();
+        let raw_val = if let Some(rest) = lower.strip_prefix("filename*=") {
+            let orig_rest = &p[p.len() - rest.len()..];
+            orig_rest
+                .split("''")
+                .nth(1)
+                .unwrap_or(orig_rest)
+                .trim_matches('"')
+        } else if let Some(rest) = lower.strip_prefix("filename=") {
+            p[p.len() - rest.len()..].trim().trim_matches('"')
+        } else {
+            continue;
+        };
+        let sanitized = raw_val
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !sanitized.is_empty() {
+            return Some(sanitized);
+        }
+    }
+    None
+}
+
+fn detect_payload_magic(bytes: &[u8]) -> String {
+    if bytes.starts_with(b"MZ") {
+        "PE/DOS Executable (MZ)".to_string()
+    } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        "ZIP Archive / OpenXML (PK)".to_string()
+    } else if bytes.starts_with(b"%PDF-") {
+        "PDF Document".to_string()
+    } else if bytes.starts_with(b"\x7fELF") {
+        "ELF Binary".to_string()
+    } else if bytes.starts_with(b"7z\xBC\xAF\x27\x1C") {
+        "7-Zip Archive".to_string()
+    } else if bytes.starts_with(b"Rar!\x1A\x07") {
+        "RAR Archive".to_string()
+    } else if bytes.starts_with(b"MSCF") {
+        "Microsoft CAB Archive".to_string()
+    } else if bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        "MSI / OLE2 Compound Binary".to_string()
+    } else if bytes.starts_with(b"\x4C\x00\x00\x00\x01\x14\x02\x00") {
+        "Windows Shortcut (LNK)".to_string()
+    } else {
+        let head: String = bytes
+            .iter()
+            .take(8)
+            .map(|b| format!("{:02X}", b))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("Binary ({head})")
+    }
 }

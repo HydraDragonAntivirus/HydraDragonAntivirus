@@ -1488,21 +1488,30 @@ struct UrlReviewBody {
     note: String,
     #[serde(default)]
     analyst: String,
+    /// "url" (default, exact URL) or "host" (entire domain/host).
+    #[serde(default)]
+    block_scope: String,
+    /// When true, allows blacklisting a URL directly even if not yet listed.
+    #[serde(default)]
+    create_if_missing: bool,
 }
 
-/// Analyst verdict for a URL of the URL threat list.
+/// Analyst verdict for a URL of the URL threat list (or manually blacklisted URL).
 async fn handle_url_review(
     State(app): State<Arc<AppState>>,
     who: Option<Extension<AnalystId>>,
     Json(mut b): Json<UrlReviewBody>,
 ) -> Response {
     apply_analyst(&who, &mut b.analyst);
-    match crate::url_intel::review(
+    let scope_opt = (!b.block_scope.trim().is_empty()).then_some(b.block_scope.as_str());
+    match crate::url_intel::review_with_scope(
         &b.url,
         &b.verdict,
         Some(b.threat_name.as_str()),
         &b.note,
         &b.analyst,
+        scope_opt,
+        b.create_if_missing,
     ) {
         Ok(e) => {
             let by = if e.analyst.is_empty() {
@@ -1510,12 +1519,22 @@ async fn handle_url_review(
             } else {
                 e.analyst.as_str()
             };
+            let scope_tag = if e.block_scope.is_empty() {
+                ""
+            } else {
+                e.block_scope.as_str()
+            };
             info_event(
                 &app,
                 format!(
-                    "URL analysis: {} -> {} by {by}",
+                    "URL analysis: {} -> {}{} by {by}",
                     e.url,
-                    e.human_verdict.as_deref().unwrap_or("review removed")
+                    e.human_verdict.as_deref().unwrap_or("review removed"),
+                    if scope_tag.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (scope={scope_tag})")
+                    }
                 ),
             );
             Json(serde_json::json!({ "ok": true, "item": e })).into_response()

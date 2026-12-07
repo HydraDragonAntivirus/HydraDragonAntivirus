@@ -1080,7 +1080,7 @@
 
     <div class="ha-tab" id="haTabUrls" hidden>
       <div class="ha-toolbar" style="grid-template-columns:minmax(180px,1fr) 260px">
-        <input id="uiSearch" type="search" placeholder="Search URL, host or threat…">
+        <input id="uiSearch" type="search" placeholder="Search URL, host, file, SHA-256, threat, process or IP…">
         <select id="uiVerdict">
           <option value="threat">Malicious + suspicious</option>
           <option value="unreviewed">Waiting for an analyst</option>
@@ -1090,6 +1090,16 @@
           <option value="all">All listed (also those that turned clean)</option>
         </select>
       </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
+        <input id="uiAddUrl" type="url" placeholder="Manual blacklist URL (e.g. https://evil.example/dropper.exe)" style="flex:2;min-width:240px">
+        <select id="uiAddScope" style="min-width:170px">
+          <option value="url">Exact URL only</option>
+          <option value="host">Entire Host / Domain</option>
+        </select>
+        <input id="uiAddThreat" type="text" placeholder="Threat name (optional)" style="flex:1;min-width:150px">
+        <button class="primary" id="uiAddBtn" type="button">Blacklist URL</button>
+        <span class="hint" id="uiAddMsg" style="margin:0"></span>
+      </div>
       <div class="hint" style="display:flex;gap:18px;flex-wrap:wrap;margin:10px 0 0">
         <span>Listed URLs: <b id="uiTotal">—</b></span>
         <span>Malicious: <b id="uiMalicious" style="color:var(--red);">—</b></span>
@@ -1097,23 +1107,28 @@
         <span>No longer a threat: <b id="uiOther">—</b></span>
         <span>Reviewed: <b id="uiReviewed">—</b></span>
       </div>
-      <div class="hint" id="uiInfo" style="margin:6px 0 0">URLs a scan found malicious or suspicious, kept across restarts (url_insights.jsonl). A later scan of the same URL updates it, also when it turns clean. Click a URL to review it: the analyst verdict is what the list counts and what later scans of the URL answer.</div>
+      <div class="hint" id="uiInfo" style="margin:6px 0 0">URLs from URL scans, firewall/proxy blocks, and malicious file downloads (url_insights.jsonl). Marking a URL <b>Malicious</b> enforces live blocking in Cloud Firewall, TLS Proxy, and `/api/v1/scan/url`.</div>
       <div id="uiLayout" style="margin-top:10px">
         <div class="tablewrap ha-table" style="min-width:0">
           <table>
-            <thead><tr><th>URL</th><th>Verdict</th><th>Threat</th><th>Notes</th><th>Analyst</th><th class="num">Seen</th><th>Last seen</th></tr></thead>
+            <thead><tr><th>URL &amp; Context</th><th>Verdict</th><th>Threat</th><th>Notes</th><th>Analyst</th><th class="num">Seen</th><th>Last seen</th></tr></thead>
             <tbody id="uiRows"></tbody>
           </table>
         </div>
         <div id="uiReview" hidden style="border:1px solid var(--border);border-radius:10px;padding:12px">
           <div class="hint" style="margin:0 0 6px">Analyst review of <b class="mono" id="uiRvUrl" style="word-break:break-all"></b> · engine: <span id="uiRvEngine"></span></div>
-          <select id="uiRvVerdict" style="width:100%"><option value="malicious">Malicious</option><option value="suspicious">Suspicious</option><option value="clean">Clean</option></select>
-          <input id="uiRvThreat" type="text" placeholder="Threat name (e.g. Phishing.Web.Generic)" style="width:100%;margin-top:6px">
-          <input id="uiRvNote" type="text" placeholder="Note (shown with the verdict)" style="width:100%;margin-top:6px">
+          <div id="uiRvDetails" style="margin:8px 0 10px;font-size:12px"></div>
+          <select id="uiRvVerdict" style="width:100%"><option value="malicious">Malicious (Blacklist &amp; Block)</option><option value="suspicious">Suspicious</option><option value="clean">Clean (Whitelist Override)</option></select>
+          <select id="uiRvScope" style="width:100%;margin-top:6px">
+            <option value="url">Scope: Exact URL only (safe for GitHub / CDN)</option>
+            <option value="host">Scope: Entire Host / Domain (blocks all paths)</option>
+          </select>
+          <input id="uiRvThreat" type="text" placeholder="Threat name (e.g. Trojan.Win32.Dropper or Phishing.Web.Generic)" style="width:100%;margin-top:6px">
+          <input id="uiRvNote" type="text" placeholder="Note (shown with the verdict &amp; firewall block reason)" style="width:100%;margin-top:6px">
           <div style="display:flex;gap:6px;margin-top:8px;align-items:center;flex-wrap:wrap">
-            <button class="primary" id="uiRvSave">Save verdict</button>
-            <button class="ghost" id="uiRvRemove">Remove review</button>
-            <button class="ghost" id="uiRvClose">Close</button>
+            <button class="primary" id="uiRvSave" type="button">Save verdict</button>
+            <button class="ghost" id="uiRvRemove" type="button">Remove review</button>
+            <button class="ghost" id="uiRvClose" type="button">Close</button>
             <span class="hint" id="uiRvMsg"></span>
           </div>
         </div>
@@ -2446,6 +2461,71 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
 
   // URL threats (url_insights.jsonl): counts and the newest matching URLs.
   const uiEsc = (x) => String(x ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const uiFmtBytes = (n) => {
+    if (n == null || !Number.isFinite(Number(n))) return "";
+    const b = Number(n);
+    if (b < 1024) return b.toLocaleString() + " B";
+    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB (" + b.toLocaleString() + " B)";
+    return (b / (1024 * 1024)).toFixed(2) + " MB (" + b.toLocaleString() + " B)";
+  };
+  const uiRowHtml = (label, valHtml) => valHtml ? `<div style="display:flex;gap:8px;padding:2px 0;border-bottom:1px solid var(--border)"><span class="hint" style="min-width:130px;margin:0">${uiEsc(label)}</span><span style="min-width:0;word-break:break-all">${valHtml}</span></div>` : "";
+  const uiSecHtml = (title, rows) => {
+    const body = rows.filter(Boolean).join("");
+    return body ? `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px"><div style="font-weight:600;margin-bottom:4px;font-size:11px;text-transform:uppercase;letter-spacing:.04em" class="hint">${uiEsc(title)}</div>${body}</div>` : "";
+  };
+  const renderUrlDetails = (i) => {
+    const mlPct = i.ml_probability != null ? (Number(i.ml_probability) * 100).toFixed(1) + "%" : "";
+    const flags = [
+      i.whitelisted === true ? "Whitelisted" : i.whitelisted === false ? "Not whitelisted" : "",
+      i.whitelist_bypassed ? "Whitelist bypassed" + (i.bypass_reason ? ": " + i.bypass_reason : "") : "",
+      i.fp_mitigated ? "FP mitigated" : "",
+      i.content_difference_percent != null ? `Cloaking diff: ${i.content_difference_percent}%` : "",
+      i.is_ip === true ? "Direct IP host" : "",
+    ].filter(Boolean).join(" · ");
+    const secAnatomy = uiSecHtml("URL Anatomy & Telemetry", [
+      uiRowHtml("Full URL", `<span class="mono">${uiEsc(i.url)}</span> <button type="button" class="ghost ui-copy" data-copy-val="${uiEsc(i.url)}" style="padding:1px 6px;font-size:11px">Copy</button>`),
+      uiRowHtml("Scheme / Host / Port", `<span class="mono">${uiEsc(i.scheme || "—")} · ${uiEsc(i.host || "—")}${i.port != null ? ":" + uiEsc(i.port) : ""}</span>`),
+      uiRowHtml("Path", i.path ? `<span class="mono">${uiEsc(i.path)}</span>` : ""),
+      uiRowHtml("Query", i.query ? `<span class="mono">?${uiEsc(i.query)}</span>` : ""),
+      uiRowHtml("Liveness / Score", `${uiEsc(i.liveness || "—")} · Risk Score: <b>${uiEsc(i.score ?? 0)}/100</b>`),
+      uiRowHtml("Sources", (i.sources && i.sources.length) ? i.sources.map(s => `<span class="tag t-info">${uiEsc(s)}</span>`).join(" ") : ""),
+      uiRowHtml("Machines", (i.machine_ids && i.machine_ids.length) ? `<span class="mono">${uiEsc(i.machine_ids.join(", "))}</span>` : ""),
+      uiRowHtml("Seen", `${uiEsc(i.seen_count)}x · First: ${uiEsc(new Date(i.first_seen).toLocaleString())} · Last: ${uiEsc(new Date(i.last_seen).toLocaleString())}`),
+    ]);
+    const secHttp = uiSecHtml("HTTP & Network", [
+      uiRowHtml("Method / Status", (i.http_method || i.http_status != null) ? `<span class="mono">${uiEsc(i.http_method || "")}${i.http_status != null ? " → HTTP " + uiEsc(i.http_status) : ""}</span>` : ""),
+      uiRowHtml("Remote IP", i.remote_ip ? `<span class="mono">${uiEsc(i.remote_ip)}</span>` : ""),
+      uiRowHtml("Action Taken", i.action_taken ? `<span class="tag t-malicious">${uiEsc(i.action_taken)}</span>` : ""),
+      uiRowHtml("Content-Type", i.content_type ? `<span class="mono">${uiEsc(i.content_type)}</span>` : ""),
+      uiRowHtml("Disposition", i.content_disposition ? `<span class="mono">${uiEsc(i.content_disposition)}</span>` : ""),
+      uiRowHtml("Content-Length", i.content_length != null ? uiFmtBytes(i.content_length) : ""),
+      uiRowHtml("Redirect Location", i.redirect_location ? `<span class="mono">${uiEsc(i.redirect_location)}</span>` : ""),
+      uiRowHtml("Referer", i.referer ? `<span class="mono">${uiEsc(i.referer)}</span>` : ""),
+      uiRowHtml("User-Agent", i.user_agent ? `<span class="mono">${uiEsc(i.user_agent)}</span>` : ""),
+    ]);
+    const secPayload = uiSecHtml("Downloaded Payload / File", [
+      uiRowHtml("File Name / Ext", (i.file_name || i.file_extension) ? `<span class="mono">${uiEsc(i.file_name || "—")}${i.file_extension ? " (" + uiEsc(i.file_extension) + ")" : ""}</span>` : ""),
+      uiRowHtml("Payload Magic / Size", (i.payload_magic || i.payload_size != null) ? `${uiEsc(i.payload_magic || "—")}${i.payload_size != null ? " · " + uiFmtBytes(i.payload_size) : ""}` : ""),
+      uiRowHtml("Payload Verdict", (i.payload_verdict || i.payload_threat) ? `<span class="tag ${i.payload_verdict && i.payload_verdict.toLowerCase() === "suspicious" ? "t-suspicious" : "t-malicious"}">${uiEsc(i.payload_verdict || "malicious")}</span> ${uiEsc(i.payload_threat || "")}` : ""),
+      uiRowHtml("SHA-256", i.payload_sha256 ? `<span class="mono">${uiEsc(i.payload_sha256)}</span> <button type="button" class="ghost ui-copy" data-copy-val="${uiEsc(i.payload_sha256)}" style="padding:1px 6px;font-size:11px">Copy</button>` : ""),
+      uiRowHtml("File Detections", (i.payload_detections && i.payload_detections.length) ? i.payload_detections.map(d => `<span class="tag t-malicious">${uiEsc(d)}</span>`).join(" ") : ""),
+    ]);
+    const secProc = uiSecHtml("Endpoint Process", [
+      uiRowHtml("Process / PID", (i.process_name || i.pid != null) ? `<span class="mono">${uiEsc(i.process_name || "—")}${i.pid != null ? " (PID " + uiEsc(i.pid) + ")" : ""}</span>` : ""),
+      uiRowHtml("Executable Path", i.exe_path ? `<span class="mono">${uiEsc(i.exe_path)}</span>` : ""),
+    ]);
+    const detItems = (i.detections && i.detections.length)
+      ? i.detections.map(d => `<div style="padding:3px 0;border-bottom:1px solid var(--border)"><span class="tag ${d.severity === "suspicious" || d.severity === "medium" ? "t-suspicious" : "t-malicious"}">${uiEsc(d.severity || "hit")}</span> <b class="mono">${uiEsc(d.rule_id)}</b> ${uiEsc(d.title)}${d.score ? ` <span class="hint">(${uiEsc(d.score)})</span>` : ""}${d.details ? `<div class="hint" style="margin:2px 0 0">${uiEsc(d.details)}</div>` : ""}</div>`).join("")
+      : "";
+    const secSignals = uiSecHtml("Engine Signals & Rule Hits", [
+      uiRowHtml("ML Probability", mlPct ? `<b>${uiEsc(mlPct)}</b>` : ""),
+      uiRowHtml("Flags", flags ? uiEsc(flags) : ""),
+      uiRowHtml("Reason", i.reason ? uiEsc(i.reason) : ""),
+      detItems ? `<div style="margin-top:4px">${detItems}</div>` : "",
+    ]);
+    return secAnatomy + secHttp + secPayload + secProc + secSignals;
+  };
+
   let uiTimer = null;
   const updateUrlInsights = async () => {
     try {
@@ -2464,13 +2544,20 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       $("uiRows").innerHTML = d.items.map(i => {
         const v = i.human_verdict || i.verdict;
         const who = i.human_verdict ? ` <span class="hint" title="Analyst${i.analyst ? ": " + uiEsc(i.analyst) : ""}; engine: ${uiEsc(i.verdict)}">👤</span>` : "";
-        return `<tr class="it" data-url="${uiEsc(i.url)}" title="${uiEsc(i.human_note || i.reason)}"><td class="file mono" style="word-break:break-all">${uiEsc(i.url)}</td><td><span class="tag ${tag(v)}">${uiEsc(v)}</span>${who}</td><td>${uiEsc(i.human_threat || i.threat || "")}</td><td>${uiEsc(i.human_note || i.reason || "")}</td><td>${uiEsc(i.analyst || "")}</td><td class="num">${i.seen_count.toLocaleString()}</td><td>${uiEsc(new Date(i.last_seen).toLocaleString())}</td></tr>`;
+        const scopeBadge = (i.human_verdict === "malicious" && i.block_scope === "host") ? ` <span class="tag t-malicious" style="font-size:10px">HOST BLOCK</span>` : (i.human_verdict === "malicious" ? ` <span class="tag t-info" style="font-size:10px">URL BLOCK</span>` : "");
+        const subChips = [
+          i.file_name ? `<span class="tag t-info">${uiEsc(i.file_name)}</span>` : "",
+          i.payload_magic ? `<span class="hint">${uiEsc(i.payload_magic)}</span>` : "",
+          i.process_name ? `<span class="hint mono">${uiEsc(i.process_name)}</span>` : "",
+          (i.sources && i.sources.length) ? i.sources.map(s => `<span class="hint">[${uiEsc(s)}]</span>`).join(" ") : "",
+        ].filter(Boolean).join(" ");
+        return `<tr class="it" data-url="${uiEsc(i.url)}" title="${uiEsc(i.human_note || i.reason)}"><td class="file mono" style="word-break:break-all"><div>${uiEsc(i.url)}</div>${subChips ? `<div style="margin-top:3px;font-family:inherit">${subChips}</div>` : ""}</td><td><span class="tag ${tag(v)}">${uiEsc(v)}</span>${who}${scopeBadge}</td><td>${uiEsc(i.human_threat || i.threat || "")}</td><td>${uiEsc(i.human_note || i.reason || "")}</td><td>${uiEsc(i.analyst || "")}</td><td class="num">${i.seen_count.toLocaleString()}</td><td>${uiEsc(new Date(i.last_seen).toLocaleString())}</td></tr>`;
       }).join("")
         || `<tr><td colspan="7" class="hint">No URL threats${d.matched === 0 && d.total ? " match" : " yet"}.</td></tr>`;
       if (d.matched > d.items.length) $("uiRows").insertAdjacentHTML("beforeend", `<tr><td colspan="7" class="hint">${d.items.length} of ${d.matched.toLocaleString()} shown; search to narrow.</td></tr>`);
     } catch (e) { $("uiInfo").textContent = e.message; }
   };
-  // Analyst review of one URL: click a row, pick a verdict, save.
+  // Analyst review of one URL: click a row, inspect full context, pick verdict + scope, save.
   let uiItems = new Map();
   $("uiRows").onclick = (e) => {
     const tr = e.target.closest("tr[data-url]");
@@ -2480,18 +2567,60 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     $("uiLayout").className = "ha-layout";
     $("uiRvUrl").textContent = i.url;
     $("uiRvEngine").textContent = i.verdict + (i.threat ? ` (${i.threat})` : "");
+    $("uiRvDetails").innerHTML = renderUrlDetails(i);
     $("uiRvVerdict").value = i.human_verdict || (i.verdict === "suspicious" ? "suspicious" : "malicious");
-    $("uiRvThreat").value = i.human_threat || i.threat || "";
+    $("uiRvScope").value = (i.block_scope === "host") ? "host" : "url";
+    $("uiRvThreat").value = i.human_threat || i.threat || i.payload_threat || "";
     $("uiRvNote").value = i.human_note || "";
-    $("uiRvMsg").textContent = i.human_verdict ? `Reviewed${i.analyst ? " by " + i.analyst : ""}` : "";
+    $("uiRvMsg").textContent = i.human_verdict
+      ? `Reviewed${i.analyst ? " by " + i.analyst : ""}${i.human_verdict === "malicious" ? " · Active in Firewall & Proxy" : ""}`
+      : "";
+  };
+  $("uiRvDetails").onclick = (e) => {
+    const btn = e.target.closest("button.ui-copy");
+    if (!btn) return;
+    navigator.clipboard.writeText(btn.dataset.copyVal || "");
+    const old = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = old; }, 1200);
   };
   const uiRvSend = async (verdict) => {
     const url = $("uiRvUrl").textContent;
     try {
-      await post("/api/url-review", { url, verdict, threat_name: $("uiRvThreat").value, note: $("uiRvNote").value, analyst: haAnalystName() });
-      $("uiRvMsg").textContent = verdict ? `Saved: ${verdict}` : "Review removed; the engine verdict applies.";
+      await post("/api/url-review", {
+        url,
+        verdict,
+        threat_name: $("uiRvThreat").value,
+        note: $("uiRvNote").value,
+        analyst: haAnalystName(),
+        block_scope: $("uiRvScope").value,
+      });
+      $("uiRvMsg").textContent = verdict === "malicious"
+        ? `Blacklisted (${$("uiRvScope").value}): active in Firewall & Proxy.`
+        : verdict
+          ? `Saved: ${verdict}`
+          : "Review removed; engine verdict & firewall rules reset.";
       updateUrlInsights();
     } catch (err) { $("uiRvMsg").textContent = err.message; }
+  };
+  $("uiAddBtn").onclick = async () => {
+    const url = $("uiAddUrl").value.trim();
+    if (!url) { $("uiAddMsg").textContent = "Enter an http(s):// URL."; return; }
+    try {
+      await post("/api/url-review", {
+        url,
+        verdict: "malicious",
+        threat_name: $("uiAddThreat").value.trim(),
+        note: "Manual blacklist",
+        analyst: haAnalystName(),
+        block_scope: $("uiAddScope").value,
+        create_if_missing: true,
+      });
+      $("uiAddUrl").value = "";
+      $("uiAddThreat").value = "";
+      $("uiAddMsg").textContent = `Blacklisted (${$("uiAddScope").value}): active in Firewall & Proxy.`;
+      updateUrlInsights();
+    } catch (err) { $("uiAddMsg").textContent = err.message; }
   };
   $("uiRvSave").onclick = () => uiRvSend($("uiRvVerdict").value);
   $("uiRvRemove").onclick = () => { if (confirm("Remove the analyst review of this URL?")) uiRvSend(""); };

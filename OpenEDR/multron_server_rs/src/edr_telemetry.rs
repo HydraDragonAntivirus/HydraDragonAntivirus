@@ -1565,6 +1565,27 @@ pub fn ingest_behavior(
     // Save into dedicated EDR store
     store.add_behavior(payload.clone(), verdict.to_string(), threat_name.clone());
 
+    if is_malicious || is_suspicious {
+        let score_u32 = ((payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32).max(
+            if is_malicious { 90 } else { 60 },
+        );
+        crate::url_intel::record_from_telemetry(
+            &[&payload.command_line],
+            verdict,
+            threat_name.as_deref(),
+            &detail_str,
+            score_u32,
+            &payload.source,
+            &payload.machine_id,
+            Some(&payload.process_name),
+            Some(&payload.exe_path),
+            (payload.pid > 0).then_some(payload.pid),
+            Some(&payload.sha256),
+            None,
+            &payload.details,
+        );
+    }
+
     // Also push to Live Feed EventLog
     events.add(Event {
         seq: 0,

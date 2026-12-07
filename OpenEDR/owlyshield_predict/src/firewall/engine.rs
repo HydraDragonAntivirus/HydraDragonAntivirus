@@ -4551,6 +4551,22 @@ impl FirewallEngine {
                         app_info.name, pid, remote_ip, info.dst_port, web_match.reason
                     ),
                 });
+                let threat_target = format!("{}:{}", remote_ip, info.dst_port);
+                crate::edr_feedback::report_url_or_network_threat(
+                    pid,
+                    &app_info.name,
+                    &app_info.path,
+                    &threat_target,
+                    "Firewall.ThreatIntelBlocked",
+                    "firewall_threat_intel",
+                    "block",
+                    serde_json::json!({
+                        "remote_ip": remote_ip.to_string(),
+                        "remote_port": info.dst_port,
+                        "reason": &web_match.reason,
+                        "hostname": &info.hostname,
+                    }),
+                );
 
                 return PacketDecision {
                     packet_data: data.to_vec(),
@@ -4852,6 +4868,34 @@ impl FirewallEngine {
                         ));
                     }
                     _ => {}
+                }
+                if matches!(
+                    finding.action.as_str(),
+                    "block" | "terminate" | "quarantine" | "kill_and_remove"
+                ) {
+                    let target = info
+                        .full_url
+                        .clone()
+                        .or_else(|| dom_or_dns.map(str::to_string))
+                        .unwrap_or_else(|| format!("{remote_ip}:{remote_port}"));
+                    crate::edr_feedback::report_url_or_network_threat(
+                        pid,
+                        &app_info.name,
+                        &app_info.path,
+                        &target,
+                        &finding.rule_name,
+                        "firewall_cloud_rule",
+                        finding.action.as_str(),
+                        serde_json::json!({
+                            "remote_ip": remote_ip.to_string(),
+                            "remote_port": remote_port,
+                            "domain": dom_or_dns,
+                            "url": info.full_url.as_deref(),
+                            "rule": &finding.rule_name,
+                            "description": &finding.description,
+                            "action": &finding.action,
+                        }),
+                    );
                 }
             }
         }

@@ -1621,7 +1621,12 @@ async fn session_loop(
                 }
             }
             "get_firewall_monitored_sites" => {
-                let sites = crate::firewall_rules::monitored_sites();
+                let mut sites = crate::firewall_rules::monitored_sites();
+                for host in crate::url_intel::blacklisted_hosts() {
+                    if !sites.iter().any(|s| s.eq_ignore_ascii_case(&host)) {
+                        sites.push(host);
+                    }
+                }
                 let res_msg = serde_json::json!({
                     "type": "firewall_monitored_sites_result",
                     "id": msg.id,
@@ -1635,7 +1640,8 @@ async fn session_loop(
                     packet_val,
                 ) {
                     Ok(req) => {
-                        let result = crate::firewall_rules::evaluate(&req);
+                        let result = crate::url_intel::match_firewall_blacklist(&req)
+                            .unwrap_or_else(|| crate::firewall_rules::evaluate(&req));
                         let res_msg = serde_json::json!({
                             "type": "firewall_result",
                             "id": msg.id,
@@ -3575,22 +3581,52 @@ pub async fn execute_url_scan(
         message: Some(format!("Liveness: {}", liveness_str)),
         origin_type: Some("url".to_string()),
     });
-    crate::url_intel::record(
-        &report.target_url,
-        &report.host,
-        &report.verdict,
-        report
+    let url_detections: Vec<crate::url_intel::UrlDetectionDetail> = report
+        .detections
+        .iter()
+        .map(|d| crate::url_intel::UrlDetectionDetail {
+            rule_id: d.rule_id.clone(),
+            title: d.title.clone(),
+            severity: d.severity.clone(),
+            score: d.score,
+            details: d.details.clone(),
+        })
+        .collect();
+    let parsed_scan_url = crate::url_intel::parse_url_parts(&report.target_url);
+    crate::url_intel::record_detailed(crate::url_intel::UrlSighting {
+        url: report.target_url.clone(),
+        host: report.host.clone(),
+        scheme: report.scheme.clone(),
+        port: Some(report.port),
+        path: parsed_scan_url.path,
+        query: parsed_scan_url.query,
+        is_ip: Some(report.is_ip),
+        verdict: report.verdict.clone(),
+        threat: report
             .detections
             .first()
-            .map(|d| d.title.as_str())
+            .map(|d| d.title.clone())
             .filter(|_| report.verdict != "Clean"),
-        &report.verdict_reason,
-        report.risk_score,
-        &liveness_str,
-    );
+        reason: report.verdict_reason.clone(),
+        score: report.risk_score,
+        liveness: liveness_str.clone(),
+        source: "url_scan".to_string(),
+        http_status: server_status.or(content_status),
+        action_taken: Some("scanned".to_string()),
+        file_name: parsed_scan_url.file_name,
+        file_extension: parsed_scan_url.file_extension,
+        ml_probability: Some(report.ml_probability),
+        whitelisted: Some(report.whitelisted),
+        whitelist_bypassed: Some(report.whitelist_bypassed),
+        bypass_reason: report.bypass_reason.clone(),
+        fp_mitigated: Some(report.fp_mitigated),
+        content_difference_percent: difference_percent,
+        detections: url_detections,
+        ..Default::default()
+    });
     // An analyst verdict answers instead of the engine (recorded above as it was).
     let engine_verdict = report.verdict.to_lowercase();
-    let human = crate::url_intel::human(&report.target_url);
+    let human = crate::url_intel::human_for_url(&report.target_url, &report.host);
     if let Some((v, _, note)) = &human {
         report.verdict = match v.as_str() {
             "malicious" => "Malicious",
@@ -3954,6 +3990,21 @@ async fn handle_edr_report(
     let sha_bg = sha.clone();
     let original_path = payload.original_path;
     let pid = payload.pid;
+    let payload_details = payload.details;
+    let machine_id = headers
+        .get("x-machine-id")
+        .or_else(|| headers.get("x-endpoint-id"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            payload_details
+                .get("machine_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| client_ip.clone());
 
     if let Err(e) = tokio::task::spawn_blocking(move || {
         // Dashboard "EDR Telemetry" tab (threat list and total_threats).
@@ -3964,8 +4015,24 @@ async fn handle_edr_report(
             detection: detection.clone(),
             source: source.clone(),
             pid,
-            details: serde_json::Value::Null,
+            details: payload_details.clone(),
         });
+
+        crate::url_intel::record_from_telemetry(
+            &[&original_path],
+            "malicious",
+            Some(&detection),
+            &format!("EDR threat detection from {source}: {detection}"),
+            95,
+            &source,
+            &machine_id,
+            None,
+            None,
+            pid,
+            Some(&sha_bg),
+            Some(&file_name),
+            &payload_details,
+        );
 
         // Record sighting / threat insight
         threat_intel.record(
