@@ -315,10 +315,7 @@ fn flatten(prefix: &str, val: &serde_json::Value, f: &mut Features, depth: usize
                     1.0,
                 );
             } else {
-                f.insert(
-                    format!("{}={}", trim_prefix(prefix), s.to_lowercase()),
-                    1.0,
-                );
+                f.insert(format!("{}={}", trim_prefix(prefix), s.to_lowercase()), 1.0);
             }
         }
         Value::Null => {}
@@ -363,10 +360,7 @@ fn kstack_features(raw: &serde_json::Value, f: &mut Features) {
         for m in mods {
             f.insert(format!("kstack_mod={m}"), 1.0);
         }
-        f.insert(
-            format!("kstack_frames~{}", logbucket(nframes as f64)),
-            1.0,
-        );
+        f.insert(format!("kstack_frames~{}", logbucket(nframes as f64)), 1.0);
         break;
     }
 }
@@ -447,21 +441,14 @@ fn event_features(event: &str, details: &str, raw: &serde_json::Value) -> Featur
 }
 
 fn is_trusted_or_safe(raw: &serde_json::Value) -> bool {
-    if raw
-        .pointer("/process/isTrusted")
-        .and_then(|v| v.as_bool())
-        == Some(true)
-    {
+    if raw.pointer("/process/isTrusted").and_then(|v| v.as_bool()) == Some(true) {
         return true;
     }
     let img_safe = raw
         .pointer("/process/imageFile/verdict")
         .and_then(|v| v.as_i64())
         == Some(1);
-    let proc_safe = raw
-        .pointer("/process/verdict")
-        .and_then(|v| v.as_i64())
-        == Some(1);
+    let proc_safe = raw.pointer("/process/verdict").and_then(|v| v.as_i64()) == Some(1);
     img_safe || proc_safe
 }
 
@@ -567,15 +554,51 @@ mod tests {
             "kernelStackSymbols": "unknown!0x1234",
             "process": { "isTrusted": true }
         });
-        assert!(score_event_with_model(&model, 4, "LLE_FILE_CREATE", "[Net: 1.2.3.4]", &serde_json::json!({})).is_none());
-        assert!(score_event_with_model(&model, 5500, "LLE_FILE_CREATE", "[Net: 1.2.3.4]", &raw_anomalous).is_none());
-        assert!(score_event_with_model(&model, 5500, "MLE_RANSOM_BEHAVIOR", "[Net: 1.2.3.4]", &serde_json::json!({})).is_none());
+        assert!(
+            score_event_with_model(
+                &model,
+                4,
+                "LLE_FILE_CREATE",
+                "[Net: 1.2.3.4]",
+                &serde_json::json!({})
+            )
+            .is_none()
+        );
+        assert!(
+            score_event_with_model(
+                &model,
+                5500,
+                "LLE_FILE_CREATE",
+                "[Net: 1.2.3.4]",
+                &raw_anomalous
+            )
+            .is_none()
+        );
+        assert!(
+            score_event_with_model(
+                &model,
+                5500,
+                "MLE_RANSOM_BEHAVIOR",
+                "[Net: 1.2.3.4]",
+                &serde_json::json!({})
+            )
+            .is_none()
+        );
         let safe_verdict = serde_json::json!({
             "target": { "pid": 4 },
             "thread": { "id": 99 },
             "process": { "imageFile": { "verdict": 1 } }
         });
-        assert!(score_event_with_model(&model, 5500, "LLE_FILE_CREATE", "[Net: 1.2.3.4]", &safe_verdict).is_none());
+        assert!(
+            score_event_with_model(
+                &model,
+                5500,
+                "LLE_FILE_CREATE",
+                "[Net: 1.2.3.4]",
+                &safe_verdict
+            )
+            .is_none()
+        );
     }
 
     #[test]
