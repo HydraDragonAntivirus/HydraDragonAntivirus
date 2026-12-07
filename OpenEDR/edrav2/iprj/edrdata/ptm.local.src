@@ -1665,22 +1665,76 @@
 			"pswReadFiles": "PSW_READ_FILES",
 			"pswWriteAfterRead": "PSW_WRITE_AFTER_READ"
 		},
-		// Credential / browser data paths (imatch is case-insensitive)
+		// Credential / browser / wallet stores that have one owning
+		// application (imatch is case-insensitive).
 		"pswCredPaths": [
-			"*\\Google\\Chrome\\User Data*",
-			"*\\Microsoft\\Edge\\User Data*",
-			"*\\BraveSoftware\\Brave-Browser\\User Data*",
-			"*\\Opera Software\\Opera Stable*",
-			"*\\Opera Software\\Opera GX Stable*",
-			"*\\Discord\\Local Storage*",
-			"*\\Discord\\leveldb*",
-			"*Electrum\\wallets*",
-			"*Bitcoin\\wallets*",
-			"*Ethereum\\keystore*",
-			"*Cookies*",
-			"*Login Data*",
-			"*Web Data*",
-			"*Local State*"
+			"*\\Google\\Chrome\\User Data\\*",
+			"*\\Microsoft\\Edge\\User Data\\*",
+			"*\\BraveSoftware\\Brave-Browser\\User Data\\*",
+			"*\\Opera Software\\Opera Stable\\*",
+			"*\\Opera Software\\Opera GX Stable\\*",
+			"*\\Vivaldi\\User Data\\*",
+			"*\\Chromium\\User Data\\*",
+			"*\\Mozilla\\Firefox\\Profiles\\*",
+			"*\\Waterfox\\Profiles\\*",
+			"*\\LibreWolf\\Profiles\\*",
+			"*\\Discord\\Local Storage\\*",
+			"*\\Discord\\leveldb\\*",
+			"*\\Electrum\\wallets\\*",
+			"*\\Bitcoin\\wallets\\*",
+			"*\\Ethereum\\keystore\\*",
+			"*\\Exodus\\exodus.wallet\\*",
+			"*\\Ledger Live\\*",
+			"*\\Trezor Suite\\*",
+			"*\\1Password\\*",
+			"*\\Bitwarden\\*",
+			"*\\LastPass\\*",
+			"*\\Dashlane\\*",
+			"*\\NordPass\\*",
+			"*\\Enpass\\*",
+			"*\\KeePass*",
+			"*.kdbx"
+		],
+		// Secrets without a single owning application: only a read followed by
+		// outbound traffic is judged, never the read alone.
+		"pswSecretPaths": [
+			"*\\.ssh\\id_*",
+			"*\\.ssh\\*_key",
+			"*\\.aws\\credentials",
+			"*\\.azure\\*",
+			"*\\.kube\\config",
+			"*\\.docker\\config.json",
+			"*\\.git-credentials",
+			"*\\.npmrc"
+		],
+		// Applications that own the stores above. Any other reader is a
+		// non-owner reader.
+		"pswOwnerImages": [
+			"*\\Google\\Chrome\\Application\\chrome.exe",
+			"*\\Microsoft\\Edge\\Application\\msedge.exe",
+			"*\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+			"*\\Opera Software\\Opera Stable\\opera.exe",
+			"*\\Opera Software\\Opera GX Stable\\opera.exe",
+			"*\\Vivaldi\\Application\\vivaldi.exe",
+			"*\\Chromium\\Application\\chrome.exe",
+			"*\\Mozilla Firefox\\firefox.exe",
+			"*\\Waterfox\\waterfox.exe",
+			"*\\LibreWolf\\librewolf.exe",
+			"*\\Discord\\*.exe",
+			"*\\DiscordPTB\\*.exe",
+			"*\\DiscordCanary\\*.exe",
+			"*\\Electrum\\*.exe",
+			"*\\Exodus\\*.exe",
+			"*\\Ledger Live\\*.exe",
+			"*\\Trezor Suite\\*.exe",
+			"*\\1Password\\*.exe",
+			"*\\Bitwarden\\*.exe",
+			"*\\LastPass\\*.exe",
+			"*\\Dashlane\\*.exe",
+			"*\\NordPass\\*.exe",
+			"*\\Enpass\\*.exe",
+			"*\\KeePass*.exe",
+			"*\\KeePassXC\\*.exe"
 		],
 		// System and browser cache paths excluded from ransomware tripping (FP reduction)
 		"ransomSystemExclusions": [
@@ -4881,10 +4935,12 @@
 		], // FILE_COPY_WRITE_READ
 
 		//
-		//
-		// PSW Stealer: credential file full-read + outbound network connect.
-		// A process that reads credential databases and then connects out
-		// is exfiltrating stolen data. No destructive op needed.
+		// PSW Stealer: credential store reads and read-then-connect.
+		// The stores have owning applications (pswOwnerImages): a read by any
+		// other process is a verdict on its own (1c-1f), because the data is
+		// already in the process. Reads followed by an outbound connection are
+		// correlated for everyone else (2a-2b); secrets without an owner
+		// (pswSecretPaths) are only judged that way (1g-1h).
 		//
 		"PSW_CREDENTIAL_ACCESS": [
 
@@ -4946,14 +5002,353 @@
 				}
 			},
 
-			// 2a) Outbound network connect - abstractPath available
+			// 1c) A reader that is not the store's owner has the credentials in
+			// its process already, so act on the read instead of waiting for a
+			// connection. Company-whitelisted vendors are exempt.
+			{
+				"eventType": "LLE_FILE_DATA_READ_FULL",
+				"rule": {
+					"name": "PswNonOwnerCredRead",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "?*",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswCredPaths",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "and",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.pswOwnerImages",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.pswOwnerImages",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_PSW_STEALER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.pswEventBaseType.MLE_PSW_STEALER" },
+							{ "name": "threatName", "value": "Trojan.Win32.PSWStealer" },
+							{ "name": "threatType", "value": "PSW_STEALER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
+							{ "name": "should_trust_company_whitelist", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			// 1d) The same when the abstract path is missing (raw path only).
+			{
+				"eventType": "LLE_FILE_DATA_READ_FULL",
+				"rule": {
+					"name": "PswNonOwnerCredReadRaw",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "!imatch",
+								"pattern": "?*",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswCredPaths",
+								"args": [ "@event.file.rawPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.pswOwnerImages",
+								"args": [ "@event.process.imageFile.rawPath" ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									}
+								]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_PSW_STEALER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.pswEventBaseType.MLE_PSW_STEALER" },
+							{ "name": "threatName", "value": "Trojan.Win32.PSWStealer" },
+							{ "name": "threatType", "value": "PSW_STEALER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_company_whitelist", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			// 1e) Memory-mapped variant of the non-owner read.
+			{
+				"eventType": "LLE_FILE_MAP_READ",
+				"rule": {
+					"name": "PswNonOwnerCredMapRead",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "?*",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswCredPaths",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "and",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.pswOwnerImages",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.pswOwnerImages",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_PSW_STEALER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.pswEventBaseType.MLE_PSW_STEALER" },
+							{ "name": "threatName", "value": "Trojan.Win32.PSWStealer" },
+							{ "name": "threatType", "value": "PSW_STEALER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
+							{ "name": "should_trust_company_whitelist", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			// 1f) Memory-mapped variant with the raw path only.
+			{
+				"eventType": "LLE_FILE_MAP_READ",
+				"rule": {
+					"name": "PswNonOwnerCredMapReadRaw",
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "!imatch",
+								"pattern": "?*",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswCredPaths",
+								"args": [ "@event.file.rawPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.pswOwnerImages",
+								"args": [ "@event.process.imageFile.rawPath" ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.rawPath" ]
+									}
+								]
+							}
+						]
+					},
+					"createEvent": {
+						"eventType": "MLE_PSW_STEALER",
+						"destination": "OUT",
+						"clone": false,
+						"data": [
+							{ "name": "baseType", "value": "@const.pswEventBaseType.MLE_PSW_STEALER" },
+							{ "name": "threatName", "value": "Trojan.Win32.PSWStealer" },
+							{ "name": "threatType", "value": "PSW_STEALER" },
+							{ "name": "verdict", "value": 2 },
+							{ "name": "flsVerdict", "value": 2 },
+							{ "name": "process", "value": "@event.process" },
+							{ "name": "processes", "value": "@event.processes" },
+							{ "name": "file", "value": "@event.file" },
+							{ "name": "time", "value": "@event.time" },
+							{ "name": "tickTime", "value": "@event.tickTime" },
+							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "should_trust_company_whitelist", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						]
+					}
+				}
+			},
+			// 1g) Secrets (SSH keys, cloud credentials) feed the same
+			// read-then-connect correlation; a read alone is not judged.
+			{
+				"eventType": "LLE_FILE_DATA_READ_FULL",
+				"rule": {
+					"name": "PswSecretReadContext",
+					"condition": {
+						"$operation": "or",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswSecretPaths",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswSecretPaths",
+								"args": [ "@event.file.rawPath" ]
+							}
+						]
+					},
+					"saveContext": {
+						"basket": "@const.pswBasket.pswCredRead",
+						"key": "@event.process.id",
+						"group": "@event.process.id",
+						"lifetime": 600000,
+						"data": { "file": "@event.file" }
+					}
+				}
+			},
+			// 1h) The same for a memory-mapped read of a secret.
+			{
+				"eventType": "LLE_FILE_MAP_READ",
+				"rule": {
+					"name": "PswSecretMapReadContext",
+					"condition": {
+						"$operation": "or",
+						"args": [
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswSecretPaths",
+								"args": [ "@event.file.abstractPath" ]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "@const.pswSecretPaths",
+								"args": [ "@event.file.rawPath" ]
+							}
+						]
+					},
+					"saveContext": {
+						"basket": "@const.pswBasket.pswCredRead",
+						"key": "@event.process.id",
+						"group": "@event.process.id",
+						"lifetime": 600000,
+						"data": { "file": "@event.file" }
+					}
+				}
+			},
+
+			// 2a) Outbound network connect - abstractPath available. The store's
+			// own application is not judged here (its reads are normal).
 			{
 				"eventType": "LLE_NETWORK_CONNECT_OUT",
 				"rule": {
 					"condition": {
-						"$operation": "imatch",
-						"pattern": "?*",
-						"args": [ "@event.process.imageFile.abstractPath" ]
+						"$operation": "and",
+						"args": [
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.abstractPath" ] },
+							{
+								"$operation": "and",
+								"args": [
+									{ "$operation": "!imatch", "pattern": "@const.pswOwnerImages", "args": [ "@event.process.imageFile.abstractPath" ] },
+									{ "$operation": "!imatch", "pattern": "@const.pswOwnerImages", "args": [ "@event.process.imageFile.rawPath" ] }
+								]
+							}
+						]
 					},
 					"loadContext": {
 						"basket": "@const.pswBasket.pswCredRead",
@@ -4981,9 +5376,11 @@
 				"eventType": "LLE_NETWORK_CONNECT_OUT",
 				"rule": {
 					"condition": {
-						"$operation": "!imatch",
-						"pattern": "?*",
-						"args": [ "@event.process.imageFile.abstractPath" ]
+						"$operation": "and",
+						"args": [
+							{ "$operation": "!imatch", "pattern": "?*", "args": [ "@event.process.imageFile.abstractPath" ] },
+							{ "$operation": "!imatch", "pattern": "@const.pswOwnerImages", "args": [ "@event.process.imageFile.rawPath" ] }
+						]
 					},
 					"loadContext": {
 						"basket": "@const.pswBasket.pswCredRead",
