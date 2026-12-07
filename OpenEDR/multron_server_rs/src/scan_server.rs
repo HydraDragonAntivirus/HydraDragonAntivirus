@@ -1131,10 +1131,6 @@ impl<T: Clone + Send + 'static> SwrCache<T> {
         }
     }
 
-    fn prime(&self, v: T) {
-        *self.value.lock().unwrap() = Some((std::time::Instant::now(), v));
-    }
-
     fn get(
         &'static self,
         server: &Arc<ScanServer>,

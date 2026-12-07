@@ -334,10 +334,8 @@ pub struct UrlSighting {
 pub struct BlacklistHit {
     pub url: String,
     pub host: String,
-    pub scope: String,
     pub threat: String,
     pub note: String,
-    pub analyst: String,
 }
 
 #[derive(Default)]
@@ -410,14 +408,12 @@ fn build_blacklist_index(entries: &[UrlInsight]) -> BlacklistIndex {
         let hit = BlacklistHit {
             url: e.url.clone(),
             host: host_lower.clone(),
-            scope: scope.clone(),
             threat: e
                 .human_threat
                 .clone()
                 .or_else(|| e.threat.clone())
                 .unwrap_or_else(|| "URL.AnalystBlacklist".to_string()),
             note: e.human_note.clone(),
-            analyst: e.analyst.clone(),
         };
         let norm_url = normalize_url_key(&e.url);
         idx.urls.insert(norm_url, hit.clone());
@@ -855,29 +851,6 @@ pub fn record_from_telemetry(
     });
 }
 
-/// One URL scan result. Not on the archive server (it only mirrors) and not in tests.
-pub fn record(
-    url: &str,
-    host: &str,
-    verdict: &str,
-    threat: Option<&str>,
-    reason: &str,
-    score: u32,
-    liveness: &str,
-) {
-    record_detailed(UrlSighting {
-        url: url.to_string(),
-        host: host.to_string(),
-        verdict: verdict.to_string(),
-        threat: threat.map(str::to_string),
-        reason: reason.to_string(),
-        score,
-        liveness: liveness.to_string(),
-        source: "url_scan".to_string(),
-        ..Default::default()
-    });
-}
-
 fn append(entry: &UrlInsight) {
     if let Ok(line) = serde_json::to_string(entry) {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -892,6 +865,7 @@ fn append(entry: &UrlInsight) {
 
 /// Analyst verdict for a listed URL; an empty `verdict` removes the review (the engine
 /// verdict applies again).
+#[cfg(test)]
 pub fn review(
     url: &str,
     verdict: &str,

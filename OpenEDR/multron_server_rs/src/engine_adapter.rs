@@ -1684,15 +1684,6 @@ impl EngineAdapter {
         (category, is_xorfilter, wanted)
     }
 
-    fn keep_category_and_wanted(
-        &self,
-        data: &[u8],
-        res: &ResultMessage,
-        name: &str,
-    ) -> (&'static str, bool, bool) {
-        self.keep_category_and_wanted_meta(name, data.len() as u64, is_pe_or_apk(data, name), res)
-    }
-
     fn try_reserve_keep_bytes(&self, len: usize) -> bool {
         let mut cur = self.keep_queued_bytes.load(Ordering::Relaxed);
         loop {
@@ -1799,6 +1790,7 @@ impl EngineAdapter {
     /// `suspicious/`, `malicious/`, `clean/`, each as `<SHA256>_<name>`. Clean files use
     /// their own quota (`--keep-clean-gb`), the rest share `--keep-unknown-gb`.
     /// When disk space is low, incoming files are automatically compressed using LZMA2 maximum preset (.xz).
+    #[cfg(test)]
     fn keep_or_remove(
         &self,
         temp: Option<&Path>,
