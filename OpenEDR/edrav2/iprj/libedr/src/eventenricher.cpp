@@ -119,6 +119,36 @@ namespace {
 		return cNext == '\\' || cNext == '/';
 	}
 
+	const std::string& GetOwnDataDirLower()
+	{
+		static const std::string s_dir = []() {
+			wchar_t szProgramData[MAX_PATH] = L"";
+			DWORD nLen = ::GetEnvironmentVariableW(L"ProgramData", szProgramData, MAX_PATH);
+			std::string sBase = (nLen > 0 && nLen < MAX_PATH)
+				? string::convertWCharToUtf8(std::wstring(szProgramData, nLen))
+				: std::string("C:\\ProgramData");
+			while (!sBase.empty() && (sBase.back() == '\\' || sBase.back() == '/'))
+				sBase.pop_back();
+			std::string sDir = sBase + "\\edrsvc";
+			for (char& c : sDir)
+				c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+			return sDir;
+		}();
+
+		return s_dir;
+	}
+
+	bool IsPathUnderOwnDataDir(const std::string& sLowerPath)
+	{
+		const std::string& sDir = GetOwnDataDirLower();
+		if (sDir.empty() || sLowerPath.size() <= sDir.size())
+			return false;
+		if (sLowerPath.compare(0, sDir.size(), sDir) != 0)
+			return false;
+		const char cNext = sLowerPath[sDir.size()];
+		return cNext == '\\' || cNext == '/';
+	}
+
 	//
 	// True when `sLowerPath` sits under a Windows OS system or Inbox/Store
 	// component directory whose passive reads/loads should not flood scanning.
@@ -129,6 +159,7 @@ namespace {
 			"c:\\windows\\system32\\",
 			"c:\\windows\\syswow64\\",
 			"c:\\windows\\winsxs\\",
+			"c:\\windows\\assembly\\",
 			"c:\\windows\\microsoft.net\\",
 			"c:\\windows\\systemapps\\",
 			"c:\\windows\\shellcomponents\\",
@@ -1998,6 +2029,8 @@ namespace {
 
 					bool modFlsClean = true;
 					bool modViruskovClean = true;
+					bool modEvaluatedNonClean = false;
+					int modCachedVerdict = 0;
 
 					bool forceScanAll = s_scanAllModulesIndiscriminately.load(std::memory_order_relaxed);
 					bool shouldDeepScan = forceScanAll || (!isSystemDll && !isOwnModule);
@@ -2007,6 +2040,7 @@ namespace {
 						StageTimer stScan(c_stModScan);
 						DetectionNotifier::CloudScanDetail modDetail;
 						int cachedVerdict = DetectionNotifier::getCachedFileVerdict(modPath, &modDetail);
+						modCachedVerdict = cachedVerdict;
 						if (isUnknownVerdict(cachedVerdict))
 						{
 							AsyncRescanAndQuarantine(modPath, nPid, false);
@@ -2015,7 +2049,10 @@ namespace {
 							const bool bNotEvaluatedYet =
 								(cachedVerdict == 0 && modDetail.sFls.empty() && modDetail.sViruskov.empty());
 							if (!bNotEvaluatedYet)
+							{
 								res.hasEvaluatedUnknownDll = true;
+								modEvaluatedNonClean = true;
+							}
 						}
 						else
 						{
@@ -2023,7 +2060,10 @@ namespace {
 							modFlsClean = (modDetail.sFls == "Safe") || (modDetail.sFls.empty() && cachedVerdict == cleanVal);
 							modViruskovClean = (modDetail.sViruskov == "Clean") || (modDetail.sViruskov.empty() && cachedVerdict == cleanVal);
 							if (!modFlsClean || !modViruskovClean)
+							{
 								res.hasEvaluatedUnknownDll = true;
+								modEvaluatedNonClean = true;
+							}
 						}
 						if (!modFlsClean)
 						{
@@ -2053,24 +2093,34 @@ namespace {
 							",Start:" + startFunc + "]");
 					}
 
-					// Loader Candidate Detection
-					if (s_enableDotNetLoaderDetection.load(std::memory_order_relaxed))
+					// Loader Candidate Detection: only flag native hosts (!mainIsNet) that load an
+					// untrusted, evaluated non-clean .NET module. Normal managed apps, NGEN (.ni.dll),
+					// Microsoft/trusted-signed modules, and standard Python.NET hosting bridges are excluded.
+					const bool isNgenImage = modNameLower.size() > 7
+						&& modNameLower.compare(modNameLower.size() - 7, 7, ".ni.dll") == 0;
+					const bool isPythonNetBridge = (modNameLower == "clrloader.dll" || modNameLower == "python.runtime.dll")
+						&& modCachedVerdict != 2 && modCachedVerdict != 3;
+					if (s_enableDotNetLoaderDetection.load(std::memory_order_relaxed)
+						&& !mainIsNet
+						&& modIsNet
+						&& !isSystemDll
+						&& !isOwnModule
+						&& !isModTrusted
+						&& modEvaluatedNonClean
+						&& !isNgenImage
+						&& !isPythonNetBridge)
 					{
-						if (modIsNet)
-						{
-							bool nameSimilar = MegaDumperNet::HasNameSimilarity(sProcName, modName);
-							bool isNonSystem = !IsWindowsOsComponentPath(modLower);
+						bool nameSimilar = MegaDumperNet::HasNameSimilarity(sProcName, modName);
 
-							if (nameSimilar)
-							{
-								primaryNetDllPath = modPath;
-								primaryNetDllName = modName;
-							}
-							else if (isNonSystem && primaryNetDllPath.empty())
-							{
-								primaryNetDllPath = modPath;
-								primaryNetDllName = modName;
-							}
+						if (nameSimilar)
+						{
+							primaryNetDllPath = modPath;
+							primaryNetDllName = modName;
+						}
+						else if (primaryNetDllPath.empty())
+						{
+							primaryNetDllPath = modPath;
+							primaryNetDllName = modName;
 						}
 					}
 				} while (::Module32NextW(hSnap, &me));
@@ -4184,6 +4234,14 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 {
 	if (dos.empty())
 		return true;
+	{
+		std::string sLowerDosCheck = dos;
+		for (auto& c : sLowerDosCheck)
+			c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+		if (DriverPortHips::IsPathUnderOwnInstallDir(sLowerDosCheck)
+			|| DriverPortHips::IsPathUnderOwnDataDir(sLowerDosCheck))
+			return true;
+	}
 	// Nothing on disk: already quarantined (sync path, or an earlier rescan).
 	if (::GetFileAttributesW(Widen(dos).c_str()) == INVALID_FILE_ATTRIBUTES)
 		return true;
@@ -5426,7 +5484,7 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 		// This is a path-prefix exclusion: anything dropped into our own install
 		// directory is not scanned. The directory is expected to be admin-writable
 		// only, the same assumption the driver's hook-exclude rules already make.
-		if (IsPathUnderOwnInstallDir(lowerDos))
+		if (IsPathUnderOwnInstallDir(lowerDos) || IsPathUnderOwnDataDir(lowerDos))
 			continue;
 
 		if (!isProc && eEventType == Event::LLE_FILE_DELETE)

@@ -149,13 +149,27 @@ pub fn is_loopback_flow_of_image_under(
     if !is_loopback_ip(src_ip) || !is_loopback_ip(dst_ip) {
         return false;
     }
-    if image_path.is_empty() || install_root.as_os_str().is_empty() {
+    is_image_under_dir(image_path, install_root)
+}
+
+fn is_image_under_dir(image_path: &str, root_dir: &std::path::Path) -> bool {
+    if image_path.is_empty() || root_dir.as_os_str().is_empty() {
         return false;
     }
     let image = std::path::PathBuf::from(image_path.to_lowercase());
-    let root = std::path::PathBuf::from(install_root.to_string_lossy().to_lowercase());
+    let root = std::path::PathBuf::from(root_dir.to_string_lossy().to_lowercase());
     // Component-wise: "...\OpenEDR-evil\x.exe" is not under "...\OpenEDR".
     image.starts_with(&root)
+}
+
+/// True when `image_path` resolves under the product install directory
+/// (`edrsvc.exe`, `edrgui.exe`, etc.). Used to keep the EDR service's own
+/// cloud lookups and DNS queries out of network flow telemetry.
+pub fn is_own_install_image(image_path: &str) -> bool {
+    let Some(root) = own_install_root() else {
+        return false;
+    };
+    is_image_under_dir(image_path, root)
 }
 
 /// The product's own loopback traffic (edrsvc.exe <-> edrgui.exe and the other

@@ -3828,7 +3828,8 @@ impl FirewallEngine {
                                     }
 
                                     if let Some(ref parsed_info) = decision_info {
-                                        if outbound && pid != 0 {
+                                        let is_self_pid = pid != 0 && pid == std::process::id();
+                                        if outbound && pid != 0 && !is_self_pid {
                                             // NET_EVENT records observed network activity only.
                                             if !notified_pids.contains(&pid) {
                                                 let msg = format!(
@@ -3865,7 +3866,7 @@ impl FirewallEngine {
                                             }
                                         }
 
-                                        let emit_outbound_flow = outbound && pid != 0;
+                                        let emit_outbound_flow = outbound && pid != 0 && !is_self_pid;
                                         let emit_inbound_ja3s = !outbound && parsed_info.ja3s.is_some();
                                         if emit_outbound_flow || emit_inbound_ja3s {
                                             // ML Flow Telemetry: Stream remote IP, port, protocol, DNS, URL, JA3, JA3S to VirusKov
@@ -3883,14 +3884,16 @@ impl FirewallEngine {
                                                 } else {
                                                     String::new()
                                                 };
-                                                // The product's own loopback chatter (edrsvc.exe <->
-                                                // edrgui.exe ...) is the bulk of the flows and has no
-                                                // detection value: it is not sent.
-                                                if !crate::edr_feedback::is_own_loopback_flow(
-                                                    &parsed_info.src_ip,
-                                                    &parsed_info.dst_ip,
-                                                    &p_path,
-                                                ) {
+                                                // Own service traffic (edrsvc.exe <-> VirusKov/FLS cloud, DNS queries,
+                                                // and loopback IPC) has no detection value and generates telemetry noise.
+                                                if !is_self_pid
+                                                    && !crate::edr_feedback::is_own_install_image(&p_path)
+                                                    && !crate::edr_feedback::is_own_loopback_flow(
+                                                        &parsed_info.src_ip,
+                                                        &parsed_info.dst_ip,
+                                                        &p_path,
+                                                    )
+                                                {
                                                 let proc_name = std::path::Path::new(&p_path)
                                                     .file_name()
                                                     .and_then(|s| s.to_str())

@@ -4578,7 +4578,6 @@
 			"*.scr",
 			"*.pif",
 			"*.cpl",
-			"*.iso",
 			"*.img",
 			"*.vhd",
 			"*.vhdx"
@@ -8516,6 +8515,25 @@
 							{
 								"$operation": "!equal",
 								"args": [ "@event.process.isTrustedAccordingToCertificate", true ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
 							}
 						]
 					},
@@ -8530,8 +8548,8 @@
 						{ "name": "time", "value": "@event.time" },
 						{ "name": "tickTime", "value": "@event.tickTime" },
 						{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
-						{ "name": "should_trust_viruskov_cloud", "value": false },
-						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						{ "name": "should_trust_viruskov_cloud", "value": true },
+						{ "name": "should_trust_comodo_fls_cloud", "value": true }
 					]
 				}
 			}
@@ -8560,6 +8578,25 @@
 							{
 								"$operation": "!equal",
 								"args": [ "@event.process.isTrustedAccordingToCertificate", true ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
 							}
 						]
 					},
@@ -8574,8 +8611,8 @@
 						{ "name": "time", "value": "@event.time" },
 						{ "name": "tickTime", "value": "@event.tickTime" },
 						{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
-						{ "name": "should_trust_viruskov_cloud", "value": false },
-						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						{ "name": "should_trust_viruskov_cloud", "value": true },
+						{ "name": "should_trust_comodo_fls_cloud", "value": true }
 					]
 				}
 			}
@@ -8604,6 +8641,25 @@
 							{
 								"$operation": "!equal",
 								"args": [ "@event.process.isTrustedAccordingToCertificate", true ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
 							}
 						]
 					},
@@ -8618,8 +8674,8 @@
 						{ "name": "time", "value": "@event.time" },
 						{ "name": "tickTime", "value": "@event.tickTime" },
 						{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
-						{ "name": "should_trust_viruskov_cloud", "value": false },
-						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						{ "name": "should_trust_viruskov_cloud", "value": true },
+						{ "name": "should_trust_comodo_fls_cloud", "value": true }
 					]
 				}
 			}
@@ -8649,6 +8705,25 @@
 								"$operation": "imatch",
 								"pattern": "@const.godmodeRegDetails",
 								"args": [ "@event.registry.data" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
 							}
 						]
 					},
@@ -8663,8 +8738,8 @@
 						{ "name": "time", "value": "@event.time" },
 						{ "name": "tickTime", "value": "@event.tickTime" },
 						{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
-						{ "name": "should_trust_viruskov_cloud", "value": false },
-						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						{ "name": "should_trust_viruskov_cloud", "value": true },
+						{ "name": "should_trust_comodo_fls_cloud", "value": true }
 					]
 				}
 			}
@@ -8694,6 +8769,25 @@
 								"$operation": "imatch",
 								"pattern": "@const.godmodeRegDetails",
 								"args": [ "@event.registry.data" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "!imatch",
+										"pattern": "@const.trustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.untrustedSecurityCallers",
+										"args": [ "@event.process.imageFile.abstractPath" ]
+									}
+								]
 							}
 						]
 					},
@@ -8708,8 +8802,8 @@
 						{ "name": "time", "value": "@event.time" },
 						{ "name": "tickTime", "value": "@event.tickTime" },
 						{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
-						{ "name": "should_trust_viruskov_cloud", "value": false },
-						{ "name": "should_trust_comodo_fls_cloud", "value": false }
+						{ "name": "should_trust_viruskov_cloud", "value": true },
+						{ "name": "should_trust_comodo_fls_cloud", "value": true }
 					]
 				}
 			}
@@ -9039,6 +9133,10 @@
 										]
 									}
 								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
 							}
 						]
 					},
@@ -9056,8 +9154,8 @@
 							{ "name": "registryDeleteTarget", "value": "@event.registry.abstractPath" },
 							{ "name": "registryDeleteTargetRaw", "value": "@event.registry.rawPath" },
 							{ "name": "registry", "value": "@event.registry" },
-							{ "name": "should_trust_viruskov_cloud", "value": false },
-							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]
 					}
 				}
@@ -9122,6 +9220,10 @@
 										]
 									}
 								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
 							}
 						]
 					},
@@ -9187,6 +9289,10 @@
 										]
 									}
 								]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
 							}
 						]
 					},
@@ -9201,8 +9307,8 @@
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.file.abstractPath" },
-							{ "name": "should_trust_viruskov_cloud", "value": false },
-							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]
 					}
 				}
@@ -9571,6 +9677,19 @@
 								"args": [ "@event.process.hasEvaluatedUnknownDll", true ]
 							},
 							{
+								"$operation": "!equal",
+								"args": [ "@event.process.isTrusted", true ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": [
+									"*\\clrloader.dll",
+									"*\\python.runtime.dll",
+									"*.ni.dll"
+								],
+								"args": [ "@event.process.loaderTargetDll" ]
+							},
+							{
 								"$operation": "or",
 								"args": [
 									{
@@ -9609,8 +9728,8 @@
 							{ "name": "startFunction", "value": "@event.process.loaderStartFunction" },
 							{ "name": "dllAttackChain", "value": "@event.process.dllAttackChain" },
 							{ "name": "dllMapping", "value": "@event.process.dllMapping" },
-							{ "name": "should_trust_viruskov_cloud", "value": false },
-							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+							{ "name": "should_trust_viruskov_cloud", "value": true },
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]
 					}
 				}
@@ -9666,6 +9785,22 @@
 								"$operation": "!imatch",
 								"pattern": "@const.driverSelfPaths",
 								"args": [ "@event.process.imageFile.rawPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": [
+									"*\\program files\\windhawk\\windhawk.exe",
+									"*\\program files (x86)\\windhawk\\windhawk.exe"
+								],
+								"args": [ "@event.process.imageFile.rawPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": [
+									"*\\program files\\windhawk\\windhawk.exe",
+									"*\\program files (x86)\\windhawk\\windhawk.exe"
+								],
+								"args": [ "@event.process.imageFile.abstractPath" ]
 							}
 						]
 					},
@@ -9686,7 +9821,7 @@
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "should_trust_viruskov_cloud", "value": true },
-							{ "name": "should_trust_comodo_fls_cloud", "value": false }
+							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]
 					}
 				}

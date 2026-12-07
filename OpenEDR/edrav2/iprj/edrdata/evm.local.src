@@ -376,6 +376,34 @@
 						{
 							"$operation": "!equal",
 							"args": [ "@event.process.parent.imageFile.verdict", "@const.verdict.SAFE" ]
+						},
+						{
+							"$operation": "!equal",
+							"args": [ "@event.process.imageFile.verdict", "@const.verdict.SAFE" ]
+						},
+						{
+							"$operation": "!equal",
+							"args": [ "@event.process.isTrusted", true ]
+						},
+						{
+							"$operation": "!imatch",
+							"pattern": [
+								"*\\windows\\system32\\*",
+								"%systemroot%\\system32\\*",
+								"*\\windows\\syswow64\\*",
+								"%systemroot%\\syswow64\\*"
+							],
+							"args": [ "@event.process.imageFile.abstractPath" ]
+						},
+						{
+							"$operation": "!imatch",
+							"pattern": [
+								"*\\windows\\system32\\*",
+								"%systemroot%\\system32\\*",
+								"*\\windows\\syswow64\\*",
+								"%systemroot%\\syswow64\\*"
+							],
+							"args": [ "@event.process.imageFile.rawPath" ]
 						}
 					]
 				},

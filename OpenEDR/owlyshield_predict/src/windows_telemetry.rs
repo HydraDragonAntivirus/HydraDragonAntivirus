@@ -1722,7 +1722,9 @@ mod win_impl {
                     && b[0].is_ascii_alphabetic()
                     && b[1] == b':'
                     && matches!(b[2], b'\\' | b'/');
-                let is_unc = disk_path.starts_with("\\\\");
+                let is_unc = disk_path.starts_with("\\\\")
+                    && !disk_path.starts_with("\\\\?\\")
+                    && !disk_path.starts_with("\\\\.\\");
                 if disk_path.contains('%') || (!is_drive && !is_unc) {
                     return None;
                 }

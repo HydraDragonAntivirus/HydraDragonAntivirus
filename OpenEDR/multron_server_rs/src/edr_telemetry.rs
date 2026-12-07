@@ -1643,8 +1643,25 @@ fn ingest_flows_with_lookup(
     store.add_flows(&batch.machine_id, &batch.flows);
 
     for flow in &batch.flows {
+        if flow.process_name.eq_ignore_ascii_case("edrsvc.exe") {
+            continue;
+        }
         if let Some((kind, hash, hit)) = tls_lookup(flow.ja3.as_deref(), flow.ja3s.as_deref()) {
-            let remote = format!("{}:{}", flow.dst_ip, flow.dst_port);
+            // Inbound JA3S flows record the local ephemeral port in dst_port and the remote
+            // server in src_ip:src_port. Resolve the true remote peer before emitting alerts.
+            let (remote_ip, remote_port) =
+                if kind == "JA3S" && flow.dst_port >= 49152 && flow.src_port > 0 && flow.src_port < 49152 {
+                    (flow.src_ip.as_str(), flow.src_port)
+                } else {
+                    (flow.dst_ip.as_str(), flow.dst_port)
+                };
+            if remote_ip == "127.0.0.1"
+                || remote_ip == "::1"
+                || remote_ip.starts_with("127.")
+            {
+                continue;
+            }
+            let remote = format!("{remote_ip}:{remote_port}");
             let rule_name = if hit.rule_name.starts_with("Server.") {
                 hit.rule_name.clone()
             } else {
@@ -1670,8 +1687,8 @@ fn ingest_flows_with_lookup(
                     "kind": kind,
                     "hash": hash,
                     "rule_name": hit.rule_name,
-                    "dst_ip": flow.dst_ip,
-                    "dst_port": flow.dst_port,
+                    "dst_ip": remote_ip,
+                    "dst_port": remote_port,
                     "hostname": flow.hostname,
                 }),
             );

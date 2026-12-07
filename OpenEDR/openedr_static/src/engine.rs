@@ -1880,12 +1880,11 @@ impl StaticEngine {
             };
         }
 
-        // 0.3 YARA rule source (a signature file, not a program). Rule files carry
-        // exactly the strings malware carries, so every content layer below
-        // (ClamAV, YARA, HydraSig, ML) would only produce false
-        // positives on them. Only reached after the hash layers and EICAR, so a
-        // known-bad hash is still caught. Strict: see `is_yara_rule_source`.
-        if detections.is_empty() && is_yara_rule_source(data, target_name) {
+        // 0.3 YARA rule source or compiled YARA binary ruleset (signature file,
+        // not a program). Rule files carry the exact strings/patterns malware
+        // carries, so every content layer below would only produce false
+        // positives on them. Only reached after hash layers and EICAR.
+        if detections.is_empty() && (is_yara_rule_source(data, target_name) || is_compiled_yara_rules(data)) {
             diagnostics::log("yara-rule-file", &format!("{target_name}: YARA rule source, content layers skipped"));
             return StaticScanReport {
                 target: target_name.to_string(),
@@ -2790,6 +2789,31 @@ pub fn is_yara_rule_source(data: &[u8], _name: &str) -> bool {
     let ast = yara_x_parser::ast::AST::from(yara_x_parser::Parser::new(text.as_bytes()));
     ast.errors().is_empty()
         && ast.items.iter().any(|i| matches!(i, yara_x_parser::ast::Item::Rule(_)))
+}
+
+const YARA_COMPILED_FILE_MAX: usize = 64 * 1024 * 1024;
+
+/// True for compiled YARA (`.yarac`) and YARA-X binary rule files whose byte
+/// arrays contain raw signature strings/hex patterns. Validated structurally by
+/// magic header (`YARAX` or classic `YARA` versioned binary) and the absence of
+/// any embedded PE image so an executable payload cannot smuggle past a spoofed
+/// header.
+pub fn is_compiled_yara_rules(data: &[u8]) -> bool {
+    if data.len() < 32 || data.len() > YARA_COMPILED_FILE_MAX {
+        return false;
+    }
+    if find_valid_embedded_pe(data).is_some() {
+        return false;
+    }
+    if data.starts_with(b"YARAX") {
+        let ver = u32::from_le_bytes([data[5], data[6], data[7], data[8]]);
+        return (1..=64).contains(&ver) || yara_x::Rules::deserialize(data).is_ok();
+    }
+    if data.starts_with(b"YARA") && data[4] != b'X' {
+        return ((1..=64).contains(&data[4]) && (1..=64).contains(&data[5]))
+            || (data[4] == 0 && (1..=64).contains(&data[5]));
+    }
+    false
 }
 
 fn find_valid_embedded_pe(data: &[u8]) -> Option<usize> {
