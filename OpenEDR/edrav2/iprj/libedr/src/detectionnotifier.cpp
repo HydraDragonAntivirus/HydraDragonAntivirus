@@ -4102,6 +4102,43 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 		return Dictionary({ {"results", vOut} });
 	}
 
+	if (vCommand == "createAnalysisReport")
+	{
+		typedef int32_t (*CreateAnalysisReportFn)(char*, uint32_t);
+		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		if (!hDll)
+			hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		if (!hDll)
+		{
+			return Dictionary({
+				{"ok", false},
+				{"error", "owlyshield_ransom.dll is not loaded"}
+			});
+		}
+		auto fnReport = reinterpret_cast<CreateAnalysisReportFn>(
+			::GetProcAddress(hDll, "owlyshield_dll_create_analysis_report"));
+		if (!fnReport)
+		{
+			return Dictionary({
+				{"ok", false},
+				{"error", "owlyshield_dll_create_analysis_report export not found"}
+			});
+		}
+		char szPath[1024] = {};
+		const int32_t rc = fnReport(szPath, static_cast<uint32_t>(sizeof(szPath)));
+		if (rc == 0 && szPath[0] != '\0')
+		{
+			return Dictionary({
+				{"ok", true},
+				{"path", std::string(szPath)}
+			});
+		}
+		return Dictionary({
+			{"ok", false},
+			{"error", "failed to create system analysis report"}
+		});
+	}
+
 	if (vCommand == "quarantineFile")
 	{
 		std::string sPath;

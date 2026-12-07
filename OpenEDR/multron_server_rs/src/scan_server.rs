@@ -2505,6 +2505,9 @@ fn record_result(
     // Only when the file is kept here (not dropped by the keep quota).
     if res.source == "scan"
         && crate::human_review::AUTO_QUEUE_VERDICTS.contains(&res.verdict.as_str())
+        && (!crate::engine_adapter::EngineAdapter::is_memory_dump_artifact(file_name)
+            || res.verdict == "malicious"
+            || res.verdict == "suspicious")
         && server.engine.is_kept_fast(&res.sha256)
     {
         let _ = server.threat_intel.reviews.enqueue(

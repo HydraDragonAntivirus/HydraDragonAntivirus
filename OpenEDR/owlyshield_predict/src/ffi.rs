@@ -1252,6 +1252,44 @@ pub unsafe extern "C" fn owlyshield_should_emulate_bytes(
     i32::from(reason.is_some())
 }
 
+/// Generates an on-demand FRST/HijackThis-style system analysis report, streams
+/// its summary telemetry to VirusKov cloud, and writes the UTF-8 report path
+/// into `out_path_utf8`. Returns 0 (`OWLY_OK`) on success, -1 on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owlyshield_dll_create_analysis_report(
+    out_path_utf8: *mut u8,
+    out_cap: u32,
+) -> i32 {
+    if out_path_utf8.is_null() || out_cap == 0 {
+        return -1;
+    }
+    unsafe { *out_path_utf8 = 0 };
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> i32 {
+        let report = crate::report::SystemReport::collect_standalone();
+        let path = match report.save_to_file() {
+            Ok(p) => p,
+            Err(e) => {
+                Logging::warning(&format!("[Report] Failed to save analysis report: {e}"));
+                return -1;
+            }
+        };
+        crate::edr_feedback::stream_system_report_async(&report);
+        let s = path.to_string_lossy();
+        let bytes = s.as_bytes();
+        let max_copy = (out_cap as usize).saturating_sub(1);
+        let mut len = bytes.len().min(max_copy);
+        while len > 0 && !s.is_char_boundary(len) {
+            len -= 1;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_path_utf8, len);
+            *out_path_utf8.add(len) = 0;
+        }
+        OWLY_OK
+    }));
+    res.unwrap_or(-1)
+}
+
 #[cfg(test)]
 mod quarantine_reason_tests {
     use super::*;

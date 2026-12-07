@@ -1299,6 +1299,10 @@ fn query_signer(app_path: &str) -> Option<SigInfo> {
     })
 }
 
+pub(crate) fn query_signer_for_report(app_path: &str) -> Option<SigInfo> {
+    query_signer(app_path)
+}
+
 pub struct AppManager {
     pub decisions: RwLock<HashMap<String, AppDecision>>,
     pub pending: RwLock<VecDeque<PendingApp>>,

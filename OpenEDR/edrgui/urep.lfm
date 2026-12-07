@@ -172,7 +172,7 @@ object RepForm: TRepForm
       Height = 28
       Top = 88
       Width = 176
-      Caption = 'Check running processes'
+      Caption = 'Create Analysis Report'
       Font.Name = 'Segoe UI'
       ParentFont = False
       TabOrder = 7

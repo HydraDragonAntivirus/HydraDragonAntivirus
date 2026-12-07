@@ -4931,6 +4931,39 @@ static bool dumpFileAddress(const std::wstring& sName, uint64_t& nAddr)
 	return pEnd != sName.c_str() + nStart;
 }
 
+static bool isShellcodeDumpFile(const std::wstring& sName)
+{
+	return _wcsnicmp(sName.c_str(), L"shellcode_", 10) == 0;
+}
+
+static bool isInjectionDumpReason(const std::string& sReason)
+{
+	std::string lower = sReason;
+	for (auto& c : lower) c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+	return lower.find("injection") != std::string::npos;
+}
+
+static bool isKnownJitHostImage(const std::string& sImage)
+{
+	if (sImage.empty())
+		return false;
+	const size_t pos = sImage.find_last_of("\\/");
+	std::string base = (pos == std::string::npos) ? sImage : sImage.substr(pos + 1);
+	for (auto& c : base) c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+	static const char* const kJitHosts[] = {
+		"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe",
+		"code.exe", "electron.exe", "node.exe", "java.exe", "javaw.exe", "dotnet.exe",
+		"powershell.exe", "pwsh.exe", "devenv.exe", "discord.exe", "teams.exe",
+		"ms-teams.exe", "slack.exe", "spotify.exe"
+	};
+	for (const char* host : kJitHosts)
+	{
+		if (base == host)
+			return true;
+	}
+	return false;
+}
+
 // Scans every file of one dump; returns how many were malicious or suspicious.
 // Images that are a genuine Windows module of the process - one the loader
 // mapped at that exact address from the Windows system directories - are
@@ -4945,8 +4978,10 @@ static int scanDump(const std::filesystem::path& dir, const Item& item, std::str
 {
 	fKilledOut = false;
 	const bool fScanSystem = DriverPortHips::s_dumpScanSystemModules.load(std::memory_order_relaxed);
+	const bool fSkipJitShellcode = !isInjectionDumpReason(item.sReason) && isKnownJitHostImage(item.sImage);
 	const auto systemModules = fScanSystem ? std::unordered_map<uint64_t, std::wstring>{} : loadedSystemModules(item.nPid);
 	size_t nSkipped = 0;
+	size_t nSkippedJitShellcode = 0;
 	std::vector<std::string> vFiles;
 	std::error_code ec;
 	for (auto it = std::filesystem::recursive_directory_iterator(dir, ec);
@@ -4954,8 +4989,14 @@ static int scanDump(const std::filesystem::path& dir, const Item& item, std::str
 	{
 		if (!it->is_regular_file(ec))
 			continue;
+		const std::wstring wName = it->path().filename().wstring();
+		if (fSkipJitShellcode && isShellcodeDumpFile(wName))
+		{
+			++nSkippedJitShellcode;
+			continue;
+		}
 		uint64_t nAddr = 0;
-		if (dumpFileAddress(it->path().filename().wstring(), nAddr))
+		if (dumpFileAddress(wName, nAddr))
 		{
 			auto itMod = systemModules.find(nAddr);
 			if (itMod != systemModules.end())
@@ -5030,7 +5071,8 @@ static int scanDump(const std::filesystem::path& dir, const Item& item, std::str
 
 	fKilledOut = fAlreadyKilled.load(std::memory_order_relaxed);
 	LOGLVL(Detailed, FMT("enricher: [DUMP] PID " << item.nPid << ": " << nSkipped
-		<< " loaded Windows module(s) skipped, " << vFiles.size() << " scanned"));
+		<< " loaded Windows module(s) skipped, " << nSkippedJitShellcode
+		<< " JIT shellcode dump(s) skipped, " << vFiles.size() << " scanned"));
 	return nMalicious.load(std::memory_order_relaxed);
 }
 

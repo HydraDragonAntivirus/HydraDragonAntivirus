@@ -60,12 +60,13 @@ type
     destructor Destroy; override;
   end;
 
-  { TProcRepThread - one-shot getProcessReputation fetch }
+  { TProcRepThread - one-shot createAnalysisReport RPC request }
 
   TProcRepThread = class(TThread)
   private
     FForm: TRepForm;
     FJson: string;
+    FHttpErr: string;
     procedure Render;
   protected
     procedure Execute; override;
@@ -976,17 +977,9 @@ var
 begin
   if FProcThread <> nil then
     Exit;
-  FRowsThisScan := 0;
-  if PendingCount > 0 then
-  begin
-    StatusLbl.Caption := IntToStr(PendingCount) +
-      ' detection(s) still awaiting action. Press Apply Actions first.';
-    Exit;
-  end;
-  ClearResults;
-  SummaryLbl.Caption := '';
+  ProcBtn.Enabled := False;
   ScanProgress.Style := pbstMarquee;
-  StatusLbl.Caption := 'Listing running processes...';
+  StatusLbl.Caption := 'Creating analysis report...';
   T := TProcRepThread.Create(Self);
   FProcThread := T;
   T.OnTerminate := @ProcWalkDone;
@@ -1007,73 +1000,72 @@ var
   Req, Resp: string;
 begin
   FJson := '';
+  FHttpErr := '';
   try
-    Req := '{"jsonrpc":"2.0","id":1,"method":"getProcessReputation","params":{}}';
-    if HttpPostJson(GUI_RPC_HOST, GUI_RPC_PORT, Req, Resp) then
-      FJson := Resp;
+    Req := '{"jsonrpc":"2.0","id":1,"method":"createAnalysisReport","params":{}}';
+    if HttpPostJson(GUI_RPC_HOST, GUI_RPC_PORT, Req, Resp, HTTP_SEND_TIMEOUT_MS, 90000) then
+      FJson := Resp
+    else
+      FHttpErr := HttpPostJsonLastError;
   except
-    FJson := '';
+    on E: Exception do
+    begin
+      FJson := '';
+      FHttpErr := E.Message;
+    end;
   end;
 end;
 
 procedure TProcRepThread.Render;
 var
   Frm: TRepForm;
-  j, arr, it, d: TJSONData;
-  i, v, pid, lv: Integer;
-  fp, fh, nm, raw: string;
+  j, d, resObj: TJSONData;
+  okFlag: Boolean;
+  reportPath, errMsg: string;
 begin
   Frm := FForm;
-  if (Frm = nil) or (FJson = '') then
+  if Frm = nil then
     Exit;
-  try
-    j := GetJSON(FJson);
-  except
+  if FJson = '' then
+  begin
+    if FHttpErr <> '' then
+      Frm.StatusLbl.Caption := 'Analysis report failed: ' + FHttpErr
+    else
+      Frm.StatusLbl.Caption := 'Analysis report failed: no response from service.';
     Exit;
   end;
   try
-    arr := j.FindPath('result.results');
-    if (arr = nil) or (arr.JSONType <> jtArray) then
-      Exit;
-    Frm.ResultsView.Items.BeginUpdate;
-    try
-      for i := 0 to arr.Count - 1 do
-      begin
-        it := arr.Items[i];
-        fp := '';
-        fh := '';
-        nm := '';
-        raw := '';
-        v := 3;
-        pid := 0;
-        d := it.FindPath('pid');
-        if d <> nil then
-          pid := d.AsInteger;
-        d := it.FindPath('path');
-        if d <> nil then
-          raw := d.AsString;
-        if Trim(raw) = '' then
-          Continue;
-        fp := raw;
-        if (pid > 0) and (fp <> '') then
-          fp := '[' + IntToStr(pid) + '] ' + fp;
-        d := it.FindPath('sha256');
-        if d <> nil then
-          fh := d.AsString;
-        d := it.FindPath('verdict');
-        if d <> nil then
-          v := d.AsInteger;
-        lv := LocalVerdictOf(it);
-        nm := LocalNameOf(it);
-        // Keyed by raw path (caption carries the pid prefix).
-        Frm.UpsertRow(raw, fp, fh, CloudText(v), LocalCellText(lv, nm),
-          FamilyText(lv, nm), v, lv);
-        Inc(Frm.FRowsThisScan);
-      end;
-    finally
-      Frm.ResultsView.Items.EndUpdate;
+    j := GetJSON(FJson);
+  except
+    Frm.StatusLbl.Caption := 'Analysis report failed: unreadable response.';
+    Exit;
+  end;
+  try
+    resObj := j.FindPath('result');
+    okFlag := False;
+    reportPath := '';
+    errMsg := '';
+    if resObj <> nil then
+    begin
+      d := resObj.FindPath('ok');
+      if d <> nil then
+        okFlag := d.AsBoolean;
+      d := resObj.FindPath('path');
+      if d <> nil then
+        reportPath := d.AsString;
+      d := resObj.FindPath('error');
+      if d <> nil then
+        errMsg := d.AsString;
     end;
-    Frm.RecountSummary;
+    if okFlag and (reportPath <> '') then
+    begin
+      Frm.StatusLbl.Caption := 'Analysis report saved: ' + reportPath;
+      OpenDocument(reportPath);
+    end
+    else if errMsg <> '' then
+      Frm.StatusLbl.Caption := 'Analysis report failed: ' + errMsg
+    else
+      Frm.StatusLbl.Caption := 'Analysis report failed.';
   finally
     j.Free;
   end;
@@ -1085,14 +1077,10 @@ var
 begin
   T := FProcThread;
   FProcThread := nil;
+  ScanProgress.Style := pbstNormal;
+  ProcBtn.Enabled := True;
   if T <> nil then
     T.Render;
-  ScanProgress.Style := pbstNormal;
-  StatusLbl.Caption := 'Done.';
-  SummaryLbl.Caption := Format(
-    'Malicious: %d   ·   Safe: %d   ·   Unknown: %d   ·   Failed: %d',
-    [FMali, FSafe, FUnk, FFail]);
-  ApplySummaryStyle(Self);
 end;
 
 // Malicious rows not yet handled (quarantined or ignored this session).

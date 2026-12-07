@@ -1646,8 +1646,17 @@ impl EngineAdapter {
         out
     }
 
+    pub(crate) fn is_memory_dump_artifact(name: &str) -> bool {
+        let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        let lower = base.to_ascii_lowercase();
+        (lower.starts_with("shellcode_") && lower.ends_with(".bin"))
+            || lower.starts_with("vdump_")
+            || lower.starts_with("rawdump_")
+    }
+
     fn keep_category_and_wanted_meta(
         &self,
+        name: &str,
         size: u64,
         pe_or_apk: bool,
         res: &ResultMessage,
@@ -1658,6 +1667,9 @@ impl EngineAdapter {
         let is_possible_clean = res.verdict == "possible_clean";
         let category = KeptFile::category_for_result(res);
         let is_xorfilter = category.starts_with("xorfilter_");
+        if Self::is_memory_dump_artifact(name) {
+            return (category, is_xorfilter, size > 0 && self.keep_threats && is_threat);
+        }
         let wanted = size > 0
             && (self.keep_all_unique.load(Ordering::Relaxed)
                 || (is_xorfilter && self.collect_xorfilter.load(Ordering::Relaxed))
@@ -1674,7 +1686,7 @@ impl EngineAdapter {
         res: &ResultMessage,
         name: &str,
     ) -> (&'static str, bool, bool) {
-        self.keep_category_and_wanted_meta(data.len() as u64, is_pe_or_apk(data, name), res)
+        self.keep_category_and_wanted_meta(name, data.len() as u64, is_pe_or_apk(data, name), res)
     }
 
     fn try_reserve_keep_bytes(&self, len: usize) -> bool {
@@ -1711,7 +1723,7 @@ impl EngineAdapter {
         let size = data.len() as u64;
         let pe_or_apk = is_pe_or_apk(data, name);
         let (category, is_xorfilter, wanted) =
-            self.keep_category_and_wanted_meta(size, pe_or_apk, res);
+            self.keep_category_and_wanted_meta(name, size, pe_or_apk, res);
         if !wanted
             || crate::archived::is_archived(sha, category)
             || crate::sample_deletions::blocks_storing(sha)
@@ -1813,7 +1825,7 @@ impl EngineAdapter {
         name: &str,
     ) {
         let (category, is_xorfilter, wanted) =
-            self.keep_category_and_wanted_meta(size, pe_or_apk, res);
+            self.keep_category_and_wanted_meta(name, size, pe_or_apk, res);
         // Moved by hand to an archive folder under this category (archived_dirs.json):
         // remembered there, never stored here again. Deleted on request: not again
         // either, unless the dashboard turned "never store deleted samples again" off.

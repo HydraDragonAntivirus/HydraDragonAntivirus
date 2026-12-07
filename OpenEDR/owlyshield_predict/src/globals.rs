@@ -78,6 +78,20 @@ pub fn report_dir() -> &'static Path {
         .expect("Globals not initialized")
 }
 
+/// Returns the configured report directory if initialized, otherwise a safe fallback path.
+pub fn report_dir_or_default() -> PathBuf {
+    if let Some(p) = REPORTS_PATH.get() {
+        return p.clone();
+    }
+    let program_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let pd = PathBuf::from(&program_data);
+    if pd.is_dir() {
+        pd.join("edrsvc").join("reports")
+    } else {
+        std::env::temp_dir().join("edrsvc_reports")
+    }
+}
+
 /// Shorthand to get config directory/path
 #[allow(dead_code)]
 pub fn config_path() -> &'static Path {

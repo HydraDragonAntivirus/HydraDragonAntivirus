@@ -227,6 +227,125 @@ pub fn compare_pe_headers(disk_bytes: &[u8], mem_bytes: &[u8]) -> Option<PeTampe
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeSectionInfo {
+    pub name: String,
+    pub virtual_address: u32,
+    pub virtual_size: u32,
+    pub raw_offset: u32,
+    pub raw_size: u32,
+    pub is_dotnet: bool,
+}
+
+/// Locates the primary executable code section (preferring the section containing
+/// `AddressOfEntryPoint`, falling back to the first `IMAGE_SCN_MEM_EXECUTE` section).
+pub fn find_primary_code_section(pe_bytes: &[u8]) -> Option<CodeSectionInfo> {
+    const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+    if pe_bytes.len() < 64 || le_u16(pe_bytes, 0)? != 0x5a4d {
+        return None;
+    }
+    let e_lfanew = le_u32(pe_bytes, 0x3c)? as usize;
+    if e_lfanew.checked_add(24)? > pe_bytes.len() || le_u32(pe_bytes, e_lfanew)? != 0x0000_4550 {
+        return None;
+    }
+    let coff = e_lfanew + 4;
+    let num_sections = le_u16(pe_bytes, coff + 2)? as usize;
+    let opt_size = le_u16(pe_bytes, coff + 16)? as usize;
+    let opt = coff + 20;
+    let sec_table = opt.checked_add(opt_size)?;
+    if opt + 20 > sec_table || sec_table > pe_bytes.len() {
+        return None;
+    }
+    let magic = le_u16(pe_bytes, opt)?;
+    let num_rva_off = match magic {
+        0x10b => opt + 92,
+        0x20b => opt + 108,
+        _ => return None,
+    };
+    let cli_off = match magic {
+        0x10b => opt + 208,
+        0x20b => opt + 224,
+        _ => return None,
+    };
+    let is_dotnet = if num_rva_off + 4 <= sec_table && cli_off + 8 <= sec_table {
+        let count = le_u32(pe_bytes, num_rva_off).unwrap_or(0);
+        count > 14 && le_u32(pe_bytes, cli_off).unwrap_or(0) != 0
+    } else {
+        false
+    };
+    let entry_rva = le_u32(pe_bytes, opt + 16)?;
+    let mut fallback: Option<CodeSectionInfo> = None;
+
+    for idx in 0..num_sections.min(96) {
+        let off = sec_table.checked_add(idx * 40)?;
+        if off + 40 > pe_bytes.len() {
+            break;
+        }
+        let name_raw = &pe_bytes[off..off + 8];
+        let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(8);
+        let name = String::from_utf8_lossy(&name_raw[..name_end]).into_owned();
+        let virtual_size = le_u32(pe_bytes, off + 8)?;
+        let virtual_address = le_u32(pe_bytes, off + 12)?;
+        let raw_size = le_u32(pe_bytes, off + 16)?;
+        let raw_offset = le_u32(pe_bytes, off + 20)?;
+        let chars = le_u32(pe_bytes, off + 36)?;
+        let info = CodeSectionInfo {
+            name,
+            virtual_address,
+            virtual_size,
+            raw_offset,
+            raw_size,
+            is_dotnet,
+        };
+        let span = virtual_size.max(raw_size);
+        if span > 0
+            && entry_rva >= virtual_address
+            && entry_rva < virtual_address.saturating_add(span)
+        {
+            return Some(info);
+        }
+        if fallback.is_none() && (chars & IMAGE_SCN_MEM_EXECUTE) != 0 && raw_size > 0 {
+            fallback = Some(info);
+        }
+    }
+    fallback
+}
+
+/// Compares the first bytes of the primary code section on disk vs memory.
+/// Tolerates small API hooks and isolated ASLR relocations while flagging bulk overwrites
+/// characteristic of module stomping or process hollowing.
+pub fn compare_code_section_entry(disk_code: &[u8], mem_code: &[u8]) -> Option<PeTamperingFinding> {
+    let n = disk_code.len().min(mem_code.len()).min(4096);
+    if n < 256 {
+        return None;
+    }
+    let mut diff_bytes = 0usize;
+    let mut diff_slots = 0usize;
+    let total_slots = (n + 7) / 8;
+    for chunk in (0..n).step_by(8) {
+        let end = (chunk + 8).min(n);
+        let mut slot_diff = 0usize;
+        for i in chunk..end {
+            if disk_code[i] != mem_code[i] {
+                slot_diff += 1;
+            }
+        }
+        if slot_diff > 0 {
+            diff_bytes += slot_diff;
+            diff_slots += 1;
+        }
+    }
+    if diff_bytes >= 64 && (diff_bytes * 100) / n > 20 {
+        return Some(PeTamperingFinding {
+            technique: "module_stomping_or_code_tamper".to_string(),
+            reason: format!(
+                "In-memory code section differs sharply from disk ({diff_bytes}/{n} bytes, {diff_slots}/{total_slots} qwords changed)"
+            ),
+        });
+    }
+    None
+}
+
 #[cfg(target_os = "windows")]
 mod win_impl {
     use super::*;
@@ -235,7 +354,7 @@ mod win_impl {
     use serde_json::{Value, json};
     use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
-    use std::io::Read;
+    use std::io::{Read, Seek, SeekFrom};
     use std::mem::{ManuallyDrop, size_of};
     use std::ptr::{null, null_mut};
     use std::sync::Mutex;
@@ -255,11 +374,20 @@ mod win_impl {
     use windows::Win32::System::Diagnostics::Etw::{
         CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_PROPERTIES,
     };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
+        TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
+    };
     use windows::Win32::System::EventLog::{
         EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION, EvtClose, EvtRender, EvtRenderEventXml,
         EvtSubscribe, EvtSubscribeActionDeliver, EvtSubscribeToFutureEvents,
     };
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Memory::{
+        MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+        PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READWRITE,
+        VirtualQueryEx,
+    };
     use windows::Win32::System::Ole::VariantClear;
     use windows::Win32::System::ProcessStatus::{EnumDeviceDrivers, GetDeviceDriverFileNameW};
     use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
@@ -1505,7 +1633,8 @@ mod win_impl {
             let disk_path =
                 crate::pe_hashes::normalize_windows_path(&resolved_path).unwrap_or(resolved_path);
 
-            let finding = unsafe { inspect_process_tampering(h_proc, f_nt_query, &disk_path) };
+            let finding =
+                unsafe { inspect_process_tampering(pid, h_proc, f_nt_query, &disk_path) };
             unsafe {
                 let _ = CloseHandle(h_proc);
             }
@@ -1528,6 +1657,7 @@ mod win_impl {
     }
 
     unsafe fn inspect_process_tampering(
+        pid: u32,
         h_proc: HANDLE,
         f_nt_query: FnNtQueryInfoProcess,
         disk_path: &str,
@@ -1608,7 +1738,195 @@ mod win_impl {
         if d_read < 128 {
             return None;
         }
-        compare_pe_headers(&disk_hdr[..d_read], &mem_hdr[..hdr_read])
+        if let Some(finding) = compare_pe_headers(&disk_hdr[..d_read], &mem_hdr[..hdr_read]) {
+            return Some(finding);
+        }
+
+        if let Some(sec) = find_primary_code_section(&disk_hdr[..d_read])
+            && !sec.is_dotnet
+            && sec.raw_size >= 512
+        {
+            let code_addr = img_base.saturating_add(sec.virtual_address as usize);
+            let mut mbi = MEMORY_BASIC_INFORMATION::default();
+            let qsz = unsafe {
+                VirtualQueryEx(
+                    h_proc,
+                    Some(code_addr as *const c_void),
+                    &mut mbi,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            if qsz > 0 {
+                if mbi.Type == MEM_PRIVATE {
+                    return Some(PeTamperingFinding {
+                        technique: "unbacked_image_code_section".to_string(),
+                        reason: format!(
+                            "Primary code section '{}' at {:#x} is MEM_PRIVATE instead of MEM_IMAGE",
+                            sec.name, code_addr
+                        ),
+                    });
+                }
+                let exec_mask = PAGE_EXECUTE.0
+                    | PAGE_EXECUTE_READ.0
+                    | PAGE_EXECUTE_READWRITE.0
+                    | PAGE_EXECUTE_WRITECOPY.0;
+                if (mbi.Protect.0 & exec_mask) == 0
+                    && (mbi.Protect == PAGE_NOACCESS || mbi.Protect == PAGE_READWRITE)
+                {
+                    return Some(PeTamperingFinding {
+                        technique: "non_executable_code_section_sleep_obfuscation".to_string(),
+                        reason: format!(
+                            "Primary code section '{}' at {:#x} has non-executable protection {:#x}",
+                            sec.name, code_addr, mbi.Protect.0
+                        ),
+                    });
+                }
+            }
+
+            let to_read = (sec.raw_size as usize).min(4096);
+            let mut disk_code = vec![0u8; to_read];
+            let mut mem_code = vec![0u8; to_read];
+            if disk_file.seek(SeekFrom::Start(sec.raw_offset as u64)).is_ok()
+                && disk_file.read_exact(&mut disk_code).is_ok()
+            {
+                let mut mem_read = 0usize;
+                if unsafe {
+                    ReadProcessMemory(
+                        h_proc,
+                        code_addr as *const c_void,
+                        mem_code.as_mut_ptr() as *mut c_void,
+                        to_read,
+                        Some(&mut mem_read),
+                    )
+                }
+                .as_bool()
+                    && mem_read >= 256
+                {
+                    if let Some(finding) =
+                        compare_code_section_entry(&disk_code[..mem_read], &mem_code[..mem_read])
+                    {
+                        return Some(finding);
+                    }
+                }
+            }
+        }
+
+        unsafe { inspect_loaded_dll_stomping(pid, h_proc, img_base) }
+    }
+
+    unsafe fn inspect_loaded_dll_stomping(
+        pid: u32,
+        h_proc: HANDLE,
+        main_img_base: usize,
+    ) -> Option<PeTamperingFinding> {
+        const MAX_DLLS_CHECKED: usize = 64;
+        let Ok(snap) =
+            (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) })
+        else {
+            return None;
+        };
+        let mut me = MODULEENTRY32W {
+            dwSize: size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut checked = 0usize;
+        let mut finding: Option<PeTamperingFinding> = None;
+
+        if unsafe { Module32FirstW(snap, &mut me) }.as_bool() {
+            loop {
+                if checked >= MAX_DLLS_CHECKED || finding.is_some() {
+                    break;
+                }
+                let mod_base = me.modBaseAddr as usize;
+                if mod_base != 0 && mod_base != main_img_base {
+                    let path_len = me
+                        .szExePath
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(me.szExePath.len());
+                    let dll_path = String::from_utf16_lossy(&me.szExePath[..path_len]);
+                    let lower = dll_path.to_ascii_lowercase();
+                    if lower.ends_with(".dll")
+                        && (lower.contains(r"\windows\system32\")
+                            || lower.contains(r"\windows\syswow64\"))
+                    {
+                        checked += 1;
+                        if let Some(f) = unsafe { check_single_dll_stomping(h_proc, mod_base, &dll_path) } {
+                            finding = Some(f);
+                            break;
+                        }
+                    }
+                }
+                if !unsafe { Module32NextW(snap, &mut me) }.as_bool() {
+                    break;
+                }
+            }
+        }
+
+        unsafe {
+            let _ = CloseHandle(snap);
+        }
+        finding
+    }
+
+    unsafe fn check_single_dll_stomping(
+        h_proc: HANDLE,
+        mod_base: usize,
+        dll_path: &str,
+    ) -> Option<PeTamperingFinding> {
+        let mut f = std::fs::File::open(dll_path).ok()?;
+        let mut disk_hdr = [0u8; 4096];
+        let d_read = f.read(&mut disk_hdr).ok()?;
+        if d_read < 128 {
+            return None;
+        }
+        let sec = find_primary_code_section(&disk_hdr[..d_read])?;
+        if sec.is_dotnet || sec.raw_size < 512 {
+            return None;
+        }
+        let code_addr = mod_base.saturating_add(sec.virtual_address as usize);
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let qsz = unsafe {
+            VirtualQueryEx(
+                h_proc,
+                Some(code_addr as *const c_void),
+                &mut mbi,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if qsz == 0 {
+            return None;
+        }
+        let is_suspicious_region =
+            mbi.Type == MEM_PRIVATE || (mbi.Protect.0 & PAGE_EXECUTE_READWRITE.0) != 0;
+        if !is_suspicious_region {
+            return None;
+        }
+        let to_read = (sec.raw_size as usize).min(4096);
+        let mut disk_code = vec![0u8; to_read];
+        let mut mem_code = vec![0u8; to_read];
+        f.seek(SeekFrom::Start(sec.raw_offset as u64)).ok()?;
+        f.read_exact(&mut disk_code).ok()?;
+        let mut mem_read = 0usize;
+        if !unsafe {
+            ReadProcessMemory(
+                h_proc,
+                code_addr as *const c_void,
+                mem_code.as_mut_ptr() as *mut c_void,
+                to_read,
+                Some(&mut mem_read),
+            )
+        }
+        .as_bool()
+            || mem_read < 256
+        {
+            return None;
+        }
+        compare_code_section_entry(&disk_code[..mem_read], &mem_code[..mem_read]).map(|mut f| {
+            f.technique = "dll_module_stomping".to_string();
+            f.reason = format!("{dll_path} ({}): {}", sec.name, f.reason);
+            f
+        })
     }
 }
 
@@ -1672,5 +1990,43 @@ mod tests {
             "pe_header_mismatch_hollowing_or_herpaderping"
         );
         assert!(finding.reason.contains("entry_point"));
+    }
+
+    #[test]
+    fn finds_code_section_and_detects_module_stomping() {
+        let mut pe = vec![0u8; 1024];
+        pe[0] = b'M';
+        pe[1] = b'Z';
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(&0x0000_4550u32.to_le_bytes());
+        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections
+        pe[0x94..0x96].copy_from_slice(&240u16.to_le_bytes()); // SizeOfOptionalHeader
+        let opt = 0x80 + 24;
+        pe[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+        pe[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // EntryPoint
+        pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+        let sec = opt + 240;
+        pe[sec..sec + 5].copy_from_slice(b".text");
+        pe[sec + 8..sec + 12].copy_from_slice(&0x2000u32.to_le_bytes()); // VirtualSize
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+        pe[sec + 16..sec + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // SizeOfRawData
+        pe[sec + 20..sec + 24].copy_from_slice(&0x400u32.to_le_bytes()); // PointerToRawData
+        pe[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+
+        let found = find_primary_code_section(&pe).expect("should locate .text");
+        assert_eq!(found.name, ".text");
+        assert_eq!(found.virtual_address, 0x1000);
+        assert_eq!(found.raw_offset, 0x400);
+        assert!(!found.is_dotnet);
+
+        let disk = vec![0x90u8; 4096];
+        let mut small_hook = disk.clone();
+        small_hook[0..8].copy_from_slice(&[0xE9, 1, 2, 3, 4, 0x90, 0x90, 0x90]);
+        assert_eq!(compare_code_section_entry(&disk, &small_hook), None);
+
+        let stomped = vec![0xCCu8; 4096];
+        let hit = compare_code_section_entry(&disk, &stomped)
+            .expect("should flag large code section overwrite");
+        assert_eq!(hit.technique, "module_stomping_or_code_tamper");
     }
 }
