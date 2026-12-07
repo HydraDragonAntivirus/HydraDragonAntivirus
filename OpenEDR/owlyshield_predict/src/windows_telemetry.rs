@@ -375,8 +375,8 @@ mod win_impl {
         CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_QUERY, EVENT_TRACE_PROPERTIES,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW,
-        TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
+        CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+        TH32CS_SNAPMODULE32,
     };
     use windows::Win32::System::EventLog::{
         EVT_HANDLE, EVT_SUBSCRIBE_NOTIFY_ACTION, EvtClose, EvtRender, EvtRenderEventXml,
@@ -1633,8 +1633,7 @@ mod win_impl {
             let disk_path =
                 crate::pe_hashes::normalize_windows_path(&resolved_path).unwrap_or(resolved_path);
 
-            let finding =
-                unsafe { inspect_process_tampering(pid, h_proc, f_nt_query, &disk_path) };
+            let finding = unsafe { inspect_process_tampering(pid, h_proc, f_nt_query, &disk_path) };
             unsafe {
                 let _ = CloseHandle(h_proc);
             }
@@ -1788,7 +1787,9 @@ mod win_impl {
             let to_read = (sec.raw_size as usize).min(4096);
             let mut disk_code = vec![0u8; to_read];
             let mut mem_code = vec![0u8; to_read];
-            if disk_file.seek(SeekFrom::Start(sec.raw_offset as u64)).is_ok()
+            if disk_file
+                .seek(SeekFrom::Start(sec.raw_offset as u64))
+                .is_ok()
                 && disk_file.read_exact(&mut disk_code).is_ok()
             {
                 let mut mem_read = 0usize;
@@ -1853,7 +1854,9 @@ mod win_impl {
                             || lower.contains(r"\windows\syswow64\"))
                     {
                         checked += 1;
-                        if let Some(f) = unsafe { check_single_dll_stomping(h_proc, mod_base, &dll_path) } {
+                        if let Some(f) =
+                            unsafe { check_single_dll_stomping(h_proc, mod_base, &dll_path) }
+                        {
                             finding = Some(f);
                             break;
                         }

@@ -324,13 +324,13 @@ impl SystemReport {
             }
         }
         let lower = trimmed.to_ascii_lowercase();
-        for ext in [".exe", ".dll", ".sys", ".scr", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".msi"] {
+        for ext in [
+            ".exe", ".dll", ".sys", ".scr", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".msi",
+        ] {
             if let Some(pos) = lower.find(ext) {
                 let end = pos + ext.len();
                 let next = trimmed.as_bytes().get(end).copied();
-                if next.is_none()
-                    || matches!(next, Some(b' ' | b'\t' | b',' | b';' | b'"'))
-                {
+                if next.is_none() || matches!(next, Some(b' ' | b'\t' | b',' | b';' | b'"')) {
                     return Some(trimmed[..end].trim().to_string());
                 }
             }
@@ -732,9 +732,9 @@ impl SystemReport {
             }
         }
 
-        if let Ok(ifeo) =
-            hk.open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options")
-        {
+        if let Ok(ifeo) = hk.open_subkey(
+            "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options",
+        ) {
             for app in ifeo.enum_keys().flatten() {
                 if let Ok(sub) = ifeo.open_subkey(&app) {
                     if let Some(dbg) = Self::read_reg_string_or_multi(&sub, "Debugger") {
@@ -791,8 +791,8 @@ impl SystemReport {
         use windows::Win32::System::Com::{
             CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
             CoInitializeSecurity, CoSetProxyBlanket, CoUninitialize, EOAC_NONE,
-            RPC_C_AUTHN_LEVEL_CALL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, VARIANT,
-            VT_BSTR,
+            RPC_C_AUTHN_LEVEL_CALL, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE,
+            VARIANT, VT_BSTR,
         };
         use windows::Win32::System::Ole::VariantClear;
         use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
@@ -922,14 +922,13 @@ impl SystemReport {
                 };
                 let name = wmi_bstr(obj, w!("Name")).unwrap_or_else(|| "Unnamed".into());
                 let (val, target_hint) = match cat {
-                    "WMI EventFilter" => (
-                        wmi_bstr(obj, w!("Query")).unwrap_or_default(),
-                        None,
-                    ),
+                    "WMI EventFilter" => (wmi_bstr(obj, w!("Query")).unwrap_or_default(), None),
                     "WMI CommandLineConsumer" => {
                         let exe = wmi_bstr(obj, w!("ExecutablePath")).unwrap_or_default();
                         let cmd = wmi_bstr(obj, w!("CommandLineTemplate")).unwrap_or_default();
-                        let hint = (!exe.is_empty()).then_some(exe.clone()).or_else(|| (!cmd.is_empty()).then_some(cmd.clone()));
+                        let hint = (!exe.is_empty())
+                            .then_some(exe.clone())
+                            .or_else(|| (!cmd.is_empty()).then_some(cmd.clone()));
                         let val = match (exe.is_empty(), cmd.is_empty()) {
                             (false, false) => format!("{exe} | {cmd}"),
                             (false, true) => exe,
@@ -977,7 +976,8 @@ impl SystemReport {
             let Ok(text) = fs::read_to_string(&msg_path) else {
                 continue;
             };
-            let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+            let Ok(serde_json::Value::Object(map)) =
+                serde_json::from_str::<serde_json::Value>(&text)
             else {
                 continue;
             };
@@ -1001,7 +1001,8 @@ impl SystemReport {
             .flatten()
             .filter_map(|e| {
                 let p = e.path();
-                p.is_dir().then(|| (e.file_name().to_string_lossy().into_owned(), p))
+                p.is_dir()
+                    .then(|| (e.file_name().to_string_lossy().into_owned(), p))
             })
             .collect();
         versions.sort_by(|a, b| a.0.cmp(&b.0));
