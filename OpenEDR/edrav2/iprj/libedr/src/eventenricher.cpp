@@ -103,13 +103,32 @@ namespace {
 		return s_dir;
 	}
 
+	bool HasPathTraversal(const std::string& sLowerPath)
+	{
+		if (sLowerPath.find("\\..\\") != std::string::npos
+			|| sLowerPath.find("/../") != std::string::npos
+			|| sLowerPath.find("\\../") != std::string::npos
+			|| sLowerPath.find("/..\\") != std::string::npos)
+			return true;
+		if (sLowerPath == ".."
+			|| (sLowerPath.size() >= 3
+				&& (sLowerPath.compare(0, 3, "..\\") == 0
+					|| sLowerPath.compare(0, 3, "../") == 0
+					|| sLowerPath.compare(sLowerPath.size() - 3, 3, "\\..") == 0
+					|| sLowerPath.compare(sLowerPath.size() - 3, 3, "/..") == 0)))
+			return true;
+		return false;
+	}
+
 	//
 	// True when `sLowerPath` sits inside the product install directory. Compares
 	// per path component: the trailing-separator check keeps a sibling such as
-	// "...\\OpenEDR2\\x.dll" out.
+	// "...\\OpenEDR2\\x.dll" out, and rejects any dot-dot traversal segment.
 	//
 	bool IsPathUnderOwnInstallDir(const std::string& sLowerPath)
 	{
+		if (HasPathTraversal(sLowerPath))
+			return false;
 		const std::string& sDir = GetOwnInstallDirLower();
 		if (sDir.empty() || sLowerPath.size() <= sDir.size())
 			return false;
@@ -119,7 +138,7 @@ namespace {
 		return cNext == '\\' || cNext == '/';
 	}
 
-	const std::string& GetOwnDataDirLower()
+	const std::string& GetOwnDumpsDirLower()
 	{
 		static const std::string s_dir = []() {
 			wchar_t szProgramData[MAX_PATH] = L"";
@@ -129,7 +148,7 @@ namespace {
 				: std::string("C:\\ProgramData");
 			while (!sBase.empty() && (sBase.back() == '\\' || sBase.back() == '/'))
 				sBase.pop_back();
-			std::string sDir = sBase + "\\edrsvc";
+			std::string sDir = sBase + "\\edrsvc\\dumps";
 			for (char& c : sDir)
 				c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
 			return sDir;
@@ -138,9 +157,11 @@ namespace {
 		return s_dir;
 	}
 
-	bool IsPathUnderOwnDataDir(const std::string& sLowerPath)
+	bool IsPathUnderOwnDumpsDir(const std::string& sLowerPath)
 	{
-		const std::string& sDir = GetOwnDataDirLower();
+		if (HasPathTraversal(sLowerPath))
+			return false;
+		const std::string& sDir = GetOwnDumpsDirLower();
 		if (sDir.empty() || sLowerPath.size() <= sDir.size())
 			return false;
 		if (sLowerPath.compare(0, sDir.size(), sDir) != 0)
@@ -152,38 +173,72 @@ namespace {
 	//
 	// True when `sLowerPath` sits under a Windows OS system or Inbox/Store
 	// component directory whose passive reads/loads should not flood scanning.
+	// Uses anchored prefix comparison and rejects dot-dot traversal.
 	//
 	bool IsWindowsOsComponentPath(const std::string& sLowerPath)
 	{
-		static const char* const c_kPrefixes[] = {
-			"c:\\windows\\system32\\",
-			"c:\\windows\\syswow64\\",
-			"c:\\windows\\winsxs\\",
-			"c:\\windows\\assembly\\",
-			"c:\\windows\\microsoft.net\\",
-			"c:\\windows\\systemapps\\",
-			"c:\\windows\\shellcomponents\\",
-			"c:\\windows\\shellexperiences\\",
-			"c:\\windows\\immersivecontrolpanel\\",
-			"c:\\windows\\uus\\",
-			"c:\\windows\\servicing\\",
-			"c:\\windows\\branding\\",
-			"c:\\windows\\diagnostics\\",
-			"c:\\windows\\inf\\",
-			"c:\\windows\\serviceprofiles\\",
-			"c:\\windows\\logs\\",
-			"c:\\program files\\windowsapps\\microsoft.",
-			"c:\\program files\\windowsapps\\microsoftwindows.",
-			"c:\\program files (x86)\\microsoft\\edgewebview\\",
-			"c:\\program files (x86)\\microsoft\\edge\\",
-			"c:\\program files (x86)\\microsoft\\edgeupdate\\",
-			"c:\\program files\\common files\\microsoft shared\\",
-			"c:\\program files\\common files\\system\\",
-			"c:\\programdata\\microsoft\\windows\\apprepository\\",
-		};
-		for (const char* p : c_kPrefixes)
+		if (HasPathTraversal(sLowerPath))
+			return false;
+
+		static const std::vector<std::string> s_prefixes = []() {
+			auto readEnvOr = [](const wchar_t* name, const char* fallback) {
+				wchar_t buf[MAX_PATH] = L"";
+				DWORD len = ::GetEnvironmentVariableW(name, buf, MAX_PATH);
+				std::string val = (len > 0 && len < MAX_PATH)
+					? string::convertWCharToUtf8(std::wstring(buf, len))
+					: std::string(fallback);
+				for (char& c : val)
+					c = (c == '/') ? '\\' : static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+				while (!val.empty() && val.back() == '\\')
+					val.pop_back();
+				return val;
+			};
+
+			wchar_t szWin[MAX_PATH] = L"";
+			UINT nWin = ::GetWindowsDirectoryW(szWin, MAX_PATH);
+			std::string sWin = (nWin > 0 && nWin < MAX_PATH)
+				? string::convertWCharToUtf8(std::wstring(szWin, nWin))
+				: std::string("C:\\Windows");
+			for (char& c : sWin)
+				c = (c == '/') ? '\\' : static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+			while (!sWin.empty() && sWin.back() == '\\')
+				sWin.pop_back();
+
+			std::string sPf = readEnvOr(L"ProgramFiles", "C:\\Program Files");
+			std::string sPf86 = readEnvOr(L"ProgramFiles(x86)", "C:\\Program Files (x86)");
+			std::string sPd = readEnvOr(L"ProgramData", "C:\\ProgramData");
+
+			return std::vector<std::string>{
+				sWin + "\\system32\\",
+				sWin + "\\syswow64\\",
+				sWin + "\\winsxs\\",
+				sWin + "\\assembly\\",
+				sWin + "\\microsoft.net\\",
+				sWin + "\\systemapps\\",
+				sWin + "\\shellcomponents\\",
+				sWin + "\\shellexperiences\\",
+				sWin + "\\immersivecontrolpanel\\",
+				sWin + "\\uus\\",
+				sWin + "\\servicing\\",
+				sWin + "\\branding\\",
+				sWin + "\\diagnostics\\",
+				sWin + "\\inf\\",
+				sWin + "\\serviceprofiles\\",
+				sWin + "\\logs\\",
+				sPf + "\\windowsapps\\microsoft.",
+				sPf + "\\windowsapps\\microsoftwindows.",
+				sPf86 + "\\microsoft\\edgewebview\\",
+				sPf86 + "\\microsoft\\edge\\",
+				sPf86 + "\\microsoft\\edgeupdate\\",
+				sPf + "\\common files\\microsoft shared\\",
+				sPf + "\\common files\\system\\",
+				sPd + "\\microsoft\\windows\\apprepository\\",
+			};
+		}();
+
+		for (const auto& p : s_prefixes)
 		{
-			if (sLowerPath.find(p) != std::string::npos)
+			if (sLowerPath.size() >= p.size() && sLowerPath.compare(0, p.size(), p) == 0)
 				return true;
 		}
 		return false;
@@ -2093,13 +2148,11 @@ namespace {
 							",Start:" + startFunc + "]");
 					}
 
-					// Loader Candidate Detection: only flag native hosts (!mainIsNet) that load an
-					// untrusted, evaluated non-clean .NET module. Normal managed apps, NGEN (.ni.dll),
-					// Microsoft/trusted-signed modules, and standard Python.NET hosting bridges are excluded.
-					const bool isNgenImage = modNameLower.size() > 7
-						&& modNameLower.compare(modNameLower.size() - 7, 7, ".ni.dll") == 0;
-					const bool isPythonNetBridge = (modNameLower == "clrloader.dll" || modNameLower == "python.runtime.dll")
-						&& modCachedVerdict != 2 && modCachedVerdict != 3;
+					// Loader Candidate Detection: only flag native hosts (!mainIsNet) that load a
+					// convicted (Malicious/Suspicious) non-system .NET module. No filename exclusions
+					// are used so attackers cannot rename payloads to bypass this check; legitimate
+					// unknown DLLs (e.g. ClrLoader.dll) are still scanned via AsyncRescanAndQuarantine
+					// without blindly flagging clean/unknown hosts as an exploit chain.
 					if (s_enableDotNetLoaderDetection.load(std::memory_order_relaxed)
 						&& !mainIsNet
 						&& modIsNet
@@ -2107,8 +2160,7 @@ namespace {
 						&& !isOwnModule
 						&& !isModTrusted
 						&& modEvaluatedNonClean
-						&& !isNgenImage
-						&& !isPythonNetBridge)
+						&& (modCachedVerdict == 2 || modCachedVerdict == 3))
 					{
 						bool nameSimilar = MegaDumperNet::HasNameSimilarity(sProcName, modName);
 
@@ -4238,8 +4290,7 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 		std::string sLowerDosCheck = dos;
 		for (auto& c : sLowerDosCheck)
 			c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
-		if (DriverPortHips::IsPathUnderOwnInstallDir(sLowerDosCheck)
-			|| DriverPortHips::IsPathUnderOwnDataDir(sLowerDosCheck))
+		if (DriverPortHips::IsPathUnderOwnInstallDir(sLowerDosCheck))
 			return true;
 	}
 	// Nothing on disk: already quarantined (sync path, or an earlier rescan).
@@ -5484,7 +5535,11 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 		// This is a path-prefix exclusion: anything dropped into our own install
 		// directory is not scanned. The directory is expected to be admin-writable
 		// only, the same assumption the driver's hook-exclude rules already make.
-		if (IsPathUnderOwnInstallDir(lowerDos) || IsPathUnderOwnDataDir(lowerDos))
+		if (IsPathUnderOwnInstallDir(lowerDos))
+			continue;
+		// Skip edrsvc's own dump-file I/O only when edrsvc itself is the actor on a non-process
+		// file event; any other process dropping or executing under ProgramData\edrsvc\dumps is scanned.
+		if (!isProc && nPid == ::GetCurrentProcessId() && IsPathUnderOwnDumpsDir(lowerDos))
 			continue;
 
 		if (!isProc && eEventType == Event::LLE_FILE_DELETE)

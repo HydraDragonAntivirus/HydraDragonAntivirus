@@ -1725,7 +1725,7 @@ mod win_impl {
                 let is_unc = disk_path.starts_with("\\\\")
                     && !disk_path.starts_with("\\\\?\\")
                     && !disk_path.starts_with("\\\\.\\");
-                if disk_path.contains('%') || (!is_drive && !is_unc) {
+                if disk_path.starts_with('%') || (!is_drive && !is_unc) {
                     return None;
                 }
                 return Some(PeTamperingFinding {

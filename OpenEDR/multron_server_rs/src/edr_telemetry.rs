@@ -1643,9 +1643,6 @@ fn ingest_flows_with_lookup(
     store.add_flows(&batch.machine_id, &batch.flows);
 
     for flow in &batch.flows {
-        if flow.process_name.eq_ignore_ascii_case("edrsvc.exe") {
-            continue;
-        }
         if let Some((kind, hash, hit)) = tls_lookup(flow.ja3.as_deref(), flow.ja3s.as_deref()) {
             // Inbound JA3S flows record the local ephemeral port in dst_port and the remote
             // server in src_ip:src_port. Resolve the true remote peer before emitting alerts.

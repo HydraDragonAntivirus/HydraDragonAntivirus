@@ -1962,26 +1962,18 @@
 			"*\\sanctum_ppl_runner.exe*"
 		],
 		"trustedSecurityCallers": [
-			"*\\Windows\\System32\\*",
-			"*\\Windows\\SysWOW64\\*",
-			"*\\Windows\\WinSxS\\*",
-			"*\\Program Files\\HydraDragonAntivirus\\*",
-			// The rules match these against process.imageFile.abstractPath, which is
-			// spelled "%systemroot%\system32\..." - the "\Windows\" forms above never
-			// matched it, so every System32 binary (RuntimeBroker, svchost...) was
-			// treated as an untrusted caller.
 			"%systemroot%\\system32\\*",
 			"%systemroot%\\syswow64\\*",
 			"%systemroot%\\winsxs\\*",
 			"%programfiles%\\hydradragonantivirus\\*",
 			// VM guest agents - legitimate OS integration, suppress token theft FPs
-			"*\\VMware\\VMware Tools\\vmtoolsd.exe*",
-			"*\\VMware\\VMware Tools\\VMwareResolutionSet.exe*",
-			"*\\VMware\\VMware Tools\\vmacthlp.exe*",
-			"*\\Oracle\\VirtualBox Guest Additions\\VBoxService.exe*",
-			"*\\Oracle\\VirtualBox Guest Additions\\VBoxTray.exe*",
-			"*\\Parallels\\Parallels Tools\\prl_tools.exe*",
-			"*\\Parallels\\Parallels Tools\\prl_cc.exe*"
+			"%programfiles%\\vmware\\vmware tools\\vmtoolsd.exe",
+			"%programfiles%\\vmware\\vmware tools\\vmwareresolutionset.exe",
+			"%programfiles%\\vmware\\vmware tools\\vmacthlp.exe",
+			"%programfiles%\\oracle\\virtualbox guest additions\\vboxservice.exe",
+			"%programfiles%\\oracle\\virtualbox guest additions\\vboxtray.exe",
+			"%programfiles%\\parallels\\parallels tools\\prl_tools.exe",
+			"%programfiles%\\parallels\\parallels tools\\prl_cc.exe"
 		],
 		"untrustedSecurityCallers": [
 			"*\\cmd.exe*",
@@ -4135,8 +4127,7 @@
 			"MLE_PUA_REGISTRY_WRITE": 1000015
 		},
 		"puaTrustedShellWriters": [
-			"%systemroot%\\explorer.exe",
-			"*\\windows\\explorer.exe"
+			"%systemroot%\\explorer.exe"
 		],
 		"godmodeCmdlines": [
 			" -e* aqblahga",
@@ -4303,21 +4294,13 @@
 			"*.sys*"
 		],
 		"driverTrustedInstallers": [
-			"*\\windows\\system32\\services.exe",
 			"%systemroot%\\system32\\services.exe",
-			"*\\windows\\servicing\\trustedinstaller.exe",
 			"%systemroot%\\servicing\\trustedinstaller.exe",
-			"*\\windows\\system32\\drvinst.exe",
 			"%systemroot%\\system32\\drvinst.exe",
-			"*\\windows\\system32\\msiexec.exe",
 			"%systemroot%\\system32\\msiexec.exe",
-			"*\\windows\\syswow64\\msiexec.exe",
 			"%systemroot%\\syswow64\\msiexec.exe",
-			"*\\windows\\winsxs\\*\\tiworker.exe",
 			"%systemroot%\\winsxs\\*\\tiworker.exe",
-			"*\\windows\\system32\\poqexec.exe",
 			"%systemroot%\\system32\\poqexec.exe",
-			"*\\windows\\system32\\wusa.exe",
 			"%systemroot%\\system32\\wusa.exe"
 		],
 		"driverSuspiciousCmdlines": [
@@ -4328,8 +4311,7 @@
 			"*New-Service*-StartupType*System*"
 		],
 		"driverSelfPaths": [
-			"%programfiles%\\hydradragonantivirus\\*",
-			"*\\program files\\hydradragonantivirus\\*"
+			"%programfiles%\\hydradragonantivirus\\*"
 		],
 		"driverSuspiciousPaths": [
 			"*\\temp\\*",
@@ -9681,15 +9663,6 @@
 								"args": [ "@event.process.isTrusted", true ]
 							},
 							{
-								"$operation": "!imatch",
-								"pattern": [
-									"*\\clrloader.dll",
-									"*\\python.runtime.dll",
-									"*.ni.dll"
-								],
-								"args": [ "@event.process.loaderTargetDll" ]
-							},
-							{
 								"$operation": "or",
 								"args": [
 									{
@@ -9785,22 +9758,6 @@
 								"$operation": "!imatch",
 								"pattern": "@const.driverSelfPaths",
 								"args": [ "@event.process.imageFile.rawPath" ]
-							},
-							{
-								"$operation": "!imatch",
-								"pattern": [
-									"*\\program files\\windhawk\\windhawk.exe",
-									"*\\program files (x86)\\windhawk\\windhawk.exe"
-								],
-								"args": [ "@event.process.imageFile.rawPath" ]
-							},
-							{
-								"$operation": "!imatch",
-								"pattern": [
-									"*\\program files\\windhawk\\windhawk.exe",
-									"*\\program files (x86)\\windhawk\\windhawk.exe"
-								],
-								"args": [ "@event.process.imageFile.abstractPath" ]
 							}
 						]
 					},

@@ -157,6 +157,12 @@ fn is_image_under_dir(image_path: &str, root_dir: &std::path::Path) -> bool {
         return false;
     }
     let image = std::path::PathBuf::from(image_path.to_lowercase());
+    if image
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+    {
+        return false;
+    }
     let root = std::path::PathBuf::from(root_dir.to_string_lossy().to_lowercase());
     // Component-wise: "...\OpenEDR-evil\x.exe" is not under "...\OpenEDR".
     image.starts_with(&root)

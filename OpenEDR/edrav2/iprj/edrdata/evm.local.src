@@ -387,23 +387,8 @@
 						},
 						{
 							"$operation": "!imatch",
-							"pattern": [
-								"*\\windows\\system32\\*",
-								"%systemroot%\\system32\\*",
-								"*\\windows\\syswow64\\*",
-								"%systemroot%\\syswow64\\*"
-							],
+							"pattern": "%systemroot%\\system32\\compattelrunner.exe",
 							"args": [ "@event.process.imageFile.abstractPath" ]
-						},
-						{
-							"$operation": "!imatch",
-							"pattern": [
-								"*\\windows\\system32\\*",
-								"%systemroot%\\system32\\*",
-								"*\\windows\\syswow64\\*",
-								"%systemroot%\\syswow64\\*"
-							],
-							"args": [ "@event.process.imageFile.rawPath" ]
 						}
 					]
 				},

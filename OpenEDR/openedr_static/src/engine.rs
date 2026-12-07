@@ -2806,8 +2806,7 @@ pub fn is_compiled_yara_rules(data: &[u8]) -> bool {
         return false;
     }
     if data.starts_with(b"YARAX") {
-        let ver = u32::from_le_bytes([data[5], data[6], data[7], data[8]]);
-        return (1..=64).contains(&ver) || yara_x::Rules::deserialize(data).is_ok();
+        return yara_x::Rules::deserialize(data).is_ok();
     }
     if data.starts_with(b"YARA") && data[4] != b'X' {
         return ((1..=64).contains(&data[4]) && (1..=64).contains(&data[5]))
