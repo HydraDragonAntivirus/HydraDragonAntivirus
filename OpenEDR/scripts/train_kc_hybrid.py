@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 DEFAULT_DATASET_PATH = r"C:\viruskov_archive\killchain_events.jsonl"
-DEFAULT_OUTPUT_PATH = r"C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus\OpenEDR\owlyshield_predict\models\kc_hybrid_model.json"
+DEFAULT_OUTPUT_PATH = r"C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus\OpenMalwareScannerPortable\models\kc_hybrid_model.json"
 
 SYSTEM_EXES = {
     "explorer.exe", "svchost.exe", "taskmgr.exe", "consent.exe", "msmpeng.exe",

@@ -27,6 +27,7 @@ mod imphash_sigs;
 mod insight_db;
 mod ip_bans;
 mod istr;
+mod kc_hips;
 mod limits;
 mod liveness;
 mod memwatch;
@@ -285,6 +286,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 string_wl::preload_readonly();
                 firewall_rules::preload();
+                kc_hips::preload();
                 yara_classes::apply();
             })
             .await
@@ -366,7 +368,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         startup_upkeep(&engine, &threat_intel);
         let _ = std::thread::Builder::new()
             .name("firewall-rules-load".into())
-            .spawn(firewall_rules::preload);
+            .spawn(|| {
+                firewall_rules::preload();
+                kc_hips::preload();
+            });
     }
     if !args.archive {
         // VirusKovAlyzer string whitelist: strings of the human clean files.

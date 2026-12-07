@@ -165,6 +165,104 @@ fn log_outcome(res: &Result<(u32, Vec<u8>), String>) {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct CloudHipsPrompt {
+    pid: u32,
+    #[serde(default)]
+    process_name: String,
+    #[serde(default)]
+    exe_path: String,
+    #[serde(default)]
+    event_type: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    confidence: f32,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    indicators: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CloudEventsResponse {
+    #[serde(default)]
+    hips_prompts: Vec<CloudHipsPrompt>,
+}
+
+const HIPS_PROMPT_COOLDOWN: Duration = Duration::from_secs(120);
+const HIPS_PROMPT_CAP: usize = 1024;
+
+static CLOUD_HIPS_DEDUP: OnceLock<Mutex<HashMap<(u32, String), Instant>>> = OnceLock::new();
+
+fn should_prompt_cloud_hips(pid: u32, event_type: &str) -> bool {
+    let hub = CLOUD_HIPS_DEDUP.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut map) = hub.lock() else {
+        return true;
+    };
+    let now = Instant::now();
+    if map.len() >= HIPS_PROMPT_CAP {
+        map.retain(|_, ts| now.duration_since(*ts) < HIPS_PROMPT_COOLDOWN);
+        if map.len() >= HIPS_PROMPT_CAP {
+            map.clear();
+        }
+    }
+    let key = (pid, event_type.to_string());
+    if let Some(prev) = map.get(&key) {
+        if now.duration_since(*prev) < HIPS_PROMPT_COOLDOWN {
+            return false;
+        }
+    }
+    map.insert(key, now);
+    true
+}
+
+fn dispatch_cloud_hips_prompts(resp_body: &[u8]) {
+    if resp_body.is_empty() {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_slice::<CloudEventsResponse>(resp_body) else {
+        return;
+    };
+    if parsed.hips_prompts.is_empty() {
+        return;
+    }
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    for p in parsed.hips_prompts {
+        if p.pid <= 4 || !should_prompt_cloud_hips(p.pid, &p.event_type) {
+            continue;
+        }
+        let req_id = format!("kc_hips_{}_{}", p.pid, ts_ms);
+        let target = if p.target.is_empty() {
+            p.event_type.as_str()
+        } else {
+            p.target.as_str()
+        };
+        let verdict_label = format!("Suspicious ({:.2})", p.confidence.clamp(0.0, 1.0));
+        let dll_chain = p.indicators.join(" -> ");
+        let popped = crate::edr_feedback::send_hips_ask(
+            &req_id,
+            p.pid,
+            &p.process_name,
+            &p.exe_path,
+            target,
+            &verdict_label,
+            "Cloud HIPS Anomaly",
+            &p.reason,
+            &dll_chain,
+        );
+        if popped {
+            Logging::alert(&format!(
+                "[Telemetry Stream] Cloud HIPS unknown-behavior prompt popped for PID {} ({}) [{}]",
+                p.pid, p.process_name, p.event_type
+            ));
+        }
+    }
+}
+
 enum SendOutcome {
     Ok,
     Retry,
@@ -205,7 +303,10 @@ fn send_batch(records: &[EdrEventRecord], timeout_ms: Option<u32>) -> SendOutcom
     };
     log_outcome(&res);
     match res {
-        Ok((st, _)) if (200..300).contains(&st) => SendOutcome::Ok,
+        Ok((st, resp_body)) if (200..300).contains(&st) => {
+            dispatch_cloud_hips_prompts(&resp_body);
+            SendOutcome::Ok
+        }
         Ok((413, _)) if records.len() > 1 => SendOutcome::TooLarge,
         Ok((400, _)) => SendOutcome::DropBadPayload,
         _ => SendOutcome::Retry,

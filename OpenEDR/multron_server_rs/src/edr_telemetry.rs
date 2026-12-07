@@ -1061,9 +1061,9 @@ fn emit_server_rule_alert(
     indicators: Vec<String>,
     command_line: String,
     details: serde_json::Value,
-) {
+) -> bool {
     if !should_emit_server_alert(machine_id, rule_name, pid, subject) {
-        return;
+        return false;
     }
     let payload = BehaviorTelemetryPayload {
         machine_id: machine_id.to_string(),
@@ -1088,6 +1088,7 @@ fn emit_server_rule_alert(
         details,
     };
     let _ = ingest_behavior(store, events, payload);
+    true
 }
 
 fn raw_first_str<'a>(raw: &'a serde_json::Value, pointers: &[&str]) -> &'a str {
@@ -2015,8 +2016,75 @@ pub fn ingest_edr_events(
     batch: &EdrEventBatch,
 ) -> serde_json::Value {
     let ingested = store.add_edr_events(&batch.machine_id, &batch.events);
+    let mut hips_prompts: Vec<serde_json::Value> = Vec::new();
     for rec in &batch.events {
         evaluate_server_edr_event(store, events, &batch.machine_id, rec);
+        if let Some(hit) = crate::kc_hips::score_event(
+            rec.pid,
+            &rec.event_type,
+            rec.details.as_deref().unwrap_or(""),
+            &rec.raw,
+        ) {
+            let sha256 = raw_first_str(
+                &rec.raw,
+                &["/hashes/sha256", "/process/imageFile/hash", "/file/hash"],
+            );
+            let target = raw_first_str(
+                &rec.raw,
+                &[
+                    "/file/abstractPath",
+                    "/file/rawPath",
+                    "/file/path",
+                    "/registry/abstractPath",
+                    "/registry/rawPath",
+                    "/target/imageFile/abstractPath",
+                ],
+            );
+            let target_str = if !target.is_empty() {
+                target
+            } else {
+                rec.details.as_deref().unwrap_or(rec.event_type.as_str())
+            };
+            let indicators = vec![
+                format!("Event:{}", rec.event_type),
+                format!("ZDist:{:.1}/{:.1}", hit.z_dist, hit.threshold),
+                format!("OOV:{}", hit.oov_count),
+            ];
+            let emitted = emit_server_rule_alert(
+                store,
+                events,
+                &batch.machine_id,
+                rec.pid,
+                &rec.process_name,
+                &rec.exe_path,
+                sha256,
+                &rec.event_type,
+                "Server.HIPS.UnknownBehavior",
+                0.60,
+                indicators.clone(),
+                hit.reason.clone(),
+                serde_json::json!({
+                    "event_type": rec.event_type,
+                    "target": target_str,
+                    "z_dist": hit.z_dist,
+                    "threshold": hit.threshold,
+                    "oov_count": hit.oov_count,
+                    "confidence": hit.confidence,
+                }),
+            );
+            if emitted && hips_prompts.len() < 5 {
+                hips_prompts.push(serde_json::json!({
+                    "pid": rec.pid,
+                    "process_name": rec.process_name,
+                    "exe_path": rec.exe_path,
+                    "event_type": rec.event_type,
+                    "target": target_str,
+                    "confidence": hit.confidence,
+                    "reason": hit.reason,
+                    "indicators": indicators,
+                }));
+            }
+        }
     }
     for rec in batch
         .events
@@ -2053,10 +2121,14 @@ pub fn ingest_edr_events(
             origin_type: Some("EDR-SysOp".to_string()),
         });
     }
-    serde_json::json!({
+    let mut resp = serde_json::json!({
         "status": "ok",
         "ingested": ingested
-    })
+    });
+    if !hips_prompts.is_empty() {
+        resp["hips_prompts"] = serde_json::Value::Array(hips_prompts);
+    }
+    resp
 }
 
 impl EdrTelemetryStore {
