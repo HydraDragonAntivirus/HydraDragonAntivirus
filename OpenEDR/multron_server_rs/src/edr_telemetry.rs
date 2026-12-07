@@ -1649,16 +1649,16 @@ fn ingest_flows_with_lookup(
         if let Some((kind, hash, hit)) = tls_lookup(flow.ja3.as_deref(), flow.ja3s.as_deref()) {
             // Inbound JA3S flows record the local ephemeral port in dst_port and the remote
             // server in src_ip:src_port. Resolve the true remote peer before emitting alerts.
-            let (remote_ip, remote_port) =
-                if kind == "JA3S" && flow.dst_port >= 49152 && flow.src_port > 0 && flow.src_port < 49152 {
-                    (flow.src_ip.as_str(), flow.src_port)
-                } else {
-                    (flow.dst_ip.as_str(), flow.dst_port)
-                };
-            if remote_ip == "127.0.0.1"
-                || remote_ip == "::1"
-                || remote_ip.starts_with("127.")
+            let (remote_ip, remote_port) = if kind == "JA3S"
+                && flow.dst_port >= 49152
+                && flow.src_port > 0
+                && flow.src_port < 49152
             {
+                (flow.src_ip.as_str(), flow.src_port)
+            } else {
+                (flow.dst_ip.as_str(), flow.dst_port)
+            };
+            if remote_ip == "127.0.0.1" || remote_ip == "::1" || remote_ip.starts_with("127.") {
                 continue;
             }
             let remote = format!("{remote_ip}:{remote_port}");
