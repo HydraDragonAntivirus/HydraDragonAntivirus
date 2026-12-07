@@ -58,9 +58,7 @@ fn strip_host_port(authority: &str) -> (String, Option<u16>) {
         if let Some(end) = auth.find(']') {
             let host = auth[1..end].to_ascii_lowercase();
             let rest = &auth[end + 1..];
-            let port = rest
-                .strip_prefix(':')
-                .and_then(|p| p.parse::<u16>().ok());
+            let port = rest.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
             return (host, port);
         }
         return (auth.to_ascii_lowercase(), None);
@@ -668,7 +666,8 @@ fn json_opt_u64(v: &serde_json::Value, keys: &[&str]) -> Option<u64> {
 
 pub fn is_http_url(s: &str) -> bool {
     let t = s.trim();
-    t.len() > 8 && (t[..7].eq_ignore_ascii_case("http://") || t[..8].eq_ignore_ascii_case("https://"))
+    t.len() > 8
+        && (t[..7].eq_ignore_ascii_case("http://") || t[..8].eq_ignore_ascii_case("https://"))
 }
 
 /// Shared URL-insight ingestion helper for `handle_edr_report` and `ingest_behavior`.
@@ -757,8 +756,12 @@ pub fn record_from_telemetry(
         }
     }
 
-    let rule_title = json_opt_str(details, &["rule"])
-        .or_else(|| threat.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
+    let rule_title = json_opt_str(details, &["rule"]).or_else(|| {
+        threat
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    });
     let rich_reason = json_opt_str(details, &["reason", "description"])
         .unwrap_or_else(|| reason.trim().to_string());
     if url_detections.is_empty() {
@@ -1179,10 +1182,12 @@ pub fn list(query: &str, verdict: &str, limit: usize) -> serde_json::Value {
                     .as_deref()
                     .is_some_and(|ip| ip.to_lowercase().contains(&q))
                 || i.sources.iter().any(|s| s.to_lowercase().contains(&q))
-                || i.machine_ids.iter().any(|id| id.to_lowercase().contains(&q))
-                || i.detections
+                || i.machine_ids
                     .iter()
-                    .any(|d| d.title.to_lowercase().contains(&q) || d.rule_id.to_lowercase().contains(&q))
+                    .any(|id| id.to_lowercase().contains(&q))
+                || i.detections.iter().any(|d| {
+                    d.title.to_lowercase().contains(&q) || d.rule_id.to_lowercase().contains(&q)
+                })
         })
         .collect();
     let matched = items.len();
@@ -1276,7 +1281,10 @@ mod tests {
             domain: Some("phish.example".to_string()),
             ..Default::default()
         });
-        assert!(other_path.is_none(), "url-scoped rule must not block unrelated paths");
+        assert!(
+            other_path.is_none(),
+            "url-scoped rule must not block unrelated paths"
+        );
         let _ = review(url, "", None, "", "");
     }
 

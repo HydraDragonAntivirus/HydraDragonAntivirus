@@ -1647,9 +1647,8 @@ pub fn ingest_behavior(
     store.add_behavior(payload.clone(), verdict.to_string(), threat_name.clone());
 
     if is_malicious || is_suspicious {
-        let score_u32 = ((payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32).max(
-            if is_malicious { 90 } else { 60 },
-        );
+        let score_u32 = ((payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32)
+            .max(if is_malicious { 90 } else { 60 });
         crate::url_intel::record_from_telemetry(
             &[&payload.command_line],
             verdict,
