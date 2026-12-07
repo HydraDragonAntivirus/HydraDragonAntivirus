@@ -783,8 +783,8 @@ impl ScanServer {
                     r.scan_ms = 0;
                     r.source = "shared".into();
                     self.stats.shared_hits.fetch_add(1, Ordering::Relaxed);
-                    record_result(self, &w.session, &r, &w.name, w.size);
                     send_json(&w.tx, &r);
+                    record_result(self, &w.session, &r, &w.name, w.size);
                 }
                 Outcome::EngineError(msg) => {
                     send_error(&w.tx, Some(w.id), &format!("scan failed: {msg}"));
@@ -1813,11 +1813,11 @@ fn handle_check(
 
         if let Some(mut r) = server.known_opts(&sha, &sha_hex, it.rescan) {
             r.id = it.id;
+            send_json(out, &r);
             record_result(server, session, &r, &name, it.size);
             server
                 .threat_intel
                 .add_folder(&sha_hex, &session.address, &it.folder, &it.path);
-            send_json(out, &r);
             continue;
         }
 
@@ -1854,6 +1854,10 @@ fn handle_check(
             }
         }
 
+        send_json(
+            out,
+            &serde_json::json!({"type": "need_upload", "id": it.id}),
+        );
         server.threat_intel.record_check(
             &sha_hex,
             if name.is_empty() { None } else { Some(&name) },
@@ -1866,10 +1870,6 @@ fn handle_check(
         server
             .threat_intel
             .add_folder(&sha_hex, &session.address, &it.folder, &it.path);
-        send_json(
-            out,
-            &serde_json::json!({"type": "need_upload", "id": it.id}),
-        );
     }
     Ok(())
 }
@@ -2113,8 +2113,8 @@ async fn handle_scan(
 
     if let Some(mut r) = server.known_opts(&sha, &sha_hex, msg.rescan) {
         r.id = id;
-        record_result(server, session, &r, &name, msg.size);
         send_json(out, &r);
+        record_result(server, session, &r, &name, msg.size);
         return Ok(());
     }
 
@@ -2390,23 +2390,26 @@ async fn handle_scan(
 
         match res {
             Ok(mut r) => {
-                let t_rec0 = std::time::Instant::now();
                 srv.remember(sha, &r);
                 r.id = id;
-                record_result(&srv, &sess, &r, &name, size);
                 send_json(&out, &r);
-                let verdict_str = r.verdict.clone();
-                guard.complete(Outcome::Done(r));
-                let record_ms = t_rec0.elapsed().as_secs_f64() * 1000.0;
                 let total_ms = req_started.elapsed().as_secs_f64() * 1000.0;
+                let verdict_str = r.verdict.clone();
+                let r_for_rec = r.clone();
+                guard.complete(Outcome::Done(r));
                 if total_ms >= SLOW_TI.as_secs_f64() * 1000.0 {
                     let (sched_wait_ms, engine_ms) = trx.try_recv().unwrap_or((0.0, 0.0));
                     eprintln!(
-                        "[SLOW-REQ] {total_ms:.0}ms {name} ({} KB, sha256 {}) verdict={verdict_str} | slot={slot_wait_ms:.0}ms ws_read={ws_read_ms:.0}ms decomp={decompress_ms:.0}ms sha256={sha256_ms:.0}ms scan_slot={scan_slot_ms:.0}ms sched_wait={sched_wait_ms:.0}ms engine={engine_ms:.0}ms record={record_ms:.0}ms",
+                        "[SLOW-REQ] {total_ms:.0}ms {name} ({} KB, sha256 {}) verdict={verdict_str} | slot={slot_wait_ms:.0}ms ws_read={ws_read_ms:.0}ms decomp={decompress_ms:.0}ms sha256={sha256_ms:.0}ms scan_slot={scan_slot_ms:.0}ms sched_wait={sched_wait_ms:.0}ms engine={engine_ms:.0}ms record=async",
                         size / 1024,
                         sha_hex.get(..16).unwrap_or(&sha_hex),
                     );
                 }
+                let srv_rec = Arc::clone(&srv);
+                let sess_rec = Arc::clone(&sess);
+                tokio::task::spawn_blocking(move || {
+                    record_result(&srv_rec, &sess_rec, &r_for_rec, &name, size);
+                });
             }
             Err(e) => {
                 sess.scanned.fetch_add(1, Ordering::Relaxed);
@@ -3939,54 +3942,68 @@ async fn handle_edr_report(
         payload.file_name.trim().to_string()
     };
     let source = if payload.source.trim().is_empty() {
-        "openedr_local"
+        "openedr_local".to_string()
     } else {
-        payload.source.trim()
+        payload.source.trim().to_string()
     };
 
-    let already_kept = server.engine.is_kept(&sha);
+    let already_kept = server.engine.is_kept_fast(&sha);
+    let edr_telemetry = Arc::clone(&server.edr_telemetry);
+    let threat_intel = Arc::clone(&server.threat_intel);
+    let events = Arc::clone(&server.events);
+    let sha_bg = sha.clone();
+    let original_path = payload.original_path;
+    let pid = payload.pid;
 
-    // Dashboard "EDR Telemetry" tab (threat list and total_threats).
-    server
-        .edr_telemetry
-        .add_threat(&crate::edr_telemetry::ThreatReport {
-            sha256: sha.clone(),
+    if let Err(e) = tokio::task::spawn_blocking(move || {
+        // Dashboard "EDR Telemetry" tab (threat list and total_threats).
+        edr_telemetry.add_threat(&crate::edr_telemetry::ThreatReport {
+            sha256: sha_bg.clone(),
             file_name: file_name.clone(),
-            original_path: payload.original_path.clone(),
+            original_path: original_path.clone(),
             detection: detection.clone(),
-            source: source.to_string(),
-            pid: payload.pid,
+            source: source.clone(),
+            pid,
             details: serde_json::Value::Null,
         });
 
-    // Record sighting / threat insight
-    server.threat_intel.record(
-        &sha,
-        "malicious",
-        Some(&detection),
-        Some(&file_name),
-        None,
-        1.0,
-    );
+        // Record sighting / threat insight
+        threat_intel.record(
+            &sha_bg,
+            "malicious",
+            Some(&detection),
+            Some(&file_name),
+            None,
+            1.0,
+        );
 
-    // Enqueue in human analyst queue
-    let _ = server.threat_intel.reviews.enqueue(
-        &sha,
-        "openedr_edr",
-        Some("malicious"),
-        Some(&file_name),
-    );
+        // Enqueue in human analyst queue
+        let _ = threat_intel.reviews.enqueue(
+            &sha_bg,
+            "openedr_edr",
+            Some("malicious"),
+            Some(&file_name),
+        );
 
-    // Server audit event
-    server.events.add(simple_event(
-        "edr_report",
-        None,
-        Some(client_ip),
-        Some(format!(
-            "EDR detection: {} [{}] ({}) path={}",
-            sha, detection, source, payload.original_path
-        )),
-    ));
+        // Server audit event
+        events.add(simple_event(
+            "edr_report",
+            None,
+            Some(client_ip),
+            Some(format!(
+                "EDR detection: {} [{}] ({}) path={}",
+                sha_bg, detection, source, original_path
+            )),
+        ));
+    })
+    .await
+    {
+        return json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status": "error", "error": e.to_string()}),
+            "no-store",
+        );
+    }
 
     json_response(
         StatusCode::OK,
@@ -4025,9 +4042,20 @@ async fn handle_public_edr_behavior(
     if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::Behavior) {
         return r;
     }
-    let body =
-        crate::edr_telemetry::ingest_behavior(&server.edr_telemetry, &server.events, payload);
-    json_response(StatusCode::OK, body, "no-store")
+    let store = Arc::clone(&server.edr_telemetry);
+    let events = Arc::clone(&server.events);
+    match tokio::task::spawn_blocking(move || {
+        crate::edr_telemetry::ingest_behavior(&store, &events, payload)
+    })
+    .await
+    {
+        Ok(body) => json_response(StatusCode::OK, body, "no-store"),
+        Err(e) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status": "error", "error": e.to_string()}),
+            "no-store",
+        ),
+    }
 }
 
 /// POST /api/v1/edr/telemetry/network-flows (public): a batch of flows.
@@ -4041,8 +4069,20 @@ async fn handle_public_edr_flows(
     if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::Flows) {
         return r;
     }
-    let body = crate::edr_telemetry::ingest_flows(&server.edr_telemetry, &server.events, &batch);
-    json_response(StatusCode::OK, body, "no-store")
+    let store = Arc::clone(&server.edr_telemetry);
+    let events = Arc::clone(&server.events);
+    match tokio::task::spawn_blocking(move || {
+        crate::edr_telemetry::ingest_flows(&store, &events, &batch)
+    })
+    .await
+    {
+        Ok(body) => json_response(StatusCode::OK, body, "no-store"),
+        Err(e) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status": "error", "error": e.to_string()}),
+            "no-store",
+        ),
+    }
 }
 
 /// POST /api/v1/edr/telemetry/killchain (public): a batch of unknown-process kill
@@ -4168,9 +4208,20 @@ async fn handle_public_edr_system(
     if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::System) {
         return r;
     }
-    let body =
-        crate::edr_telemetry::ingest_system_report(&server.edr_telemetry, &server.events, &payload);
-    json_response(StatusCode::OK, body, "no-store")
+    let store = Arc::clone(&server.edr_telemetry);
+    let events = Arc::clone(&server.events);
+    match tokio::task::spawn_blocking(move || {
+        crate::edr_telemetry::ingest_system_report(&store, &events, &payload)
+    })
+    .await
+    {
+        Ok(body) => json_response(StatusCode::OK, body, "no-store"),
+        Err(e) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"status": "error", "error": e.to_string()}),
+            "no-store",
+        ),
+    }
 }
 
 async fn handle_edr_upload(

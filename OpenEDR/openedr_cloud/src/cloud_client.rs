@@ -317,9 +317,20 @@ fn set_socket_timeouts(socket: &WsStream, timeout: Duration) {
     }
 }
 
+fn is_timeout_ws_error(e: &tungstenite::Error) -> bool {
+    matches!(
+        e,
+        tungstenite::Error::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+    )
+}
+
 fn upload_timeout_for_size(size_bytes: u64) -> Duration {
-    let extra_secs = (size_bytes / (1024 * 1024)).min(95);
-    Duration::from_secs(25 + extra_secs)
+    let extra_secs = (size_bytes / (1024 * 1024)).min(120);
+    Duration::from_secs(60 + extra_secs)
 }
 
 const CLIENT_POOL_SIZE: usize = 8;
@@ -362,120 +373,159 @@ where
     f(guard.as_mut().unwrap())
 }
 
-/// Dedicated session for firewall reputation lookups. The server handles one
-/// connection's messages serially, so sharing `CLIENT` made file scans queue
-/// behind per-IP lookups (and vice versa); this keeps the two independent.
-static INTEL_CLIENT: Mutex<Option<CloudSession>> = Mutex::new(None);
+/// Pooled sessions for firewall/intel lookups so concurrent firewall checks
+/// do not serialize behind a single socket while remaining independent of `CLIENT_POOL`.
+const INTEL_POOL_SIZE: usize = 4;
+static INTEL_POOL: [Mutex<Option<CloudSession>>; INTEL_POOL_SIZE] = [
+    Mutex::new(None),
+    Mutex::new(None),
+    Mutex::new(None),
+    Mutex::new(None),
+];
+static NEXT_INTEL_SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn with_intel_client<F, R>(f: F) -> R
+where
+    F: FnOnce(&mut CloudSession) -> R,
+{
+    let start = NEXT_INTEL_SLOT.fetch_add(1, Ordering::Relaxed) % INTEL_POOL_SIZE;
+    for offset in 0..INTEL_POOL_SIZE {
+        let idx = (start + offset) % INTEL_POOL_SIZE;
+        if let Ok(mut guard) = INTEL_POOL[idx].try_lock() {
+            if guard.is_none() {
+                *guard = Some(CloudSession::new());
+            }
+            return f(guard.as_mut().unwrap());
+        }
+    }
+    let mut guard = INTEL_POOL[start]
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.is_none() {
+        *guard = Some(CloudSession::new());
+    }
+    f(guard.as_mut().unwrap())
+}
 
 /// Lightweight reputation lookup of a firewall target (IP address or
 /// certificate SHA-1) via the cloud `intel` message. `Some(malicious)` when
 /// the cloud answered, `None` when it could not be asked (offline, timeout,
 /// or a server without `intel` support).
 pub fn check_intel(target: &str) -> Option<bool> {
-    let mut guard = INTEL_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let session = guard.get_or_insert_with(CloudSession::new);
-    let req_id = session.next_request_id();
-    let socket = session.ensure_connected().ok()?;
+    with_intel_client(|session| {
+        let req_id = session.next_request_id();
+        let socket = session.ensure_connected().ok()?;
+        set_socket_timeouts(socket, Duration::from_secs(5));
 
-    let req = serde_json::json!({ "type": "intel", "id": req_id, "url": target });
-    if socket.send(Message::Text(req.to_string().into())).is_err() {
-        session.drop_connection();
-        return None;
-    }
-
-    let start = Instant::now();
-    loop {
-        if start.elapsed() > Duration::from_secs(5) {
-            // Drop it: a late reply must not be mistaken for a later request's.
+        let req = serde_json::json!({ "type": "intel", "id": req_id, "url": target });
+        if socket.send(Message::Text(req.to_string().into())).is_err() {
             session.drop_connection();
             return None;
         }
-        let msg = match socket.read() {
-            Ok(m) => m,
-            Err(_) => {
-                session.drop_connection();
+
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(5) {
+                // Abandon cleanly so a single slow lookup doesn't arm the 3s reconnect throttle.
+                session.abandon_request();
                 return None;
             }
-        };
-        match msg {
-            Message::Text(txt) => {
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-                    continue;
-                };
-                if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
-                    continue;
+            let msg = match socket.read() {
+                Ok(m) => m,
+                Err(e) => {
+                    if is_timeout_ws_error(&e) {
+                        session.abandon_request();
+                    } else {
+                        session.drop_connection();
+                    }
+                    return None;
                 }
-                return match val.get("type").and_then(|x| x.as_str()) {
-                    Some("intel_result") => Some(
-                        val.get("result")
-                            .and_then(|r| r.get("malicious"))
-                            .and_then(|m| m.as_bool())
-                            .unwrap_or(false),
-                    ),
-                    // "error": unsupported by this server, or a bad target.
-                    _ => None,
-                };
+            };
+            match msg {
+                Message::Text(txt) => {
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                        continue;
+                    };
+                    if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
+                        continue;
+                    }
+                    return match val.get("type").and_then(|x| x.as_str()) {
+                        Some("intel_result") => Some(
+                            val.get("result")
+                                .and_then(|r| r.get("malicious"))
+                                .and_then(|m| m.as_bool())
+                                .unwrap_or(false),
+                        ),
+                        // "error": unsupported by this server, or a bad target.
+                        _ => None,
+                    };
+                }
+                Message::Ping(p) => {
+                    let _ = socket.send(Message::Pong(p));
+                }
+                _ => {}
             }
-            Message::Ping(p) => {
-                let _ = socket.send(Message::Pong(p));
-            }
-            _ => {}
         }
-    }
+    })
 }
 
-/// Fetches configured `monitored_sites` from the cloud firewall rule set over `INTEL_CLIENT`.
+/// Fetches configured `monitored_sites` from the cloud firewall rule set over `INTEL_POOL`.
 pub fn get_firewall_monitored_sites() -> String {
-    let mut guard = INTEL_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let session = guard.get_or_insert_with(CloudSession::new);
-    let req_id = session.next_request_id();
-    let Ok(socket) = session.ensure_connected() else {
-        return "[]".to_string();
-    };
+    with_intel_client(|session| {
+        let req_id = session.next_request_id();
+        let Ok(socket) = session.ensure_connected() else {
+            return "[]".to_string();
+        };
+        set_socket_timeouts(socket, Duration::from_secs(5));
 
-    let req = serde_json::json!({ "type": "get_firewall_monitored_sites", "id": req_id });
-    if socket.send(Message::Text(req.to_string().into())).is_err() {
-        session.drop_connection();
-        return "[]".to_string();
-    }
-
-    let start = Instant::now();
-    loop {
-        if start.elapsed() > Duration::from_secs(5) {
+        let req = serde_json::json!({ "type": "get_firewall_monitored_sites", "id": req_id });
+        if socket.send(Message::Text(req.to_string().into())).is_err() {
             session.drop_connection();
             return "[]".to_string();
         }
-        let msg = match socket.read() {
-            Ok(m) => m,
-            Err(_) => {
-                session.drop_connection();
+
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(5) {
+                session.abandon_request();
                 return "[]".to_string();
             }
-        };
-        match msg {
-            Message::Text(txt) => {
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-                    continue;
-                };
-                if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
-                    continue;
+            let msg = match socket.read() {
+                Ok(m) => m,
+                Err(e) => {
+                    if is_timeout_ws_error(&e) {
+                        session.abandon_request();
+                    } else {
+                        session.drop_connection();
+                    }
+                    return "[]".to_string();
                 }
-                if val.get("type").and_then(|x| x.as_str())
-                    == Some("firewall_monitored_sites_result")
-                {
-                    return val
-                        .get("sites")
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "[]".to_string());
+            };
+            match msg {
+                Message::Text(txt) => {
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                        continue;
+                    };
+                    if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
+                        continue;
+                    }
+                    if val.get("type").and_then(|x| x.as_str())
+                        == Some("firewall_monitored_sites_result")
+                    {
+                        return val
+                            .get("sites")
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| "[]".to_string());
+                    }
+                    return "[]".to_string();
                 }
-                return "[]".to_string();
+                Message::Ping(p) => {
+                    let _ = socket.send(Message::Pong(p));
+                }
+                _ => {}
             }
-            Message::Ping(p) => {
-                let _ = socket.send(Message::Pong(p));
-            }
-            _ => {}
         }
-    }
+    })
 }
 
 /// Evaluates one client packet or HTTP proxy transaction against cloud firewall rules.
@@ -483,51 +533,56 @@ pub fn check_firewall(packet_json: &str) -> String {
     let Ok(packet_val) = serde_json::from_str::<serde_json::Value>(packet_json) else {
         return r#"{"matched":false}"#.to_string();
     };
-    let mut guard = INTEL_CLIENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let session = guard.get_or_insert_with(CloudSession::new);
-    let req_id = session.next_request_id();
-    let Ok(socket) = session.ensure_connected() else {
-        return r#"{"matched":false}"#.to_string();
-    };
+    with_intel_client(|session| {
+        let req_id = session.next_request_id();
+        let Ok(socket) = session.ensure_connected() else {
+            return r#"{"matched":false}"#.to_string();
+        };
+        set_socket_timeouts(socket, Duration::from_secs(5));
 
-    let req = serde_json::json!({ "type": "check_firewall", "id": req_id, "packet": packet_val });
-    if socket.send(Message::Text(req.to_string().into())).is_err() {
-        session.drop_connection();
-        return r#"{"matched":false}"#.to_string();
-    }
-
-    let start = Instant::now();
-    loop {
-        if start.elapsed() > Duration::from_secs(5) {
+        let req = serde_json::json!({ "type": "check_firewall", "id": req_id, "packet": packet_val });
+        if socket.send(Message::Text(req.to_string().into())).is_err() {
             session.drop_connection();
             return r#"{"matched":false}"#.to_string();
         }
-        let msg = match socket.read() {
-            Ok(m) => m,
-            Err(_) => {
-                session.drop_connection();
+
+        let start = Instant::now();
+        loop {
+            if start.elapsed() > Duration::from_secs(5) {
+                session.abandon_request();
                 return r#"{"matched":false}"#.to_string();
             }
-        };
-        match msg {
-            Message::Text(txt) => {
-                let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
-                    continue;
-                };
-                if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
-                    continue;
+            let msg = match socket.read() {
+                Ok(m) => m,
+                Err(e) => {
+                    if is_timeout_ws_error(&e) {
+                        session.abandon_request();
+                    } else {
+                        session.drop_connection();
+                    }
+                    return r#"{"matched":false}"#.to_string();
                 }
-                if val.get("type").and_then(|x| x.as_str()) == Some("firewall_result") {
-                    return val.get("result").unwrap_or(&val).to_string();
+            };
+            match msg {
+                Message::Text(txt) => {
+                    let Ok(val) = serde_json::from_str::<serde_json::Value>(&txt) else {
+                        continue;
+                    };
+                    if val.get("id").and_then(|x| x.as_i64()) != Some(req_id) {
+                        continue;
+                    }
+                    if val.get("type").and_then(|x| x.as_str()) == Some("firewall_result") {
+                        return val.get("result").unwrap_or(&val).to_string();
+                    }
+                    return r#"{"matched":false}"#.to_string();
                 }
-                return r#"{"matched":false}"#.to_string();
+                Message::Ping(p) => {
+                    let _ = socket.send(Message::Pong(p));
+                }
+                _ => {}
             }
-            Message::Ping(p) => {
-                let _ = socket.send(Message::Pong(p));
-            }
-            _ => {}
         }
-    }
+    })
 }
 
 /// Computes SHA256 hex string for a given reader.
@@ -706,8 +761,8 @@ pub fn scan_file_with_hash(path: &Path, precomputed: Option<(&str, u64)>) -> Fil
         // Wait for result or need_upload (extend timeout proportionally up to
         // 120 s for uploads up to 100 MB).
         let mut start = Instant::now();
-        let mut timeout = Duration::from_secs(10);
-        set_socket_timeouts(socket, Duration::from_secs(12));
+        let mut timeout = Duration::from_secs(15);
+        set_socket_timeouts(socket, Duration::from_secs(15));
         let mut sent_large_upload = false;
         // Read and packed at `need_upload`: the `scan` request announces the encoding.
         let mut upload: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
@@ -720,7 +775,11 @@ pub fn scan_file_with_hash(path: &Path, precomputed: Option<(&str, u64)>) -> Fil
             let msg = match socket.read() {
                 Ok(m) => m,
                 Err(e) => {
-                    session.drop_connection();
+                    if is_timeout_ws_error(&e) {
+                        session.abandon_request();
+                    } else {
+                        session.drop_connection();
+                    }
                     return Err(format!("Socket read error: {}", e));
                 }
             };
@@ -746,7 +805,6 @@ pub fn scan_file_with_hash(path: &Path, precomputed: Option<(&str, u64)>) -> Fil
                             if file_size > MAX_CLOUD_UPLOAD_BYTES {
                                 return Ok(("Unknown".to_string(), Vec::new()));
                             }
-                            timeout = upload_timeout_for_size(file_size);
                             let file_bytes = match std::fs::read(path) {
                                 Ok(b) => b,
                                 Err(e) => {
@@ -774,6 +832,9 @@ pub fn scan_file_with_hash(path: &Path, precomputed: Option<(&str, u64)>) -> Fil
                                 "path": path_str
                             }), packed.as_ref());
                             upload = Some((file_bytes, packed));
+                            start = Instant::now();
+                            timeout = upload_timeout_for_size(file_size);
+                            set_socket_timeouts(socket, timeout);
                             if let Err(e) = socket.send(Message::Text(scan_req.to_string().into())) {
                                 session.drop_connection();
                                 return Err(format!("Upload request error: {}", e));
@@ -895,8 +956,8 @@ pub fn scan_bytes(data: &[u8], name: &str) -> (String, Vec<DetectionItem>, Strin
         }
 
         let mut start = Instant::now();
-        let mut timeout = Duration::from_secs(10);
-        set_socket_timeouts(socket, Duration::from_secs(12));
+        let mut timeout = Duration::from_secs(15);
+        set_socket_timeouts(socket, Duration::from_secs(15));
         let mut sent_large_upload = false;
         // Read and packed at `need_upload`: the `scan` request announces the encoding.
         let mut upload: Option<(Vec<u8>, Option<Vec<u8>>)> = None;
@@ -909,7 +970,11 @@ pub fn scan_bytes(data: &[u8], name: &str) -> (String, Vec<DetectionItem>, Strin
             let msg = match socket.read() {
                 Ok(m) => m,
                 Err(e) => {
-                    session.drop_connection();
+                    if is_timeout_ws_error(&e) {
+                        session.abandon_request();
+                    } else {
+                        session.drop_connection();
+                    }
                     return Err(format!("Socket read error: {}", e));
                 }
             };
@@ -935,7 +1000,6 @@ pub fn scan_bytes(data: &[u8], name: &str) -> (String, Vec<DetectionItem>, Strin
                             if size > MAX_CLOUD_UPLOAD_BYTES {
                                 return Ok(("Unknown".to_string(), Vec::new()));
                             }
-                            timeout = upload_timeout_for_size(size);
                             let packed = pack_upload(data);
                             let scan_req = scan_request(serde_json::json!({
                                 "type": "scan",
@@ -945,6 +1009,9 @@ pub fn scan_bytes(data: &[u8], name: &str) -> (String, Vec<DetectionItem>, Strin
                                 "size": size
                             }), packed.as_ref());
                             upload = Some((Vec::new(), packed));
+                            start = Instant::now();
+                            timeout = upload_timeout_for_size(size);
+                            set_socket_timeouts(socket, timeout);
                             if let Err(e) = socket.send(Message::Text(scan_req.to_string().into())) {
                                 session.drop_connection();
                                 return Err(format!("Upload request error: {}", e));
