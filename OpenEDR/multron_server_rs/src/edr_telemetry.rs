@@ -512,6 +512,62 @@ impl EdrTelemetryStore {
                 }
             }
         }
+
+        for f in flows {
+            let Some(raw_url) = f.url.as_deref().map(str::trim) else {
+                continue;
+            };
+            let lower = raw_url.to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                continue;
+            }
+            let parsed = crate::url_intel::parse_url_parts(raw_url);
+            let host = f
+                .hostname
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .map(|h| crate::url_intel::parse_url_parts(&format!("http://{h}")).host)
+                .filter(|h| !h.is_empty())
+                .or_else(|| {
+                    f.dns_query
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty())
+                        .map(|h| h.to_ascii_lowercase())
+                })
+                .unwrap_or(parsed.host);
+            let reason = if !f.process_name.is_empty() && f.dst_port > 0 {
+                format!(
+                    "Observed network flow by {} (PID {}) -> {}:{}",
+                    f.process_name, f.pid, f.dst_ip, f.dst_port
+                )
+            } else {
+                format!("Observed network flow from PID {}", f.pid)
+            };
+            crate::url_intel::record_detailed(crate::url_intel::UrlSighting {
+                url: raw_url.to_string(),
+                host,
+                scheme: parsed.scheme,
+                port: (f.dst_port > 0).then_some(f.dst_port).or(parsed.port),
+                path: parsed.path,
+                query: parsed.query,
+                is_ip: Some(parsed.is_ip),
+                verdict: "unknown".to_string(),
+                reason,
+                liveness: "ACTIVE".to_string(),
+                source: "edr_flow".to_string(),
+                machine_id: machine_id.trim().to_string(),
+                http_method: f.http_method.clone(),
+                remote_ip: (!f.dst_ip.trim().is_empty()).then(|| f.dst_ip.clone()),
+                action_taken: Some("observed".to_string()),
+                file_name: parsed.file_name,
+                file_extension: parsed.file_extension,
+                process_name: (!f.process_name.trim().is_empty()).then(|| f.process_name.clone()),
+                pid: (f.pid > 0).then_some(f.pid),
+                ..Default::default()
+            });
+        }
     }
 
     pub fn add_threat(&self, report: &ThreatReport) {
@@ -1646,25 +1702,27 @@ pub fn ingest_behavior(
     // Save into dedicated EDR store
     store.add_behavior(payload.clone(), verdict.to_string(), threat_name.clone());
 
-    if is_malicious || is_suspicious {
-        let score_u32 = ((payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32)
-            .max(if is_malicious { 90 } else { 60 });
-        crate::url_intel::record_from_telemetry(
-            &[&payload.command_line],
-            verdict,
-            threat_name.as_deref(),
-            &detail_str,
-            score_u32,
-            &payload.source,
-            &payload.machine_id,
-            Some(&payload.process_name),
-            Some(&payload.exe_path),
-            (payload.pid > 0).then_some(payload.pid),
-            Some(&payload.sha256),
-            None,
-            &payload.details,
-        );
+    let mut score_u32 = (payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32;
+    if is_malicious {
+        score_u32 = score_u32.max(90);
+    } else if is_suspicious {
+        score_u32 = score_u32.max(60);
     }
+    crate::url_intel::record_from_telemetry(
+        &[&payload.command_line],
+        verdict,
+        threat_name.as_deref(),
+        &detail_str,
+        score_u32,
+        &payload.source,
+        &payload.machine_id,
+        Some(&payload.process_name),
+        Some(&payload.exe_path),
+        (payload.pid > 0).then_some(payload.pid),
+        Some(&payload.sha256),
+        None,
+        &payload.details,
+    );
 
     // Also push to Live Feed EventLog
     events.add(Event {

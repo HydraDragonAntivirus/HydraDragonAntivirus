@@ -1082,12 +1082,14 @@
       <div class="ha-toolbar" style="grid-template-columns:minmax(180px,1fr) 260px">
         <input id="uiSearch" type="search" placeholder="Search URL, host, file, SHA-256, threat, process or IP…">
         <select id="uiVerdict">
+          <option value="all">All URLs (all verdicts)</option>
           <option value="threat">Malicious + suspicious</option>
           <option value="unreviewed">Waiting for an analyst</option>
           <option value="reviewed">Reviewed by an analyst</option>
           <option value="malicious">Malicious</option>
           <option value="suspicious">Suspicious</option>
-          <option value="all">All listed (also those that turned clean)</option>
+          <option value="clean">Clean / Benign</option>
+          <option value="unknown">Unknown</option>
         </select>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">
@@ -1104,10 +1106,11 @@
         <span>Listed URLs: <b id="uiTotal">—</b></span>
         <span>Malicious: <b id="uiMalicious" style="color:var(--red);">—</b></span>
         <span>Suspicious: <b id="uiSuspicious" style="color:var(--orange);">—</b></span>
-        <span>No longer a threat: <b id="uiOther">—</b></span>
+        <span>Clean / Benign: <b id="uiClean" style="color:var(--green);">—</b></span>
+        <span>Unknown: <b id="uiUnknown">—</b></span>
         <span>Reviewed: <b id="uiReviewed">—</b></span>
       </div>
-      <div class="hint" id="uiInfo" style="margin:6px 0 0">URLs from URL scans, firewall/proxy blocks, and malicious file downloads (url_insights.jsonl). Marking a URL <b>Malicious</b> enforces live blocking in Cloud Firewall, TLS Proxy, and `/api/v1/scan/url`.</div>
+      <div class="hint" id="uiInfo" style="margin:6px 0 0">All scanned and observed URLs across every verdict (malicious, suspicious, clean/benign, unknown) from URL scans, firewall/proxy events, file downloads, and EDR flows (url_insights.jsonl). Marking a URL <b>Malicious</b> enforces live blocking in Cloud Firewall, TLS Proxy, and `/api/v1/scan/url`.</div>
       <div id="uiLayout" style="margin-top:10px">
         <div class="tablewrap ha-table" style="min-width:0">
           <table>
@@ -2537,7 +2540,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       $("uiTotal").textContent = d.total.toLocaleString();
       $("uiMalicious").textContent = (c.malicious || 0).toLocaleString();
       $("uiSuspicious").textContent = (c.suspicious || 0).toLocaleString();
-      $("uiOther").textContent = (d.total - (c.malicious || 0) - (c.suspicious || 0)).toLocaleString();
+      $("uiClean").textContent = (c.clean || 0).toLocaleString();
+      $("uiUnknown").textContent = (c.unknown || 0).toLocaleString();
       $("uiReviewed").textContent = (d.reviewed || 0).toLocaleString();
       const tag = (v) => v === "malicious" ? "t-malicious" : v === "suspicious" ? "t-suspicious" : v === "clean" ? "t-clean" : "t-unknown";
       uiItems = new Map(d.items.map(i => [i.url, i]));
@@ -2553,7 +2557,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         ].filter(Boolean).join(" ");
         return `<tr class="it" data-url="${uiEsc(i.url)}" title="${uiEsc(i.human_note || i.reason)}"><td class="file mono" style="word-break:break-all"><div>${uiEsc(i.url)}</div>${subChips ? `<div style="margin-top:3px;font-family:inherit">${subChips}</div>` : ""}</td><td><span class="tag ${tag(v)}">${uiEsc(v)}</span>${who}${scopeBadge}</td><td>${uiEsc(i.human_threat || i.threat || "")}</td><td>${uiEsc(i.human_note || i.reason || "")}</td><td>${uiEsc(i.analyst || "")}</td><td class="num">${i.seen_count.toLocaleString()}</td><td>${uiEsc(new Date(i.last_seen).toLocaleString())}</td></tr>`;
       }).join("")
-        || `<tr><td colspan="7" class="hint">No URL threats${d.matched === 0 && d.total ? " match" : " yet"}.</td></tr>`;
+        || `<tr><td colspan="7" class="hint">No URLs${d.matched === 0 && d.total ? " match" : " yet"}.</td></tr>`;
       if (d.matched > d.items.length) $("uiRows").insertAdjacentHTML("beforeend", `<tr><td colspan="7" class="hint">${d.items.length} of ${d.matched.toLocaleString()} shown; search to narrow.</td></tr>`);
     } catch (e) { $("uiInfo").textContent = e.message; }
   };

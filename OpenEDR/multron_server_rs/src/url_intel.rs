@@ -1,17 +1,12 @@
-//! URL threat list: every URL a scan found malicious or suspicious, with when and how
-//! often it was seen. Threat insights only hold files (SHA-256); URL scans went to the
-//! live event feed alone (the last 2000 events, shared with file scans), so a URL threat
-//! was gone from the dashboard after a busy hour.
+//! URL intelligence list: every URL scanned or observed (malicious, suspicious, clean/benign,
+//! or unknown), with when and how often it was seen and full request/payload/process context.
 //!
-//! `url_insights.jsonl` (next to the executable) gets the whole entry again at each
-//! sighting; at start the last line of a URL wins. A listed URL is updated by every later
-//! scan, so one that turns clean shows as clean instead of keeping the old verdict. Clean
-//! URLs that were never a threat are not stored: a line per clean page visit would grow
-//! without bound.
+//! `url_insights.jsonl` (next to the executable) stores each updated entry; at startup the last
+//! line per URL wins. An unscanned `unknown` network flow never downgrades an existing known
+//! engine verdict (`malicious`, `suspicious`, `clean`).
 //!
-//! An analyst can review a listed URL (malicious, suspicious or clean). The human
-//! verdict is what the list counts and what a later scan of the URL answers; the
-//! engine verdict is still kept and updated next to it.
+//! An analyst can review any listed URL (malicious, suspicious or clean) and enforce a URL or
+//! host blocklist rule across Cloud Firewall, TLS Proxy, and `/api/v1/scan/url`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -22,6 +17,7 @@ use std::sync::{OnceLock, RwLock};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "url_insights.jsonl";
+const MAX_URL_INSIGHTS: usize = 200_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct UrlDetectionDetail {
@@ -373,6 +369,16 @@ fn is_threat(verdict: &str) -> bool {
     matches!(verdict, "malicious" | "suspicious")
 }
 
+fn normalize_verdict(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "malicious" => "malicious".to_string(),
+        "suspicious" => "suspicious".to_string(),
+        "clean" | "benign" | "safe" => "clean".to_string(),
+        "" | "unknown" => "unknown".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn blacklist_index() -> &'static RwLock<BlacklistIndex> {
     static IDX: OnceLock<RwLock<BlacklistIndex>> = OnceLock::new();
     IDX.get_or_init(|| {
@@ -513,16 +519,16 @@ fn merge_sighting_into(e: &mut UrlInsight, s: UrlSighting, now: String) {
         set_opt_str(&mut e.file_extension, s.file_extension);
     }
 
-    let verdict = s.verdict.trim().to_ascii_lowercase();
-    if !verdict.is_empty() {
-        e.verdict = verdict;
+    let verdict = normalize_verdict(&s.verdict);
+    if e.verdict.is_empty() || e.verdict == "unknown" || verdict != "unknown" {
+        e.verdict = verdict.clone();
     }
     if let Some(ref t) = s.threat {
         let tt = t.trim();
         if !tt.is_empty() {
             e.threat = Some(tt.to_string());
         }
-    } else if e.verdict == "clean" {
+    } else if verdict == "clean" {
         e.threat = None;
     }
     if !s.reason.trim().is_empty() {
@@ -603,7 +609,8 @@ fn merge_sighting_into(e: &mut UrlInsight, s: UrlSighting, now: String) {
     e.seen_count += 1;
 }
 
-/// Rich URL / download threat sighting. Not on the archive server and not in tests.
+/// Rich URL / download sighting across all verdicts (`malicious`, `suspicious`, `clean`,
+/// `unknown`). Not on the archive server and not in tests.
 pub fn record_detailed(s: UrlSighting) {
     if cfg!(test) || crate::config::is_archive() {
         return;
@@ -612,12 +619,18 @@ pub fn record_detailed(s: UrlSighting) {
     if url_key.is_empty() {
         return;
     }
-    let verdict = s.verdict.trim().to_ascii_lowercase();
     let now = chrono::Utc::now().to_rfc3339();
     let entry = {
         let mut m = map().write().unwrap();
-        if !is_threat(&verdict) && !m.contains_key(&url_key) {
-            return;
+        if !m.contains_key(&url_key) && m.len() >= MAX_URL_INSIGHTS {
+            if let Some(evict_key) = m
+                .iter()
+                .filter(|(_, v)| v.human_verdict.is_none() && !is_threat(&v.verdict))
+                .min_by(|a, b| a.1.last_seen.cmp(&b.1.last_seen))
+                .map(|(k, _)| k.clone())
+            {
+                m.remove(&evict_key);
+            }
         }
         let parsed_host = if !s.host.trim().is_empty() {
             s.host.trim().to_ascii_lowercase()
@@ -1136,8 +1149,9 @@ pub fn blacklisted_hosts() -> Vec<String> {
 
 /// Counts per (human first) verdict and the URLs matching `query` (URL, host, threat,
 /// file name, SHA-256, process, source, machine, referer, remote IP, or rule title) and
-/// `verdict` ("" or "threat" = malicious + suspicious, "unreviewed" = threats no analyst
-/// has answered, "reviewed", "all", or one verdict), most recently seen first, at most `limit`.
+/// `verdict` ("" or "all" = all verdicts, "threat" = malicious + suspicious, "unreviewed" =
+/// threats no analyst has answered, "reviewed", "clean"/"benign", "unknown", or one verdict),
+/// most recently seen first, at most `limit`.
 pub fn list(query: &str, verdict: &str, limit: usize) -> serde_json::Value {
     let m = map().read().unwrap();
     let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
@@ -1150,10 +1164,12 @@ pub fn list(query: &str, verdict: &str, limit: usize) -> serde_json::Value {
     let mut items: Vec<&UrlInsight> = m
         .values()
         .filter(|i| match verdict {
-            "" | "threat" => is_threat(i.effective()),
+            "" | "all" => true,
+            "threat" => is_threat(i.effective()),
             "unreviewed" => is_threat(&i.verdict) && i.human_verdict.is_none(),
             "reviewed" => i.human_verdict.is_some(),
-            "all" => true,
+            "clean" | "benign" => i.effective() == "clean",
+            "unknown" => i.effective() == "unknown",
             v => i.effective() == v,
         })
         .filter(|i| {
