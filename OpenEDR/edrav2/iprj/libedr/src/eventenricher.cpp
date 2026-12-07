@@ -4290,7 +4290,7 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 		std::string sLowerDosCheck = dos;
 		for (auto& c : sLowerDosCheck)
 			c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
-		if (DriverPortHips::IsPathUnderOwnInstallDir(sLowerDosCheck))
+		if (IsPathUnderOwnInstallDir(sLowerDosCheck))
 			return true;
 	}
 	// Nothing on disk: already quarantined (sync path, or an earlier rescan).
