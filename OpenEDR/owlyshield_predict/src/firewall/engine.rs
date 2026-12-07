@@ -982,6 +982,17 @@ impl Default for Statistics {
     }
 }
 
+pub fn cap_hashmap<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, max: usize) {
+    if map.len() < max {
+        return;
+    }
+    let drop_n = (map.len() / 2).max(1);
+    let keys: Vec<K> = map.keys().take(drop_n).cloned().collect();
+    for k in keys {
+        map.remove(&k);
+    }
+}
+
 pub struct DnsHandler {
     queries: RwLock<VecDeque<DnsQuery>>,
     ip_map: RwLock<HashMap<String, (String, SystemTime)>>,
@@ -1021,12 +1032,8 @@ impl DnsHandler {
 
     pub fn update_ip_map(&self, ip: String, domain: String) {
         let mut map = self.ip_map.write().unwrap();
+        cap_hashmap(&mut map, 4096);
         map.insert(ip, (domain, SystemTime::now()));
-        // Optional: Periodic cleanup of old entries could be added here
-        if map.len() > 2000 {
-            // Very basic cleanup if it gets too large
-            map.clear();
-        }
     }
 
     pub fn resolve_ip(&self, ip: &str) -> Option<String> {
@@ -1038,10 +1045,8 @@ impl DnsHandler {
     /// Only call this for non-proxy processes so the original requester is preserved.
     pub fn record_domain_pid(&self, domain: String, pid: u32, app_name: String) {
         let mut map = self.domain_pid_map.write().unwrap();
+        cap_hashmap(&mut map, 4096);
         map.insert(domain.to_lowercase(), (pid, app_name));
-        if map.len() > 2000 {
-            map.clear();
-        }
     }
 
     /// Given a hostname, return the (pid, app_name) of the app that originally
@@ -1393,6 +1398,7 @@ impl AppManager {
             info.retry_at = Some(std::time::Instant::now() + RETRY_AFTER);
         }
         let mut cache = self.sig_cache.write().unwrap();
+        cap_hashmap(&mut cache, 4096);
         cache.insert(app_path.to_string(), info.clone());
         info
     }
@@ -1437,6 +1443,7 @@ impl AppManager {
             return;
         }
         let mut map = self.port_map.write().unwrap();
+        cap_hashmap(&mut map, 8192);
         map.insert(port, pid);
         if let Ok(mut neg) = self.port_neg_cache.write() {
             neg.remove(&port);
@@ -4702,13 +4709,17 @@ impl FirewallEngine {
 
         // Cache URLs by PID for subsequent packets in the same flow.
         if let Some(ref url) = info.full_url {
-            am.url_cache.write().unwrap().insert(pid, url.clone());
+            let mut urls = am.url_cache.write().unwrap();
+            cap_hashmap(&mut urls, 2048);
+            urls.insert(pid, url.clone());
         } else {
             if let Some(url) = am.url_cache.read().unwrap().get(&pid) {
                 info.full_url = Some(url.clone());
             } else if let Some(url) = am.ghost_urls.read().unwrap().get(&pid) {
                 info.full_url = Some(url.clone());
-                am.url_cache.write().unwrap().insert(pid, url.clone());
+                let mut urls = am.url_cache.write().unwrap();
+                cap_hashmap(&mut urls, 2048);
+                urls.insert(pid, url.clone());
                 if info.hostname.is_none()
                     && let Ok(parsed_url) = url::Url::parse(url)
                     && let Some(host) = parsed_url.host_str()
@@ -4740,10 +4751,11 @@ impl FirewallEngine {
         let should_detect_file_type = !late_blocking_mode && sdk_needs_file_type;
         if should_detect_file_type && !payload.is_empty() {
             if let Some(dtype) = file_checker.check(payload) {
-                am.url_cache
-                    .write()
-                    .unwrap()
-                    .insert(pid, format!("FILESIG:{}", dtype));
+                {
+                    let mut urls = am.url_cache.write().unwrap();
+                    cap_hashmap(&mut urls, 2048);
+                    urls.insert(pid, format!("FILESIG:{}", dtype));
+                }
                 info.detected_file_type = Some(dtype);
             }
         }

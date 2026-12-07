@@ -133,8 +133,8 @@ mod process_records {
     impl ProcessRecords {
         pub fn new() -> ProcessRecords {
             ProcessRecords {
-                process_records: LruCache::new(NonZeroUsize::new(10000).unwrap()),
-                terminated_records: LruCache::new(NonZeroUsize::new(4096).unwrap()),
+                process_records: LruCache::new(NonZeroUsize::new(2048).unwrap()),
+                terminated_records: LruCache::new(NonZeroUsize::new(512).unwrap()),
             }
         }
 
@@ -804,6 +804,9 @@ pub mod worker_instance {
                     self.dynamic_hook_last_refresh.remove(pid);
                     self.dynamic_hook_apply_failures.remove(pid);
                 }
+
+                // Free heavy per-file history sets before moving dead process into terminated cache.
+                precord.compact_for_termination();
 
                 // Keep terminated history out of the active tracking map so the same
                 // dead process cannot be "cleaned up" over and over again.

@@ -42,6 +42,28 @@ use crate::shared_def::{
 };
 
 use crate::extensions::ExtensionsCount;
+
+const MAX_TRACKED_FILE_IDS: usize = 2048;
+const MAX_TRACKED_PATHS: usize = 512;
+const MAX_TRACKED_BYTES_SAMPLES: usize = 256;
+
+fn insert_capped_id(set: &mut HashSet<FileId>, id: FileId) {
+    if set.len() < MAX_TRACKED_FILE_IDS {
+        set.insert(id);
+    }
+}
+
+fn insert_capped_str(set: &mut HashSet<String>, val: String) {
+    if set.len() < MAX_TRACKED_PATHS {
+        set.insert(val);
+    }
+}
+
+fn push_capped_u64(vec: &mut Vec<u64>, val: u64) {
+    if vec.len() < MAX_TRACKED_BYTES_SAMPLES {
+        vec.push(val);
+    }
+}
 fn normalize_extension_token(extension: &str) -> String {
     extension
         .trim()
@@ -833,7 +855,7 @@ impl ProcessRecord {
     fn update_read(&mut self, iomsg: &IOMessage) {
         self.ops_read += 1;
         self.bytes_read += iomsg.mem_sized_used;
-        self.files_read.insert(iomsg.file_id_id);
+        insert_capped_id(&mut self.files_read, iomsg.file_id_id);
         self.extensions_read.add_cat_extension(&iomsg.extension);
         self.entropy_read += iomsg.entropy * (iomsg.mem_sized_used as f64);
         match DriveType::from_filepath(&iomsg.filepathstr) {
@@ -848,10 +870,10 @@ impl ProcessRecord {
         self.ops_written += 1;
         self.bytes_written += iomsg.mem_sized_used;
         let fpath = iomsg.filepathstr.clone();
-        self.fpaths_updated.insert(fpath);
-        self.files_written.insert(iomsg.file_id_id);
+        insert_capped_str(&mut self.fpaths_updated, fpath);
+        insert_capped_id(&mut self.files_written, iomsg.file_id_id);
         if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-            self.dirs_with_files_updated.insert(dir);
+            insert_capped_str(&mut self.dirs_with_files_updated, dir);
         }
         self.extensions_written.add_cat_extension(&iomsg.extension);
         self.entropy_written += iomsg.entropy * (iomsg.mem_sized_used as f64);
@@ -871,27 +893,27 @@ impl ProcessRecord {
         let fpath = iomsg.filepathstr.clone();
         match file_change_enum {
             Some(FileChangeInfo::ChangeDeleteFile) => {
-                self.files_deleted.insert(iomsg.file_id_id);
-                self.fpaths_updated.insert(fpath);
+                insert_capped_id(&mut self.files_deleted, iomsg.file_id_id);
+                insert_capped_str(&mut self.fpaths_updated, fpath);
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_updated.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_updated, dir);
                 }
             }
             Some(FileChangeInfo::ChangeExtensionChanged) => {
                 self.extensions_written.add_cat_extension(&iomsg.extension);
 
-                self.fpaths_updated.insert(fpath);
+                insert_capped_str(&mut self.fpaths_updated, fpath);
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_updated.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_updated, dir);
                 }
-                self.files_renamed.insert(iomsg.file_id_id);
+                insert_capped_id(&mut self.files_renamed, iomsg.file_id_id);
             }
             Some(FileChangeInfo::ChangeRenameFile) => {
-                self.fpaths_updated.insert(fpath);
+                insert_capped_str(&mut self.fpaths_updated, fpath);
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_updated.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_updated, dir);
                 }
-                self.files_renamed.insert(iomsg.file_id_id);
+                insert_capped_id(&mut self.files_renamed, iomsg.file_id_id);
             }
             _ => {}
         }
@@ -904,30 +926,100 @@ impl ProcessRecord {
         let fpath = iomsg.filepathstr.clone();
         match file_change_enum {
             Some(FileChangeInfo::ChangeNewFile) => {
-                self.files_opened.insert(iomsg.file_id_id);
-                self.fpaths_created.insert(fpath);
+                insert_capped_id(&mut self.files_opened, iomsg.file_id_id);
+                insert_capped_str(&mut self.fpaths_created, fpath);
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_created.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_created, dir);
                 }
             }
             Some(FileChangeInfo::ChangeOverwriteFile) => {
                 // File is overwritten
-                self.files_opened.insert(iomsg.file_id_id);
+                insert_capped_id(&mut self.files_opened, iomsg.file_id_id);
             }
             Some(FileChangeInfo::ChangeDeleteFile) => {
                 // Opened and deleted on close
-                self.files_deleted.insert(iomsg.file_id_id);
-                self.fpaths_updated.insert(fpath);
+                insert_capped_id(&mut self.files_deleted, iomsg.file_id_id);
+                insert_capped_str(&mut self.fpaths_updated, fpath);
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_updated.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_updated, dir);
                 }
             }
             Some(FileChangeInfo::OpenDirectory) => {
                 if let Some(dir) = get_parent_path(&iomsg.filepathstr) {
-                    self.dirs_with_files_opened.insert(dir);
+                    insert_capped_str(&mut self.dirs_with_files_opened, dir);
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Free heavy per-process I/O history sets when moving a dead process into terminated history.
+    pub fn compact_for_termination(&mut self) {
+        self.files_read.clear();
+        self.files_read.shrink_to_fit();
+        self.files_renamed.clear();
+        self.files_renamed.shrink_to_fit();
+        self.files_opened.clear();
+        self.files_opened.shrink_to_fit();
+        self.files_written.clear();
+        self.files_written.shrink_to_fit();
+        self.files_deleted.clear();
+        self.files_deleted.shrink_to_fit();
+
+        self.extension_by_file_id.clear();
+        self.extension_by_file_id.shrink_to_fit();
+        self.extension_by_path.clear();
+        self.extension_by_path.shrink_to_fit();
+        self.extension_by_stem_path.clear();
+        self.extension_by_stem_path.shrink_to_fit();
+        self.previous_extension_by_file_id.clear();
+        self.previous_extension_by_file_id.shrink_to_fit();
+        self.previous_extension_by_path.clear();
+        self.previous_extension_by_path.shrink_to_fit();
+        self.previous_extension_by_stem_path.clear();
+        self.previous_extension_by_stem_path.shrink_to_fit();
+
+        self.dirs_with_files_created.clear();
+        self.dirs_with_files_created.shrink_to_fit();
+        self.dirs_with_files_updated.clear();
+        self.dirs_with_files_updated.shrink_to_fit();
+        self.dirs_with_files_opened.clear();
+        self.dirs_with_files_opened.shrink_to_fit();
+
+        self.file_size_empty.clear();
+        self.file_size_empty.shrink_to_fit();
+        self.file_size_tiny.clear();
+        self.file_size_tiny.shrink_to_fit();
+        self.file_size_small.clear();
+        self.file_size_small.shrink_to_fit();
+        self.file_size_medium.clear();
+        self.file_size_medium.shrink_to_fit();
+        self.file_size_large.clear();
+        self.file_size_large.shrink_to_fit();
+        self.file_size_huge.clear();
+        self.file_size_huge.shrink_to_fit();
+
+        self.bytes_size_empty.clear();
+        self.bytes_size_empty.shrink_to_fit();
+        self.bytes_size_tiny.clear();
+        self.bytes_size_tiny.shrink_to_fit();
+        self.bytes_size_small.clear();
+        self.bytes_size_small.shrink_to_fit();
+        self.bytes_size_medium.clear();
+        self.bytes_size_medium.shrink_to_fit();
+        self.bytes_size_large.clear();
+        self.bytes_size_large.shrink_to_fit();
+        self.bytes_size_huge.clear();
+        self.bytes_size_huge.shrink_to_fit();
+
+        if self.is_malicious {
+            self.fpaths_created = self.fpaths_created.iter().take(32).cloned().collect();
+            self.fpaths_updated = self.fpaths_updated.iter().take(32).cloned().collect();
+        } else {
+            self.fpaths_created.clear();
+            self.fpaths_created.shrink_to_fit();
+            self.fpaths_updated.clear();
+            self.fpaths_updated.shrink_to_fit();
         }
     }
 
@@ -940,17 +1032,17 @@ impl ProcessRecord {
     /// * Huge    (> 1 GB)
     fn sort_bytes(&mut self, bytes: u64) {
         if bytes == 0 {
-            self.bytes_size_empty.push(0);
+            push_capped_u64(&mut self.bytes_size_empty, 0);
         } else if bytes > 0 && bytes <= 16_000 {
-            self.bytes_size_tiny.push(bytes);
+            push_capped_u64(&mut self.bytes_size_tiny, bytes);
         } else if bytes > 16_000 && bytes <= 1_000_000 {
-            self.bytes_size_small.push(bytes);
+            push_capped_u64(&mut self.bytes_size_small, bytes);
         } else if bytes > 1_000_000 && bytes <= 128_000_000 {
-            self.bytes_size_medium.push(bytes);
+            push_capped_u64(&mut self.bytes_size_medium, bytes);
         } else if bytes > 128_000_000 && bytes <= 1_000_000_000 {
-            self.bytes_size_large.push(bytes);
+            push_capped_u64(&mut self.bytes_size_large, bytes);
         } else if bytes > 1_000_000_000 {
-            self.bytes_size_huge.push(bytes);
+            push_capped_u64(&mut self.bytes_size_huge, bytes);
         }
     }
 
@@ -963,17 +1055,17 @@ impl ProcessRecord {
     /// * Huge    (> 1 GB)
     fn sort_file_size(&mut self, fsize: i64, fpath: &str) {
         if fsize == 0 {
-            self.file_size_empty.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_empty, fpath.to_string());
         } else if fsize > 0 && fsize <= 16_000 {
-            self.file_size_tiny.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_tiny, fpath.to_string());
         } else if fsize > 16_000 && fsize <= 1_000_000 {
-            self.file_size_small.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_small, fpath.to_string());
         } else if fsize > 1_000_000 && fsize <= 128_000_000 {
-            self.file_size_medium.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_medium, fpath.to_string());
         } else if fsize > 128_000_000 && fsize <= 1_000_000_000 {
-            self.file_size_large.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_large, fpath.to_string());
         } else if fsize > 1_000_000_000 {
-            self.file_size_huge.insert(fpath.to_string());
+            insert_capped_str(&mut self.file_size_huge, fpath.to_string());
         }
     }
 

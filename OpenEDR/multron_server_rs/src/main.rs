@@ -36,6 +36,7 @@ mod naming;
 mod offload;
 mod private_samples;
 mod ratelimit;
+mod remote_console;
 mod reports;
 mod rescan;
 mod retrohunt;

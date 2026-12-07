@@ -143,6 +143,8 @@ pub struct ThreatReport {
     pub pid: Option<u32>,
     #[serde(default)]
     pub details: serde_json::Value,
+    #[serde(default)]
+    pub machine_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -156,6 +158,8 @@ pub struct StoredThreat {
     pub detection: String,
     pub source: String,
     pub pid: Option<u32>,
+    #[serde(default)]
+    pub machine_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,6 +528,7 @@ impl EdrTelemetryStore {
                 detection: report.detection.clone(),
                 source: report.source.clone(),
                 pid: report.pid,
+                machine_id: report.machine_id.clone(),
             };
             let written = self.db.as_ref().map(|db| db.insert_threat(&item));
             item.id = Self::assign_id(&mut g, written, "a threat report");
@@ -984,6 +989,82 @@ impl EdrTelemetryStore {
             Err(_) => return Vec::new(),
         };
         guard.system_reports.iter().take(limit).cloned().collect()
+    }
+
+    pub fn get_behaviors_for_machine(&self, machine_id: &str, limit: usize) -> Vec<StoredBehavior> {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        let guard = match self.inner.read() {
+            Ok(g) => g,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .behaviors
+            .iter()
+            .filter(|b| b.machine_id.eq_ignore_ascii_case(mid))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_flows_for_machine(&self, machine_id: &str, limit: usize) -> Vec<StoredFlow> {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        let guard = match self.inner.read() {
+            Ok(g) => g,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .flows
+            .iter()
+            .filter(|f| f.machine_id.eq_ignore_ascii_case(mid))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_threats_for_machine(&self, machine_id: &str, limit: usize) -> Vec<StoredThreat> {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        let guard = match self.inner.read() {
+            Ok(g) => g,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .threats
+            .iter()
+            .filter(|t| t.machine_id.eq_ignore_ascii_case(mid))
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    pub fn get_system_reports_for_machine(
+        &self,
+        machine_id: &str,
+        limit: usize,
+    ) -> Vec<StoredSystemReport> {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return Vec::new();
+        }
+        let guard = match self.inner.read() {
+            Ok(g) => g,
+            Err(_) => return Vec::new(),
+        };
+        guard
+            .system_reports
+            .iter()
+            .filter(|r| r.machine_id.eq_ignore_ascii_case(mid))
+            .take(limit)
+            .cloned()
+            .collect()
     }
 }
 
@@ -2872,6 +2953,7 @@ mod tests {
                 source: "edr".to_string(),
                 pid: None,
                 details: serde_json::Value::Null,
+                machine_id: String::new(),
             });
             // The first behavior has left the memory window but a search still finds it.
             assert!(

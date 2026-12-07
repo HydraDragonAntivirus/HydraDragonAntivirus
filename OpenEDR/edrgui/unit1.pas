@@ -15,7 +15,7 @@ unit Unit1;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Menus,
+  Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Menus, LCLIntf,
   Windows, Registry, fpjson, jsonparser,
   USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UUpdate;
 
@@ -48,6 +48,8 @@ type
     MenuReputation: TMenuItem;
     MenuCheckUpdates: TMenuItem;
     MenuAddBypassHost: TMenuItem;
+    MenuWebConsole: TMenuItem;
+    MenuPairConsole: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure MenuExitClick(Sender: TObject);
@@ -68,6 +70,8 @@ type
     procedure RepFormClosed(Sender: TObject; var CloseAction: TCloseAction);
     procedure MenuCheckUpdatesClick(Sender: TObject);
     procedure MenuAddBypassHostClick(Sender: TObject);
+    procedure MenuWebConsoleClick(Sender: TObject);
+    procedure MenuPairConsoleClick(Sender: TObject);
     procedure Timer1Timer(Sender: TObject);
     procedure TrayIcon1DblClick(Sender: TObject);
   private
@@ -251,6 +255,18 @@ begin
   MenuAddBypassHost.OnClick := @MenuAddBypassHostClick;
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuMitmToggle) + 1,
     MenuAddBypassHost);
+
+  MenuWebConsole := TMenuItem.Create(Self);
+  MenuWebConsole.Caption := 'Web Yonetim Paneli (viruskov.com)...';
+  MenuWebConsole.OnClick := @MenuWebConsoleClick;
+  PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuCheckUpdates) + 1,
+    MenuWebConsole);
+
+  MenuPairConsole := TMenuItem.Create(Self);
+  MenuPairConsole.Caption := 'Web Paneli ile Eslestir (Public Key)...';
+  MenuPairConsole.OnClick := @MenuPairConsoleClick;
+  PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuWebConsole) + 1,
+    MenuPairConsole);
 
   FBehaviorLogs := TStringList.Create;
   FMLPredictions := TStringList.Create;
@@ -544,6 +560,14 @@ begin
   CleanText := Trim(AText);
   if (CleanKind = '') and (CleanText = '') then
     Exit;
+
+  if CleanKind = 'CONSOLE_ENROLLED' then
+  begin
+    TAlertForm.ShowAlert('Web Yonetim Paneli Baglandi',
+      'Bu cihaz Public Key ile VirusKov Web Paneline eslestirildi (' + CleanText + ').',
+      asSuccess, 6000);
+    Exit;
+  end;
 
   if CleanKind = 'HIPS_ASK' then
   begin
@@ -1667,6 +1691,89 @@ begin
        'The HydraDragon EDR agent will be removed from the system and ' +
        'protection will stop. Continue?', mtWarning, [mbYes, mbNo], 0) = mrYes then
     RunCommand(scUninstall);
+end;
+
+procedure TForm1.MenuWebConsoleClick(Sender: TObject);
+begin
+  OpenURL('https://viruskov.com/console/');
+end;
+
+procedure TForm1.MenuPairConsoleClick(Sender: TObject);
+var
+  PubKey, CurrentPub: string;
+  Reg: TRegistry;
+  WroteOk: Boolean;
+begin
+  CurrentPub := '';
+  Reg := TRegistry.Create(KEY_READ or KEY_WOW64_64KEY);
+  try
+    Reg.RootKey := HKEY_LOCAL_MACHINE;
+    if Reg.OpenKeyReadOnly('SOFTWARE\Owlyshield') and Reg.ValueExists('ConsolePublicKey') then
+      CurrentPub := Reg.ReadString('ConsolePublicKey');
+  finally
+    Reg.Free;
+  end;
+
+  PubKey := CurrentPub;
+  if not InputQuery(
+    'VirusKov Web Paneli ile Eslestir (Public Key)',
+    'viruskov.com/console/ adresinden aldiginiz PUBLIC Key''i (VKPUB-...) yapistirin.' +
+    LineEnding +
+    'GUVENLIK: Yalnizca PUBLIC key (VKPUB-...) girin; Private Key''inizi ASLA buraya yazmayin!' +
+    LineEnding + '(Baglantiyi kesmek icin bos birakip Tamam''a basin):',
+    PubKey) then
+    Exit;
+
+  PubKey := Trim(PubKey);
+  WroteOk := False;
+
+  Reg := TRegistry.Create(KEY_WRITE or KEY_WOW64_64KEY);
+  try
+    Reg.RootKey := HKEY_LOCAL_MACHINE;
+    if Reg.OpenKey('SOFTWARE\Owlyshield', True) then
+    begin
+      if PubKey = '' then
+      begin
+        if Reg.ValueExists('ConsolePublicKey') then
+          Reg.DeleteValue('ConsolePublicKey');
+        if Reg.ValueExists('ConsoleAgentToken') then
+          Reg.DeleteValue('ConsoleAgentToken');
+        WroteOk := True;
+      end
+      else
+      begin
+        if (Pos('VKPUB-', PubKey) <> 1) or (Length(PubKey) < 80) then
+        begin
+          TAlertForm.ShowAlert('Gecersiz Public Key',
+            'Anahtar VKPUB- ile baslamali ve gecerli bir ECDSA P-256 Public Key olmalidir. ' +
+            'Private Key (VKPRIV-...) kesinlikle girilmemelidir!',
+            asCritical, 7000);
+          Exit;
+        end;
+        Reg.WriteString('ConsolePublicKey', PubKey);
+        WroteOk := True;
+      end;
+    end;
+  finally
+    Reg.Free;
+  end;
+
+  if not WroteOk then
+  begin
+    TAlertForm.ShowAlert('Yonetici Yetkisi Gerekli',
+      'HKLM\SOFTWARE\Owlyshield anahtarina yazilamadi. Lutfen edrgui.exe''yi yonetici olarak calistirin.',
+      asCritical, 7000);
+    Exit;
+  end;
+
+  if PubKey = '' then
+    TAlertForm.ShowAlert('Web Paneli Baglantisi Kesildi',
+      'Bu cihazdaki Public Key ve ajan tokeni kaldirildi.',
+      asInfo, 4000)
+  else
+    TAlertForm.ShowAlert('Public Key Kaydedildi',
+      'edrsvc birkac saniye icinde viruskov.com/console/ panelinize baglanacaktir.',
+      asInfo, 5000);
 end;
 
 procedure TForm1.MenuExitClick(Sender: TObject);

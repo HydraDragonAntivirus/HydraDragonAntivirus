@@ -19,6 +19,7 @@ pub mod pe_emulation;
 pub mod pe_hashes;
 pub mod predictions;
 pub mod process;
+pub mod remote_console;
 pub mod report;
 pub mod shared_def;
 pub mod telemetry_stream;

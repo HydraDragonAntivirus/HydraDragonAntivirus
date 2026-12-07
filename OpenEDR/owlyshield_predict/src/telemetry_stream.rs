@@ -7,7 +7,7 @@
 //! Opt-out only when `OWLY_EDR_EVENTS_UPLOAD=0` is set in the environment.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,10 +22,13 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 const BATCH_MAX_RECORDS: usize = 500;
 const BATCH_MAX_BYTES: usize = 2 * 1024 * 1024;
 const SYNC_SYSOP_TIMEOUT_MS: u32 = 3000;
-const ENRICH_QUEUE_CAPACITY: usize = 65_536;
+const ENRICH_QUEUE_CAPACITY: usize = 4_096;
+const MAX_PENDING_RECORDS: usize = 4_096;
+const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 static LAST_STATUS: AtomicU32 = AtomicU32::new(200);
+static DROPPED_PENDING_EVENTS: AtomicU64 = AtomicU64::new(0);
 static ENRICH_TX: OnceLock<SyncSender<RawTelemetryJob>> = OnceLock::new();
 
 struct RawTelemetryJob {
@@ -313,6 +316,28 @@ fn send_batch(records: &[EdrEventRecord], timeout_ms: Option<u32>) -> SendOutcom
     }
 }
 
+fn enforce_pending_budget(state: &mut StreamState) {
+    while state.pending.len() > MAX_PENDING_RECORDS || state.total_bytes > MAX_PENDING_BYTES {
+        let drop_idx = state
+            .pending
+            .iter()
+            .position(|(rec, _)| rec.event_type.starts_with("LLE_"))
+            .unwrap_or(0);
+        if let Some((_, sz)) = state.pending.remove(drop_idx) {
+            state.total_bytes = state.total_bytes.saturating_sub(sz);
+            let n = DROPPED_PENDING_EVENTS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n % 1000 == 0 {
+                Logging::warning(&format!(
+                    "[Telemetry Stream] Bounded queue evicted {n} oldest pending event(s) (limit: {MAX_PENDING_RECORDS} records / {} MB)",
+                    MAX_PENDING_BYTES / (1024 * 1024)
+                ));
+            }
+        } else {
+            break;
+        }
+    }
+}
+
 fn enqueue_record(rec: EdrEventRecord, est_bytes: usize) {
     start();
     let hub = sync_hub();
@@ -321,6 +346,7 @@ fn enqueue_record(rec: EdrEventRecord, est_bytes: usize) {
     };
     g.total_bytes = g.total_bytes.saturating_add(est_bytes);
     g.pending.push_back((rec, est_bytes));
+    enforce_pending_budget(&mut g);
     if g.pending.len() >= BATCH_MAX_RECORDS || g.total_bytes >= BATCH_MAX_BYTES {
         hub.wake.notify_all();
     }
@@ -870,6 +896,7 @@ fn requeue_front(state: &mut StreamState, batch: Vec<(EdrEventRecord, usize)>) {
         state.total_bytes = state.total_bytes.saturating_add(sz);
         state.pending.push_front((rec, sz));
     }
+    enforce_pending_budget(state);
 }
 
 fn run_uploader_loop() {

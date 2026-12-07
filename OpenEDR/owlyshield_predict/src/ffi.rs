@@ -62,7 +62,7 @@ pub enum TelemetryLine {
     OpenedrEvent(String),
 }
 
-static TELEMETRY_SENDER: OnceLock<Sender<TelemetryLine>> = OnceLock::new();
+static TELEMETRY_SENDER: OnceLock<mpsc::SyncSender<TelemetryLine>> = OnceLock::new();
 static TELEMETRY_RECEIVER: OnceLock<Mutex<Option<mpsc::Receiver<TelemetryLine>>>> = OnceLock::new();
 
 /// Initialize the in-process OpenEDR telemetry channel. Safe to call more than
@@ -71,7 +71,7 @@ pub fn init_telemetry_channel() {
     if TELEMETRY_SENDER.get().is_some() {
         return;
     }
-    let (tx, rx) = mpsc::channel::<TelemetryLine>();
+    let (tx, rx) = mpsc::sync_channel::<TelemetryLine>(4_096);
     let _ = TELEMETRY_SENDER.set(tx);
     let _ = TELEMETRY_RECEIVER.set(Mutex::new(Some(rx)));
 }
@@ -85,10 +85,10 @@ pub fn telemetry_receiver() -> Option<mpsc::Receiver<TelemetryLine>> {
         .and_then(|mut guard| guard.take())
 }
 
-/// Send a telemetry line directly into the in-process channel.
+/// Send a telemetry line directly into the in-process channel without blocking.
 pub fn send_telemetry_line(line: TelemetryLine) -> bool {
     if let Some(sender) = TELEMETRY_SENDER.get() {
-        sender.send(line).is_ok()
+        sender.try_send(line).is_ok()
     } else {
         false
     }
@@ -144,6 +144,7 @@ pub extern "C" fn owlyshield_dll_start() -> i32 {
     // Always-on lossless EDR & SysOps telemetry stream -> Multron / VirusKov.
     crate::telemetry_stream::start();
     crate::windows_telemetry::start();
+    crate::remote_console::start();
     crate::telemetry_stream::submit_sysop(
         "AGENT_START",
         "Owlyshield EDR engine started",
@@ -499,6 +500,7 @@ pub extern "C" fn owlyshield_update_process_verdict(pid: u32, verdict: u8) -> i3
     }
     if let Some(eng) = crate::firewall::headless::engine() {
         let mut verdicts = eng.app_manager.openedr_verdicts.write().unwrap();
+        crate::firewall::engine::cap_hashmap(&mut verdicts, 2048);
         verdicts.insert(pid, verdict.to_string());
         Logging::info(&format!(
             "[Owlyshield FFI] Updated PID {} verdict to {}",

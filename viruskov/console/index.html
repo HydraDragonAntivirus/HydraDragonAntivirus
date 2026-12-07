@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIRUSKOV — Web Yönetim Paneli (Zero-Trust ECDSA P-256)</title>
+  <meta name="description" content="OpenEDR uç noktalarınızı Public/Private Key (ECDSA P-256) kriptografik doğrulamasıyla tek panelden yönetin.">
+  <meta name="theme-color" content="#0a0b0d">
+  <link rel="icon" type="image/svg+xml" href="../viruskov-fav.svg?v=20261014">
+  <script src="../i18n.js?v=13"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Inter+Tight:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/vk.css?v=6">
+  <link rel="stylesheet" href="../assets/console.css?v=1">
+  <script src="../assets/vk.js?v=5" defer></script>
+</head>
+<body>
+  <header class="vk-header">
+    <div class="vk-wrap vk-header-inner">
+      <a href="../index.html" class="vk-logo" aria-label="VIRUSKOV">
+        <img src="../assets/wordmark.svg?v=20261014" alt="VIRUSKOV" width="140" height="21">
+      </a>
+      <nav class="vk-nav" aria-label="Main">
+        <a href="../index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+        <a href="../scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+        <a href="index.html" class="is-active" data-i18n="vk.nav.console">Yönetim Paneli</a>
+        <a href="../stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+        <a href="../wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+      </nav>
+      <div class="vk-actions">
+        <div class="vk-lang" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="tr">TR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="vk-btn vk-btn-primary" href="../scan/index.html#file" data-i18n="vk.cta.scan">Dosya tara</a>
+        <button type="button" class="vk-icon-btn vk-menu-btn" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="vk-drawer" aria-label="Mobile">
+    <a href="../index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+    <a href="../scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+    <a href="index.html" data-i18n="vk.nav.console">Yönetim Paneli</a>
+    <a href="../stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+    <a href="../wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+  </div>
+
+  <section class="vc-hero">
+    <div class="vk-wrap vc-hero-row">
+      <div>
+        <div class="vc-pill">ZERO-TRUST · ECDSA P-256 · SUNUCUDA PAROLA YOK</div>
+        <h1 class="vc-title" id="vcHeroTitle">OpenEDR Web Yönetim Paneli</h1>
+        <p class="vc-sub" id="vcHeroSub">Tarayıcınızda üretilen Public / Private Key çifti ile OpenEDR bilgisayarlarınızı uzaktan izleyin ve yönetin. Private Key sunucuya hiç gitmez; yalnızca sizin tarayıcınızda imzalama yapar.</p>
+      </div>
+      <div class="vc-row" id="vcSessionTopActions" hidden>
+        <button type="button" class="vc-btn vc-btn-ok" id="vcShowPubBtn">+ Cihaz Bağla (Public Key)</button>
+        <button type="button" class="vc-btn" id="vcRefreshBtn">Yenile</button>
+        <button type="button" class="vc-btn vc-btn-danger" id="vcLockBtn">Oturumu Kilitle</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="vk-wrap vc-main">
+    <!-- LOCKED / SETUP VIEW -->
+    <div id="vcAuthView" class="vc-grid-2">
+      <div class="vc-card">
+        <h2 id="vcGenTitle">1. Yeni Yönetim Paneli &amp; Anahtar Çifti Oluştur</h2>
+        <p class="vc-muted" id="vcGenDesc" style="margin-bottom:16px">Tarayıcınız yerel Web Crypto (ECDSA P-256) ile bir Private Key ve bir Public Key üretir. Private Key yalnızca bu ekranda tek bir kez gösterilir; sunucu da OpenEDR da sadece Public Key'i görür.</p>
+        <button type="button" class="vc-btn vc-btn-primary" id="vcCreateBtn">Yeni Public / Private Key Oluştur</button>
+        <div class="vc-muted" id="vcCreateMsg" style="margin-top:10px"></div>
+      </div>
+
+      <div class="vc-card">
+        <h2 id="vcUnlockTitle">2. Mevcut Private Key ile Panele Gir</h2>
+        <p class="vc-muted" id="vcUnlockDesc" style="margin-bottom:12px">Daha önce kaydettiğiniz Private Key (<code>VKPRIV-...</code>) veya <code>.vkkey</code> dosyanız ile panelinizi açın. Anahtar tarayıcı dışına çıkmaz.</p>
+        <div class="vc-row" style="margin-bottom:10px">
+          <input id="vcPrivInput" class="vc-input" type="password" placeholder="VKPRIV-..." autocomplete="off" spellcheck="false" style="flex:1">
+          <button type="button" class="vc-btn vc-btn-sm" id="vcToggleEyeBtn">Göster</button>
+        </div>
+        <div class="vc-row">
+          <button type="button" class="vc-btn vc-btn-ok" id="vcUnlockBtn">Panele Gir</button>
+          <label class="vc-btn" style="cursor:pointer">
+            .vkkey Yükle
+            <input id="vcFileInput" type="file" accept=".vkkey,.txt,.json" hidden>
+          </label>
+        </div>
+        <div class="vc-muted" id="vcUnlockMsg" style="margin-top:10px;color:var(--accent-red)"></div>
+      </div>
+    </div>
+
+    <!-- ACTIVE WORKSPACE VIEW -->
+    <div id="vcConsoleView" hidden>
+      <div class="vc-toolbar">
+        <div>
+          <span class="vc-muted">Workspace ID:</span> <b class="vk-mono" id="vcWsId">—</b>
+          &nbsp;·&nbsp;
+          <span class="vc-muted">Public Key:</span> <code class="vk-mono" id="vcWsPubShort">—</code>
+        </div>
+        <div class="vc-row vc-muted" id="vcSyncInfo" style="font-size:0.8rem">5s otomatik yenileme aktif</div>
+      </div>
+
+      <div id="vcDevicesStrip" class="vc-devices"></div>
+
+      <div id="vcNoDevices" class="vc-card" hidden>
+        <h3 id="vcNoDevTitle">Henüz bağlı OpenEDR cihazı yok</h3>
+        <p class="vc-muted" id="vcNoDevDesc" style="margin-bottom:12px">Bilgisayarınızda <b>edrgui.exe</b> sağ tık menüsünden <b>"Web Paneli ile Eşleştir (Public Key)..."</b> seçin ve aşağıdaki Public Key'i yapıştırın. Aynı Public Key'i birden fazla bilgisayara girebilirsiniz.</p>
+        <div class="vc-key-box">
+          <div class="vc-key-val" id="vcInlinePub"></div>
+          <button type="button" class="vc-btn vc-btn-sm vc-btn-ok" id="vcInlineCopyPub">Public Key Kopyala</button>
+        </div>
+      </div>
+
+      <div id="vcDeviceDetail" hidden>
+        <div class="vc-row" style="justify-content:space-between;margin-bottom:12px">
+          <div>
+            <h2 id="vcDevName" style="font-family:var(--font-display)">—</h2>
+            <div class="vc-muted vk-mono" id="vcDevMeta" style="font-size:0.78rem">—</div>
+          </div>
+          <button type="button" class="vc-btn vc-btn-danger vc-btn-sm" id="vcUnpairBtn">Cihazı Panelden Kaldır</button>
+        </div>
+
+        <div class="vc-kpis" id="vcKpis"></div>
+
+        <div class="vc-actions-bar">
+          <div class="vc-action-box">
+            <h4>Koruma Kontrolü (İmzalı)</h4>
+            <div class="vc-row">
+              <button type="button" class="vc-btn vc-btn-amber vc-btn-sm" id="vcPauseBtn">Korumayı Duraklat</button>
+              <button type="button" class="vc-btn vc-btn-ok vc-btn-sm" id="vcResumeBtn">Korumayı Başlat</button>
+            </div>
+          </div>
+          <div class="vc-action-box">
+            <h4>Uzaktan Dosya / Klasör Tara</h4>
+            <div class="vc-row">
+              <input id="vcScanPath" class="vc-input" type="text" placeholder="C:\Users\Public\Downloads" style="flex:1;padding:7px 10px">
+              <button type="button" class="vc-btn vc-btn-primary vc-btn-sm" id="vcScanBtn">Tara</button>
+            </div>
+          </div>
+          <div class="vc-action-box">
+            <h4>Süreç Sonlandır (PID)</h4>
+            <div class="vc-row">
+              <input id="vcKillPid" class="vc-input" type="number" min="5" placeholder="PID (örn. 4812)" style="flex:1;padding:7px 10px">
+              <button type="button" class="vc-btn vc-btn-danger vc-btn-sm" id="vcKillBtn">Sonlandır</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vc-muted" id="vcCmdStatus" style="margin-bottom:12px;min-height:20px"></div>
+
+        <div class="vc-tabs" role="tablist">
+          <button type="button" class="vc-tab is-active" data-vctab="quarantine">Karantina &amp; Tehditler</button>
+          <button type="button" class="vc-tab" data-vctab="behaviors">Davranış Uyarıları</button>
+          <button type="button" class="vc-tab" data-vctab="flows">Ağ Akışları</button>
+          <button type="button" class="vc-tab" data-vctab="events">EDR Olayları</button>
+          <button type="button" class="vc-tab" data-vctab="commands">İmzalı Komut Geçmişi</button>
+        </div>
+
+        <div id="vcTabQuarantine"></div>
+        <div id="vcTabBehaviors" hidden></div>
+        <div id="vcTabFlows" hidden></div>
+        <div id="vcTabEvents" hidden></div>
+        <div id="vcTabCommands" hidden></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- HUGE ONE-TIME PRIVATE KEY WARNING MODAL -->
+  <div class="vc-modal-backdrop" id="vcKeyModal" hidden role="dialog" aria-modal="true" aria-labelledby="vcModalHeadline">
+    <div class="vc-modal">
+      <div class="vc-warn-banner">
+        <h2 id="vcModalHeadline">⚠ ÇOK ÖNEMLİ UYARI — BU PRIVATE KEY YALNIZCA BİR KEZ GÖSTERİLİR!</h2>
+        <p id="vcModalBannerBody">Bu Private Key doğrudan sizin tarayıcınızda üretildi. Güvenliğiniz gereği sunucuya HİÇ gönderilmez ve OpenEDR bilgisayarına KESİNLİKLE yazılmaz. Bu pencereyi kapattığınızda parolayı bir daha asla göremez ve kurtaramazsınız! Lütfen şimdi kopyalayın veya .vkkey dosyası olarak indirin.</p>
+      </div>
+      <div class="vc-modal-body">
+        <div class="vc-key-box priv">
+          <div class="vc-key-label" style="color:var(--accent-red)">1. GİZLİ PRIVATE KEY (KİMSEYLE PAYLAŞMAYIN — SADECE YÖNETİM PANELİNE GİRİŞ İÇİNDİR)</div>
+          <div class="vc-key-val" id="vcModalPriv"></div>
+          <div class="vc-row">
+            <button type="button" class="vc-btn vc-btn-primary vc-btn-sm" id="vcCopyPrivBtn">Private Key Kopyala</button>
+            <button type="button" class="vc-btn vc-btn-amber vc-btn-sm" id="vcDownloadKeyBtn">Güvenli Yedek İndir (.vkkey)</button>
+            <span class="vc-muted" id="vcCopyPrivMsg" style="font-size:0.78rem"></span>
+          </div>
+        </div>
+
+        <div class="vc-key-box">
+          <div class="vc-key-label" style="color:var(--accent-green)">2. PUBLIC KEY (OPENEDR BİLGİSAYARINA BUNU YAPISTIRIN — GÜVENLE PAYLAŞILABİLİR)</div>
+          <div class="vc-key-val" id="vcModalPub"></div>
+          <div class="vc-row">
+            <button type="button" class="vc-btn vc-btn-ok vc-btn-sm" id="vcCopyPubBtn">Public Key Kopyala</button>
+            <span class="vc-muted" id="vcCopyPubMsg" style="font-size:0.78rem">edrgui.exe → Sağ Tık → Web Paneli ile Eşleştir (Public Key)</span>
+          </div>
+        </div>
+
+        <label class="vc-confirm-check" id="vcConfirmLabel">
+          <input type="checkbox" id="vcModalAck">
+          <span id="vcConfirmText">Private Key'imi kopyaladım veya .vkkey dosyasını indirdim; pencereyi kapattıktan sonra bir daha gösterilmeyeceğini biliyorum.</span>
+        </label>
+
+        <div class="vc-row" style="justify-content:flex-end">
+          <button type="button" class="vc-btn vc-btn-primary" id="vcModalCloseBtn" disabled>Anladım, Yönetim Paneline Geç</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PUBLIC KEY ONLY MODAL (SAFE TO OPEN ANYTIME) -->
+  <div class="vc-modal-backdrop" id="vcPubModal" hidden role="dialog" aria-modal="true">
+    <div class="vc-modal" style="border-color:var(--accent-cyan);max-width:620px">
+      <div class="vc-modal-body">
+        <h3 style="margin-bottom:8px">OpenEDR Cihazı Bağla (Public Key)</h3>
+        <p class="vc-muted" style="margin-bottom:14px">Bu anahtar yalnızca <b>Public Key</b>'dir; zararlı yazılımlar komutu imzalayamaz. Birden fazla bilgisayarda <b>edrgui.exe → Web Paneli ile Eşleştir (Public Key)...</b> menüsüne yapıştırabilirsiniz.</p>
+        <div class="vc-key-box">
+          <div class="vc-key-label" style="color:var(--accent-cyan)">PUBLIC KEY</div>
+          <div class="vc-key-val" id="vcPubModalVal"></div>
+          <button type="button" class="vc-btn vc-btn-ok vc-btn-sm" id="vcPubModalCopy">Kopyala</button>
+        </div>
+        <div class="vc-row" style="justify-content:flex-end">
+          <button type="button" class="vc-btn" id="vcPubModalClose">Kapat</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="../assets/console.js?v=1"></script>
+</body>
+</html>

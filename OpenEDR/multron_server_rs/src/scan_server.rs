@@ -10,7 +10,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hex::ToHex;
@@ -615,6 +615,35 @@ impl ScanServer {
                 "/api/v1/edr/telemetry/events",
                 post(handle_public_edr_events)
                     .route_layer(DefaultBodyLimit::max(EDR_MAX_EVENTS_BYTES)),
+            )
+            // Zero-Trust ECDSA P-256 Remote Management Console (viruskov.com/console/)
+            .route(
+                "/api/v1/edr/console/workspaces",
+                post(handle_console_register_workspace),
+            )
+            .route(
+                "/api/v1/edr/console/workspace",
+                get(handle_console_get_workspace),
+            )
+            .route(
+                "/api/v1/edr/console/devices/:machine_id/telemetry",
+                get(handle_console_device_telemetry),
+            )
+            .route(
+                "/api/v1/edr/console/devices/:machine_id/command",
+                post(handle_console_device_command),
+            )
+            .route(
+                "/api/v1/edr/console/devices/:machine_id",
+                delete(handle_console_remove_device),
+            )
+            .route(
+                "/api/v1/edr/console/agent/heartbeat",
+                post(handle_console_agent_heartbeat),
+            )
+            .route(
+                "/api/v1/edr/console/agent/command-result",
+                post(handle_console_agent_result),
             )
             .layer(axum::middleware::from_fn_with_state(
                 Arc::clone(self),
@@ -4006,6 +4035,7 @@ async fn handle_edr_report(
         })
         .unwrap_or_else(|| client_ip.clone());
 
+    let machine_id_bg = machine_id.clone();
     if let Err(e) = tokio::task::spawn_blocking(move || {
         // Dashboard "EDR Telemetry" tab (threat list and total_threats).
         edr_telemetry.add_threat(&crate::edr_telemetry::ThreatReport {
@@ -4016,6 +4046,7 @@ async fn handle_edr_report(
             source: source.clone(),
             pid,
             details: payload_details.clone(),
+            machine_id: machine_id_bg.clone(),
         });
 
         crate::url_intel::record_from_telemetry(
@@ -4286,6 +4317,334 @@ async fn handle_public_edr_system(
         Err(e) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             serde_json::json!({"status": "error", "error": e.to_string()}),
+            "no-store",
+        ),
+    }
+}
+
+fn console_auth_headers(headers: &HeaderMap) -> Result<(&str, i64, &str, &str), Response> {
+    let hdr = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let Some(pub_key) = hdr("x-console-pub") else {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "missing X-Console-Pub"}),
+            "no-store",
+        ));
+    };
+    let Some(ts_str) = hdr("x-console-ts") else {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "missing X-Console-Ts"}),
+            "no-store",
+        ));
+    };
+    let Ok(ts) = ts_str.parse::<i64>() else {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "invalid X-Console-Ts"}),
+            "no-store",
+        ));
+    };
+    let Some(nonce) = hdr("x-console-nonce") else {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "missing X-Console-Nonce"}),
+            "no-store",
+        ));
+    };
+    let Some(sig) = hdr("x-console-sig") else {
+        return Err(json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": "missing X-Console-Sig"}),
+            "no-store",
+        ));
+    };
+    Ok((pub_key, ts, nonce, sig))
+}
+
+async fn handle_console_register_workspace(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(server): State<Arc<ScanServer>>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
+            "no-store",
+        );
+    }
+    let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    match crate::remote_console::register_workspace(pub_key, ts, nonce, sig) {
+        Ok(v) => json_response(StatusCode::OK, v, "no-store"),
+        Err(e) => json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": e}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_get_workspace(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    State(server): State<Arc<ScanServer>>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
+            "no-store",
+        );
+    }
+    let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let ws_id =
+        match crate::remote_console::verify_request_auth("GET", uri.path(), pub_key, ts, nonce, sig)
+        {
+            Ok(id) => id,
+            Err(e) => {
+                return json_response(
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({"ok": false, "error": e}),
+                    "no-store",
+                );
+            }
+        };
+    match crate::remote_console::get_workspace(&ws_id) {
+        Some(v) => json_response(StatusCode::OK, v, "no-store"),
+        None => json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"ok": false, "error": "workspace not found"}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_device_telemetry(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    State(server): State<Arc<ScanServer>>,
+    Path(machine_id): Path<String>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
+            "no-store",
+        );
+    }
+    let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let ws_id =
+        match crate::remote_console::verify_request_auth("GET", uri.path(), pub_key, ts, nonce, sig)
+        {
+            Ok(id) => id,
+            Err(e) => {
+                return json_response(
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({"ok": false, "error": e}),
+                    "no-store",
+                );
+            }
+        };
+    if !crate::remote_console::device_belongs_to_workspace(&ws_id, &machine_id) {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"ok": false, "error": "device not paired to this workspace"}),
+            "no-store",
+        );
+    }
+    let store = Arc::clone(&server.edr_telemetry);
+    let mid = machine_id.clone();
+    match tokio::task::spawn_blocking(move || {
+        let behaviors = store.get_behaviors_for_machine(&mid, 100);
+        let threats = store.get_threats_for_machine(&mid, 100);
+        let flows = store.get_flows_for_machine(&mid, 150);
+        let events = store.get_edr_events(120, None, Some(&mid), false, None);
+        let system_report = store
+            .get_system_reports_for_machine(&mid, 1)
+            .into_iter()
+            .next();
+        serde_json::json!({
+            "ok": true,
+            "machine_id": mid,
+            "behaviors": behaviors,
+            "threats": threats,
+            "flows": flows,
+            "events": events,
+            "system_report": system_report,
+        })
+    })
+    .await
+    {
+        Ok(v) => json_response(StatusCode::OK, v, "no-store"),
+        Err(e) => json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"ok": false, "error": e.to_string()}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_device_command(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    State(server): State<Arc<ScanServer>>,
+    Path(machine_id): Path<String>,
+    axum::Json(req): axum::Json<crate::remote_console::EnqueueCommandReq>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
+            "no-store",
+        );
+    }
+    let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let ws_id = match crate::remote_console::verify_request_auth(
+        "POST",
+        uri.path(),
+        pub_key,
+        ts,
+        nonce,
+        sig,
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({"ok": false, "error": e}),
+                "no-store",
+            );
+        }
+    };
+    match crate::remote_console::enqueue_signed_command(&ws_id, &machine_id, req) {
+        Ok(cmd) => json_response(
+            StatusCode::OK,
+            serde_json::json!({"ok": true, "command": cmd}),
+            "no-store",
+        ),
+        Err(e) => json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"ok": false, "error": e}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_remove_device(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    State(server): State<Arc<ScanServer>>,
+    Path(machine_id): Path<String>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
+        return json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
+            "no-store",
+        );
+    }
+    let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let ws_id = match crate::remote_console::verify_request_auth(
+        "DELETE",
+        uri.path(),
+        pub_key,
+        ts,
+        nonce,
+        sig,
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            return json_response(
+                StatusCode::UNAUTHORIZED,
+                serde_json::json!({"ok": false, "error": e}),
+                "no-store",
+            );
+        }
+    };
+    match crate::remote_console::remove_device(&ws_id, &machine_id) {
+        Ok(()) => json_response(StatusCode::OK, serde_json::json!({"ok": true}), "no-store"),
+        Err(e) => json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({"ok": false, "error": e}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_agent_heartbeat(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(server): State<Arc<ScanServer>>,
+    axum::Json(req): axum::Json<crate::remote_console::AgentHeartbeatReq>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::System) {
+        return r;
+    }
+    match crate::remote_console::agent_heartbeat(req) {
+        Ok((workspace_id, pending_commands)) => json_response(
+            StatusCode::OK,
+            serde_json::json!({
+                "ok": true,
+                "workspace_id": workspace_id,
+                "pending_commands": pending_commands,
+            }),
+            "no-store",
+        ),
+        Err(e) => json_response(
+            StatusCode::UNAUTHORIZED,
+            serde_json::json!({"ok": false, "error": e}),
+            "no-store",
+        ),
+    }
+}
+
+async fn handle_console_agent_result(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    State(server): State<Arc<ScanServer>>,
+    axum::Json(req): axum::Json<crate::remote_console::AgentCommandResultReq>,
+) -> Response {
+    let client_ip = extract_client_ip(addr, &headers);
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::System) {
+        return r;
+    }
+    match crate::remote_console::agent_command_result(req) {
+        Ok(()) => json_response(StatusCode::OK, serde_json::json!({"ok": true}), "no-store"),
+        Err(e) => json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"ok": false, "error": e}),
             "no-store",
         ),
     }
