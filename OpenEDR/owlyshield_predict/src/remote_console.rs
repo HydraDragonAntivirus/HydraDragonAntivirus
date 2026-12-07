@@ -246,25 +246,43 @@ fn verify_ecdsa_p256(pub_key: &str, message: &[u8], sig_b64u: &str) -> Result<bo
     blob[8..72].copy_from_slice(&raw_pub[1..65]);
 
     const ALG_ECDSA_P256: &[u16] = &[
-        b'E' as u16, b'C' as u16, b'D' as u16, b'S' as u16, b'A' as u16, b'_' as u16,
-        b'P' as u16, b'2' as u16, b'5' as u16, b'6' as u16, 0,
+        b'E' as u16,
+        b'C' as u16,
+        b'D' as u16,
+        b'S' as u16,
+        b'A' as u16,
+        b'_' as u16,
+        b'P' as u16,
+        b'2' as u16,
+        b'5' as u16,
+        b'6' as u16,
+        0,
     ];
     const BLOB_ECCPUBLIC: &[u16] = &[
-        b'E' as u16, b'C' as u16, b'C' as u16, b'P' as u16, b'U' as u16, b'B' as u16,
-        b'L' as u16, b'I' as u16, b'C' as u16, b'B' as u16, b'L' as u16, b'O' as u16,
-        b'B' as u16, 0,
+        b'E' as u16,
+        b'C' as u16,
+        b'C' as u16,
+        b'P' as u16,
+        b'U' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'I' as u16,
+        b'C' as u16,
+        b'B' as u16,
+        b'L' as u16,
+        b'O' as u16,
+        b'B' as u16,
+        0,
     ];
 
     unsafe {
         let mut alg: *mut c_void = std::ptr::null_mut();
-        let st_alg = BCryptOpenAlgorithmProvider(
-            &mut alg,
-            ALG_ECDSA_P256.as_ptr(),
-            std::ptr::null(),
-            0,
-        );
+        let st_alg =
+            BCryptOpenAlgorithmProvider(&mut alg, ALG_ECDSA_P256.as_ptr(), std::ptr::null(), 0);
         if st_alg != 0 || alg.is_null() {
-            return Err(format!("BCryptOpenAlgorithmProvider failed: 0x{st_alg:08x}"));
+            return Err(format!(
+                "BCryptOpenAlgorithmProvider failed: 0x{st_alg:08x}"
+            ));
         }
         let mut key: *mut c_void = std::ptr::null_mut();
         let st_imp = BCryptImportKeyPair(
@@ -469,7 +487,12 @@ fn scan_path_command(raw_path: &str) -> Result<String, String> {
             .unwrap_or("sample.bin");
         scanned += 1;
         if let Some(m) = crate::firewall::web_filter::scan_bytes_with_cloud(&bytes, fname) {
-            hits.push(format!("{} => {} ({})", f.display(), m.verdict, m.threat_name));
+            hits.push(format!(
+                "{} => {} ({})",
+                f.display(),
+                m.verdict,
+                m.threat_name
+            ));
         }
     }
     if hits.is_empty() {
@@ -511,8 +534,8 @@ fn execute_verified_command(
         return Err("Duplicate/replayed command rejected".to_string());
     }
 
-    let params: serde_json::Value = serde_json::from_str(&cmd.params_json)
-        .map_err(|e| format!("Invalid params_json: {e}"))?;
+    let params: serde_json::Value =
+        serde_json::from_str(&cmd.params_json).map_err(|e| format!("Invalid params_json: {e}"))?;
 
     match cmd.action.as_str() {
         "pause_protection" => {

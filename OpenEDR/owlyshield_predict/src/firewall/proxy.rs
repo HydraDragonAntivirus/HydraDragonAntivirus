@@ -1150,67 +1150,68 @@ async fn handle_proxy_request(
     };
 
     // ── Cloud Firewall Rule Evaluation (response) ────────────────────────────
-    let (resp_blocked, resp_block_info, resp_body_override) = if let Some(ref body_str) = response_body {
-        let resp_body_sample = truncate_utf8(body_str, 65_536);
-        let resp_json = serde_json::json!({
-            "protocol": scheme,
-            "ip_proto": 6u8,
-            "src_ip": "127.0.0.1",
-            "dst_ip": "127.0.0.1",
-            "src_port": client_port,
-            "dst_port": port,
-            "domain": host,
-            "url": full_url,
-            "http_method": method,
-            "http_path": path,
-            "http_user_agent": user_agent,
-            "http_content_type": content_type,
-            "http_referer": referer,
-            "http_request_body": &req_body_sample,
-            "http_response_body": resp_body_sample,
-        });
-        let verdict = tokio::task::spawn_blocking(move || {
-            super::web_filter::query_cloud_firewall(&resp_json)
-        })
-        .await
-        .ok()
-        .flatten()
-        .filter(|v| v.matched);
-        let mut b = false;
-        let mut info: Option<(String, String, String)> = None;
-        let mut override_body: Option<String> = None;
-        if let Some(v) = verdict {
-            match v.action.as_str() {
-                "block" | "terminate" | "quarantine" | "kill_and_remove" => {
-                    b = true;
-                    info = Some((v.rule_name, v.description, v.action));
-                }
-                "change_response_body" => override_body = v.change_response_body,
-                "traffic_attack" => {
-                    let is_info = v
-                        .severity
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
-                    if !is_info {
-                        let ts = now_ts();
-                        emit_log_event(LogEntry {
-                            id: format!("{}-proxy-attack", ts),
-                            timestamp: ts,
-                            level: LogLevel::Warning,
-                            message: format!(
-                                "Attack detected by [{}]: {}",
-                                v.rule_name, v.description
-                            ),
-                        });
+    let (resp_blocked, resp_block_info, resp_body_override) =
+        if let Some(ref body_str) = response_body {
+            let resp_body_sample = truncate_utf8(body_str, 65_536);
+            let resp_json = serde_json::json!({
+                "protocol": scheme,
+                "ip_proto": 6u8,
+                "src_ip": "127.0.0.1",
+                "dst_ip": "127.0.0.1",
+                "src_port": client_port,
+                "dst_port": port,
+                "domain": host,
+                "url": full_url,
+                "http_method": method,
+                "http_path": path,
+                "http_user_agent": user_agent,
+                "http_content_type": content_type,
+                "http_referer": referer,
+                "http_request_body": &req_body_sample,
+                "http_response_body": resp_body_sample,
+            });
+            let verdict = tokio::task::spawn_blocking(move || {
+                super::web_filter::query_cloud_firewall(&resp_json)
+            })
+            .await
+            .ok()
+            .flatten()
+            .filter(|v| v.matched);
+            let mut b = false;
+            let mut info: Option<(String, String, String)> = None;
+            let mut override_body: Option<String> = None;
+            if let Some(v) = verdict {
+                match v.action.as_str() {
+                    "block" | "terminate" | "quarantine" | "kill_and_remove" => {
+                        b = true;
+                        info = Some((v.rule_name, v.description, v.action));
                     }
+                    "change_response_body" => override_body = v.change_response_body,
+                    "traffic_attack" => {
+                        let is_info = v
+                            .severity
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case("informational"));
+                        if !is_info {
+                            let ts = now_ts();
+                            emit_log_event(LogEntry {
+                                id: format!("{}-proxy-attack", ts),
+                                timestamp: ts,
+                                level: LogLevel::Warning,
+                                message: format!(
+                                    "Attack detected by [{}]: {}",
+                                    v.rule_name, v.description
+                                ),
+                            });
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        (b, info, override_body)
-    } else {
-        (false, None, None)
-    };
+            (b, info, override_body)
+        } else {
+            (false, None, None)
+        };
 
     if resp_blocked {
         if let Some((rule, desc, action)) = resp_block_info {
