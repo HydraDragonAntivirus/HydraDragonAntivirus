@@ -373,3 +373,36 @@
   margin-top: 2px;
   accent-color: var(--accent-red);
 }
+
+.vc-steps-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.vc-step-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.vc-step-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.vc-step-num {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent-green);
+  background: var(--accent-green-dim);
+  border: 1px solid rgba(63, 211, 154, 0.3);
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+.vc-step-head h3 {
+  font-size: 0.92rem;
+  font-family: var(--font-display);
+}

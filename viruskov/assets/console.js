@@ -19,6 +19,21 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   };
+  function currentLang() {
+    return (window.ViruskovI18n && window.ViruskovI18n.getLang) ? window.ViruskovI18n.getLang() : 'tr';
+  }
+  function tr(key, vars) {
+    var out = key;
+    if (window.ViruskovI18n && window.ViruskovI18n.t) {
+      out = window.ViruskovI18n.t(key);
+    }
+    if (vars) {
+      Object.keys(vars).forEach(function (k) {
+        out = out.replace('{' + k + '}', vars[k]);
+      });
+    }
+    return out;
+  }
 
   function b64uEncode(bytes) {
     var bin = '';
@@ -43,7 +58,7 @@
 
   async function generateKeyPair() {
     if (!window.crypto || !crypto.subtle) {
-      throw new Error('Bu tarayıcı Web Crypto (HTTPS) desteklemiyor.');
+      throw new Error(tr('vc.err_webcrypto'));
     }
     var kp = await crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
@@ -79,11 +94,11 @@
       } catch (_) {}
     }
     if (!clean.startsWith('VKPRIV-')) {
-      throw new Error('Private Key VKPRIV- ile başlamalıdır (Public Key VKPUB- ile giriş yapılamaz).');
+      throw new Error(tr('vc.err_priv_prefix'));
     }
     var bytes = b64uDecode(clean.slice('VKPRIV-'.length));
     if (bytes.length !== 96) {
-      throw new Error('Geçersiz Private Key uzunluğu.');
+      throw new Error(tr('vc.err_priv_len'));
     }
     var x = bytes.slice(0, 32);
     var y = bytes.slice(32, 64);
@@ -121,7 +136,7 @@
   }
 
   async function signedFetch(method, path, bodyObj) {
-    if (!state.privKey || !state.pubStr) throw new Error('Oturum kilitli.');
+    if (!state.privKey || !state.pubStr) throw new Error(tr('vc.err_locked'));
     var ts = Math.floor(Date.now() / 1000);
     var nonce = randomHex(12);
     var canonical = 'VK-AUTH-V1\n' + method.toUpperCase() + '\n' + path + '\n' + ts + '\n' + nonce;
@@ -148,7 +163,7 @@
   async function sendSignedCommand(action, paramsObj) {
     var mid = state.selectedMachine;
     if (!mid) return;
-    $('vcCmdStatus').textContent = 'İmzalı komut gönderiliyor: ' + action + '…';
+    $('vcCmdStatus').textContent = tr('vc.msg_sending_cmd') + ' ' + action + '…';
     try {
       var commandId = 'cmd_' + randomHex(8);
       var issuedAt = Math.floor(Date.now() / 1000);
@@ -165,10 +180,10 @@
         nonce: nonce,
         signature: signature
       });
-      $('vcCmdStatus').innerHTML = '<span class="vc-tag vc-tag-green">İmza doğrulandı</span> Komut kuyruğa alındı: <code>' + esc(action) + '</code> (OpenEDR 8 saniye içinde çalıştırır)';
+      $('vcCmdStatus').innerHTML = '<span class="vc-tag vc-tag-green">' + esc(tr('vc.msg_sig_ok')) + '</span> ' + tr('vc.msg_cmd_queued', { action: esc(action) });
       await refreshAll();
     } catch (e) {
-      $('vcCmdStatus').innerHTML = '<span class="vc-tag vc-tag-red">Hata</span> ' + esc(e.message);
+      $('vcCmdStatus').innerHTML = '<span class="vc-tag vc-tag-red">' + esc(tr('vc.msg_error')) + '</span> ' + esc(e.message);
     }
   }
 
@@ -196,13 +211,13 @@
       a.download = 'viruskov-' + wsId + '.vkkey';
       a.click();
       setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
-      $('vcCopyPrivMsg').textContent = '.vkkey indirildi!';
+      $('vcCopyPrivMsg').textContent = tr('vc.msg_vkkey_dl');
     };
   }
 
   function formatTime(sec) {
     if (!sec) return '—';
-    return new Date(sec * 1000).toLocaleString();
+    return new Date(sec * 1000).toLocaleString(currentLang() === 'en' ? 'en-US' : 'tr-TR');
   }
 
   function formatBytes(n) {
@@ -238,7 +253,7 @@
       return '<button type="button" class="vc-dev-pill' + active + '" data-mid="' + esc(d.machine_id) + '">' +
         '<span class="vc-dot ' + (d.online ? 'on' : '') + '"></span>' +
         '<div><div style="font-weight:600">' + esc(d.hostname || d.machine_id) + '</div>' +
-        '<div class="vk-mono vc-muted" style="font-size:0.72rem">' + (d.online ? 'Çevrimiçi' : 'Çevrimdışı') + ' · ' + esc(d.memory_mb) + ' MB · ' + (d.protection_paused ? 'Duraklatıldı' : 'Korumalı') + '</div></div>' +
+        '<div class="vk-mono vc-muted" style="font-size:0.72rem">' + esc(d.online ? tr('vc.online') : tr('vc.offline')) + ' · ' + esc(d.memory_mb) + ' MB · ' + esc(d.protection_paused ? tr('vc.paused') : tr('vc.protected')) + '</div></div>' +
         '</button>';
     }).join('');
 
@@ -246,7 +261,7 @@
     if (!sel) return;
 
     $('vcDevName').textContent = sel.hostname || sel.machine_id;
-    $('vcDevMeta').textContent = 'Machine GUID: ' + sel.machine_id + ' · OS: ' + (sel.os_version || 'Windows') + ' · Son görülme: ' + formatTime(sel.last_seen);
+    $('vcDevMeta').textContent = 'Machine GUID: ' + sel.machine_id + ' · OS: ' + (sel.os_version || 'Windows') + ' · ' + tr('vc.last_seen') + ': ' + formatTime(sel.last_seen);
     $('vcPauseBtn').hidden = !!sel.protection_paused;
     $('vcResumeBtn').hidden = !sel.protection_paused;
 
@@ -256,14 +271,14 @@
     var quar = sel.quarantine_items || [];
 
     $('vcKpis').innerHTML = [
-      ['Durum', sel.online ? '<span style="color:var(--accent-green)">Çevrimiçi</span>' : '<span style="color:var(--text-muted)">Çevrimdışı</span>'],
-      ['Koruma', sel.protection_paused ? '<span style="color:var(--accent-amber)">Duraklatıldı</span>' : '<span style="color:var(--accent-green)">Aktif</span>'],
-      ['edrsvc RAM', esc(sel.memory_mb) + ' MB'],
-      ['Karantina', String(quar.length)],
-      ['Tehditler', String(threats.length)],
-      ['Davranışlar', String(behaviors.length)]
+      [tr('vc.kpi_status'), sel.online ? '<span style="color:var(--accent-green)">' + esc(tr('vc.online')) + '</span>' : '<span style="color:var(--text-muted)">' + esc(tr('vc.offline')) + '</span>'],
+      [tr('vc.kpi_protection'), sel.protection_paused ? '<span style="color:var(--accent-amber)">' + esc(tr('vc.paused')) + '</span>' : '<span style="color:var(--accent-green)">' + esc(tr('vc.active')) + '</span>'],
+      [tr('vc.kpi_ram'), esc(sel.memory_mb) + ' MB'],
+      [tr('vc.kpi_quarantine'), String(quar.length)],
+      [tr('vc.kpi_threats'), String(threats.length)],
+      [tr('vc.kpi_behaviors'), String(behaviors.length)]
     ].map(function (k) {
-      return '<div class="vc-kpi"><div class="vc-kpi-label">' + k[0] + '</div><div class="vc-kpi-val">' + k[1] + '</div></div>';
+      return '<div class="vc-kpi"><div class="vc-kpi-label">' + esc(k[0]) + '</div><div class="vc-kpi-val">' + k[1] + '</div></div>';
     }).join('');
 
     renderTabs(sel, tel);
@@ -277,64 +292,64 @@
     var events = (tel && tel.events) || [];
     var cmds = sel.commands || [];
 
-    var qHtml = '<h3 style="margin-bottom:8px">Karantina Dosyaları (' + quar.length + ')</h3>' +
-      '<div class="vc-table-wrap" style="margin-bottom:20px"><table class="vc-table"><thead><tr><th>Tespit</th><th>Orijinal Yol</th><th>Boyut</th><th>SHA-256</th><th>İşlem</th></tr></thead><tbody>' +
+    var qHtml = '<h3 style="margin-bottom:8px">' + esc(tr('vc.quar_heading')) + ' (' + quar.length + ')</h3>' +
+      '<div class="vc-table-wrap" style="margin-bottom:20px"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_det')) + '</th><th>' + esc(tr('vc.th_orig')) + '</th><th>' + esc(tr('vc.th_size')) + '</th><th>SHA-256</th><th>' + esc(tr('vc.th_action')) + '</th></tr></thead><tbody>' +
       (quar.length ? quar.map(function (q) {
         return '<tr><td><span class="vc-tag vc-tag-red">' + esc(q.detection) + '</span></td>' +
           '<td class="vk-mono" style="word-break:break-all">' + esc(q.original_path) + '</td>' +
           '<td class="vk-mono">' + esc(formatBytes(q.original_size)) + '</td>' +
           '<td class="vk-mono"><a href="../file/index.html?sha256=' + esc(q.sha256) + '">' + esc((q.sha256 || '').slice(0, 14)) + '…</a></td>' +
-          '<td class="vc-row"><button type="button" class="vc-btn vc-btn-ok vc-btn-sm" data-qrestore="' + esc(q.file_name) + '">Geri Yükle</button><button type="button" class="vc-btn vc-btn-danger vc-btn-sm" data-qdelete="' + esc(q.file_name) + '">Sil</button></td></tr>';
-      }).join('') : '<tr><td colspan="5" class="vc-muted">Karantinada dosya yok.</td></tr>') +
+          '<td class="vc-row"><button type="button" class="vc-btn vc-btn-ok vc-btn-sm" data-qrestore="' + esc(q.file_name) + '">' + esc(tr('vc.btn_restore')) + '</button><button type="button" class="vc-btn vc-btn-danger vc-btn-sm" data-qdelete="' + esc(q.file_name) + '">' + esc(tr('vc.btn_delete')) + '</button></td></tr>';
+      }).join('') : '<tr><td colspan="5" class="vc-muted">' + esc(tr('vc.empty_quar')) + '</td></tr>') +
       '</tbody></table></div>' +
-      '<h3 style="margin-bottom:8px">Son Tehdit Raporları (' + threats.length + ')</h3>' +
-      '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>Zaman</th><th>Tespit</th><th>Dosya / Yol</th><th>SHA-256</th></tr></thead><tbody>' +
+      '<h3 style="margin-bottom:8px">' + esc(tr('vc.threats_heading')) + ' (' + threats.length + ')</h3>' +
+      '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_time')) + '</th><th>' + esc(tr('vc.th_det')) + '</th><th>' + esc(tr('vc.th_file')) + '</th><th>SHA-256</th></tr></thead><tbody>' +
       (threats.length ? threats.map(function (t) {
         return '<tr><td class="vk-mono">' + esc(formatTime(t.timestamp)) + '</td>' +
           '<td><span class="vc-tag vc-tag-red">' + esc(t.detection) + '</span></td>' +
           '<td class="vk-mono" style="word-break:break-all">' + esc(t.original_path || t.file_name) + '</td>' +
           '<td class="vk-mono"><a href="../file/index.html?sha256=' + esc(t.sha256) + '">' + esc((t.sha256 || '').slice(0, 16)) + '…</a></td></tr>';
-      }).join('') : '<tr><td colspan="4" class="vc-muted">Bu cihaz için tehdit kaydı yok.</td></tr>') +
+      }).join('') : '<tr><td colspan="4" class="vc-muted">' + esc(tr('vc.empty_threats')) + '</td></tr>') +
       '</tbody></table></div>';
     $('vcTabQuarantine').innerHTML = qHtml;
 
-    $('vcTabBehaviors').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>Karar</th><th>Süreç / PID</th><th>Tespit / Kaynak</th><th>Komut Satırı / URL</th><th>İşlem</th></tr></thead><tbody>' +
+    $('vcTabBehaviors').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_verdict')) + '</th><th>' + esc(tr('vc.th_proc_pid')) + '</th><th>' + esc(tr('vc.th_det_src')) + '</th><th>' + esc(tr('vc.th_cmd_url')) + '</th><th>' + esc(tr('vc.th_action')) + '</th></tr></thead><tbody>' +
       (behaviors.length ? behaviors.map(function (b) {
         var tagCls = b.verdict === 'malicious' ? 'vc-tag-red' : 'vc-tag-amber';
         return '<tr><td><span class="vc-tag ' + tagCls + '">' + esc(b.verdict) + '</span></td>' +
           '<td class="vk-mono">' + esc(b.process_name) + ' (' + esc(b.pid) + ')</td>' +
           '<td>' + esc(b.threat_name || b.detection) + '<div class="vc-muted vk-mono" style="font-size:0.72rem">' + esc(b.source) + '</div></td>' +
           '<td class="vk-mono" style="word-break:break-all;max-width:360px">' + esc(b.command_line || b.exe_path) + '</td>' +
-          '<td>' + (b.pid > 4 ? '<button type="button" class="vc-btn vc-btn-danger vc-btn-sm" data-killpid="' + esc(b.pid) + '">PID Sonlandır</button>' : '') + '</td></tr>';
-      }).join('') : '<tr><td colspan="5" class="vc-muted">Davranış uyarısı yok.</td></tr>') +
+          '<td>' + (b.pid > 4 ? '<button type="button" class="vc-btn vc-btn-danger vc-btn-sm" data-killpid="' + esc(b.pid) + '">' + esc(tr('vc.btn_kill_pid')) + '</button>' : '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="5" class="vc-muted">' + esc(tr('vc.empty_beh')) + '</td></tr>') +
       '</tbody></table></div>';
 
-    $('vcTabFlows').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>Süreç</th><th>Protokol</th><th>Hedef</th><th>Host / URL</th></tr></thead><tbody>' +
+    $('vcTabFlows').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_proc')) + '</th><th>' + esc(tr('vc.th_proto')) + '</th><th>' + esc(tr('vc.th_dst')) + '</th><th>' + esc(tr('vc.th_host')) + '</th></tr></thead><tbody>' +
       (flows.length ? flows.map(function (f) {
         return '<tr><td class="vk-mono">' + esc(f.process_name) + ' (' + esc(f.pid) + ')</td>' +
           '<td class="vk-mono">' + esc(f.protocol) + '</td>' +
           '<td class="vk-mono">' + esc(f.dst_ip) + ':' + esc(f.dst_port) + '</td>' +
           '<td class="vk-mono" style="word-break:break-all">' + esc(f.url || f.hostname || f.dns_query || '—') + '</td></tr>';
-      }).join('') : '<tr><td colspan="4" class="vc-muted">Ağ akışı yok.</td></tr>') +
+      }).join('') : '<tr><td colspan="4" class="vc-muted">' + esc(tr('vc.empty_flows')) + '</td></tr>') +
       '</tbody></table></div>';
 
-    $('vcTabEvents').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>Zaman</th><th>Olay</th><th>Süreç</th><th>Detay</th></tr></thead><tbody>' +
+    $('vcTabEvents').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_time')) + '</th><th>' + esc(tr('vc.th_event')) + '</th><th>' + esc(tr('vc.th_proc')) + '</th><th>' + esc(tr('vc.th_detail')) + '</th></tr></thead><tbody>' +
       (events.length ? events.map(function (e) {
         return '<tr><td class="vk-mono">' + esc(formatTime(e.timestamp)) + '</td>' +
           '<td><span class="vc-tag vc-tag-cyan">' + esc(e.event_type) + '</span></td>' +
           '<td class="vk-mono">' + esc(e.process_name) + ' (' + esc(e.pid) + ')</td>' +
           '<td class="vk-mono" style="word-break:break-all">' + esc(e.details || e.exe_path) + '</td></tr>';
-      }).join('') : '<tr><td colspan="4" class="vc-muted">EDR olayı yok.</td></tr>') +
+      }).join('') : '<tr><td colspan="4" class="vc-muted">' + esc(tr('vc.empty_events')) + '</td></tr>') +
       '</tbody></table></div>';
 
-    $('vcTabCommands').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>Komut</th><th>Parametre</th><th>Durum</th><th>Çıktı</th></tr></thead><tbody>' +
+    $('vcTabCommands').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_cmd')) + '</th><th>' + esc(tr('vc.th_params')) + '</th><th>' + esc(tr('vc.th_status')) + '</th><th>' + esc(tr('vc.th_output')) + '</th></tr></thead><tbody>' +
       (cmds.length ? cmds.map(function (c) {
         var cls = c.status === 'done' ? 'vc-tag-green' : c.status === 'failed' ? 'vc-tag-red' : 'vc-tag-amber';
         return '<tr><td class="vk-mono">' + esc(c.action) + '</td>' +
           '<td class="vk-mono">' + esc(c.params_json) + '</td>' +
           '<td><span class="vc-tag ' + cls + '">' + esc(c.status) + '</span></td>' +
           '<td class="vk-mono" style="word-break:break-all">' + esc(c.output || '—') + '</td></tr>';
-      }).join('') : '<tr><td colspan="4" class="vc-muted">Henüz imzalı komut gönderilmedi.</td></tr>') +
+      }).join('') : '<tr><td colspan="4" class="vc-muted">' + esc(tr('vc.empty_cmds')) + '</td></tr>') +
       '</tbody></table></div>';
   }
 
@@ -354,9 +369,10 @@
       } else {
         state.telemetry = null;
       }
+      $('vcSyncInfo').textContent = tr('vc.sync_active');
       renderWorkspace();
     } catch (e) {
-      $('vcSyncInfo').textContent = 'Senkronizasyon hatası: ' + e.message;
+      $('vcSyncInfo').textContent = tr('vc.msg_sync_err') + ' ' + e.message;
     }
   }
 
@@ -385,7 +401,7 @@
 
   $('vcCreateBtn').onclick = async function () {
     $('vcCreateBtn').disabled = true;
-    $('vcCreateMsg').textContent = 'ECDSA P-256 anahtar çifti üretiliyor…';
+    $('vcCreateMsg').textContent = tr('vc.msg_generating');
     try {
       var kp = await generateKeyPair();
       state.privKey = kp.privKey;
@@ -397,7 +413,7 @@
     } catch (e) {
       state.privKey = null;
       state.pubStr = '';
-      $('vcCreateMsg').textContent = 'Hata: ' + e.message;
+      $('vcCreateMsg').textContent = tr('vc.msg_error') + ': ' + e.message;
     } finally {
       $('vcCreateBtn').disabled = false;
     }
@@ -405,7 +421,7 @@
 
   $('vcUnlockBtn').onclick = async function () {
     var raw = $('vcPrivInput').value.trim();
-    if (!raw) { $('vcUnlockMsg').textContent = 'Private Key (VKPRIV-...) girin.'; return; }
+    if (!raw) { $('vcUnlockMsg').textContent = tr('vc.err_enter_priv'); return; }
     $('vcUnlockBtn').disabled = true;
     $('vcUnlockMsg').textContent = '';
     try {
@@ -438,7 +454,7 @@
   $('vcToggleEyeBtn').onclick = function () {
     var inp = $('vcPrivInput');
     inp.type = inp.type === 'password' ? 'text' : 'password';
-    $('vcToggleEyeBtn').textContent = inp.type === 'password' ? 'Göster' : 'Gizle';
+    $('vcToggleEyeBtn').textContent = inp.type === 'password' ? tr('vc.show') : tr('vc.hide');
   };
 
   $('vcModalAck').onchange = function () {
@@ -451,11 +467,11 @@
   };
   $('vcCopyPrivBtn').onclick = function () {
     navigator.clipboard.writeText($('vcModalPriv').textContent);
-    $('vcCopyPrivMsg').textContent = 'Kopyalandı!';
+    $('vcCopyPrivMsg').textContent = tr('vc.msg_copied');
   };
   $('vcCopyPubBtn').onclick = function () {
     navigator.clipboard.writeText($('vcModalPub').textContent);
-    $('vcCopyPubMsg').textContent = 'Public Key kopyalandı!';
+    $('vcCopyPubMsg').textContent = tr('vc.msg_pub_copied');
   };
 
   $('vcShowPubBtn').onclick = function () {
@@ -464,13 +480,13 @@
   };
   $('vcPubModalCopy').onclick = function () {
     navigator.clipboard.writeText($('vcPubModalVal').textContent);
-    $('vcPubModalCopy').textContent = 'Kopyalandı!';
-    setTimeout(function () { $('vcPubModalCopy').textContent = 'Kopyala'; }, 1200);
+    $('vcPubModalCopy').textContent = tr('vc.msg_copied');
+    setTimeout(function () { $('vcPubModalCopy').textContent = tr('vc.pm_copy'); }, 1200);
   };
   $('vcInlineCopyPub').onclick = function () {
     navigator.clipboard.writeText($('vcInlinePub').textContent);
-    $('vcInlineCopyPub').textContent = 'Kopyalandı!';
-    setTimeout(function () { $('vcInlineCopyPub').textContent = 'Public Key Kopyala'; }, 1200);
+    $('vcInlineCopyPub').textContent = tr('vc.msg_copied');
+    setTimeout(function () { $('vcInlineCopyPub').textContent = tr('vc.copy_pub'); }, 1200);
   };
   $('vcPubModalClose').onclick = function () { $('vcPubModal').hidden = true; };
   $('vcRefreshBtn').onclick = refreshAll;
@@ -484,13 +500,13 @@
   };
 
   $('vcUnpairBtn').onclick = async function () {
-    if (!state.selectedMachine || !confirm('Bu cihazı panelden kaldırmak istiyor musunuz?')) return;
+    if (!state.selectedMachine || !confirm(tr('vc.cfm_unpair'))) return;
     try {
       await signedFetch('DELETE', '/api/v1/edr/console/devices/' + encodeURIComponent(state.selectedMachine));
       state.selectedMachine = '';
       await refreshAll();
     } catch (e) {
-      $('vcCmdStatus').textContent = 'Hata: ' + e.message;
+      $('vcCmdStatus').textContent = tr('vc.msg_error') + ': ' + e.message;
     }
   };
 
@@ -507,17 +523,17 @@
 
   $('vcDeviceDetail').onclick = function (e) {
     var rs = e.target.closest('button[data-qrestore]');
-    if (rs && confirm('Karantina dosyasını geri yüklemek istiyor musunuz?')) {
+    if (rs && confirm(tr('vc.cfm_restore'))) {
       sendSignedCommand('quarantine_restore', { file_name: rs.dataset.qrestore });
       return;
     }
     var dl = e.target.closest('button[data-qdelete]');
-    if (dl && confirm('Karantina dosyasını kalıcı silmek istiyor musunuz?')) {
+    if (dl && confirm(tr('vc.cfm_delete'))) {
       sendSignedCommand('quarantine_delete', { file_name: dl.dataset.qdelete });
       return;
     }
     var kp = e.target.closest('button[data-killpid]');
-    if (kp && confirm('PID ' + kp.dataset.killpid + ' sürecini sonlandırmak istiyor musunuz?')) {
+    if (kp && confirm(tr('vc.cfm_kill', { pid: kp.dataset.killpid }))) {
       sendSignedCommand('kill_process', { pid: Number(kp.dataset.killpid) });
     }
   };
@@ -534,5 +550,13 @@
       $('vcTabEvents').hidden = state.activeTab !== 'events';
       $('vcTabCommands').hidden = state.activeTab !== 'commands';
     };
+  });
+
+  window.addEventListener('viruskov_lang_changed', function () {
+    $('vcToggleEyeBtn').textContent = $('vcPrivInput').type === 'password' ? tr('vc.show') : tr('vc.hide');
+    if (state.workspace) {
+      $('vcSyncInfo').textContent = tr('vc.sync_active');
+      renderWorkspace();
+    }
   });
 })();
