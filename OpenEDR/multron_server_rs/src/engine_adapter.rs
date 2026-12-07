@@ -1668,7 +1668,11 @@ impl EngineAdapter {
         let category = KeptFile::category_for_result(res);
         let is_xorfilter = category.starts_with("xorfilter_");
         if Self::is_memory_dump_artifact(name) {
-            return (category, is_xorfilter, size > 0 && self.keep_threats && is_threat);
+            return (
+                category,
+                is_xorfilter,
+                size > 0 && self.keep_threats && is_threat,
+            );
         }
         let wanted = size > 0
             && (self.keep_all_unique.load(Ordering::Relaxed)
