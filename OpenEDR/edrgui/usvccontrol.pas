@@ -261,7 +261,7 @@ begin
     else
     begin
       FExitCode := DWORD(hInst);
-      FOutput := 'ShellExecute hatası (kod ' + IntToStr(hInst) + ')';
+      FOutput := 'ShellExecute error (code ' + IntToStr(hInst) + ')';
     end;
     Synchronize(@DoSync);
     Exit;

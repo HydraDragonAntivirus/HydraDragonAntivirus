@@ -16,7 +16,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Menus, LCLIntf,
-  Windows, Registry, fpjson, jsonparser,
+  Windows, fpjson, jsonparser,
   USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UUpdate;
 
 type
@@ -257,13 +257,13 @@ begin
     MenuAddBypassHost);
 
   MenuWebConsole := TMenuItem.Create(Self);
-  MenuWebConsole.Caption := 'Web Yonetim Paneli (viruskov.com)...';
+  MenuWebConsole.Caption := 'Web Management Console (viruskov.com)...';
   MenuWebConsole.OnClick := @MenuWebConsoleClick;
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuCheckUpdates) + 1,
     MenuWebConsole);
 
   MenuPairConsole := TMenuItem.Create(Self);
-  MenuPairConsole.Caption := 'Web Paneli ile Eslestir (Public Key)...';
+  MenuPairConsole.Caption := 'Pair with Web Console (Public Key)...';
   MenuPairConsole.OnClick := @MenuPairConsoleClick;
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuWebConsole) + 1,
     MenuPairConsole);
@@ -563,8 +563,8 @@ begin
 
   if CleanKind = 'CONSOLE_ENROLLED' then
   begin
-    TAlertForm.ShowAlert('Web Yonetim Paneli Baglandi',
-      'Bu cihaz Public Key ile VirusKov Web Paneline eslestirildi (' + CleanText + ').',
+    TAlertForm.ShowAlert('Web Management Console Connected',
+      'This device has been paired with the VirusKov Web Console using a Public Key (' + CleanText + ').',
       asSuccess, 6000);
     Exit;
   end;
@@ -1385,7 +1385,7 @@ end;
 //
 // Reads/writes the Cloud-First flag through edrsvc JSON-RPC
 // (getScannerConfig/setScannerConfig on 127.0.0.1:5890). When active,
-// standalone executables (dllsiz her exe) check Cloud FLS before local
+// standalone executables (every standalone exe) check Cloud FLS before local
 // openedr_static scans.
 // ---------------------------------------------------------------------------
 
@@ -1701,78 +1701,108 @@ end;
 procedure TForm1.MenuPairConsoleClick(Sender: TObject);
 var
   PubKey, CurrentPub: string;
-  Reg: TRegistry;
+  DataDir, PubKeyFile, TokenFile, Content: string;
+  SL: TStringList;
+  FS: TFileStream;
   WroteOk: Boolean;
 begin
+  DataDir := Trim(SysUtils.GetEnvironmentVariable('ProgramData'));
+  if DataDir = '' then
+    DataDir := 'C:\ProgramData';
+  DataDir := IncludeTrailingPathDelimiter(DataDir) + 'edrsvc';
+  PubKeyFile := DataDir + PathDelim + 'console_public_key.txt';
+  TokenFile := DataDir + PathDelim + 'console_agent_token.txt';
+
   CurrentPub := '';
-  Reg := TRegistry.Create(KEY_READ or KEY_WOW64_64KEY);
-  try
-    Reg.RootKey := HKEY_LOCAL_MACHINE;
-    if Reg.OpenKeyReadOnly('SOFTWARE\Owlyshield') and Reg.ValueExists('ConsolePublicKey') then
-      CurrentPub := Reg.ReadString('ConsolePublicKey');
-  finally
-    Reg.Free;
+  if FileExists(PubKeyFile) then
+  begin
+    SL := TStringList.Create;
+    try
+      try
+        SL.LoadFromFile(PubKeyFile);
+        CurrentPub := Trim(SL.Text);
+      except
+      end;
+    finally
+      SL.Free;
+    end;
   end;
 
   PubKey := CurrentPub;
   if not InputQuery(
-    'VirusKov Web Paneli ile Eslestir (Public Key)',
-    'viruskov.com/console/ adresinden aldiginiz PUBLIC Key''i (VKPUB-...) yapistirin.' +
+    'Pair with VirusKov Web Console (Public Key)',
+    'Paste the PUBLIC Key (VKPUB-...) obtained from viruskov.com/console/.' +
     LineEnding +
-    'GUVENLIK: Yalnizca PUBLIC key (VKPUB-...) girin; Private Key''inizi ASLA buraya yazmayin!' +
-    LineEnding + '(Baglantiyi kesmek icin bos birakip Tamam''a basin):',
+    'SECURITY: Enter ONLY the PUBLIC key (VKPUB-...); NEVER enter your Private Key here!' +
+    LineEnding + '(Leave empty and click OK to disconnect):',
     PubKey) then
     Exit;
 
   PubKey := Trim(PubKey);
-  WroteOk := False;
+  if (PubKey <> '') and ((Pos('VKPUB-', PubKey) <> 1) or (Length(PubKey) < 80)) then
+  begin
+    TAlertForm.ShowAlert('Invalid Public Key',
+      'The key must start with VKPUB- and be a valid ECDSA P-256 Public Key. ' +
+      'Never enter a Private Key (VKPRIV-...)!',
+      asCritical, 7000);
+    Exit;
+  end;
 
-  Reg := TRegistry.Create(KEY_WRITE or KEY_WOW64_64KEY);
-  try
-    Reg.RootKey := HKEY_LOCAL_MACHINE;
-    if Reg.OpenKey('SOFTWARE\Owlyshield', True) then
+  WroteOk := False;
+  if PubKey = '' then
+  begin
+    if FileExists(PubKeyFile) then
     begin
-      if PubKey = '' then
-      begin
-        if Reg.ValueExists('ConsolePublicKey') then
-          Reg.DeleteValue('ConsolePublicKey');
-        if Reg.ValueExists('ConsoleAgentToken') then
-          Reg.DeleteValue('ConsoleAgentToken');
-        WroteOk := True;
-      end
+      if SysUtils.DeleteFile(PubKeyFile) or (not FileExists(PubKeyFile)) then
+        WroteOk := True
       else
       begin
-        if (Pos('VKPUB-', PubKey) <> 1) or (Length(PubKey) < 80) then
-        begin
-          TAlertForm.ShowAlert('Gecersiz Public Key',
-            'Anahtar VKPUB- ile baslamali ve gecerli bir ECDSA P-256 Public Key olmalidir. ' +
-            'Private Key (VKPRIV-...) kesinlikle girilmemelidir!',
-            asCritical, 7000);
-          Exit;
+        try
+          FS := TFileStream.Create(PubKeyFile, fmCreate);
+          FS.Free;
+          WroteOk := True;
+        except
         end;
-        Reg.WriteString('ConsolePublicKey', PubKey);
-        WroteOk := True;
       end;
+    end
+    else
+      WroteOk := True;
+
+    if FileExists(TokenFile) then
+      SysUtils.DeleteFile(TokenFile);
+  end
+  else
+  begin
+    try
+      ForceDirectories(DataDir);
+      FS := TFileStream.Create(PubKeyFile, fmCreate);
+      try
+        Content := PubKey + LineEnding;
+        if Length(Content) > 0 then
+          FS.WriteBuffer(Content[1], Length(Content));
+      finally
+        FS.Free;
+      end;
+      WroteOk := True;
+    except
     end;
-  finally
-    Reg.Free;
   end;
 
   if not WroteOk then
   begin
-    TAlertForm.ShowAlert('Yonetici Yetkisi Gerekli',
-      'HKLM\SOFTWARE\Owlyshield anahtarina yazilamadi. Lutfen edrgui.exe''yi yonetici olarak calistirin.',
+    TAlertForm.ShowAlert('Could Not Save Public Key',
+      'Failed to write to ' + PubKeyFile + '. Please check folder permissions for ProgramData\edrsvc.',
       asCritical, 7000);
     Exit;
   end;
 
   if PubKey = '' then
-    TAlertForm.ShowAlert('Web Paneli Baglantisi Kesildi',
-      'Bu cihazdaki Public Key ve ajan tokeni kaldirildi.',
+    TAlertForm.ShowAlert('Web Console Disconnected',
+      'The Public Key on this device has been removed.',
       asInfo, 4000)
   else
-    TAlertForm.ShowAlert('Public Key Kaydedildi',
-      'edrsvc birkac saniye icinde viruskov.com/console/ panelinize baglanacaktir.',
+    TAlertForm.ShowAlert('Public Key Saved',
+      'edrsvc will connect to your viruskov.com/console/ panel within a few seconds.',
       asInfo, 5000);
 end;
 

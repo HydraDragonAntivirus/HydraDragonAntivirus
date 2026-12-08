@@ -1,7 +1,7 @@
 //! Zero-Trust Public-Key Pinned Remote Management Agent (`viruskov.com/console/`).
 //!
 //! Only the user's Public Key (`VKPUB-...`) is ever stored on the endpoint (under
-//! `HKLM\SOFTWARE\Owlyshield\ConsolePublicKey`). Every remote command pulled from the
+//! `%ProgramData%\edrsvc\console_public_key.txt`). Every remote command pulled from the
 //! server carries an ECDSA P-256 signature verified locally via Windows CNG (`bcrypt.dll`)
 //! plus timestamp and nonce replay protection before execution.
 
@@ -119,63 +119,82 @@ fn generate_random_hex_32() -> String {
     hex::encode(h.finalize())
 }
 
-#[cfg(target_os = "windows")]
-fn read_owlyshield_reg(name: &str) -> Option<String> {
-    use winreg::RegKey;
-    use winreg::enums::HKEY_LOCAL_MACHINE;
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let sub = hklm.open_subkey("SOFTWARE\\Owlyshield").ok()?;
-    let val: String = sub.get_value(name).ok()?;
-    let trimmed = val.trim().to_string();
-    (!trimmed.is_empty()).then_some(trimmed)
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredAgentToken {
+    public_key: String,
+    agent_token: String,
 }
 
-#[cfg(not(target_os = "windows"))]
-fn read_owlyshield_reg(_name: &str) -> Option<String> {
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn write_owlyshield_reg(name: &str, value: &str) {
-    use winreg::RegKey;
-    use winreg::enums::HKEY_LOCAL_MACHINE;
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    if let Ok((sub, _)) = hklm.create_subkey("SOFTWARE\\Owlyshield") {
-        let _ = sub.set_value(name, &value);
+fn console_data_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("ProgramData")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+            .join("edrsvc")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::temp_dir().join("edrsvc")
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn write_owlyshield_reg(_name: &str, _value: &str) {}
-
-#[cfg(target_os = "windows")]
-fn delete_owlyshield_reg(name: &str) {
-    use winreg::RegKey;
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_WRITE};
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    if let Ok(sub) = hklm.open_subkey_with_flags("SOFTWARE\\Owlyshield", KEY_WRITE) {
-        let _ = sub.delete_value(name);
-    }
+fn pub_key_path_in(dir: &Path) -> PathBuf {
+    dir.join("console_public_key.txt")
 }
 
-#[cfg(not(target_os = "windows"))]
-fn delete_owlyshield_reg(_name: &str) {}
+fn agent_token_path_in(dir: &Path) -> PathBuf {
+    dir.join("console_agent_token.txt")
+}
+
+fn read_public_key_in(dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(pub_key_path_in(dir)).ok()?;
+    let trimmed = raw.trim().to_string();
+    trimmed.starts_with("VKPUB-").then_some(trimmed)
+}
 
 fn read_configured_public_key() -> Option<String> {
     let env_k = std::env::var("VIRUSKOV_CONSOLE_PUBKEY")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| s.starts_with("VKPUB-"));
-    env_k.or_else(|| read_owlyshield_reg("ConsolePublicKey").filter(|s| s.starts_with("VKPUB-")))
+    env_k.or_else(|| read_public_key_in(&console_data_dir()))
 }
 
-fn ensure_agent_token() -> String {
-    if let Some(tok) = read_owlyshield_reg("ConsoleAgentToken").filter(|s| s.len() >= 32) {
-        return tok;
+fn ensure_agent_token_in(dir: &Path, pub_key: &str) -> String {
+    let tok_path = agent_token_path_in(dir);
+    if let Ok(raw) = std::fs::read_to_string(&tok_path) {
+        if let Ok(state) = serde_json::from_str::<StoredAgentToken>(&raw) {
+            if state.public_key == pub_key && state.agent_token.len() >= 32 {
+                return state.agent_token;
+            }
+        }
     }
     let fresh = generate_random_hex_32();
-    write_owlyshield_reg("ConsoleAgentToken", &fresh);
+    if std::fs::create_dir_all(dir).is_ok() {
+        let state = StoredAgentToken {
+            public_key: pub_key.to_string(),
+            agent_token: fresh.clone(),
+        };
+        if let Ok(json) = serde_json::to_string(&state) {
+            let _ = std::fs::write(&tok_path, json);
+        }
+    }
     fresh
+}
+
+fn ensure_agent_token(pub_key: &str) -> String {
+    ensure_agent_token_in(&console_data_dir(), pub_key)
+}
+
+fn clear_agent_token_in(dir: &Path) {
+    let _ = std::fs::remove_file(agent_token_path_in(dir));
+}
+
+fn clear_pairing_in(dir: &Path) {
+    let _ = std::fs::remove_file(pub_key_path_in(dir));
+    clear_agent_token_in(dir);
 }
 
 fn parse_vkpub(raw_key: &str) -> Result<[u8; 65], String> {
@@ -632,12 +651,13 @@ fn run_console_loop() {
 
     loop {
         let Some(pub_key) = read_configured_public_key() else {
+            clear_agent_token_in(&console_data_dir());
             notified_pub.clear();
             std::thread::sleep(IDLE_POLL_INTERVAL);
             continue;
         };
 
-        let agent_token = ensure_agent_token();
+        let agent_token = ensure_agent_token(&pub_key);
         let quarantine_items = collect_quarantine_entries();
         let hb = serde_json::json!({
             "public_key": &pub_key,
@@ -696,10 +716,9 @@ fn run_console_loop() {
                 Ok((401, _)) => {
                     // Server revoked or mismatch on old token: clear paired token & pubkey.
                     Logging::warning(
-                        "[Remote Console] Server rejected pairing (HTTP 401); clearing ConsolePublicKey",
+                        "[Remote Console] Server rejected pairing (HTTP 401); clearing console_public_key.txt",
                     );
-                    delete_owlyshield_reg("ConsolePublicKey");
-                    delete_owlyshield_reg("ConsoleAgentToken");
+                    clear_pairing_in(&console_data_dir());
                     notified_pub.clear();
                 }
                 _ => {}
@@ -718,4 +737,61 @@ pub fn start() {
     let _ = std::thread::Builder::new()
         .name("edr-remote-console".into())
         .spawn(run_console_loop);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "edr_remote_console_test_{}_{}",
+            name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn public_key_file_read_validates_prefix_and_trims() {
+        let dir = temp_test_dir("pubkey");
+        assert!(read_public_key_in(&dir).is_none());
+
+        std::fs::write(pub_key_path_in(&dir), "   \r\n").unwrap();
+        assert!(read_public_key_in(&dir).is_none());
+
+        std::fs::write(pub_key_path_in(&dir), "VKPRIV-not-a-pubkey\n").unwrap();
+        assert!(read_public_key_in(&dir).is_none());
+
+        let sample = format!("VKPUB-{}", "A".repeat(88));
+        std::fs::write(pub_key_path_in(&dir), format!("  {sample}\r\n")).unwrap();
+        assert_eq!(read_public_key_in(&dir).as_deref(), Some(sample.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_token_persists_per_key_and_rotates_on_key_change() {
+        let dir = temp_test_dir("token");
+        let k1 = format!("VKPUB-{}", "A".repeat(88));
+        let k2 = format!("VKPUB-{}", "B".repeat(88));
+
+        let t1 = ensure_agent_token_in(&dir, &k1);
+        assert!(t1.len() >= 32);
+        assert_eq!(ensure_agent_token_in(&dir, &k1), t1);
+
+        let t2 = ensure_agent_token_in(&dir, &k2);
+        assert!(t2.len() >= 32);
+        assert_ne!(t1, t2);
+        assert_eq!(ensure_agent_token_in(&dir, &k2), t2);
+
+        std::fs::write(pub_key_path_in(&dir), &k2).unwrap();
+        clear_pairing_in(&dir);
+        assert!(!pub_key_path_in(&dir).exists());
+        assert!(!agent_token_path_in(&dir).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
