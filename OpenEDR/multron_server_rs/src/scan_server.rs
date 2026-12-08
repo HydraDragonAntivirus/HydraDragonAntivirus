@@ -64,6 +64,8 @@ enum EdrRoute {
     System,
     Killchain,
     Events,
+    ConsoleUi,
+    ConsoleAgent,
 }
 
 impl EdrRoute {
@@ -80,6 +82,10 @@ impl EdrRoute {
             EdrRoute::Killchain => (30.0, 0.5),
             // Continuous lossless EDR/SysOps stream (flushes every 2s or 500 events).
             EdrRoute::Events => (120.0, 4.0),
+            // Signed Web Console UI polling & actions (120 req/min sustained, 60 burst).
+            EdrRoute::ConsoleUi => (60.0, 2.0),
+            // OpenEDR agent console heartbeat (8s interval) & command result posts.
+            EdrRoute::ConsoleAgent => (60.0, 2.0),
         }
     }
 }
@@ -4119,7 +4125,12 @@ fn edr_telemetry_refused(server: &ScanServer, ip: &str, route: EdrRoute) -> Opti
     let retry = (1.0 / route.budget().1).ceil() as u64;
     Some(json_response(
         StatusCode::TOO_MANY_REQUESTS,
-        serde_json::json!({"status": "error", "retry_after_seconds": retry}),
+        serde_json::json!({
+            "ok": false,
+            "status": "error",
+            "error": "Too many requests, retry shortly",
+            "retry_after_seconds": retry
+        }),
         "no-store",
     ))
 }
@@ -4370,12 +4381,8 @@ async fn handle_console_register_workspace(
     State(server): State<Arc<ScanServer>>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
-            "no-store",
-        );
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleUi) {
+        return r;
     }
     let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
         Ok(v) => v,
@@ -4398,12 +4405,8 @@ async fn handle_console_get_workspace(
     State(server): State<Arc<ScanServer>>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
-            "no-store",
-        );
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleUi) {
+        return r;
     }
     let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
         Ok(v) => v,
@@ -4444,12 +4447,8 @@ async fn handle_console_device_telemetry(
     Path(machine_id): Path<String>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
-            "no-store",
-        );
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleUi) {
+        return r;
     }
     let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
         Ok(v) => v,
@@ -4520,12 +4519,8 @@ async fn handle_console_device_command(
     axum::Json(req): axum::Json<crate::remote_console::EnqueueCommandReq>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
-            "no-store",
-        );
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleUi) {
+        return r;
     }
     let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
         Ok(v) => v,
@@ -4570,12 +4565,8 @@ async fn handle_console_remove_device(
     Path(machine_id): Path<String>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Err(retry) = server.rest_limiter.check(&client_ip, None) {
-        return json_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            serde_json::json!({"ok": false, "retry_after_seconds": retry}),
-            "no-store",
-        );
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleUi) {
+        return r;
     }
     let (pub_key, ts, nonce, sig) = match console_auth_headers(&headers) {
         Ok(v) => v,
@@ -4615,7 +4606,7 @@ async fn handle_console_agent_heartbeat(
     axum::Json(req): axum::Json<crate::remote_console::AgentHeartbeatReq>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::System) {
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleAgent) {
         return r;
     }
     match crate::remote_console::agent_heartbeat(req) {
@@ -4643,7 +4634,7 @@ async fn handle_console_agent_result(
     axum::Json(req): axum::Json<crate::remote_console::AgentCommandResultReq>,
 ) -> Response {
     let client_ip = extract_client_ip(addr, &headers);
-    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::System) {
+    if let Some(r) = edr_telemetry_refused(&server, &client_ip, EdrRoute::ConsoleAgent) {
         return r;
     }
     match crate::remote_console::agent_command_result(req) {

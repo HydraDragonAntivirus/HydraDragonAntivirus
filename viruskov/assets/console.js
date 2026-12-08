@@ -10,7 +10,8 @@
     selectedMachine: '',
     telemetry: null,
     activeTab: 'quarantine',
-    pollTimer: null
+    pollTimer: null,
+    isRefreshing: false
   };
 
   var $ = function (id) { return document.getElementById(id); };
@@ -155,7 +156,11 @@
     var res = await fetch(API_BASE + path, opts);
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok || data.ok === false) {
-      throw new Error(data.error || ('HTTP ' + res.status));
+      var msg = data.error || ('HTTP ' + res.status);
+      if (res.status === 429 && data.retry_after_seconds != null && !data.error) {
+        msg += ' (retry in ' + data.retry_after_seconds + 's)';
+      }
+      throw new Error(msg);
     }
     return data;
   }
@@ -354,7 +359,8 @@
   }
 
   async function refreshAll() {
-    if (!state.privKey) return;
+    if (!state.privKey || state.isRefreshing) return;
+    state.isRefreshing = true;
     try {
       state.workspace = await signedFetch('GET', '/api/v1/edr/console/workspace');
       var devs = state.workspace.devices || [];
@@ -373,6 +379,8 @@
       renderWorkspace();
     } catch (e) {
       $('vcSyncInfo').textContent = tr('vc.msg_sync_err') + ' ' + e.message;
+    } finally {
+      state.isRefreshing = false;
     }
   }
 
@@ -381,7 +389,9 @@
     $('vcConsoleView').hidden = false;
     $('vcSessionTopActions').hidden = false;
     clearInterval(state.pollTimer);
-    state.pollTimer = setInterval(refreshAll, 5000);
+    state.pollTimer = setInterval(function () {
+      if (!document.hidden) refreshAll();
+    }, 8000);
     refreshAll();
   }
 
@@ -550,6 +560,12 @@
       $('vcTabEvents').hidden = state.activeTab !== 'events';
       $('vcTabCommands').hidden = state.activeTab !== 'commands';
     };
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && state.privKey && !$('vcConsoleView').hidden) {
+      refreshAll();
+    }
   });
 
   window.addEventListener('viruskov_lang_changed', function () {
