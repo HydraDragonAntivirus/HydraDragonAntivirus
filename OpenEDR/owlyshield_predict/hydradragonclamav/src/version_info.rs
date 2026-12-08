@@ -287,6 +287,18 @@ pub fn version_info_offsets(
     sections: &[Section],
     hdr_size: u32,
 ) -> Vec<u32> {
+    version_info_offsets_opt(data, res_rva, sections, hdr_size, true)
+}
+
+/// Compute ClamAV's `vinfo` set using LSD radix sort (from `wmetcalf/clamav#1`)
+/// when `optimize_bm` is enabled and `out.len() >= 128`.
+pub fn version_info_offsets_opt(
+    data: &[u8],
+    res_rva: u32,
+    sections: &[Section],
+    hdr_size: u32,
+    optimize_bm: bool,
+) -> Vec<u32> {
     if res_rva == 0 {
         return Vec::new();
     }
@@ -295,7 +307,11 @@ pub fn version_info_offsets(
     for rva in leaves {
         parse_version_resource(data, rva, sections, hdr_size, &mut out);
     }
-    out.sort_unstable();
+    if optimize_bm {
+        crate::bm_opt::radix_sort_u32(&mut out);
+    } else {
+        out.sort_unstable();
+    }
     out.dedup();
     out
 }

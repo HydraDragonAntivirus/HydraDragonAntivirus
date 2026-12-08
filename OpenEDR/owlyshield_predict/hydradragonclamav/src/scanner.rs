@@ -2,7 +2,7 @@ use crate::atomscan::InlineVerifyCtx;
 use crate::database::{Database, OffsetAnchor, SourceLocation};
 use crate::logical::Subsignature;
 use crate::pattern::Pattern;
-use crate::pe::{PeInfo, parse_pe};
+use crate::pe::{PeInfo, parse_pe_with_options};
 use std::cell::RefCell;
 use std::io;
 use std::path::Path;
@@ -33,6 +33,34 @@ impl TimingBreakdown {
     }
 }
 
+/// Matcher acceleration options ported from ClamAV PR #1:
+///   https://github.com/wmetcalf/clamav/pull/1 (`0476b6103`)
+///
+/// `argon_matcher` defaults to `true` (opt-out via `--no-argon-matcher`);
+/// `optimize_boyer_moore` defaults to `false` (opt-in via
+/// `--optimize-boyer-moore` or `MatcherOptions`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct MatcherOptions {
+    /// Enable Argon acceleration: 4-byte AC literal guard groups, portable
+    /// fixed-width ASCII byte-regex fast-path, PCRE atom/RegexSet miss gate,
+    /// early TDB/container pruning, and phase-2 short-circuiting. Default `true`.
+    pub argon_matcher: bool,
+    /// Enable Boyer–Moore optimizations: 3-byte exact seed bitmap window
+    /// skipping and 4-pass 8-bit LSD radix sort for large offset tables.
+    /// Default `false` (opt-in: benchmarks on `OpenMalwareScannerPortable/database`
+    /// show `argon` alone outperforms `argon+bm` due to dense 3-byte seed hits).
+    pub optimize_boyer_moore: bool,
+}
+
+impl Default for MatcherOptions {
+    fn default() -> Self {
+        Self {
+            argon_matcher: true,
+            optimize_boyer_moore: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Engine {
     pub database: Database,
@@ -46,6 +74,10 @@ pub struct Engine {
     /// types only, see `yara_scan::is_target_allowed`). Multiple rulesets can be
     /// loaded (e.g. clean / valhalla / AndroidOS); all are run.
     pub yara: Vec<crate::yara_scan::YaraEngine>,
+    /// Build-time matcher acceleration configuration (`wmetcalf/clamav#1`).
+    pub matcher: MatcherOptions,
+    /// Pure-Rust Argon/Vectorscan-style PCRE miss gate (`wmetcalf/clamav#1`).
+    pub(crate) argon_pcre_gate: Option<crate::argon_pcre::ArgonPcreGate>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,6 +121,10 @@ pub struct ScanOptions {
     /// rfc2397 `data:` URIs as child objects; text files are also scanned as
     /// their textnorm view (target 7). Default on, as in ClamAV.
     pub normalize: bool,
+    /// Runtime opt-out for Argon acceleration (`--no-argon-matcher`, default true).
+    pub argon_matcher: bool,
+    /// Runtime opt-in for Boyer–Moore optimizations (`--optimize-boyer-moore`, default false).
+    pub optimize_boyer_moore: bool,
 }
 
 impl Default for ScanOptions {
@@ -105,6 +141,8 @@ impl Default for ScanOptions {
             scan_pdf: true,
             heuristic_encrypted_pdf: false,
             normalize: true,
+            argon_matcher: true,
+            optimize_boyer_moore: false,
         }
     }
 }
@@ -284,12 +322,37 @@ pub(crate) struct ScanContext<'a> {
     /// magic is present, else `None` with no parse cost) and shared by every
     /// chunk — later chunks don't re-parse headers they don't contain.
     pub pe: Option<std::sync::Arc<PeInfo>>,
+    /// Lazily-evaluated PR #1 PCRE gates for this buffer (atom gate and
+    /// RegexSet batch gate kept independent so single-rule triggers don't
+    /// invoke the multi-pattern RegexSet).
+    pub pcre_atom_candidates: std::sync::OnceLock<Vec<u8>>,
+    pub pcre_set_candidates: std::sync::OnceLock<Vec<u8>>,
 }
 
 impl ScanContext<'_> {
     /// Shared PE info (parsed once from the whole file, not per chunk).
     pub(crate) fn pe(&self) -> Option<&PeInfo> {
         self.pe.as_deref()
+    }
+
+    /// Lazily evaluate the Argon PCRE atom gate once per buffer.
+    pub(crate) fn pcre_atom_candidates(
+        &self,
+        gate: &crate::argon_pcre::ArgonPcreGate,
+        subject: &[u8],
+    ) -> &[u8] {
+        self.pcre_atom_candidates
+            .get_or_init(|| gate.screen_atom_gate(subject))
+    }
+
+    /// Lazily evaluate the Argon PCRE RegexSet gate once per buffer.
+    pub(crate) fn pcre_set_candidates(
+        &self,
+        gate: &crate::argon_pcre::ArgonPcreGate,
+        subject: &[u8],
+    ) -> &[u8] {
+        self.pcre_set_candidates
+            .get_or_init(|| gate.screen_regex_set(subject))
     }
 
     /// Lazily compute (and cache) this file's image fuzzy hash, mirroring
@@ -363,16 +426,88 @@ impl Engine {
     /// AtomFilterDb heap breakdown, for `--mem-stats` profiling.
     pub fn prefilter_mem_report(&self) -> String {
         let db = &self.atomfilter_db;
+        let (guard_groups, guard_bytes) = self.guard_group_stats();
+        let (seed_bitmaps, seed_bytes) = self.seed_bitmap_stats();
+        let pcre_info = match self.argon_pcre_stats() {
+            Some(s) => format!(
+                "pcre_gate(total={} portable={} atom={} regex_set={} batches={} aliases={} bytes={})",
+                s.total_pcres,
+                s.portable_count,
+                s.atom_gate_covered,
+                s.regex_set_covered,
+                s.regex_set_batches,
+                s.aliases_deduped,
+                s.approx_bytes
+            ),
+            None => "pcre_gate=off".to_string(),
+        };
         format!(
-            "slots={} ext_slots={} log_sigs={}",
+            "slots={} ext_slots={} log_sigs={} guard_groups={} guard_bytes={} seed_bitmaps={} seed_bytes={} {}",
             db.slots.len(),
             db.ext_slot.len(),
             db.log_subsig_slots.len(),
+            guard_groups,
+            guard_bytes,
+            seed_bitmaps,
+            seed_bytes,
+            pcre_info,
         )
     }
 
-    /// Load from a filesystem directory (original path-based loading).
+    pub fn matcher_options(&self) -> MatcherOptions {
+        self.matcher
+    }
+
+    pub fn guard_group_stats(&self) -> (usize, usize) {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for pt in &self.atomfilter_db.per_target {
+            count += pt.guard_dispatch.group_count();
+            bytes += pt.guard_dispatch.mem_bytes();
+        }
+        (count, bytes)
+    }
+
+    pub fn seed_bitmap_stats(&self) -> (usize, usize) {
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        for pt in &self.atomfilter_db.per_target {
+            if let Some(ref s) = pt.exact_seeds {
+                count += 1;
+                bytes += s.mem_bytes();
+            }
+        }
+        (count, bytes)
+    }
+
+    pub fn seed_bitmap_density_pct(&self) -> f64 {
+        let mut max_pct = 0.0f64;
+        for pt in &self.atomfilter_db.per_target {
+            if let Some(ref s) = pt.exact_seeds {
+                let pct = (s.set_bits as f64 / (1u64 << 24) as f64) * 100.0;
+                if pct > max_pct {
+                    max_pct = pct;
+                }
+            }
+        }
+        max_pct
+    }
+
+    pub fn argon_pcre_stats(&self) -> Option<crate::argon_pcre::ArgonPcreStats> {
+        self.argon_pcre_gate.as_ref().map(|g| g.stats)
+    }
+
+    /// Load from a filesystem directory using default matcher options (PR #1
+    /// Argon + Boyer–Moore accelerations enabled).
     pub fn from_database_dir(path: impl AsRef<Path>) -> io::Result<(Self, crate::LoadReport)> {
+        Self::from_database_dir_with_options(path, MatcherOptions::default())
+    }
+
+    /// Load from a filesystem directory with explicit [`MatcherOptions`].
+    pub fn from_database_dir_with_options(
+        path: impl AsRef<Path>,
+        matcher: MatcherOptions,
+    ) -> io::Result<(Self, crate::LoadReport)> {
         let path = path.as_ref();
         let t0 = Instant::now();
         let (mut database, mut report) = Database::load_dir(path)?;
@@ -387,16 +522,17 @@ impl Engine {
         let bc = crate::bytecode::BytecodeSet::load_from_dir(path);
 
         // The atom filter is a pure function of the loaded signatures and of
-        // this build's parser/builder code, so it is kept on disk keyed by both
-        // and rebuilt only when either changes.
+        // this build's parser/builder code and matcher options, so it is kept
+        // on disk keyed by all three and rebuilt only when any changes.
         let cache = atomfilter_cache_path(path);
-        let stamp = cache.as_ref().and_then(|_| atomfilter_stamp(path));
+        let stamp = cache.as_ref().and_then(|_| atomfilter_stamp(path, matcher));
         let cached = cache
             .as_deref()
             .zip(stamp.as_ref())
             .and_then(|(file, stamp)| read_atomfilter_cache(file, stamp));
         let from_cache = cached.is_some();
-        let (engine, report) = Self::finish_engine_init(&mut database, &mut report, bc, t0, cached);
+        let (engine, report) =
+            Self::finish_engine_init(&mut database, &mut report, bc, t0, cached, matcher);
         if !from_cache {
             if let (Some(file), Some(stamp)) = (cache, stamp) {
                 write_atomfilter_cache(&file, &stamp, &engine.atomfilter_db);
@@ -407,10 +543,16 @@ impl Engine {
     }
 
     /// Load from a pre-read map of filename → file contents (AAssetManager path).
-    /// The caller reads every asset file into `HashMap<filename, Vec<u8>>` and
-    /// passes it here — no filesystem I/O needed at init time.
     pub fn from_bytes_map(
         files: &std::collections::HashMap<String, Vec<u8>>,
+    ) -> (Self, crate::LoadReport) {
+        Self::from_bytes_map_with_options(files, MatcherOptions::default())
+    }
+
+    /// Load from a pre-read map with explicit [`MatcherOptions`].
+    pub fn from_bytes_map_with_options(
+        files: &std::collections::HashMap<String, Vec<u8>>,
+        matcher: MatcherOptions,
     ) -> (Self, crate::LoadReport) {
         let t0 = Instant::now();
         let (mut database, mut report) = Database::from_bytes_map(files);
@@ -423,7 +565,8 @@ impl Engine {
             database.container.len()
         );
         let bc = crate::bytecode::BytecodeSet::from_bytes_map(files);
-        let (engine, report) = Self::finish_engine_init(&mut database, &mut report, bc, t0, None);
+        let (engine, report) =
+            Self::finish_engine_init(&mut database, &mut report, bc, t0, None, matcher);
         (engine, report)
     }
 
@@ -443,8 +586,14 @@ impl Engine {
             database.container.len()
         );
         let bc = crate::bytecode::BytecodeSet::from_bytes_map(files);
-        let (engine, report) =
-            Self::finish_engine_init(&mut database, &mut report, bc, t0, Some(atomfilter_cache));
+        let (engine, report) = Self::finish_engine_init(
+            &mut database,
+            &mut report,
+            bc,
+            t0,
+            Some(atomfilter_cache),
+            MatcherOptions::default(),
+        );
         (engine, report)
     }
 
@@ -456,6 +605,7 @@ impl Engine {
         bc: crate::bytecode::BytecodeSet,
         t0: std::time::Instant,
         atomfilter_cache: Option<crate::atomfilter::AtomFilterDb>,
+        matcher: MatcherOptions,
     ) -> (Self, crate::LoadReport) {
         let t_bc = Instant::now();
         report.bytecodes_loaded = bc.report.loaded;
@@ -525,7 +675,11 @@ impl Engine {
                 cache
             }
             None => {
-                let db = crate::atomfilter_build::AtomFilterBuilder::build(database);
+                let db = crate::atomfilter_build::AtomFilterBuilder::build_with_options(
+                    database,
+                    matcher.argon_matcher,
+                    matcher.optimize_boyer_moore,
+                );
                 rust_timing_log!(
                     "from_database_dir :: atomfilter_build={}ms slots={}",
                     t_pf.elapsed().as_millis(),
@@ -536,6 +690,11 @@ impl Engine {
         };
         atomfilter_db.literal_slots =
             crate::atomscan::literal_slots(&atomfilter_db.slots, database);
+        let argon_pcre_gate = if matcher.argon_matcher {
+            crate::argon_pcre::ArgonPcreGate::build(&database.logical)
+        } else {
+            None
+        };
         rust_timing_log!("from_database_dir :: TOTAL={}ms", t0.elapsed().as_millis());
         let database = std::mem::take(database);
         (
@@ -543,6 +702,8 @@ impl Engine {
                 database,
                 atomfilter_db,
                 yara: Vec::new(),
+                matcher,
+                argon_pcre_gate,
             },
             std::mem::take(report),
         )
@@ -631,7 +792,7 @@ impl Engine {
     pub fn match_ranges(&self, data: &[u8], m: &ScanMatch, limit: usize) -> Vec<(usize, usize)> {
         let data = &data[..data.len().min(ScanOptions::default().max_scan_bytes)];
         let pe = if data.starts_with(b"MZ") {
-            parse_pe(data)
+            parse_pe_with_options(data, self.matcher.optimize_boyer_moore)
         } else {
             None
         };
@@ -872,8 +1033,9 @@ impl Engine {
         // PE headers are parsed ONCE from the whole truncated file (and only
         // when the MZ magic is present — otherwise `None` with zero parse
         // cost) and shared by every chunk below.
+        let use_bm_opt = self.matcher.optimize_boyer_moore && options.optimize_boyer_moore;
         let pe_shared: Option<std::sync::Arc<PeInfo>> = if data.len() >= 2 && data[..2] == *b"MZ" {
-            parse_pe(data).map(std::sync::Arc::new)
+            parse_pe_with_options(data, use_bm_opt).map(std::sync::Arc::new)
         } else {
             None
         };
@@ -895,6 +1057,8 @@ impl Engine {
             container_entry_name: container_entry_name.clone(),
             image_fuzzy_hash: Default::default(),
             pe: pe_shared.clone(),
+            pcre_atom_candidates: Default::default(),
+            pcre_set_candidates: Default::default(),
         };
         let builtin_target = detect_builtin_target(&probe);
         let confident_target = detected_target.or(builtin_target);
@@ -1052,6 +1216,8 @@ impl Engine {
     ) {
         let chunks = plan_chunks(data.len(), data, options.chunk_size, options.blank_skip);
         let multi = chunks.len() > 1;
+        let use_argon = self.matcher.argon_matcher && options.argon_matcher;
+        let use_bm_opt = self.matcher.optimize_boyer_moore && options.optimize_boyer_moore;
         for (base, end) in chunks {
             let ctx = ScanContext {
                 data: &data[base..end],
@@ -1068,9 +1234,11 @@ impl Engine {
                 container_entry_name: container_entry_name.clone(),
                 image_fuzzy_hash: Default::default(),
                 pe: pe_shared.clone(),
+                pcre_atom_candidates: Default::default(),
+                pcre_set_candidates: Default::default(),
             };
             let t_clamav = timing.as_ref().map(|_| Instant::now());
-            self.scan_context(&ctx, out);
+            self.scan_context(&ctx, out, use_argon, use_bm_opt);
             if let (Some(t), Some(bt)) = (t_clamav, timing.as_mut()) {
                 bt.clamav_ns = bt.clamav_ns.saturating_add(t.elapsed().as_nanos());
             }
@@ -1348,7 +1516,13 @@ impl Engine {
         None
     }
 
-    fn scan_context(&self, ctx: &ScanContext<'_>, matches: &mut Vec<ScanMatch>) {
+    fn scan_context(
+        &self,
+        ctx: &ScanContext<'_>,
+        matches: &mut Vec<ScanMatch>,
+        use_argon: bool,
+        use_bm_opt: bool,
+    ) {
         if ctx.data.len() <= 12 {
             return;
         }
@@ -1395,7 +1569,14 @@ impl Engine {
                 literal_slots: &self.atomfilter_db.literal_slots,
                 hay: ctx.data,
             };
-            scratch.scan_with_verify(&self.atomfilter_db, ctx.data, file_type_target, &verify_ctx);
+            scratch.scan_with_verify_options(
+                &self.atomfilter_db,
+                ctx.data,
+                file_type_target,
+                &verify_ctx,
+                use_argon,
+                use_bm_opt,
+            );
         }
         let slot_counts = scratch.counts();
         let verify_results = scratch.verify_results();
@@ -1406,6 +1587,7 @@ impl Engine {
             &slot_counts,
             verify_results,
             scratch.touched(),
+            use_bm_opt,
         );
         let t2 = Instant::now();
         self.scan_logical(
@@ -1414,6 +1596,7 @@ impl Engine {
             &slot_counts,
             verify_results,
             scratch.touched(),
+            use_argon,
         );
         let t3 = Instant::now();
         ATOM_SCRATCH.with(|cell| *cell.borrow_mut() = scratch);
@@ -1482,6 +1665,7 @@ impl Engine {
         ctx: &ScanContext<'_>,
         slot_counts: &crate::atomscan::SlotCounts,
         touched: Option<&[u32]>,
+        use_bm_opt: bool,
     ) -> Vec<usize> {
         let db = &self.atomfilter_db;
         if let Some(touched) = touched.filter(|_| !db.any_zero_threshold) {
@@ -1496,7 +1680,11 @@ impl Engine {
                     }
                 }
             }
-            items.sort_unstable();
+            if use_bm_opt {
+                crate::bm_opt::radix_sort_usize(&mut items);
+            } else {
+                items.sort_unstable();
+            }
             items.dedup();
             items.retain(|&si| {
                 let sig = &self.database.extended[si];
@@ -1528,8 +1716,9 @@ impl Engine {
         slot_counts: &crate::atomscan::SlotCounts,
         verify_results: &[bool],
         touched: Option<&[u32]>,
+        use_bm_opt: bool,
     ) {
-        let items = self.extended_candidates(ctx, slot_counts, touched);
+        let items = self.extended_candidates(ctx, slot_counts, touched, use_bm_opt);
         let hints = LiteralHints::default();
         self.par_eval_items(
             &items,
@@ -1686,8 +1875,10 @@ impl Engine {
     /// below skips the untouched slots of the whole DB.
     fn logical_candidates(
         &self,
+        ctx: &ScanContext<'_>,
         slot_counts: &crate::atomscan::SlotCounts,
         touched: Option<&[u32]>,
+        use_argon: bool,
     ) -> Vec<usize> {
         // Hit-driven selection: a slot whose target is a logical subsig marks
         // that signature as a candidate; extended-sig slots are skipped here
@@ -1730,8 +1921,11 @@ impl Engine {
             if si >= n_log || set[si] {
                 continue;
             }
-            let sub_slots = &self.atomfilter_db.log_subsig_slots[si];
             let sig = &self.database.logical[si];
+            if use_argon && !logical_context_gate(sig, ctx) {
+                continue;
+            }
+            let sub_slots = &self.atomfilter_db.log_subsig_slots[si];
             let n = sig.subsignatures.len();
             test_counts.clear();
             test_counts.resize(n, 0);
@@ -1766,7 +1960,15 @@ impl Engine {
         }
         set.into_iter()
             .enumerate()
-            .filter_map(|(si, hit)| hit.then_some(si))
+            .filter_map(|(si, hit)| {
+                if !hit {
+                    return None;
+                }
+                if use_argon && !logical_context_gate(&self.database.logical[si], ctx) {
+                    return None;
+                }
+                Some(si)
+            })
             .collect()
     }
 
@@ -1777,8 +1979,9 @@ impl Engine {
         slot_counts: &crate::atomscan::SlotCounts,
         verify_results: &[bool],
         touched: Option<&[u32]>,
+        use_argon: bool,
     ) {
-        let items = self.logical_candidates(slot_counts, touched);
+        let items = self.logical_candidates(ctx, slot_counts, touched, use_argon);
         let hints = LiteralHints::default();
         self.par_eval_items(
             &items,
@@ -1794,6 +1997,7 @@ impl Engine {
                         &mut bufs,
                         verify_results,
                         &hints,
+                        use_argon,
                     );
                     let ms = t.elapsed().as_millis();
                     if ms >= 50 {
@@ -1906,6 +2110,7 @@ impl Engine {
         bufs: &mut LogicalScanBufs,
         verify_results: &[bool],
         hints: &LiteralHints,
+        use_argon: bool,
     ) {
         let signature = &self.database.logical[si];
         if !target_matches(signature.target, ctx, &signature.name) {
@@ -2281,6 +2486,7 @@ impl Engine {
                 if ctx.image_fuzzy_hash() == Some(*hash) {
                     counts[i] = 1;
                 }
+                evaluated[i] = true;
             }
         }
 
@@ -2309,7 +2515,56 @@ impl Engine {
             match subsig {
                 Subsignature::Pcre(pcre) => {
                     if pcre.trigger.eval(counts).matched {
-                        // Compile the regex on first trigger (lazy — most PCREs
+                        // 1. Argon portable byte-regex fast-path (no LazyRegex compile).
+                        if use_argon {
+                            if let Some(port) = pcre.regex.portable() {
+                                counts[i] = if pcre.global {
+                                    port.count_matches(pcre_needle, pcre_count_limit)
+                                } else {
+                                    usize::from(port.is_match(pcre_needle))
+                                };
+                                evaluated[i] = true;
+                                if signature.bytecode.is_none()
+                                    && !signature.expression.can_still_match(counts, evaluated)
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
+                            // 2. Argon split miss gates (atom gate or RegexSet).
+                            if let Some(gate) = self.argon_pcre_gate.as_ref() {
+                                if let Some(slot_id) = gate.slot_of(si as u32, i as u32) {
+                                    let definite_miss = match gate.slot_gate(slot_id) {
+                                        crate::argon_pcre::SlotGate::AtomGate => {
+                                            ctx.pcre_atom_candidates(gate, pcre_needle)
+                                                .get(slot_id as usize)
+                                                .copied()
+                                                == Some(0)
+                                        }
+                                        crate::argon_pcre::SlotGate::RegexSet => {
+                                            ctx.pcre_set_candidates(gate, pcre_needle)
+                                                .get(slot_id as usize)
+                                                .copied()
+                                                == Some(0)
+                                        }
+                                        crate::argon_pcre::SlotGate::Uncovered => false,
+                                    };
+                                    if definite_miss {
+                                        counts[i] = 0;
+                                        evaluated[i] = true;
+                                        if signature.bytecode.is_none()
+                                            && !signature
+                                                .expression
+                                                .can_still_match(counts, evaluated)
+                                        {
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        // 3. Fallback: compile the regex on first trigger (lazy — most PCREs
                         // never fire, so they stay uncompiled and cost no RAM).
                         if let Some(re) = pcre.regex.get() {
                             counts[i] = if pcre.global {
@@ -2319,9 +2574,16 @@ impl Engine {
                                     re.find_iter(pcre_needle).take(pcre_count_limit).count()
                                 }
                             } else {
-                                usize::from(pcre.regex.is_match(pcre_needle))
+                                usize::from(re.is_match(pcre_needle))
                             };
                         }
+                    }
+                    evaluated[i] = true;
+                    if use_argon
+                        && signature.bytecode.is_none()
+                        && !signature.expression.can_still_match(counts, evaluated)
+                    {
+                        break;
                     }
                 }
                 Subsignature::ByteCompare(spec) => {
@@ -2339,8 +2601,17 @@ impl Engine {
                             counts[i] = 1;
                         }
                     }
+                    evaluated[i] = true;
+                    if use_argon
+                        && signature.bytecode.is_none()
+                        && !signature.expression.can_still_match(counts, evaluated)
+                    {
+                        break;
+                    }
                 }
-                _ => {}
+                _ => {
+                    evaluated[i] = true;
+                }
             }
         }
 
@@ -2444,6 +2715,51 @@ impl Engine {
             Err(_) => None,
         }
     }
+}
+
+/// Early context gate (target, unsupported TDB, file size, container,
+/// intermediates) shared between `logical_candidates` pre-filtering and
+/// `scan_one_logical`.
+fn logical_context_gate(
+    signature: &crate::logical::LogicalSignature,
+    ctx: &ScanContext<'_>,
+) -> bool {
+    if !target_matches(signature.target, ctx, &signature.name) {
+        return false;
+    }
+    if signature.tdb_unsupported {
+        return false;
+    }
+    if let Some((min, max)) = signature.file_size {
+        let len = ctx.total_len as u64;
+        if len < min || len > max {
+            return false;
+        }
+    }
+    if let Some(want) = signature.container.as_deref() {
+        let ok = match ctx.container_type {
+            Some(t) => want == "CL_TYPE_ANY" || cl_type_to_format(want) == Some(t),
+            None => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    if !signature.intermediates.is_empty() {
+        let inner = signature
+            .intermediates
+            .last()
+            .map(String::as_str)
+            .unwrap_or("");
+        let inner_ok = inner == "CL_TYPE_ANY"
+            || ctx
+                .container_type
+                .is_some_and(|t| cl_type_to_format(inner) == Some(t));
+        if !inner_ok || signature.intermediates.len() > 1 {
+            return false;
+        }
+    }
+    true
 }
 
 fn target_matches(target: Option<u32>, ctx: &ScanContext<'_>, sig_name: &str) -> bool {
@@ -3098,6 +3414,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         let found = engine.scan_bytes(b"xxABCyyyyyyyyyy", ScanOptions::default());
         assert_eq!(found.len(), 1);
@@ -3132,6 +3450,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         let data = b"xxABCyyABCzzzzz";
         let found = engine.scan_bytes(data, ScanOptions::default());
@@ -3184,6 +3504,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         // Atom present → detected.
@@ -3226,6 +3548,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         let found = engine.scan_bytes_named(
             b"..MALWARE......",
@@ -3261,6 +3585,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         let hit = |d: &[u8]| {
             engine
@@ -3292,6 +3618,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         // Body "AAA" present and regex "world" present -> match.
         let found = engine.scan_bytes(b"AAA hello world", ScanOptions::default());
@@ -3321,6 +3649,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         // "SIZE" then 2 LE bytes = 5 (>0) -> match.
         // Pad to 260+ bytes so first-256 sample stays 99% text (>90% for gate).
@@ -3363,6 +3693,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         // Container signatures match extracted children.
         // Drive the extraction-layer path directly via scan_object.
@@ -3433,6 +3765,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         // "RIFFAB": .ftm types it as a RIFF container (no target mapping, so
         // detected_target stays None); the sig's target 3 (HTML) still gets
@@ -3480,6 +3814,8 @@ mod tests {
             container_entry_name: None,
             image_fuzzy_hash: std::sync::OnceLock::new(),
             pe: None,
+            pcre_atom_candidates: std::sync::OnceLock::new(),
+            pcre_set_candidates: std::sync::OnceLock::new(),
         };
         // Naive extended scan
         for (_si, sig) in db.extended.iter().enumerate() {
@@ -3586,6 +3922,8 @@ mod tests {
             database: db,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
         let filter_matches = match_keys(&engine.scan_bytes(data, opts));
         assert_eq!(
@@ -3760,11 +4098,14 @@ mod tests {
             ..Default::default()
         };
         let atomfilter_db = crate::atomfilter_build::AtomFilterBuilder::build(&database);
+        let argon_pcre_gate = crate::argon_pcre::ArgonPcreGate::build(&database.logical);
         (
             Engine {
                 database,
                 atomfilter_db,
                 yara: Vec::new(),
+                matcher: MatcherOptions::default(),
+                argon_pcre_gate,
             },
             warnings,
         )
@@ -4008,6 +4349,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         let opts = ScanOptions {
@@ -4049,6 +4392,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         // All these should match "abc" (case-insensitively)
@@ -4124,6 +4469,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         let found = engine.scan_bytes(b"AAABBBCCC_______", ScanOptions::default());
@@ -4159,6 +4506,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         let eicar = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
@@ -4195,6 +4544,8 @@ mod tests {
             database,
             atomfilter_db,
             yara: Vec::new(),
+            matcher: MatcherOptions::default(),
+            argon_pcre_gate: None,
         };
 
         // Test non-RTF content: must finish instantaneously and not match
@@ -4266,7 +4617,7 @@ impl LiteralHints {
 }
 
 /// Cache format version, bumped whenever the stamp or the blob layout changes.
-const ATOMFILTER_CACHE_MAGIC: &[u8; 8] = b"HDAFC\0\0\x01";
+const ATOMFILTER_CACHE_MAGIC: &[u8; 8] = b"HDAFC\0\0\x02";
 
 /// `<db dir>.atomfilter.cache` beside the database: never inside it, where
 /// the recursive loader would read it as a signature file.
@@ -4277,10 +4628,9 @@ fn atomfilter_cache_path(db: &Path) -> Option<std::path::PathBuf> {
     Some(db.with_file_name(file))
 }
 
-/// SHA-256 over every database file (path, size, mtime, in load order) and
-/// the running executable (so a rebuilt parser or builder never reuses an
-/// old filter).
-fn atomfilter_stamp(db: &Path) -> Option<[u8; 32]> {
+/// SHA-256 over every database file (path, size, mtime, in load order),
+/// matcher acceleration options, and the running executable.
+fn atomfilter_stamp(db: &Path, matcher: MatcherOptions) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
     fn add(h: &mut Sha256, file: &Path) -> io::Result<()> {
         let meta = std::fs::metadata(file)?;
@@ -4312,6 +4662,10 @@ fn atomfilter_stamp(db: &Path) -> Option<[u8; 32]> {
     }
     let mut h = Sha256::new();
     h.update(ATOMFILTER_CACHE_MAGIC);
+    h.update([
+        u8::from(matcher.argon_matcher),
+        u8::from(matcher.optimize_boyer_moore),
+    ]);
     add(&mut h, &std::env::current_exe().ok()?).ok()?;
     walk(&mut h, db).ok()?;
     Some(h.finalize().into())
@@ -4346,23 +4700,25 @@ fn read_atomfilter_cache(file: &Path, stamp: &[u8; 32]) -> Option<crate::atomfil
 /// leaves either the old cache or none. Failure only costs the next start.
 fn write_atomfilter_cache(file: &Path, stamp: &[u8; 32], db: &crate::atomfilter::AtomFilterDb) {
     let t = Instant::now();
-    let blob = db.to_bytes();
     let tmp = file.with_extension("cache.tmp");
-    let written = (|| -> io::Result<()> {
+    let written = (|| -> io::Result<u64> {
         use std::io::Write;
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let mut out = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
         out.write_all(ATOMFILTER_CACHE_MAGIC)?;
         out.write_all(stamp)?;
-        out.write_all(&blob)?;
-        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&tmp, file)
+        db.write_to(&mut out)?;
+        let f = out.into_inner().map_err(|e| e.into_error())?;
+        let bytes_written = f.metadata()?.len();
+        f.sync_all()?;
+        std::fs::rename(&tmp, file)?;
+        Ok(bytes_written)
     })();
     match written {
-        Ok(()) => {
+        Ok(bytes_written) => {
             rust_timing_log!(
                 "atomfilter_build :: cache written in {}ms ({} MB)",
                 t.elapsed().as_millis(),
-                blob.len() >> 20
+                bytes_written >> 20
             );
         }
         Err(e) => {

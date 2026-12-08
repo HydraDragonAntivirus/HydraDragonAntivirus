@@ -21,6 +21,10 @@ pub struct Section {
 }
 
 pub fn parse_pe(data: &[u8]) -> Option<PeInfo> {
+    parse_pe_with_options(data, true)
+}
+
+pub fn parse_pe_with_options(data: &[u8], optimize_bm: bool) -> Option<PeInfo> {
     if data.len() < 0x40 || &data[0..2] != b"MZ" {
         return None;
     }
@@ -79,8 +83,13 @@ pub fn parse_pe(data: &[u8]) -> Option<PeInfo> {
     } else {
         0
     };
-    let vinfo =
-        crate::version_info::version_info_offsets(data, res_rva, &sections, size_of_headers);
+    let vinfo = crate::version_info::version_info_offsets_opt(
+        data,
+        res_rva,
+        &sections,
+        size_of_headers,
+        optimize_bm,
+    );
 
     Some(PeInfo {
         entry_point_offset,

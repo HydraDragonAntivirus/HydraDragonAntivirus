@@ -307,6 +307,84 @@ impl AtomScratch {
             .unwrap_or(&per_target[0])
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn process_slot(
+        slot_id: SlotId,
+        hay: &[u8],
+        hay_start: usize,
+        hay_end: usize,
+        exact: bool,
+        slot_to_values: &[Box<[u32]>],
+        slots: &[SlotDef],
+        saturated: &mut [u64],
+        value_remaining: &mut [u32],
+        file_type_target: u32,
+        counts: &mut [u32],
+        out_stats: &mut AutomatonStats,
+        verify_ctx: Option<&InlineVerifyCtx>,
+        verify_results: &mut [bool],
+        data_offset: usize,
+        touched: &mut Vec<u32>,
+    ) {
+        out_stats.inner_iterations += 1;
+        let st = slot_id as usize;
+        if (saturated[st >> 6] >> (st & 63)) & 1 == 1 {
+            out_stats.saturated_skip += 1;
+            return;
+        }
+        let ft = slots[st].file_type_target;
+        if ft != 0 && ft != file_type_target {
+            out_stats.ft_skip += 1;
+            return;
+        }
+        let literal = verify_ctx.is_some_and(|v| v.is_literal(st));
+        if literal && !exact {
+            if counts[st] == 0 {
+                touched.push(slot_id);
+            }
+            saturated[st >> 6] |= 1 << (st & 63);
+        }
+        let keep_verifying = literal
+            && exact
+            && counts[st] < LITERAL_HIT_LIMIT
+            && verify_results.get(st) == Some(&false);
+        if counts[st] >= slots[st].threshold && !keep_verifying {
+            saturated[st >> 6] |= 1 << (st & 63);
+            touched.push(slot_id);
+            out_stats.saturated_count += 1;
+            for &ref_vi in slot_to_values[st].iter() {
+                out_stats.saturated_dec += 1;
+                let rvi = ref_vi as usize;
+                if rvi < value_remaining.len() {
+                    value_remaining[rvi] = value_remaining[rvi].saturating_sub(1);
+                }
+            }
+            return;
+        }
+        if counts[st] == 0 {
+            touched.push(slot_id);
+        }
+        counts[st] = counts[st].saturating_add(1);
+        out_stats.incremented += 1;
+        if let Some(vctx) = verify_ctx {
+            if st < verify_results.len() && !verify_results[st] {
+                let verified = if literal && exact {
+                    vctx.verify_literal(
+                        slot_id,
+                        data_offset + hay_start,
+                        &hay[hay_start..hay_end],
+                    )
+                } else {
+                    vctx.try_verify(slot_id, data_offset + hay_start, false)
+                };
+                if verified {
+                    verify_results[st] = true;
+                }
+            }
+        }
+    }
+
     /// Run the dense DFA on one contiguous byte slice with its own output
     /// buffers.  Used both single-threaded and as a per-chunk worker in
     /// `run_dense_parallel`.
@@ -319,6 +397,8 @@ impl AtomScratch {
         exact: bool,
         atom_to_slots: &[Box<[SlotId]>],
         slot_to_values: &[Box<[u32]>],
+        guard_dispatch: Option<&crate::ac_guard::GuardDispatchTable>,
+        exact_seeds: Option<&crate::bm_opt::ExactSeedBitmap>,
         slots: &[SlotDef],
         saturated: &mut [u64],
         value_remaining: &mut [u32],
@@ -331,85 +411,103 @@ impl AtomScratch {
         data_offset: usize,
         touched: &mut Vec<u32>,
     ) {
-        for m in pma.find_overlapping_iter(hay) {
-            out_stats.daachorse_matches += 1;
-            let vi = m.value() as usize;
-            if vi < atom_to_slots.len() && value_remaining[vi] != 0 {
-                let start = m.start();
-                for &slot_id in atom_to_slots[vi].iter() {
-                    out_stats.inner_iterations += 1;
-                    let st = slot_id as usize;
-                    if (saturated[st >> 6] >> (st & 63)) & 1 == 1 {
-                        out_stats.saturated_skip += 1;
-                        continue;
-                    }
-                    let ft = slots[st].file_type_target;
-                    if ft != 0 && ft != file_type_target {
-                        out_stats.ft_skip += 1;
-                        continue;
-                    }
-                    let literal = verify_ctx.is_some_and(|v| v.is_literal(st));
-                    if literal && !exact {
-                        if counts[st] == 0 {
-                            touched.push(slot_id);
+        let mut scan_slice = |slice: &[u8], rel_off: usize| {
+            for m in pma.find_overlapping_iter(slice) {
+                out_stats.daachorse_matches += 1;
+                let vi = m.value() as usize;
+                if vi >= atom_to_slots.len() || value_remaining[vi] == 0 {
+                    continue;
+                }
+                let hay_start = rel_off + m.start();
+                let hay_end = rel_off + m.end();
+                if exact {
+                    if let Some(disp) = guard_dispatch.and_then(|t| t.get(vi)) {
+                        for &slot_id in disp.unguarded.iter() {
+                            Self::process_slot(
+                                slot_id,
+                                hay,
+                                hay_start,
+                                hay_end,
+                                exact,
+                                slot_to_values,
+                                slots,
+                                saturated,
+                                value_remaining,
+                                file_type_target,
+                                counts,
+                                out_stats,
+                                verify_ctx,
+                                verify_results,
+                                data_offset,
+                                touched,
+                            );
                         }
-                        saturated[st >> 6] |= 1 << (st & 63);
-                    }
-                    let keep_verifying = literal
-                        && exact
-                        && counts[st] < LITERAL_HIT_LIMIT
-                        && verify_results.get(st) == Some(&false);
-                    if counts[st] >= slots[st].threshold && !keep_verifying {
-                        saturated[st >> 6] |= 1 << (st & 63);
-                        touched.push(slot_id);
-                        out_stats.saturated_count += 1;
-                        for &ref_vi in slot_to_values[st].iter() {
-                            out_stats.saturated_dec += 1;
-                            let rvi = ref_vi as usize;
-                            if rvi < value_remaining.len() {
-                                value_remaining[rvi] = value_remaining[rvi].saturating_sub(1);
-                            }
-                        }
-                        continue;
-                    }
-                    if counts[st] == 0 {
-                        touched.push(slot_id);
-                    }
-                    counts[st] = counts[st].saturating_add(1);
-                    out_stats.incremented += 1;
-                    // Inline verification: if the atom matched at `start`,
-                    // try to verify the full pattern immediately (like
-                    // ClamAV's ac_findmatch). Once verified, the slot
-                    // won't need a separate count_all rescan.
-                    // `abs_start = data_offset + start` is the position
-                    // within the original full data buffer.
-                    if let Some(vctx) = verify_ctx {
-                        if st < verify_results.len() && !verify_results[st] {
-                            let verified = if literal && exact {
-                                vctx.verify_literal(
+                        for group in disp.groups.iter() {
+                            for &slot_id in group.lookup(hay, hay_end) {
+                                Self::process_slot(
                                     slot_id,
-                                    data_offset + start,
-                                    &hay[start..m.end()],
-                                )
-                            } else {
-                                vctx.try_verify(slot_id, data_offset + start, false)
-                            };
-                            if verified {
-                                verify_results[st] = true;
+                                    hay,
+                                    hay_start,
+                                    hay_end,
+                                    exact,
+                                    slot_to_values,
+                                    slots,
+                                    saturated,
+                                    value_remaining,
+                                    file_type_target,
+                                    counts,
+                                    out_stats,
+                                    verify_ctx,
+                                    verify_results,
+                                    data_offset,
+                                    touched,
+                                );
                             }
                         }
+                        continue;
                     }
                 }
+                for &slot_id in atom_to_slots[vi].iter() {
+                    Self::process_slot(
+                        slot_id,
+                        hay,
+                        hay_start,
+                        hay_end,
+                        exact,
+                        slot_to_values,
+                        slots,
+                        saturated,
+                        value_remaining,
+                        file_type_target,
+                        counts,
+                        out_stats,
+                        verify_ctx,
+                        verify_results,
+                        data_offset,
+                        touched,
+                    );
+                }
             }
+        };
+
+        if let Some(seeds) = exact_seeds {
+            seeds.for_each_active_window(hay, |ws, we| {
+                scan_slice(&hay[ws..we], ws);
+            });
+        } else {
+            scan_slice(hay, 0);
         }
     }
 
     /// Run the dense DFA on the whole slice (single-threaded path).
     ///
     /// `data_offset`: the offset of `hay[0]` within the full data buffer.
+    #[allow(clippy::too_many_arguments)]
     fn run_dense_automaton(
         pt: &PerTarget,
         exact: bool,
+        use_argon: bool,
+        use_bm_opt: bool,
         slots: &[SlotDef],
         saturated: &mut [u64],
         value_remaining: &mut [u32],
@@ -427,12 +525,21 @@ impl AtomScratch {
             Some(p) => p,
             _ => return,
         };
+        let guard_dispatch = (exact && use_argon && !pt.guard_dispatch.is_empty())
+            .then_some(&pt.guard_dispatch);
+        let exact_seeds = if exact && use_bm_opt && hay.len() >= 64 {
+            pt.exact_seeds.as_ref()
+        } else {
+            None
+        };
         let t0 = std::time::Instant::now();
         Self::run_dense_chunk(
             pma,
             exact,
             &pt.atom_to_slots,
             &pt.slot_to_values,
+            guard_dispatch,
+            exact_seeds,
             slots,
             saturated,
             value_remaining,
@@ -469,6 +576,8 @@ impl AtomScratch {
         db: &AtomFilterDb,
         pt: &PerTarget,
         exact: bool,
+        use_argon: bool,
+        use_bm_opt: bool,
         n_threads: usize,
         helpers: &crate::cpu_budget::Helpers,
         hay: &[u8],
@@ -484,6 +593,13 @@ impl AtomScratch {
     ) {
         let Some(pma) = Self::resolve_scanner(pt, exact) else {
             return;
+        };
+        let guard_dispatch = (exact && use_argon && !pt.guard_dispatch.is_empty())
+            .then_some(&pt.guard_dispatch);
+        let exact_seeds = if exact && use_bm_opt {
+            pt.exact_seeds.as_ref()
+        } else {
+            None
         };
         const OVERLAP: usize = 1024;
 
@@ -521,6 +637,8 @@ impl AtomScratch {
                             exact,
                             &pt.atom_to_slots,
                             &pt.slot_to_values,
+                            guard_dispatch,
+                            exact_seeds,
                             &db.slots,
                             saturated,
                             value_remaining,
@@ -542,6 +660,8 @@ impl AtomScratch {
                 exact,
                 &pt.atom_to_slots,
                 &pt.slot_to_values,
+                guard_dispatch,
+                exact_seeds,
                 &db.slots,
                 saturated,
                 value_remaining,
@@ -641,6 +761,8 @@ impl AtomScratch {
         data: &[u8],
         file_type_target: u32,
         verify_ctx: Option<&InlineVerifyCtx>,
+        use_argon: bool,
+        use_bm_opt: bool,
     ) -> SlotCounts<'_> {
         let pt = Self::select_target(&db.per_target, file_type_target);
         self.prepare(db, pt);
@@ -656,10 +778,6 @@ impl AtomScratch {
         let mut nocase_stats = AutomatonStats::default();
 
         // ── Exact automaton pass over the FULL buffer ───────────────────
-        // No outer Shift-OR windowing: upstream daachorse 5's
-        // DoubleArrayAhoCorasick already carries its own built-in 2-gram
-        // match-candidate prefilter (enabled by default) and skips dead
-        // regions internally. An extra outer window would add nothing.
         if pt.exact.is_some() && !data.is_empty() {
             let helpers = sweep_helpers(data.len());
             let n_threads = 1 + helpers.count();
@@ -668,6 +786,8 @@ impl AtomScratch {
                     db,
                     pt,
                     true,
+                    use_argon,
+                    use_bm_opt,
                     n_threads,
                     &helpers,
                     data,
@@ -685,6 +805,8 @@ impl AtomScratch {
                 Self::run_dense_automaton(
                     pt,
                     true,
+                    use_argon,
+                    use_bm_opt,
                     &db.slots,
                     &mut self.saturated,
                     &mut self.value_remaining,
@@ -700,14 +822,6 @@ impl AtomScratch {
             }
         }
 
-        // ── Nocase automaton pass (data_offset = 0) ──────────────────
-        // Nocase atoms serve text-oriented signatures; on confidently
-        // binary-typed buffers (PE/ELF/Mach-O/Java/DEX/APK/ZIP) that aren't even
-        // text-like, the whole lowercased-buffer build + second DFA pass
-        // costs up to seconds while promoting ~nothing (binary formats have
-        // no case-folded literals worth indexing). Skipping it there is pure
-        // win; every other type (incl. unknown) keeps the pass, so recall is
-        // unchanged wherever case-insensitive matching could matter.
         let binary_typed = matches!(file_type_target, 1 | 6 | 9 | 12 | 16 | 17 | 18);
         if pt.nocase.is_some() && (!binary_typed || crate::scanner::is_text_like(data)) {
             let mut lowered = std::mem::take(&mut self.lowered_buf);
@@ -724,6 +838,8 @@ impl AtomScratch {
                     db,
                     pt,
                     false,
+                    use_argon,
+                    use_bm_opt,
                     n_threads,
                     &helpers,
                     &lowered[..data.len()],
@@ -741,6 +857,8 @@ impl AtomScratch {
                 Self::run_dense_automaton(
                     pt,
                     false,
+                    use_argon,
+                    use_bm_opt,
                     &db.slots,
                     &mut self.saturated,
                     &mut self.value_remaining,
@@ -820,7 +938,7 @@ impl AtomScratch {
         data: &[u8],
         file_type_target: u32,
     ) -> SlotCounts<'_> {
-        self.scan_impl(db, data, file_type_target, None)
+        self.scan_impl(db, data, file_type_target, None, true, true)
     }
 
     /// Run the atom sweep with inline pattern verification.
@@ -830,6 +948,7 @@ impl AtomScratch {
     /// `ac_findmatch`). Slots whose pattern is verified are set to `true`
     /// in [`Self::verify_results`], which the caller can use to skip the separate
     /// `count_all` re-scan.
+    #[allow(dead_code)]
     pub(crate) fn scan_with_verify<'d>(
         &mut self,
         db: &'d AtomFilterDb,
@@ -837,7 +956,27 @@ impl AtomScratch {
         file_type_target: u32,
         verify_ctx: &InlineVerifyCtx,
     ) -> SlotCounts<'_> {
-        self.scan_impl(db, data, file_type_target, Some(verify_ctx))
+        self.scan_impl(db, data, file_type_target, Some(verify_ctx), true, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scan_with_verify_options<'d>(
+        &mut self,
+        db: &'d AtomFilterDb,
+        data: &[u8],
+        file_type_target: u32,
+        verify_ctx: &InlineVerifyCtx,
+        use_argon: bool,
+        use_bm_opt: bool,
+    ) -> SlotCounts<'_> {
+        self.scan_impl(
+            db,
+            data,
+            file_type_target,
+            Some(verify_ctx),
+            use_argon,
+            use_bm_opt,
+        )
     }
 }
 

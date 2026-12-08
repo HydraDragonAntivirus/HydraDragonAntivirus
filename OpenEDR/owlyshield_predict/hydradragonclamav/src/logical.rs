@@ -23,14 +23,38 @@ use std::sync::{Arc, OnceLock};
 pub struct LazyRegex {
     source: Arc<str>,
     compiled: Arc<OnceLock<Option<Regex>>>,
+    /// Optional Argon portable byte-regex fast-path (ported from `wmetcalf/clamav#1`).
+    portable: Option<Arc<crate::argon_pcre::PortableByteRegex>>,
+    caseless: bool,
 }
 
 impl LazyRegex {
-    fn new(source: String) -> Self {
+    fn with_meta(
+        source: String,
+        portable: Option<crate::argon_pcre::PortableByteRegex>,
+        caseless: bool,
+    ) -> Self {
         LazyRegex {
             source: Arc::from(source),
             compiled: Arc::new(OnceLock::new()),
+            portable: portable.map(Arc::new),
+            caseless,
         }
+    }
+
+    #[inline]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    #[inline]
+    pub fn is_caseless(&self) -> bool {
+        self.caseless
+    }
+
+    #[inline]
+    pub fn portable(&self) -> Option<&crate::argon_pcre::PortableByteRegex> {
+        self.portable.as_deref()
     }
 
     /// The compiled regex, compiling it on first call. `None` if it can't compile.
@@ -892,12 +916,21 @@ fn parse_pcre(raw: &str) -> Result<(LogicalExpr, LazyRegex, bool), String> {
             _ => {}
         }
     }
+    let caseless = inline.contains('i');
+    let dotall = inline.contains('s');
+    let unsupported_for_portable = inline.bytes().any(|b| !matches!(b, b'i' | b's'));
+    let portable = crate::argon_pcre::PortableByteRegex::try_compile(
+        &pattern,
+        caseless,
+        dotall,
+        unsupported_for_portable,
+    );
     let source = if inline.is_empty() {
         pattern
     } else {
         format!("(?{inline}){pattern}")
     };
-    Ok((trigger, LazyRegex::new(source), global))
+    Ok((trigger, LazyRegex::with_meta(source, portable, caseless), global))
 }
 
 // ---------------------------------------------------------------------------

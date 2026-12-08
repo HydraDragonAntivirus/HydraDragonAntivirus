@@ -387,6 +387,48 @@ impl Pattern {
         }
     }
 
+    /// Find the first 4 exact contiguous bytes after instruction `after_atom`,
+    /// within an 8-bit `skip` distance (`0..=255`). Ported from
+    /// `ac_literal_guard_key` in `wmetcalf/clamav#1` (`libclamav/matcher-ac.c`).
+    pub fn literal_guard_key_after(&self, after_atom: usize) -> Option<(u8, u32)> {
+        let len = self.instructions.len();
+        if after_atom >= len {
+            return None;
+        }
+        let limit = len.min(after_atom.saturating_add(u8::MAX as usize + 4));
+        let mut run = 0usize;
+        for i in after_atom..limit {
+            let inst = self.instructions.get_u16(i);
+            match inst & CLI_MATCH_METADATA {
+                CLI_MATCH_CHAR => {
+                    run += 1;
+                    if run == 4 {
+                        let start = i + 1 - run;
+                        let skip = start - after_atom;
+                        if skip > u8::MAX as usize {
+                            return None;
+                        }
+                        let bytes = [
+                            (self.instructions.get_u16(start) & 0xff) as u8,
+                            (self.instructions.get_u16(start + 1) & 0xff) as u8,
+                            (self.instructions.get_u16(start + 2) & 0xff) as u8,
+                            (self.instructions.get_u16(start + 3) & 0xff) as u8,
+                        ];
+                        return Some((skip as u8, u32::from_le_bytes(bytes)));
+                    }
+                }
+                CLI_MATCH_NOCASE
+                | CLI_MATCH_IGNORE
+                | CLI_MATCH_NIBBLE_HIGH
+                | CLI_MATCH_NIBBLE_LOW => {
+                    run = 0;
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Create a Pattern from parsed instructions with no specials.
     pub fn from_instructions(inst: Vec<u16>, fullword: bool) -> Self {
         Self::from_parsed(inst, Vec::new(), fullword)
@@ -588,7 +630,7 @@ impl Pattern {
                 starts.push(s);
             }
         }
-        starts.sort_unstable();
+        crate::bm_opt::radix_sort_usize(&mut starts);
         starts.dedup();
         starts
     }

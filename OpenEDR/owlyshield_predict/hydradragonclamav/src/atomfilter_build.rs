@@ -114,13 +114,16 @@ impl AtomReg {
 fn build_automaton(
     entries: Vec<(Vec<u8>, SlotId)>,
     value_offset: u32,
+    keep_atom_bytes: bool,
 ) -> (
     Option<DoubleArrayAhoCorasick<u32>>,
     Vec<Box<[SlotId]>>,
     Vec<usize>,
+    Vec<u8>,
+    Vec<u32>,
 ) {
     if entries.is_empty() {
-        return (None, Vec::new(), Vec::new());
+        return (None, Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
 
     let mut pattern_to_slots: std::collections::HashMap<Vec<u8>, Vec<SlotId>> =
@@ -132,18 +135,31 @@ fn build_automaton(
     let mut atom_to_slots: Vec<Box<[SlotId]>> = Vec::with_capacity(pattern_to_slots.len());
     let mut pattern_lens: Vec<usize> = Vec::with_capacity(pattern_to_slots.len());
     let mut patvals: Vec<(Vec<u8>, u32)> = Vec::with_capacity(pattern_to_slots.len());
+    let mut flat_data: Vec<u8> = Vec::new();
+    let mut flat_starts: Vec<u32> = if keep_atom_bytes {
+        Vec::with_capacity(pattern_to_slots.len() + 1)
+    } else {
+        Vec::new()
+    };
 
     for (i, (bytes, slots)) in pattern_to_slots.into_iter().enumerate() {
         let value = value_offset + i as u32;
         pattern_lens.push(bytes.len());
         atom_to_slots.push(slots.into_boxed_slice());
+        if keep_atom_bytes {
+            flat_starts.push(flat_data.len() as u32);
+            flat_data.extend_from_slice(&bytes);
+        }
         patvals.push((bytes, value));
+    }
+    if keep_atom_bytes {
+        flat_starts.push(flat_data.len() as u32);
     }
 
     let pma = DoubleArrayAhoCorasick::<u32>::with_values(patvals)
         .expect("DoubleArrayAhoCorasick build should succeed");
 
-    (Some(pma), atom_to_slots, pattern_lens)
+    (Some(pma), atom_to_slots, pattern_lens, flat_data, flat_starts)
 }
 
 /// Build per-target atom->slot mappings from the full registration table.
@@ -187,6 +203,17 @@ pub struct AtomFilterBuilder;
 
 impl AtomFilterBuilder {
     pub fn build(db: &Database) -> AtomFilterDb {
+        Self::build_with_options(db, true, false)
+    }
+
+    /// Build the atom filter database with explicit opt-out flags for PR #1
+    /// accelerations (`argon_matcher` -> 4-byte AC literal guard groups,
+    /// `optimize_boyer_moore` -> 3-byte exact seed bitmap).
+    pub fn build_with_options(
+        db: &Database,
+        argon_matcher: bool,
+        optimize_boyer_moore: bool,
+    ) -> AtomFilterDb {
         let mut reg = AtomReg {
             exact: Vec::new(),
             nocase: Vec::new(),
@@ -271,14 +298,77 @@ impl AtomFilterBuilder {
         let partitions = partition_by_target(&reg.exact, &reg.nocase, &specific_targets);
 
         let mut per_target: Vec<PerTarget> = Vec::with_capacity(partitions.len());
+        let need_exact_bytes = argon_matcher || optimize_boyer_moore;
         for (target, exact_entries, nocase_entries) in partitions {
             // Build exact automaton (values start at 0 for each target).
-            let (exact, exact_atom_to_slots, exact_lens) = build_automaton(exact_entries, 0);
+            let (exact, exact_atom_to_slots, exact_lens, flat_data, flat_starts) =
+                build_automaton(exact_entries, 0, need_exact_bytes);
+
+            let flat_atoms = crate::ac_guard::FlatAtoms {
+                data: &flat_data,
+                starts: &flat_starts,
+            };
+
+            // Build PR #1 4-byte AC literal guard groups for crowded exact atoms.
+            let guard_dispatch = if argon_matcher {
+                crate::ac_guard::build_guard_dispatches(
+                    flat_atoms,
+                    &exact_atom_to_slots,
+                    |sid, atom| {
+                        let slot = slots.get(sid as usize)?;
+                        let patterns: &[Pattern] = match slot.target {
+                            crate::atomfilter::SlotTarget::Extended { sig_index } => {
+                                &db.extended.get(sig_index as usize)?.patterns
+                            }
+                            crate::atomfilter::SlotTarget::LogicalSubsig {
+                                sig_index,
+                                subsig_index,
+                            } => {
+                                match db
+                                    .logical
+                                    .get(sig_index as usize)?
+                                    .subsignatures
+                                    .get(subsig_index as usize)?
+                                {
+                                    Subsignature::Body { patterns, .. } => patterns,
+                                    _ => return None,
+                                }
+                            }
+                        };
+                        if patterns.len() != 1 {
+                            return None;
+                        }
+                        let p = &patterns[0];
+                        let (off, best_len) = p.best_literal()?;
+                        if best_len.min(MAX_ATOM) != atom.len() {
+                            return None;
+                        }
+                        let req = p.required_atom()?;
+                        if req.get(..atom.len())? != atom {
+                            return None;
+                        }
+                        p.literal_guard_key_after(off + atom.len())
+                    },
+                )
+            } else {
+                crate::ac_guard::GuardDispatchTable::default()
+            };
+
+            // Build PR #1 3-byte exact seed bitmap on primary targets (0 = generic, 1 = PE).
+            let exact_seeds = if optimize_boyer_moore && (target == 0 || target == 1) {
+                crate::bm_opt::ExactSeedBitmap::from_atoms(
+                    (0..exact_atom_to_slots.len()).map(|i| flat_atoms.get(i)),
+                )
+            } else {
+                None
+            };
+            drop(flat_data);
+            drop(flat_starts);
 
             // Build nocase automaton (values after exact entries).
             let nocase_offset = exact_atom_to_slots.len() as u32;
-            let (nocase, nocase_atom_to_slots, nocase_lens) =
-                build_automaton(nocase_entries, nocase_offset);
+            let (nocase, nocase_atom_to_slots, nocase_lens, _, _) =
+                build_automaton(nocase_entries, nocase_offset, false);
 
             // Merge value→slot arrays.
             let mut atom_to_slots = Vec::new();
@@ -307,6 +397,8 @@ impl AtomFilterBuilder {
                     .into_iter()
                     .map(|v| v.into_boxed_slice())
                     .collect(),
+                guard_dispatch,
+                exact_seeds,
             });
         }
 

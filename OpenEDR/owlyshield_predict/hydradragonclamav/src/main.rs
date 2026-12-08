@@ -1,4 +1,4 @@
-use hydradragonclamav::{Engine, LoadReport, ScanOptions};
+use hydradragonclamav::{Engine, LoadReport, MatcherOptions, ScanOptions};
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ struct Cli {
     /// (auto = CPUs), like clamd. Use 1 when single-file latency matters.
     jobs: usize,
     show_unsupported: bool,
+    argon_matcher: bool,
+    optimize_boyer_moore: bool,
 }
 
 fn main() -> ExitCode {
@@ -43,7 +45,11 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool, Box<dyn std::error::Error>> {
     let cli = parse_args()?;
-    let (engine, report) = Engine::from_database_dir(&cli.database)?;
+    let matcher = MatcherOptions {
+        argon_matcher: cli.argon_matcher,
+        optimize_boyer_moore: cli.optimize_boyer_moore,
+    };
+    let (engine, report) = Engine::from_database_dir_with_options(&cli.database, matcher)?;
     print_report(&report);
 
     // After the heavy one-time load (parse + AC build/deserialize), the process
@@ -163,6 +169,8 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         blank_skip: cli.blank_skip,
         zero_pad_heuristic: cli.zero_pad_heuristic,
         max_archive_bytes: cli.max_archive_bytes,
+        argon_matcher: cli.argon_matcher,
+        optimize_boyer_moore: cli.optimize_boyer_moore,
         ..ScanOptions::default()
     };
     let mut files = Vec::new();
@@ -279,6 +287,8 @@ fn parse_args() -> Result<Cli, String> {
         max_archive_bytes: 100 * 1024 * 1024,
         jobs: 0,
         show_unsupported: false,
+        argon_matcher: true,
+        optimize_boyer_moore: false,
     };
 
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -337,6 +347,10 @@ fn parse_args() -> Result<Cli, String> {
                 index += 1;
                 cli.jobs = parse_usize_arg(&args, index, "--jobs")?;
             }
+            "--argon-matcher" => cli.argon_matcher = true,
+            "--no-argon-matcher" => cli.argon_matcher = false,
+            "--optimize-boyer-moore" => cli.optimize_boyer_moore = true,
+            "--no-optimize-boyer-moore" => cli.optimize_boyer_moore = false,
             "--list-unsupported" => cli.show_unsupported = true,
             other if cli.scan.is_none() => cli.scan = Some(PathBuf::from(other)),
             other => return Err(format!("unknown argument '{other}'")),
@@ -349,7 +363,7 @@ fn parse_args() -> Result<Cli, String> {
 
 fn print_help() {
     println!(
-        "hydradragonclamav\n\n  --database, -d <path>     ClamAV database directory\n  --scan, -s <path>         File or directory to scan\n  --no-archives             Disable recursive archive scanning\n  --max-recursion <n>       Archive recursion depth, default 16\n  --max-child-size <size>   Child size limit, supports K/M/G suffixes\n  --max-scan-bytes <size>   Scan only the first N bytes of each file, default 100M\n  --chunk-size <size>       Scan unit size (split + overlap), default 8M; 0 disables chunking\n  --blank-skip <size>       Skip zero runs this long or longer, default 1M; 0 disables\n  --zero-pad-heuristic <size>  Flag trailing zero runs this long, default 50M; 0 disables\n  --max-archive-bytes <size>   Total extracted archive content per scan, default 100M; 0 disables recursion\n  -j, --jobs <n>            Worker threads over files (clamd --multiscan equivalent), default 0 = auto (CPUs); 1 = sequential\n  --list-unsupported        Print unsupported database records\n\nWithout --scan, the command loads the database and prints coverage stats."
+        "hydradragonclamav\n\n  --database, -d <path>     ClamAV database directory\n  --scan, -s <path>         File or directory to scan\n  --no-archives             Disable recursive archive scanning\n  --max-recursion <n>       Archive recursion depth, default 16\n  --max-child-size <size>   Child size limit, supports K/M/G suffixes\n  --max-scan-bytes <size>   Scan only the first N bytes of each file, default 100M\n  --chunk-size <size>       Scan unit size (split + overlap), default 8M; 0 disables chunking\n  --blank-skip <size>       Skip zero runs this long or longer, default 1M; 0 disables\n  --zero-pad-heuristic <size>  Flag trailing zero runs this long, default 50M; 0 disables\n  --max-archive-bytes <size>   Total extracted archive content per scan, default 100M; 0 disables recursion\n  -j, --jobs <n>            Worker threads over files (clamd --multiscan equivalent), default 0 = auto (CPUs); 1 = sequential\n  --argon-matcher           Enable Argon acceleration (AC 4-byte literal guards, portable/gated PCREs; default: on)\n  --no-argon-matcher        Disable Argon acceleration\n  --optimize-boyer-moore    Enable Boyer-Moore optimizations (3-byte seed bitmap, radix sort; default: off; opt-in)\n  --no-optimize-boyer-moore Disable Boyer-Moore optimizations\n  --list-unsupported        Print unsupported database records\n\nPorted optimizations from https://github.com/wmetcalf/clamav/pull/1 (`0476b6103`).\nWithout --scan, the command loads the database and prints coverage stats."
     );
 }
 

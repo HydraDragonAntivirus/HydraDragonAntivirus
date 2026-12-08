@@ -1,6 +1,9 @@
+pub mod ac_guard;
+pub mod argon_pcre;
 pub mod atomfilter;
 pub mod atomfilter_build;
 pub mod atomscan;
+pub mod bm_opt;
 pub mod bytecode;
 pub mod bytecode_vm;
 pub mod cert;
@@ -28,7 +31,7 @@ pub use database::{
     UnsupportedRecord,
 };
 pub use scanner::{
-    Engine, ScanMatch, ScanOptions, ScanView, SignatureKind, TimingBreakdown, is_apk_zip,
-    is_text_like,
+    Engine, MatcherOptions, ScanMatch, ScanOptions, ScanView, SignatureKind, TimingBreakdown,
+    is_apk_zip, is_text_like,
 };
 pub use yara_scan::YaraEngine;

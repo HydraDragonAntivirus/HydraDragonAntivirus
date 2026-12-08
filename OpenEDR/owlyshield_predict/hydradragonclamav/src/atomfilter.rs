@@ -36,6 +36,12 @@ pub struct PerTarget {
     pub atom_to_slots: Vec<Box<[SlotId]>>,
     pub pattern_lens: Vec<usize>,
     pub slot_to_values: Vec<Box<[u32]>>,
+    /// Per-exact-atom 4-byte literal guard dispatch (`wmetcalf/clamav#1`,
+    /// `libclamav/matcher-ac.c`).
+    pub guard_dispatch: crate::ac_guard::GuardDispatchTable,
+    /// Optional 3-byte exact seed bitmap (`wmetcalf/clamav#1`,
+    /// `libclamav/matcher-bm.c`).
+    pub exact_seeds: Option<crate::bm_opt::ExactSeedBitmap>,
 }
 
 impl std::fmt::Debug for PerTarget {
@@ -123,7 +129,7 @@ impl AtomFilterDb {
     /// Serialise the entire atomfilter into a byte vector.
     ///
     /// Format (all integers little-endian):
-    ///   1. version (u8) = 4 (v4 = upstream daachorse 5, no separate prefilter blob)
+    ///   1. version (u8) = 5 (v5 = includes PR #1 guard_dispatch + exact_seeds)
     ///   2. per_target count (u32)
     ///   4. for each per_target:
     ///        target (u32)
@@ -140,6 +146,9 @@ impl AtomFilterDb {
     ///        slot_to_values count (u32)
     ///        for each: u32 count (u32) + [u32; count]
     ///
+    ///        guard_dispatch (encoded by `ac_guard::write_guard_dispatches`)
+    ///        exact_seeds: has (u8) + optional ExactSeedBitmap
+    ///
     ///   5. slots count (u32)
     ///   6. for each slot: target_tag (u32: 0=Extended, 1=LogicalSubsig),
     ///        sig_index (u32), subsig_index (u32, 0 if Extended),
@@ -153,48 +162,64 @@ impl AtomFilterDb {
     ///        (SlotId, u32::MAX for AutoMatch, u32::MAX-1 for External)
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
+        let _ = self.write_to(&mut buf);
+        buf
+    }
 
+    /// Stream the atomfilter in v5 wire format directly to any [`std::io::Write`]
+    /// sink without allocating a large contiguous `Vec<u8>`.
+    pub fn write_to<W: std::io::Write>(&self, out: &mut W) -> std::io::Result<()> {
         // 1. version
-        buf.push(4u8);
+        out.write_all(&[5u8])?;
 
         // 2+3. per_target (no separate prefilter blob: upstream daachorse 5
         // automata carry their own built-in 2-gram prefilter)
-        buf.extend_from_slice(&(self.per_target.len() as u32).to_le_bytes());
+        out.write_all(&(self.per_target.len() as u32).to_le_bytes())?;
         for pt in &self.per_target {
-            buf.extend_from_slice(&pt.target.to_le_bytes());
+            out.write_all(&pt.target.to_le_bytes())?;
 
             // exact automaton
-            write_auto(&mut buf, pt.exact.as_ref());
+            write_auto_to(out, pt.exact.as_ref())?;
             // nocase automaton
-            write_auto(&mut buf, pt.nocase.as_ref());
+            write_auto_to(out, pt.nocase.as_ref())?;
 
             // atom_to_slots
-            buf.extend_from_slice(&(pt.atom_to_slots.len() as u32).to_le_bytes());
+            out.write_all(&(pt.atom_to_slots.len() as u32).to_le_bytes())?;
             for ids in &pt.atom_to_slots {
-                buf.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+                out.write_all(&(ids.len() as u32).to_le_bytes())?;
                 for &id in ids.iter() {
-                    buf.extend_from_slice(&id.to_le_bytes());
+                    out.write_all(&id.to_le_bytes())?;
                 }
             }
 
             // pattern_lens
-            buf.extend_from_slice(&(pt.pattern_lens.len() as u32).to_le_bytes());
+            out.write_all(&(pt.pattern_lens.len() as u32).to_le_bytes())?;
             for &len in &pt.pattern_lens {
-                buf.extend_from_slice(&(len as u64).to_le_bytes());
+                out.write_all(&(len as u64).to_le_bytes())?;
             }
 
             // slot_to_values
-            buf.extend_from_slice(&(pt.slot_to_values.len() as u32).to_le_bytes());
+            out.write_all(&(pt.slot_to_values.len() as u32).to_le_bytes())?;
             for ids in &pt.slot_to_values {
-                buf.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+                out.write_all(&(ids.len() as u32).to_le_bytes())?;
                 for &id in ids.iter() {
-                    buf.extend_from_slice(&id.to_le_bytes());
+                    out.write_all(&id.to_le_bytes())?;
                 }
+            }
+
+            // guard_dispatch + exact_seeds (wmetcalf/clamav#1)
+            crate::ac_guard::write_guard_table_to(out, &pt.guard_dispatch)?;
+            match &pt.exact_seeds {
+                Some(seeds) => {
+                    out.write_all(&[1u8])?;
+                    seeds.write_to_writer(out)?;
+                }
+                None => out.write_all(&[0u8])?,
             }
         }
 
         // 5+6. slots
-        buf.extend_from_slice(&(self.slots.len() as u32).to_le_bytes());
+        out.write_all(&(self.slots.len() as u32).to_le_bytes())?;
         for s in &self.slots {
             let (tag, si, ssi) = match s.target {
                 SlotTarget::Extended { sig_index } => (0u32, sig_index, 0u32),
@@ -203,38 +228,38 @@ impl AtomFilterDb {
                     subsig_index,
                 } => (1u32, sig_index, subsig_index),
             };
-            buf.extend_from_slice(&tag.to_le_bytes());
-            buf.extend_from_slice(&si.to_le_bytes());
-            buf.extend_from_slice(&ssi.to_le_bytes());
-            buf.extend_from_slice(&s.threshold.to_le_bytes());
-            buf.extend_from_slice(&s.file_type_target.to_le_bytes());
+            out.write_all(&tag.to_le_bytes())?;
+            out.write_all(&si.to_le_bytes())?;
+            out.write_all(&ssi.to_le_bytes())?;
+            out.write_all(&s.threshold.to_le_bytes())?;
+            out.write_all(&s.file_type_target.to_le_bytes())?;
         }
 
         // 7+8. ext_slot
-        buf.extend_from_slice(&(self.ext_slot.len() as u32).to_le_bytes());
+        out.write_all(&(self.ext_slot.len() as u32).to_le_bytes())?;
         for es in &self.ext_slot {
             let v: u32 = match es {
                 ExtSlot::Atom(id) => *id,
                 ExtSlot::AutoMatch => u32::MAX,
             };
-            buf.extend_from_slice(&v.to_le_bytes());
+            out.write_all(&v.to_le_bytes())?;
         }
 
         // 9+10. log_subsig_slots
-        buf.extend_from_slice(&(self.log_subsig_slots.len() as u32).to_le_bytes());
+        out.write_all(&(self.log_subsig_slots.len() as u32).to_le_bytes())?;
         for ss in &self.log_subsig_slots {
-            buf.extend_from_slice(&(ss.len() as u32).to_le_bytes());
+            out.write_all(&(ss.len() as u32).to_le_bytes())?;
             for slot in ss.iter() {
                 let v: u32 = match slot {
                     SubsigSlot::Atom(id) => *id,
                     SubsigSlot::AutoMatch => u32::MAX,
                     SubsigSlot::External => u32::MAX - 1,
                 };
-                buf.extend_from_slice(&v.to_le_bytes());
+                out.write_all(&v.to_le_bytes())?;
             }
         }
 
-        buf
+        Ok(())
     }
 
     /// Deserialise from a byte slice produced by [`to_bytes`].
@@ -242,8 +267,8 @@ impl AtomFilterDb {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let mut pos = 0usize;
 
-        // 1. version (v4 only; v3 caches with the fork prefilter blob are rejected)
-        if bytes.get(pos).copied()? != 4 {
+        // 1. version (v5 only)
+        if bytes.get(pos).copied()? != 5 {
             return None;
         }
         pos += 1;
@@ -290,6 +315,15 @@ impl AtomFilterDb {
                 slot_to_values.push(ids.into_boxed_slice());
             }
 
+            let guard_dispatch = crate::ac_guard::read_guard_table(bytes, &mut pos)?;
+            let has_seeds = *bytes.get(pos)?;
+            pos += 1;
+            let exact_seeds = match has_seeds {
+                0 => None,
+                1 => Some(crate::bm_opt::ExactSeedBitmap::read_from(bytes, &mut pos)?),
+                _ => return None,
+            };
+
             per_target.push(PerTarget {
                 target,
                 exact,
@@ -297,6 +331,8 @@ impl AtomFilterDb {
                 atom_to_slots,
                 pattern_lens,
                 slot_to_values,
+                guard_dispatch,
+                exact_seeds,
             });
         }
 
@@ -373,17 +409,20 @@ impl AtomFilterDb {
 
 // -- helpers --
 
-fn write_auto(buf: &mut Vec<u8>, auto: Option<&DoubleArrayAhoCorasick<u32>>) {
+fn write_auto_to<W: std::io::Write>(
+    out: &mut W,
+    auto: Option<&DoubleArrayAhoCorasick<u32>>,
+) -> std::io::Result<()> {
     match auto {
         Some(scanner) => {
             let bytes = scanner.serialize();
-            buf.push(1u8);
-            buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            buf.extend_from_slice(&bytes);
+            out.write_all(&[1u8])?;
+            out.write_all(&(bytes.len() as u32).to_le_bytes())?;
+            out.write_all(&bytes)
         }
         None => {
-            buf.push(0u8);
-            buf.extend_from_slice(&0u32.to_le_bytes());
+            out.write_all(&[0u8])?;
+            out.write_all(&0u32.to_le_bytes())
         }
     }
 }
