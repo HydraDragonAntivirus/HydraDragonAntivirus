@@ -2,10 +2,10 @@
 //!   https://github.com/wmetcalf/clamav/pull/1 (`0476b6103`)
 
 use hydradragonclamav::ac_guard::AC_GUARD_GROUP_MIN;
+use hydradragonclamav::argon_pcre::{PortableByteRegex, extract_pcre_required_literal};
 use hydradragonclamav::atomfilter_build::AtomFilterBuilder;
 use hydradragonclamav::atomscan::AtomScratch;
 use hydradragonclamav::bm_opt::{ExactSeedBitmap, radix_sort_u32, radix_sort_usize};
-use hydradragonclamav::argon_pcre::{PortableByteRegex, extract_pcre_required_literal};
 use hydradragonclamav::{Engine, MatcherOptions, ScanOptions};
 use std::collections::HashMap;
 
@@ -66,11 +66,7 @@ fn all_modes() -> [(&'static str, MatcherOptions, ScanOptions); 4] {
     ]
 }
 
-fn scan_signature_tuples(
-    engine: &Engine,
-    data: &[u8],
-    opts: ScanOptions,
-) -> Vec<(String, String)> {
+fn scan_signature_tuples(engine: &Engine, data: &[u8], opts: ScanOptions) -> Vec<(String, String)> {
     engine
         .scan_bytes(data, opts)
         .into_iter()
@@ -204,9 +200,7 @@ fn pcre_portable_atom_gate_regex_set_and_alias_parity_across_modes() {
 
     for sample in samples {
         let baseline = scan_signature_tuples(&engines[0].1, sample, engines[0].2);
-        assert!(
-            !baseline.is_empty() || sample.starts_with(b"no") || sample.contains(&b'm'),
-        );
+        assert!(!baseline.is_empty() || sample.starts_with(b"no") || sample.contains(&b'm'),);
         for (name, engine, sopt) in &engines[1..] {
             let got = scan_signature_tuples(engine, sample, *sopt);
             assert_eq!(
