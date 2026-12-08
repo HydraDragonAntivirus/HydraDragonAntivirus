@@ -66,7 +66,11 @@ impl GuardDispatchTable {
     pub fn mem_bytes(&self) -> usize {
         self.bits.len() * std::mem::size_of::<u64>()
             + self.entries.len() * std::mem::size_of::<(u32, AtomGuardDispatch)>()
-            + self.entries.iter().map(|(_, d)| d.mem_bytes()).sum::<usize>()
+            + self
+                .entries
+                .iter()
+                .map(|(_, d)| d.mem_bytes())
+                .sum::<usize>()
     }
 
     #[inline(always)]

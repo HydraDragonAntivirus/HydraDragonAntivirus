@@ -320,12 +320,7 @@ mod tests {
 
     #[test]
     fn seed_bitmap_windows_match_full_daachorse_scan() {
-        let atoms: Vec<&[u8]> = vec![
-            b"AlphaAtom",
-            b"Bravo1234",
-            b"XYZ",
-            b"TailBoundary",
-        ];
+        let atoms: Vec<&[u8]> = vec![b"AlphaAtom", b"Bravo1234", b"XYZ", b"TailBoundary"];
         let pma = DoubleArrayAhoCorasick::<u32>::with_values(
             atoms.iter().enumerate().map(|(i, a)| (*a, i as u32)),
         )
