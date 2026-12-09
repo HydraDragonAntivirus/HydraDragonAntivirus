@@ -251,7 +251,13 @@ pub extern "system" fn owlyshield_firewall_set_ignore_bypass_hosts(enabled: u8) 
 #[unsafe(no_mangle)]
 pub extern "system" fn owlyshield_firewall_get_ignore_bypass_hosts() -> i32 {
     if let Some(engine) = super::headless::engine() {
-        return if engine.settings.read().unwrap().tls_proxy.ignore_bypass_hosts {
+        return if engine
+            .settings
+            .read()
+            .unwrap()
+            .tls_proxy
+            .ignore_bypass_hosts
+        {
             1
         } else {
             0

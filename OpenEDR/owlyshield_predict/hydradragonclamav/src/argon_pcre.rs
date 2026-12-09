@@ -98,7 +98,12 @@ impl PortableByteRegex {
     /// inline flag prefix) if it falls within the `portable_regex` grammar and
     /// uses only `i` / `s` flags (`flags_bits`: bit 0 = caseless, bit 1 = dotall,
     /// bit 2 = any unsupported flag).
-    pub fn try_compile(pattern: &str, caseless: bool, dotall: bool, unsupported_flags: bool) -> Option<Self> {
+    pub fn try_compile(
+        pattern: &str,
+        caseless: bool,
+        dotall: bool,
+        unsupported_flags: bool,
+    ) -> Option<Self> {
         if unsupported_flags || pattern.is_empty() || pattern.len() > 256 || !pattern.is_ascii() {
             return None;
         }
@@ -399,7 +404,10 @@ pub fn extract_pcre_required_literal(pattern: &str, caseless: bool) -> Option<(V
         if p == 0 && bytes.starts_with(b"(?") {
             if let Some(close) = bytes[2..].iter().position(|&b| b == b')') {
                 let flags = &bytes[2..2 + close];
-                if flags.iter().all(|b| matches!(b, b'i' | b's' | b'm' | b'x' | b'U')) {
+                if flags
+                    .iter()
+                    .all(|b| matches!(b, b'i' | b's' | b'm' | b'x' | b'U'))
+                {
                     if flags.contains(&b'x') {
                         return None;
                     }
@@ -511,11 +519,9 @@ pub fn extract_pcre_required_literal(pattern: &str, caseless: bool) -> Option<(V
                             && bytes[p].is_ascii_hexdigit()
                             && bytes[p + 1].is_ascii_hexdigit()
                         {
-                            let val = u8::from_str_radix(
-                                std::str::from_utf8(&bytes[p..p + 2]).ok()?,
-                                16,
-                            )
-                            .ok()?;
+                            let val =
+                                u8::from_str_radix(std::str::from_utf8(&bytes[p..p + 2]).ok()?, 16)
+                                    .ok()?;
                             p += 2;
                             Some(val)
                         } else {
@@ -527,8 +533,25 @@ pub fn extract_pcre_required_literal(pattern: &str, caseless: bool) -> Option<(V
                     b'r' => Some(b'\r'),
                     b't' => Some(b'\t'),
                     // Character class escapes, boundaries, backreferences -> break run
-                    b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'b' | b'B' | b'A' | b'Z' | b'z'
-                    | b'G' | b'K' | b'R' | b'X' | b'C' | b'p' | b'P' | b'0'..=b'9' => {
+                    b'd'
+                    | b'D'
+                    | b'w'
+                    | b'W'
+                    | b's'
+                    | b'S'
+                    | b'b'
+                    | b'B'
+                    | b'A'
+                    | b'Z'
+                    | b'z'
+                    | b'G'
+                    | b'K'
+                    | b'R'
+                    | b'X'
+                    | b'C'
+                    | b'p'
+                    | b'P'
+                    | b'0'..=b'9' => {
                         flush(&mut cur, cur_caseless, &mut best_exact, &mut best_nocase);
                         None
                     }
@@ -580,7 +603,11 @@ pub fn extract_pcre_required_literal(pattern: &str, caseless: bool) -> Option<(V
         if let Some(b) = token_byte {
             // If case-insensitive, normalize ASCII letters to lowercase for the
             // nocase automaton; non-letters match identically either way.
-            let push_b = if cur_caseless { b.to_ascii_lowercase() } else { b };
+            let push_b = if cur_caseless {
+                b.to_ascii_lowercase()
+            } else {
+                b
+            };
             cur.push(push_b);
         }
     }
@@ -619,7 +646,9 @@ fn has_wide_quantifier(src: &str) -> bool {
             let mut any_digit = false;
             while i < b.len() && b[i].is_ascii_digit() {
                 any_digit = true;
-                val = val.saturating_mul(10).saturating_add((b[i] - b'0') as usize);
+                val = val
+                    .saturating_mul(10)
+                    .saturating_add((b[i] - b'0') as usize);
                 if val > 64 {
                     return true;
                 }
@@ -1039,18 +1068,12 @@ mod tests {
             extract_pcre_required_literal(r"powershell.*-enc", false),
             Some((b"powershell".to_vec(), false))
         );
-        assert_eq!(
-            extract_pcre_required_literal(r"abc|def", false),
-            None
-        );
+        assert_eq!(extract_pcre_required_literal(r"abc|def", false), None);
         assert_eq!(
             extract_pcre_required_literal(r"(?:eval)?alert", false),
             Some((b"alert".to_vec(), false))
         );
-        assert_eq!(
-            extract_pcre_required_literal(r"ab?cd", false),
-            None
-        );
+        assert_eq!(extract_pcre_required_literal(r"ab?cd", false), None);
         assert_eq!(
             extract_pcre_required_literal(r"\x4d\x5a\x90\x00", false),
             Some((vec![0x4d, 0x5a, 0x90, 0x00], false))

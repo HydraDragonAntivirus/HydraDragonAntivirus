@@ -104,14 +104,38 @@ fn prng_bytes(seed_init: u64, len: usize) -> Vec<u8> {
 fn build_corpus(root: &Path) -> Vec<Sample> {
     let mut samples = Vec::new();
     let real_candidates = [
-        ("DLLs/kernel32.dll", root.join("OpenMalwareScannerPortable/DLLs/kernel32.dll")),
-        ("DLLs/KernelBase.dll", root.join("OpenMalwareScannerPortable/DLLs/KernelBase.dll")),
-        ("DLLs/ntdll.dll", root.join("OpenMalwareScannerPortable/DLLs/ntdll.dll")),
-        ("sanctum/malware.exe", root.join("hydradragon/sanctum_test_malware/malware.exe")),
-        ("multron/dashboard.html", root.join("OpenEDR/multron_server_rs/src/dashboard.html")),
-        ("hdc/README.md", root.join("OpenEDR/owlyshield_predict/hydradragonclamav/README.md")),
-        ("hdc/Cargo.lock", root.join("OpenEDR/owlyshield_predict/hydradragonclamav/Cargo.lock")),
-        ("hdc/scanner.rs", root.join("OpenEDR/owlyshield_predict/hydradragonclamav/src/scanner.rs")),
+        (
+            "DLLs/kernel32.dll",
+            root.join("OpenMalwareScannerPortable/DLLs/kernel32.dll"),
+        ),
+        (
+            "DLLs/KernelBase.dll",
+            root.join("OpenMalwareScannerPortable/DLLs/KernelBase.dll"),
+        ),
+        (
+            "DLLs/ntdll.dll",
+            root.join("OpenMalwareScannerPortable/DLLs/ntdll.dll"),
+        ),
+        (
+            "sanctum/malware.exe",
+            root.join("hydradragon/sanctum_test_malware/malware.exe"),
+        ),
+        (
+            "multron/dashboard.html",
+            root.join("OpenEDR/multron_server_rs/src/dashboard.html"),
+        ),
+        (
+            "hdc/README.md",
+            root.join("OpenEDR/owlyshield_predict/hydradragonclamav/README.md"),
+        ),
+        (
+            "hdc/Cargo.lock",
+            root.join("OpenEDR/owlyshield_predict/hydradragonclamav/Cargo.lock"),
+        ),
+        (
+            "hdc/scanner.rs",
+            root.join("OpenEDR/owlyshield_predict/hydradragonclamav/src/scanner.rs"),
+        ),
     ];
     for (label, path) in real_candidates {
         if let Ok(data) = fs::read(&path) {
@@ -422,10 +446,12 @@ fn main() {
     let selected: Vec<ModeSpec> = if mode_arg == "all" {
         MODES.to_vec()
     } else {
-        vec![*MODES
-            .iter()
-            .find(|m| m.name == mode_arg)
-            .unwrap_or_else(|| panic!("unknown mode {mode_arg}"))]
+        vec![
+            *MODES
+                .iter()
+                .find(|m| m.name == mode_arg)
+                .unwrap_or_else(|| panic!("unknown mode {mode_arg}")),
+        ]
     };
 
     // Preserve any existing .atomfilter.cache beside the database
@@ -443,7 +469,8 @@ fn main() {
     let exe = env::current_exe().expect("current_exe");
     let mut results: Vec<ModeResult> = Vec::new();
     let corpus = build_corpus(&root);
-    let total_mb: f64 = corpus.iter().map(|s| s.data.len()).sum::<usize>() as f64 / (1024.0 * 1024.0);
+    let total_mb: f64 =
+        corpus.iter().map(|s| s.data.len()).sum::<usize>() as f64 / (1024.0 * 1024.0);
     println!(
         "Benchmarking hydradragonclamav (PR #1 wmetcalf/clamav#1 port) on database={} | corpus={} files ({:.2} MiB), iters={}",
         db_path.display(),
@@ -497,7 +524,8 @@ fn main() {
                 });
             } else if let Some(rest) = line.strip_prefix("ALERT\t") {
                 alerts.push(rest.to_string());
-            } else if verbose && (line.starts_with("FILE\t") || line.starts_with("SEED_DENSITY\t")) {
+            } else if verbose && (line.starts_with("FILE\t") || line.starts_with("SEED_DENSITY\t"))
+            {
                 println!("  {line}");
             } else if let Some(rest) = line.strip_prefix("SEED_DENSITY\t") {
                 let _ = rest;

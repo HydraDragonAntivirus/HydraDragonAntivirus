@@ -159,7 +159,13 @@ fn build_automaton(
     let pma = DoubleArrayAhoCorasick::<u32>::with_values(patvals)
         .expect("DoubleArrayAhoCorasick build should succeed");
 
-    (Some(pma), atom_to_slots, pattern_lens, flat_data, flat_starts)
+    (
+        Some(pma),
+        atom_to_slots,
+        pattern_lens,
+        flat_data,
+        flat_starts,
+    )
 }
 
 /// Build per-target atom->slot mappings from the full registration table.
