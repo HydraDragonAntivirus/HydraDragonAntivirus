@@ -949,6 +949,37 @@ impl Default for FirewallSettings {
     }
 }
 
+/// Last effective cloud-wait state, to detect transitions (log them once).
+static CLOUD_WAIT_EFFECTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// `cloud_wait_mode` folded with live cloud reachability: while the cloud is
+/// unreachable (killchain upload failing repeatedly - the classic pre-attack
+/// move of cutting the network first), waiting for a cloud verdict would leave
+/// every pending application in limbo forever, since nothing can ever answer.
+/// In that state cloud-wait semantics flip OFF: the engine falls back to strict
+/// local decisions (default deny / behavior verdicts) until the cloud answers
+/// again. The user's *setting* is untouched - only its effect is suspended
+/// while the transport is provably down, and each transition is logged once.
+fn effective_cloud_wait(cloud_wait_mode: bool) -> bool {
+    let active = cloud_wait_mode && !crate::killchain_upload::cloud_seems_offline();
+    let prev = CLOUD_WAIT_EFFECTIVE.swap(active, Ordering::Relaxed);
+    if prev != active {
+        let now = FirewallEngine::now_ts();
+        emit_log_event(LogEntry {
+            id: format!("{}-cloud-offline-{}", now, active),
+            timestamp: now,
+            level: if active { LogLevel::Info } else { LogLevel::Warning },
+            message: if active {
+                "Cloud reachable again: cloud-wait semantics restored (unknowns held for the cloud instead of denied outright)".to_string()
+            } else {
+                "Cloud unreachable - OFFLINE MODE: cloud-wait disabled, strict local decisions (default deny) until the cloud answers again".to_string()
+            },
+        });
+    }
+    active
+}
+
 pub struct Statistics {
     pub packets_total: AtomicU64,
     pub packets_blocked: AtomicU64,
@@ -4528,7 +4559,7 @@ impl FirewallEngine {
                 s.tls_proxy.clone(),
                 s.log_mode,
                 s.show_blocked_logs_only && s.show_blocked_graphics_only,
-                s.cloud_wait_mode,
+                effective_cloud_wait(s.cloud_wait_mode),
                 s.unknown_hold_timeout_ms,
             )
         };

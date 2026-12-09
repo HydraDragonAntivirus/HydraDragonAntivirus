@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::logging::Logging;
 
@@ -40,6 +40,33 @@ const BATCH_SPACING: Duration = Duration::from_secs(3);
 /// dropping training events at a rate the log fills with.
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 static CONSECUTIVE_FAILURES: AtomicU32 = AtomicU32::new(0);
+/// Epoch-ms of the last upload attempt (success or failure): an offline verdict
+/// must not outlive the attempts that back it up, otherwise an idle night would
+/// read as "cloud down".
+static LAST_ATTEMPT_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// The cloud has looked unreachable for the last few rotation attempts (three
+/// or more consecutive send failures, and the last attempt is recent enough to
+/// count as evidence). Malware's classic move - cut the network before acting
+/// - must NOT leave cloud-wait semantics in charge: nothing will ever answer,
+/// so every pending app would sit in limbo. The firewall engine reads this to
+/// drop into offline mode (strict local decisions) until the cloud talks
+/// again. Deliberately evidence-based on real attempts, not on a wall clock:
+/// a quiet network is not an attack.
+pub fn cloud_seems_offline() -> bool {
+    if CONSECUTIVE_FAILURES.load(Ordering::Relaxed) < 3 {
+        return false;
+    }
+    let last = LAST_ATTEMPT_MS.load(Ordering::Relaxed);
+    last > 0 && now_epoch_ms().saturating_sub(last) <= 15 * 60 * 1000
+}
 /// Bytes of new log read per file per round (the rest waits for the next round).
 const MAX_READ_PER_ROUND: u64 = 8 * 1024 * 1024;
 /// A batch is sent once it holds this many new records or this much record JSON.
@@ -570,6 +597,7 @@ fn enrich_record_for_parity(rec: &mut UploadRecord) {
 
 /// Sends the batch; true when the server accepted it.
 fn send(p: &mut Pending) -> bool {
+    LAST_ATTEMPT_MS.store(now_epoch_ms(), Ordering::Relaxed);
     for rec in &mut p.records {
         enrich_record_for_parity(rec);
     }
