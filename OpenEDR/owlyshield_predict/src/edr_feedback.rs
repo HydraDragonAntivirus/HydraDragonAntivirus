@@ -479,9 +479,21 @@ fn winhttp_error(what: &str, host: &str, port: u16) -> String {
         12157 | 12175 => "TLS / secure channel error",
         12038 | 12044 | 12045 | 12169 => "server certificate rejected",
         12180 => "proxy auto-detection failed",
+        // TLS failures below SendRequest surface as raw Schannel HRESULTs in
+        // GetLastError, not WinHTTP codes; printed decimal they are unreadable
+        // (0x80090305 -> 2148074245).
+        0x8009_0305 => "schannel: security package not found (SChannel broken or blocked by a filter driver)",
+        0x8009_030D => "schannel: unknown credentials",
+        0x8009_0320 => "schannel: incomplete client credentials",
+        0x8009_0322 => "schannel: wrong principal (certificate host mismatch)",
+        0x8009_0328 => "schannel: certificate expired",
+        0x8009_0325 => "schannel: untrusted root certificate (check trusted roots / an intercepting proxy CA)",
+        0x8009_0331 => "schannel: no common TLS algorithm (server may require a newer TLS version or cipher)",
         _ => "see WinHTTP error codes",
     };
-    format!("{what} failed for {host}:{port}: WinHTTP error {code} ({meaning})")
+    format!(
+        "{what} failed for {host}:{port}: WinHTTP error {code} / 0x{code:08X} ({meaning})"
+    )
 }
 
 #[cfg(target_os = "windows")]

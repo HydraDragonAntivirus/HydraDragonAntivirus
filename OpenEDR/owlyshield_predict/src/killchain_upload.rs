@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::logging::Logging;
 
@@ -33,6 +34,12 @@ pub const KILLCHAIN_PATH: &str = "/api/v1/edr/telemetry/killchain";
 const FIRST_ROUND_DELAY: Duration = Duration::from_secs(30);
 const ROUND_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BATCH_SPACING: Duration = Duration::from_secs(3);
+/// Backoff after failed uploads: 1 s << n capped at 60 s. Without it, a full
+/// queue plus a down server turns the send loop into a tight retry (each
+/// failing WinHTTP attempt takes ~100-500 ms), evicting the bounded queue and
+/// dropping training events at a rate the log fills with.
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+static CONSECUTIVE_FAILURES: AtomicU32 = AtomicU32::new(0);
 /// Bytes of new log read per file per round (the rest waits for the next round).
 const MAX_READ_PER_ROUND: u64 = 8 * 1024 * 1024;
 /// A batch is sent once it holds this many new records or this much record JSON.
@@ -596,6 +603,7 @@ fn send(p: &mut Pending) -> bool {
         &packed,
     ) {
         Ok((200, _)) => {
+            CONSECUTIVE_FAILURES.store(0, Ordering::Relaxed);
             Logging::info(&format!(
                 "[KillChain Upload] sent {} new event shapes, {} repeat counts ({} KB -> {} KB)",
                 p.records.len(),
@@ -608,6 +616,7 @@ fn send(p: &mut Pending) -> bool {
             true
         }
         Ok((status, resp)) => {
+            CONSECUTIVE_FAILURES.fetch_add(1, Ordering::Relaxed);
             Logging::warning(&format!(
                 "[KillChain Upload] server returned HTTP {status}: {}",
                 String::from_utf8_lossy(&resp[..resp.len().min(300)])
@@ -615,6 +624,7 @@ fn send(p: &mut Pending) -> bool {
             false
         }
         Err(e) => {
+            CONSECUTIVE_FAILURES.fetch_add(1, Ordering::Relaxed);
             Logging::warning(&format!("[KillChain Upload] upload failed: {e}"));
             false
         }
@@ -1003,10 +1013,35 @@ pub fn start() {
                         break;
                     }
                 }
+                // Server down: the inner loop exits on the failed send, and a
+                // full queue makes the wait predicate below false immediately -
+                // without a backoff that is a tight retry loop. Pace the live
+                // retries with an exponential backoff; with a partial queue fall
+                // through to the file round so it never starves (its own send
+                // keeps the failure counter fresh).
+                let failures = CONSECUTIVE_FAILURES.load(Ordering::Relaxed);
+                let live_full = live()
+                    .0
+                    .lock()
+                    .map(|g| g.pending.full())
+                    .unwrap_or(false);
+                if failures > 0 && live_full {
+                    let backoff = Duration::from_secs(1u64 << failures.min(6)).min(BACKOFF_MAX);
+                    std::thread::sleep(backoff);
+                    continue;
+                }
                 if let (Some(dir), Some(st)) = (log_dir.as_ref(), state.as_mut()) {
                     if dir.is_dir() {
                         round(st, dir);
                     }
+                }
+                // Still failing after the round: back off before the next
+                // attempt instead of waiting out the full round interval.
+                let failures = CONSECUTIVE_FAILURES.load(Ordering::Relaxed);
+                if failures > 0 {
+                    let backoff = Duration::from_secs(1u64 << failures.min(6)).min(BACKOFF_MAX);
+                    std::thread::sleep(backoff);
+                    continue;
                 }
                 // Sleep until the next round, or until a batch fills up.
                 let (lock, wake) = live();
