@@ -2404,18 +2404,34 @@ async fn handle_edr_telemetry_mark(
         format!(
             "{} [EDR {} machine={}]",
             b.note.trim(),
-            if b.kind.trim().is_empty() { "?" } else { b.kind.trim() },
-            if b.machine_id.trim().is_empty() { "?" } else { b.machine_id.trim() }
+            if b.kind.trim().is_empty() {
+                "?"
+            } else {
+                b.kind.trim()
+            },
+            if b.machine_id.trim().is_empty() {
+                "?"
+            } else {
+                b.machine_id.trim()
+            }
         )
     };
     let verdict = insight.verdict.to_string();
-    let analyst = if b.analyst.is_empty() { "analyst".to_string() } else { b.analyst.clone() };
+    let analyst = if b.analyst.is_empty() {
+        "analyst".to_string()
+    } else {
+        b.analyst.clone()
+    };
     match app.threat_intel.reviews.report_user_verdict(
         &sha,
         source,
         label_text,
         Some(&verdict),
-        if name.is_empty() { None } else { Some(name.as_str()) },
+        if name.is_empty() {
+            None
+        } else {
+            Some(name.as_str())
+        },
         &note,
     ) {
         Ok((r, queued)) => {
@@ -2423,7 +2439,14 @@ async fn handle_edr_telemetry_mark(
                 &app,
                 format!(
                     "{}: {} -> human analysis queue{} by {}",
-                    label_text, sha, if queued { "" } else { " (already queued/completed)" }, analyst
+                    label_text,
+                    sha,
+                    if queued {
+                        ""
+                    } else {
+                        " (already queued/completed)"
+                    },
+                    analyst
                 ),
             );
             (
