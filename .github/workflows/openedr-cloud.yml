@@ -57,21 +57,21 @@ jobs:
         working-directory: OpenEDR/openedr_cloud
         run: cargo build --release --verbose
 
-      - name: Copy openedr_cloud.dll to OpenMalwareScannerPortable
+      - name: Copy openedr_cloud.dll to edrgui
         shell: pwsh
         run: |
-          Copy-Item OpenEDR/openedr_cloud/target/release/openedr_cloud.dll -Destination OpenMalwareScannerPortable/openedr_cloud.dll -Force
+          Copy-Item OpenEDR/openedr_cloud/target/release/openedr_cloud.dll -Destination OpenEDR/edrgui/openedr_cloud.dll -Force
 
       - name: Create Pull Request with openedr_cloud.dll
         if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'auto-update-')
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore(openedr): update openedr_cloud.dll in OpenMalwareScannerPortable"
-          title: "Update openedr_cloud.dll in OpenMalwareScannerPortable"
-          body: "Automated build of openedr_cloud.dll placed into OpenMalwareScannerPortable folder."
+          commit-message: "chore(openedr): update openedr_cloud.dll in edrgui"
+          title: "Update openedr_cloud.dll in edrgui"
+          body: "Automated build of openedr_cloud.dll placed into edrgui folder."
           add-paths: |
-            OpenMalwareScannerPortable/openedr_cloud.dll
+            OpenEDR/edrgui/openedr_cloud.dll
             OpenEDR/openedr_cloud/src
           branch: "auto-update-openedr-cloud"
           base: ${{ github.ref_name }}
