@@ -50,6 +50,7 @@ mod sslbl;
 mod stamp;
 mod string_wl;
 mod threat_intel;
+mod tunnel_keepalive;
 mod uptime;
 mod url_intel;
 mod verdict_history;
@@ -416,6 +417,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await;
     dashboard::spawn_handoff_watchdog(Arc::clone(&app_state));
+
+    // Keep the public tunnel path warm (cloudflared idle connections are
+    // pruned; the first request through a cold one stalls for seconds). Only
+    // for the live server - the read-only archive mirror has no tunnel path.
+    if !crate::config::is_archive() {
+        tunnel_keepalive::spawn();
+    }
 
     // Seamless update: the old server's scan listener was up, so this one starts now
     // (the port was freed with the old process; retried briefly in case it lingers).
