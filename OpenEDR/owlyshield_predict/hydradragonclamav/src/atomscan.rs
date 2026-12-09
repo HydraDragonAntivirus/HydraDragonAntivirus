@@ -370,11 +370,7 @@ impl AtomScratch {
         if let Some(vctx) = verify_ctx {
             if st < verify_results.len() && !verify_results[st] {
                 let verified = if literal && exact {
-                    vctx.verify_literal(
-                        slot_id,
-                        data_offset + hay_start,
-                        &hay[hay_start..hay_end],
-                    )
+                    vctx.verify_literal(slot_id, data_offset + hay_start, &hay[hay_start..hay_end])
                 } else {
                     vctx.try_verify(slot_id, data_offset + hay_start, false)
                 };
@@ -525,8 +521,8 @@ impl AtomScratch {
             Some(p) => p,
             _ => return,
         };
-        let guard_dispatch = (exact && use_argon && !pt.guard_dispatch.is_empty())
-            .then_some(&pt.guard_dispatch);
+        let guard_dispatch =
+            (exact && use_argon && !pt.guard_dispatch.is_empty()).then_some(&pt.guard_dispatch);
         let exact_seeds = if exact && use_bm_opt && hay.len() >= 64 {
             pt.exact_seeds.as_ref()
         } else {
@@ -594,8 +590,8 @@ impl AtomScratch {
         let Some(pma) = Self::resolve_scanner(pt, exact) else {
             return;
         };
-        let guard_dispatch = (exact && use_argon && !pt.guard_dispatch.is_empty())
-            .then_some(&pt.guard_dispatch);
+        let guard_dispatch =
+            (exact && use_argon && !pt.guard_dispatch.is_empty()).then_some(&pt.guard_dispatch);
         let exact_seeds = if exact && use_bm_opt {
             pt.exact_seeds.as_ref()
         } else {

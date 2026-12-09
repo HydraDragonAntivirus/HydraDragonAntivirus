@@ -1020,11 +1020,7 @@ pub fn start() {
                 // through to the file round so it never starves (its own send
                 // keeps the failure counter fresh).
                 let failures = CONSECUTIVE_FAILURES.load(Ordering::Relaxed);
-                let live_full = live()
-                    .0
-                    .lock()
-                    .map(|g| g.pending.full())
-                    .unwrap_or(false);
+                let live_full = live().0.lock().map(|g| g.pending.full()).unwrap_or(false);
                 if failures > 0 && live_full {
                     let backoff = Duration::from_secs(1u64 << failures.min(6)).min(BACKOFF_MAX);
                     std::thread::sleep(backoff);
