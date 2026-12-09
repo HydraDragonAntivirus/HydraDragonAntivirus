@@ -930,7 +930,11 @@ fn parse_pcre(raw: &str) -> Result<(LogicalExpr, LazyRegex, bool), String> {
     } else {
         format!("(?{inline}){pattern}")
     };
-    Ok((trigger, LazyRegex::with_meta(source, portable, caseless), global))
+    Ok((
+        trigger,
+        LazyRegex::with_meta(source, portable, caseless),
+        global,
+    ))
 }
 
 // ---------------------------------------------------------------------------

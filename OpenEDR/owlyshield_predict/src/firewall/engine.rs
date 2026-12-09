@@ -1,7 +1,7 @@
 use super::file_magic::FileMagicChecker;
 use super::quarantine::{compute_sha256, quarantine_file as write_quarantine_file};
 use hydradragon_shared::{
-    default_bypass_hosts, QUARANTINE_PATH, TlsInspectionMode, TlsProxyConfig,
+    QUARANTINE_PATH, TlsInspectionMode, TlsProxyConfig, default_bypass_hosts,
 };
 use lazy_static::lazy_static;
 use regex::Regex;
@@ -969,7 +969,11 @@ fn effective_cloud_wait(cloud_wait_mode: bool) -> bool {
         emit_log_event(LogEntry {
             id: format!("{}-cloud-offline-{}", now, active),
             timestamp: now,
-            level: if active { LogLevel::Info } else { LogLevel::Warning },
+            level: if active {
+                LogLevel::Info
+            } else {
+                LogLevel::Warning
+            },
             message: if active {
                 "Cloud reachable again: cloud-wait semantics restored (unknowns held for the cloud instead of denied outright)".to_string()
             } else {
