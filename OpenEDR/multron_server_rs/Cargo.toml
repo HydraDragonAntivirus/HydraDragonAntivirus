@@ -31,7 +31,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tower-http = { version = "0.5", features = ["cors"] }
 # Tunnel keepalive self-ping (tunnel_keepalive.rs): HTTPS GET only, no JSON,
 # no cookies, no default TLS stack (rustls - nothing else to link).
-reqwest = { version = "0.13", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-tls"] }
 
 openedr_static = { path = "../openedr_static" }
 # Analyst signature room: ClamAV-format and HydraDragonSig rules kept apart from the
