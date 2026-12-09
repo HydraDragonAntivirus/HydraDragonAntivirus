@@ -35,7 +35,10 @@ pub fn spawn() {
     tokio::spawn(async move {
         let client = match reqwest::Client::builder()
             .timeout(PING_TIMEOUT)
-            .user_agent(concat!("multron-server-keepalive/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!(
+                "multron-server-keepalive/",
+                env!("CARGO_PKG_VERSION")
+            ))
             .redirect(reqwest::redirect::Policy::none())
             .build()
         {
