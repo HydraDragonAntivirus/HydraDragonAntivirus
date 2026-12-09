@@ -173,6 +173,42 @@ namespace {
 
 } // namespace
 
+// Expands 8.3 short names ("C:\\PROGRA~1\\...") when the path contains a '~'
+// and the target exists; anything else returns the input unchanged. Every
+// path-based exemption and quarantined-path lookup compares string prefixes,
+// so a short alias of the very same file would otherwise answer differently
+// depending on which alias this event carries: a free path-evasion surface
+// (a blocked quark at C:/Program Files/... resurrected as C:/PROGRA~1/...).
+// Fails open to the raw input: GetLongPathNameW fails once the file is gone
+// (delete/rename race), and those events are handled elsewhere.
+static std::string expandShortDosPathUtf8(const std::string& sIn)
+{
+	if (sIn.size() < 3 || sIn[1] != ':' || sIn.find('~') == std::string::npos)
+		return sIn;
+
+	const int cchW = ::MultiByteToWideChar(CP_UTF8, 0, sIn.c_str(), -1, NULL, 0);
+	if (cchW <= 0)
+		return sIn;
+	std::wstring ws(static_cast<size_t>(cchW), 0);
+	::MultiByteToWideChar(CP_UTF8, 0, sIn.c_str(), -1, &ws[0], cchW);
+	if (!ws.empty() && ws.back() == L'\0')
+		ws.pop_back();
+
+	wchar_t szLong[MAX_PATH * 4] = {};
+	const DWORD cchLong = ::GetLongPathNameW(ws.c_str(), szLong, static_cast<DWORD>(std::size(szLong)));
+	if (cchLong == 0 || cchLong >= std::size(szLong))
+		return sIn;
+
+	const int cchA = ::WideCharToMultiByte(CP_UTF8, 0, szLong, -1, NULL, 0, NULL, NULL);
+	if (cchA <= 0)
+		return sIn;
+	std::string sOut(static_cast<size_t>(cchA), 0);
+	::WideCharToMultiByte(CP_UTF8, 0, szLong, -1, &sOut[0], cchA, NULL, NULL);
+	if (!sOut.empty() && sOut.back() == '\0')
+		sOut.pop_back();
+	return sOut;
+}
+
 std::string DetectionNotifier::NtPathToDosPathString(const std::string& sNt)
 {
 	if (sNt.empty())
@@ -186,7 +222,7 @@ std::string DetectionNotifier::NtPathToDosPathString(const std::string& sNt)
 
 	// Fast path: if already a valid DOS path (e.g. "C:\..."), return directly
 	if (sClean.size() >= 3 && isalpha(static_cast<unsigned char>(sClean[0])) && sClean[1] == ':' && (sClean[2] == '\\' || sClean[2] == '/'))
-		return sClean;
+		return expandShortDosPathUtf8(sClean);
 
 	int cchW = ::MultiByteToWideChar(CP_UTF8, 0, sClean.c_str(), -1, NULL, 0);
 	if (cchW <= 0)
@@ -279,7 +315,7 @@ std::string DetectionNotifier::NtPathToDosPathString(const std::string& sNt)
 	::WideCharToMultiByte(CP_UTF8, 0, wsRes.c_str(), -1, &sRes[0], cchA, NULL, NULL);
 	if (!sRes.empty() && sRes.back() == '\0')
 		sRes.pop_back();
-	return sRes;
+	return expandShortDosPathUtf8(sRes);
 }
 
 //
@@ -3814,6 +3850,41 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 
 		LOGLVL(Critical, FMT("detnotif RPC: firewall MITM bypass host <" << sHost << "> result " << nResult));
 		return Dictionary({ {"success", nResult == 1 || nResult == 2}, {"added", nResult == 1}, {"code", nResult} });
+	}
+
+	// Toggles whether "MITM All Traffic" also intercepts the user's bypass hosts
+	// (tls_proxy.ignore_bypass_hosts). Meaningless while mitm_all_traffic is off:
+	// in targeted mode the bypass list is the opt-out and always wins.
+	if (vCommand == "setIgnoreMitmBypassHosts")
+	{
+		bool fEnabled = true;
+		if (vParams.isDictionaryLike())
+			fEnabled = vParams.get("enabled", true);
+
+		int nResult = 0;
+		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		if (hDll)
+		{
+			typedef int32_t (*SetIgnoreBypassFn)(uint8_t);
+			if (auto fn = (SetIgnoreBypassFn)::GetProcAddress(hDll, "owlyshield_firewall_set_ignore_bypass_hosts"))
+				nResult = fn(fEnabled ? 1 : 0);
+		}
+
+		LOGLVL(Critical, FMT("detnotif RPC: firewall MITM ignore_bypass_hosts set to " << (nResult == 1 && fEnabled ? "ENABLED" : "DISABLED")));
+		return Dictionary({ {"success", nResult == 1}, {"enabled", nResult == 1 && fEnabled} });
+	}
+
+	if (vCommand == "getIgnoreMitmBypassHosts")
+	{
+		bool fEnabled = false;
+		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		if (hDll)
+		{
+			typedef int32_t (*GetIgnoreBypassFn)();
+			if (auto fn = (GetIgnoreBypassFn)::GetProcAddress(hDll, "owlyshield_firewall_get_ignore_bypass_hosts"))
+				fEnabled = (fn() == 1);
+		}
+		return Dictionary({ {"enabled", fEnabled} });
 	}
 
 	if (vCommand == "getCloudWaitStatus" || vCommand == "getRiskyModeStatus")

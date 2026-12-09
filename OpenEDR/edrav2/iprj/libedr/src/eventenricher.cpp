@@ -720,7 +720,20 @@ namespace {
 			p = p.substr(4);
 		else if (p.rfind(L"\\\\?\\", 0) == 0)
 			p = p.substr(4);
-		return NtPathToDosPath(p);
+		p = NtPathToDosPath(p);
+		// Expand 8.3 short names ("C:\\PROGRA~1\\..."): the same file must answer
+		// path-prefix checks (OS component, own install dir, quarantined paths)
+		// identically whichever alias the event carries. Cheap filter first; the
+		// expansion itself runs only for '~' paths that still exist (a delete or
+		// rename race keeps the raw short path, which is handled elsewhere).
+		if (p.size() >= 3 && p[1] == L':' && p.find(L'~') != std::wstring::npos)
+		{
+			wchar_t szLong[MAX_PATH * 4] = {};
+			if (::GetLongPathNameW(p.c_str(), szLong, static_cast<DWORD>(std::size(szLong))) > 0 &&
+				szLong[0] != L'\0')
+				p = szLong;
+		}
+		return p;
 	}
 
 	static std::string ResolveRenameTargetPath(const std::string& sourceRaw, const std::string& targetRaw)
@@ -2080,6 +2093,15 @@ namespace {
 					//                 engines search for, so scanning them both guarantees
 					//                 self-detection and re-enters the self-scan loop.
 					bool isSystemDll = IsWindowsOsComponentPath(modLower);
+					// The OS-tree deep-scan exemption is signature-based, not
+					// path-prefix-based: a dropped file under the Windows tree loaded as a
+					// module with no file event seen (dropped before the driver ran) would
+					// otherwise skip the deep scan forever just for the path. Unsigned or
+					// invalid images in OS paths are deep-scanned like any other module;
+					// the per-content signature cache makes the amortized cost one
+					// WinVerifyTrust per unique file.
+					if (isSystemDll && !DetectionNotifier::isFileSignatureTrusted(modPath))
+						isSystemDll = false;
 					bool isOwnModule = IsPathUnderOwnInstallDir(modLower);
 
 					bool modIsNet = false;
@@ -4340,7 +4362,13 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 			std::string sLowerDos = dos;
 			for (auto& c : sLowerDos)
 				c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
-			if (IsWindowsOsComponentPath(sLowerDos) || IsPathUnderOwnInstallDir(sLowerDos))
+			if (IsPathUnderOwnInstallDir(sLowerDos))
+				return; // driver self-protect rules keep this directory's files read-only
+			// The OS-component exemption is signature-based, not path-prefix-based:
+			// a path match alone would let anything dropped under System32 with
+			// admin rights "look" like Windows and evade the dump. Unsigned or invalid
+			// images in OS paths fall through and are treated like any other file.
+			if (IsWindowsOsComponentPath(sLowerDos) && DetectionNotifier::isFileSignatureTrusted(dos))
 				return;
 			const bool isFlsClean = (detail.sFls == "Safe");
 			const bool isVkClean = (detail.sViruskov == "Clean") || (detail.sFls.empty() && nScan == nClean);

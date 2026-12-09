@@ -444,6 +444,10 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             get(crate::edr_telemetry::handle_get_killchain),
         )
         .route(
+            "/api/v1/edr/telemetry/mark",
+            post(handle_edr_telemetry_mark),
+        )
+        .route(
             "/api/v1/edr/telemetry/killchain/stats",
             get(crate::edr_telemetry::handle_get_killchain_stats),
         )
@@ -672,6 +676,7 @@ const ANALYST_PATHS: &[&str] = &[
     "/api/review/delete",
     "/api/url-review",
     "/api/reviews/bulk",
+    "/api/v1/edr/telemetry/mark",
     "/api/reviews/requeue",
     "/api/signatures",
     "/api/signatures/delete",
@@ -2313,6 +2318,131 @@ pub fn spawn_handoff_watchdog(app: Arc<AppState>) {
             }
         }
     });
+}
+
+/// A false-positive / false-negative mark on an EDR telemetry record (behaviors,
+/// raw events, killchain or threats), made by a human analyst from the dashboard.
+/// The report lands in the human analysis queue with source
+/// "false_positive"/"false_negative" (HumanReview), and once the analyst
+/// completes it the verdict overrides the engine for that hash everywhere
+/// (known_opts answers the completed review before any cache or engine look).
+#[derive(Deserialize)]
+pub struct EdrTelemetryMarkBody {
+    pub sha256: String,
+    /// "false_positive" or "false_negative".
+    pub label: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub file_name: String,
+    #[serde(default)]
+    pub machine_id: String,
+    /// Which EDR view the mark came from (behaviors/events/killchain/threats);
+    /// recorded in the review's internal note for the audit trail.
+    #[serde(default)]
+    pub kind: String,
+    /// Owner of the analyst key overrides this (analyst middleware).
+    #[serde(default)]
+    pub analyst: String,
+}
+
+async fn handle_edr_telemetry_mark(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(mut b): Json<EdrTelemetryMarkBody>,
+) -> Response {
+    apply_analyst(&who, &mut b.analyst);
+    let sha = b.sha256.trim().to_ascii_lowercase();
+    let (source, label_text, needs_detected) = match b.label.trim() {
+        "false_positive" => (crate::human_review::FP_SOURCE, "False-positive report", true),
+        "false_negative" => (crate::human_review::FN_SOURCE, "False-negative report", false),
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": format!("label must be false_positive or false_negative, got {}", other)})),
+            )
+                .into_response()
+        }
+    };
+    let Some(insight) = app.threat_intel.get(&sha) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "scan the file first; only files seen by VirusKov can be reported"})),
+        )
+            .into_response();
+    };
+    let detected = insight.verdict == "malicious" || insight.verdict == "suspicious";
+    if needs_detected && !detected {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "only files detected as malicious or suspicious can be reported as false positives"})),
+        )
+            .into_response();
+    }
+    if !needs_detected && detected {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "this file is already detected; only files the engine did not detect can be reported as false negatives"})),
+        )
+            .into_response();
+    }
+    let name: String = if b.file_name.trim().is_empty() {
+        insight
+            .file_names
+            .first()
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+    } else {
+        b.file_name.trim().chars().take(260).collect()
+    };
+    // report_user_verdict stores "{label}: {comment}" in the review's internal
+    // note; embed the telemetry context (view + machine) into the comment so the
+    // analyst sees where the report came from.
+    let note = if b.kind.trim().is_empty() && b.machine_id.trim().is_empty() {
+        b.note.clone()
+    } else {
+        format!(
+            "{} [EDR {} machine={}]",
+            b.note.trim(),
+            if b.kind.trim().is_empty() { "?" } else { b.kind.trim() },
+            if b.machine_id.trim().is_empty() { "?" } else { b.machine_id.trim() }
+        )
+    };
+    let verdict = insight.verdict.to_string();
+    let analyst = if b.analyst.is_empty() { "analyst".to_string() } else { b.analyst.clone() };
+    match app.threat_intel.reviews.report_user_verdict(
+        &sha,
+        source,
+        label_text,
+        Some(&verdict),
+        if name.is_empty() { None } else { Some(name.as_str()) },
+        &note,
+    ) {
+        Ok((r, queued)) => {
+            info_event(
+                &app,
+                format!(
+                    "{}: {} -> human analysis queue{} by {}",
+                    label_text, sha, if queued { "" } else { " (already queued/completed)" }, analyst
+                ),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "queued": queued,
+                    "stage": r.stage(),
+                    "review": r.to_dashboard_json(),
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+    }
 }
 
 fn info_event(app: &AppState, message: String) {

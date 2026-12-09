@@ -106,8 +106,17 @@ pub struct TlsProxyConfig {
     /// Monitored host patterns when mitm_all_traffic is false.
     #[serde(default = "default_monitored_hosts")]
     pub monitored_hosts: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_bypass_hosts")]
     pub bypass_hosts: Vec<String>,
+    /// Whether full MITM interception also ignores the user's bypass_hosts
+    /// list. Default false: the bypass list wins even under mitm_all_traffic
+    /// (its original purpose - exempting certificate-pinned apps). Set true to
+    /// make mitm_all_traffic literally intercept everything; the pinning
+    /// fallback cache is still honored either way. Meaningless while
+    /// mitm_all_traffic is off: in targeted mode the bypass list is the opt-out
+    /// and always wins.
+    #[serde(default)]
+    pub ignore_bypass_hosts: bool,
     /// Whether user has consented to certificate installation for transparent TLS proxy interception.
     /// If false, certificates will not be automatically installed.
     #[serde(default = "default_cert_install_consent")]
@@ -138,6 +147,29 @@ fn default_monitored_hosts() -> Vec<String> {
     Vec::new()
 }
 
+/// Own-stack hosts that must never pass through the MITM proxy. Used as the
+/// serde default and re-merged into every loaded settings file (see
+/// FirewallEngine::load_settings), so a saved file without them - or one
+/// emptied by hand - cannot silently intercept traffic to:
+/// - the edrsvc GUI RPC server and our own TLS proxy listener (loop traffic),
+/// - the VirusKov EDR cloud and the Comodo FLS cloud,
+/// - WinVerifyTrust's certificate chain building fetches (the Microsoft root
+///   list update endpoints) and the signer chain's revocation mirrors: a MITM
+///   in front of those fails every Authenticode check, and with trust failing
+///   closed that turns into "everything is unknown".
+pub fn default_bypass_hosts() -> Vec<String> {
+    vec![
+        "127.0.0.1:5890".to_string(), // edrsvc GUI RPC server
+        "127.0.0.1:8877".to_string(), // our own TLS proxy listener
+        "api.viruskov.com".to_string(), // EDR / multron cloud
+        "fls.security.comodo.com".to_string(), // Comodo FLS cloud
+        "ctldl.windowsupdate.com".to_string(), // Authenticode root list update
+        "www.download.windowsupdate.com".to_string(),
+        "*.comodoca.com".to_string(), // signer chain OCSP/CRL mirrors
+        "*.sectigo.com".to_string(),
+    ]
+}
+
 impl Default for TlsProxyConfig {
     fn default() -> Self {
         Self {
@@ -148,7 +180,8 @@ impl Default for TlsProxyConfig {
             auto_start: DEFAULT_TLS_AUTO_START,
             mitm_all_traffic: default_mitm_all_traffic(),
             monitored_hosts: default_monitored_hosts(),
-            bypass_hosts: Vec::new(),
+            bypass_hosts: default_bypass_hosts(),
+            ignore_bypass_hosts: false,
             cert_install_consent: DEFAULT_CERT_INSTALL_CONSENT,
             handshake_timeout_ms: DEFAULT_HANDSHAKE_TIMEOUT_MS,
             request_timeout_secs: DEFAULT_REQUEST_TIMEOUT_SECS,

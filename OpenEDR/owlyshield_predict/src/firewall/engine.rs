@@ -1,6 +1,8 @@
 use super::file_magic::FileMagicChecker;
 use super::quarantine::{compute_sha256, quarantine_file as write_quarantine_file};
-use hydradragon_shared::{QUARANTINE_PATH, TlsInspectionMode, TlsProxyConfig};
+use hydradragon_shared::{
+    default_bypass_hosts, QUARANTINE_PATH, TlsInspectionMode, TlsProxyConfig,
+};
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -2079,7 +2081,23 @@ impl FirewallEngine {
         out.into_iter().filter(|p| seen.insert(p.clone())).collect()
     }
 
+    /// Own-stack hosts merged into bypass_hosts at every settings load: the
+    /// saved file, the template and the in-memory defaults all end up with
+    /// them, so the GUI RPC, our own proxy listener, the EDR/FLS clouds and
+    /// WinVerifyTrust's chain-building fetches never sit behind our own MITM.
+    pub fn ensure_required_bypass_hosts(settings: &mut FirewallSettings) {
+        for entry in default_bypass_hosts() {
+            let _ = Self::add_proxy_bypass_entry(&mut settings.tls_proxy.bypass_hosts, &entry);
+        }
+    }
+
     pub fn load_settings() -> Option<FirewallSettings> {
+        let mut settings = Self::load_settings_raw()?;
+        Self::ensure_required_bypass_hosts(&mut settings);
+        Some(settings)
+    }
+
+    fn load_settings_raw() -> Option<FirewallSettings> {
         let pdata = Self::pdata_settings_path();
         // 1. PRIORITY: template in Program Files / exe directory.
         //    If it exists and is valid JSON, read it, copy its contents
@@ -2300,12 +2318,18 @@ impl FirewallEngine {
             return true;
         }
 
-        // 2. User-configured bypass hosts
-        tls_proxy.bypass_hosts.iter().any(|entry| {
-            Self::normalize_proxy_bypass_entry(entry).is_some_and(|normalized| {
-                Self::proxy_bypass_entry_matches_target(&normalized, &target)
+        // 2. User-configured bypass hosts - unless full interception explicitly
+        // ignores them (mitm_all_traffic + ignore_bypass_hosts): then the list
+        // never wins and every host is intercepted. In targeted mode (no
+        // mitm_all_traffic) the bypass list is the opt-out, so there the flag
+        // means nothing and the list always wins. The pinning fallback above is
+        // honored either way so certificate-pinned apps keep working.
+        !(tls_proxy.mitm_all_traffic && tls_proxy.ignore_bypass_hosts)
+            && tls_proxy.bypass_hosts.iter().any(|entry| {
+                Self::normalize_proxy_bypass_entry(entry).is_some_and(|normalized| {
+                    Self::proxy_bypass_entry_matches_target(&normalized, &target)
+                })
             })
-        })
     }
 
     /// Evaluates whether an outbound connection to port 443 should be intercepted by the TLS proxy.

@@ -213,6 +213,62 @@ pub extern "system" fn owlyshield_firewall_get_mitm_enabled() -> i32 {
     }
 }
 
+/// Sets whether full MITM interception also intercepts the user's bypass hosts
+/// (`tls_proxy.ignore_bypass_hosts`). Only meaningful while mitm_all_traffic is
+/// enabled; in targeted mode the bypass list IS the opt-out and always wins.
+#[unsafe(no_mangle)]
+pub extern "system" fn owlyshield_firewall_set_ignore_bypass_hosts(enabled: u8) -> i32 {
+    let Some(engine) = super::headless::engine() else {
+        set_last_error("Firewall engine is not running");
+        return 0;
+    };
+    {
+        let mut settings = engine.settings.write().unwrap();
+        settings.tls_proxy.ignore_bypass_hosts = enabled != 0;
+    }
+    engine.sync_proxy_runtime();
+    engine.save_settings();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    emit_log_event(LogEntry {
+        id: format!("{now_ms}-mitm-ignore-bypass-toggle"),
+        timestamp: now_ms,
+        level: LogLevel::Info,
+        message: format!(
+            "TLS proxy ignore_bypass_hosts {} via GUI toggle",
+            if enabled != 0 { "ENABLED" } else { "DISABLED" }
+        ),
+    });
+    clear_last_error();
+    1
+}
+
+/// Query whether full MITM interception ignores the bypass hosts list (1) or
+/// honors it (0). Falls back to the persisted settings file while the service
+/// is stopped, like get_mitm_enabled.
+#[unsafe(no_mangle)]
+pub extern "system" fn owlyshield_firewall_get_ignore_bypass_hosts() -> i32 {
+    if let Some(engine) = super::headless::engine() {
+        return if engine.settings.read().unwrap().tls_proxy.ignore_bypass_hosts {
+            1
+        } else {
+            0
+        };
+    }
+    match super::engine::FirewallEngine::load_settings() {
+        Some(s) => {
+            if s.tls_proxy.ignore_bypass_hosts {
+                1
+            } else {
+                0
+            }
+        }
+        None => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn owlyshield_firewall_set_mitm_all_traffic(enabled: u8) -> i32 {
     owlyshield_firewall_set_mitm_enabled(enabled)

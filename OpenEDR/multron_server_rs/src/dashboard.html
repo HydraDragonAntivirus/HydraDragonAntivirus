@@ -4779,7 +4779,13 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if (edr.kind === "flows" && dstText) items.push(["edr-copydst", "&#8599;", "Copy destination / URL"]);
       if (edr.pid && edr.pid !== "0") items.push(["edr-filterpid", "&#9776;", "Filter EDR by PID " + esc(edr.pid)]);
       if (edr.machine) items.push(["edr-filtermachine", "&#128187;", "Filter EDR by machine"]);
-      if (hasSha) items.push(["sep"]);
+      if (hasSha) {
+        items.push(
+          ["edr-mark-fp", "&#128686;", "Report false positive (human analysis)\u2026"],
+          ["edr-mark-fn", "&#128302;", "Report false negative (human analysis)\u2026"],
+          ["sep"]
+        );
+      }
     } else {
       items.push(["hd", `${name ? esc(name) + " · " : ""}<span style="font-family:Consolas,monospace">${esc(sha.slice(0, 16))}…</span>`]);
     }
@@ -4828,6 +4834,38 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         }
         if (act === "edr-filtermachine") {
           if (edr.machine && typeof window.edrFilterBy === "function") window.edrFilterBy(edr.machine);
+          return;
+        }
+        if (act === "edr-mark-fp" || act === "edr-mark-fn") {
+          (async () => {
+            const label = act === "edr-mark-fp" ? "false_positive" : "false_negative";
+            const title = act === "edr-mark-fp" ? "Report false positive" : "Report false negative";
+            let note = "";
+            if (typeof window.askDlg === "function") {
+              try {
+                note = await window.askDlg({
+                  title: title,
+                  sha: sha,
+                  label: "Why (goes to the analyst; optional)",
+                  ok: "Send report",
+                });
+              } catch (_) {}
+              if (note === null) return; // user cancelled
+            }
+            try {
+              const d = await api("/api/v1/edr/telemetry/mark", {
+                sha256: sha,
+                label: label,
+                note: note || "",
+                file_name: name || (edr.row && (edr.row.process_name || edr.row.file_name)) || "",
+                machine_id: (edr.row && edr.row.machine_id) || "",
+                kind: edr.kind || "",
+              });
+              toast(d.queued === false ? "Already queued or completed." : "Sent to the human analysis queue.");
+            } catch (err) {
+              toast("Report failed: " + err.message);
+            }
+          })();
           return;
         }
       }
