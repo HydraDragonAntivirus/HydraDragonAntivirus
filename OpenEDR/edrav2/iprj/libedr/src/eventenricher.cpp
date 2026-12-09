@@ -1457,11 +1457,18 @@ namespace {
 		static std::atomic<int> s_eventRateTopProcesses{0};
 		static std::atomic<bool> s_enableCloud{true};
 		static std::atomic<bool> s_cloudFirst{true};
-		// MegaDumper.dll process dumps (DumpQueue): untrusted processes, native or
-		// managed; one dump per process per dumpCooldownSeconds; images that are
-		// the process' genuinely loaded Windows modules scanned too or not; clean
-		// dumps kept or removed after the scan.
+		// MegaDumper.dll process dumps (DumpQueue): one dump per process per
+		// dumpCooldownSeconds; images that are the process' genuinely loaded Windows
+		// modules scanned too or not; clean dumps kept or removed after the scan.
+		// dumpUntrusted gates the behavior-path dumps (injection target / activity /
+		// API hook): code injection is behavior analysis' job, and a dump is only
+		// taken when that behavior was actually observed. Unpacking dumps (packed
+		// image: writable+exec or misplaced entry point, high-entropy section,
+		// unpacker stub, obfuscated script; evaluated-unknown DLL) are governed by
+		// dumpUntrustedHeuristic. A cloud-known clean image is never dumped by that
+		// heuristic path, and cloud Unknown modulo cooldown keeps the queue sane.
 		static std::atomic<bool> s_dumpUntrusted{true};
+		static std::atomic<bool> s_dumpUntrustedHeuristic{true};
 		static std::atomic<int> s_dumpCooldownSeconds{600};
 		static std::atomic<bool> s_dumpScanSystemModules{false};
 		static std::atomic<bool> s_dumpKeepClean{false};
@@ -1674,6 +1681,7 @@ namespace {
 				s_enableCloud.store(extractBoolFromCfg(content, "enableCloud", true), std::memory_order_relaxed);
 				s_cloudFirst.store(extractBoolFromCfg(content, "cloudFirst", true) || extractBoolFromCfg(content, "preferCloudScan", true), std::memory_order_relaxed);
 				s_dumpUntrusted.store(extractBoolFromCfg(content, "dumpUntrusted", true), std::memory_order_relaxed);
+				s_dumpUntrustedHeuristic.store(extractBoolFromCfg(content, "dumpUntrustedHeuristic", true), std::memory_order_relaxed);
 				s_dumpCooldownSeconds.store((std::max)(0, extractIntFromPtm(content, "dumpCooldownSeconds", 600)), std::memory_order_relaxed);
 				s_dumpScanSystemModules.store(extractBoolFromCfg(content, "dumpScanSystemModules", false), std::memory_order_relaxed);
 				s_dumpKeepClean.store(extractBoolFromCfg(content, "dumpKeepClean", false), std::memory_order_relaxed);
@@ -4326,19 +4334,23 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 	{
 		auto maybeDumpUntrusted = [&]()
 		{
-			if (!fIsProcess || nPid <= 4 || !DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed))
+			if (!fIsProcess || nPid <= 4 || !DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed) ||
+				!DriverPortHips::s_dumpUntrustedHeuristic.load(std::memory_order_relaxed))
 				return;
 			std::string sLowerDos = dos;
 			for (auto& c : sLowerDos)
 				c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
 			if (IsWindowsOsComponentPath(sLowerDos) || IsPathUnderOwnInstallDir(sLowerDos))
 				return;
-			const int trustMode = DriverPortHips::s_configuredTrustMode.load(std::memory_order_relaxed);
 			const bool isFlsClean = (detail.sFls == "Safe");
 			const bool isVkClean = (detail.sViruskov == "Clean") || (detail.sFls.empty() && nScan == nClean);
-			const bool isSelfTrusted = (trustMode == 1) ? isFlsClean
-				: (trustMode == 2) ? isVkClean
-				: (isFlsClean && isVkClean);
+			// Dump decision only (process trust itself stays in
+			// IsProcessTrustedConfigurable): a definitive clean answer from either
+			// cloud engine stops the dump. In BOTH mode Comodo FLS usually has no
+			// "Safe" for third-party tools (it answers "Absent"/"Unknown"), which
+			// used to dump well-known files the VirusKov cloud had already answered
+			// Clean. The cached verdict for a cloud Clean keeps sViruskov == "Clean".
+			const bool isSelfTrusted = isFlsClean || isVkClean;
 			std::string emuReason;
 			if (!isSelfTrusted && ShouldDumpFileViaOwlyshield(dos, emuReason))
 			{
@@ -6690,14 +6702,15 @@ void EventEnricher::put(const Variant& vEventRef)
 	// dumped before first scan. The .NET loader attack chain itself is decided
 	// only by DotNetLoaderAttackChainExploitDetection in ptm.local.src, which
 	// gets isDotNetLoader / hasEvaluatedUnknownDll from vProcess above.
-	const int trustMode = DriverPortHips::s_configuredTrustMode.load(std::memory_order_relaxed);
-	const bool isProcImageSelfTrusted = (trustMode == 1) ? isProcFlsClean
-	                                  : (trustMode == 2) ? isProcViruskovClean
-	                                  : (isProcFlsClean && isProcViruskovClean);
+	// Dump decision only (process trust itself stays in IsProcessTrustedConfigurable):
+	// a definitive clean answer from either cloud engine stops the dump. In BOTH mode
+	// an FLS "Absent"/"Unknown" used to keep known-clean images (the VirusKov cloud
+	// already answered Clean for them) in the dump queue on every event.
+	const bool isProcImageSelfTrusted = isProcFlsClean || isProcViruskovClean;
 	const bool isProcUntrusted = (procCached != 0 && !isProcImageSelfTrusted);
 	const bool shouldDumpUntrusted = isProcUntrusted || modRes.hasEvaluatedUnknownDll;
 	if (!isProcessTrusted && DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed) &&
-		shouldDumpUntrusted)
+		DriverPortHips::s_dumpUntrustedHeuristic.load(std::memory_order_relaxed) && shouldDumpUntrusted)
 	{
 		std::string emuReason;
 		bool fShouldDump = false;
