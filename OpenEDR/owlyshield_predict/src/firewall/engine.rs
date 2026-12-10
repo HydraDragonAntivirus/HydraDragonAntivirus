@@ -2223,6 +2223,25 @@ impl FirewallEngine {
             *settings = new_settings;
         }
 
+        // Heal the decision map with the settings' app_decisions. The map is
+        // built ONCE at engine start; if the settings file did not exist (or
+        // was not yet written) at that moment the engine ran with an empty map
+        // for its whole lifetime, and every unsigned + cloud-unknown own
+        // binary (edrgui.exe connecting to its own RPC) fired a HIPS prompt
+        // that a settings file arriving later could never clear. The merge is
+        // a union so interactive answers (allow/block given via the prompt)
+        // are preserved; settings entries only FILL the gaps.
+        {
+            let persisted = Self::load_persisted_decisions(&{
+                let settings = self.settings.read().unwrap();
+                settings.clone()
+            });
+            let mut decisions = self.app_manager.decisions.write().unwrap();
+            for (key, decision) in persisted {
+                decisions.entry(key).or_insert(decision);
+            }
+        }
+
         {
             let mut network_whitelist_index = self.network_whitelist_index.write().unwrap();
             *network_whitelist_index = new_network_whitelist_index;
@@ -3497,6 +3516,36 @@ impl FirewallEngine {
     }
 
     pub fn start(&self) {
+        // Late settings catch-up: the decision map is built once at engine
+        // creation. On a freshly deployed machine the settings file may be
+        // written AFTER the engine starts, which would leave the map empty for
+        // the engine's whole lifetime (every unsigned + cloud-unknown app, own
+        // components included, gets prompted). One delayed reload heals that.
+        // The engine is fetched through the headless registry instead of
+        // capturing `self`, so the thread holds a normal Arc, not a hand-made
+        // one.
+        std::thread::Builder::new()
+            .name("settings-catchup".to_string())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let Some(engine) = super::headless::engine() else {
+                    return;
+                };
+                let empty = engine.app_manager.decisions.read().unwrap().is_empty();
+                if empty {
+                    if let Some(settings) = FirewallEngine::load_settings() {
+                        engine.apply_settings(settings);
+                        emit_log_event(LogEntry {
+                            id: format!("{}-settings-catchup", FirewallEngine::now_ts()),
+                            timestamp: FirewallEngine::now_ts(),
+                            level: LogLevel::Info,
+                            message: "Decision map was empty at start - settings loaded late and merged".to_string(),
+                        });
+                    }
+                }
+            })
+            .ok();
+
         // Auto-install the proxy CA into Windows Trusted Root so browsers
         // CA generation and installation is now handled by start_embedded_proxy() on demand.
 
