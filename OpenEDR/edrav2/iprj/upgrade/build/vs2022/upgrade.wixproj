@@ -83,7 +83,7 @@
 
   <Target Name="PrepareUpgradePayload" BeforeTargets="CoreCompile">
     <Exec Command='if exist "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)" rd "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)" /S /Q' />
-    <Exec Command='md "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)\x64"' />
+    <Exec Command='if not exist "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)\x64" md "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)\x64"' />
     <Exec Condition="Exists('$(CmdRootDir)\out\bin\win-$(Configuration)-x64')" Command='xcopy "$(CmdRootDir)\out\bin\win-$(Configuration)-x64" "$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)\x64" /Q /E /I /Exclude:$(ProjectDir)..\..\..\installation\src\exclude.list' />
     <!-- MegaDumper.dll process dumper (MegaDumperNative, NativeAOT: no .NET runtime), from edrgui like owlyshield_ransom.dll -->
     <Exec Condition="Exists('$(ProjectDir)..\..\..\..\..\edrgui\MegaDumper.dll')" Command="xcopy /Y &quot;$(ProjectDir)..\..\..\..\..\edrgui\MegaDumper.dll&quot; &quot;$(CmdRootDir)\out\srcBinUpgrade\$(CmdOutDirName)\x64\&quot;" />

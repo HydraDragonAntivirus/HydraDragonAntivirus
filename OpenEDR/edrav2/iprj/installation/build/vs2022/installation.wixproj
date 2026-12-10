@@ -66,7 +66,7 @@
   </Target>
   <Target Name="PrepareInstallationPayload" BeforeTargets="CoreCompile">
     <Exec Command="if exist &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; rd &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; /S /Q" />
-    <Exec Command="md &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot;" />
+    <Exec Command="if not exist &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; md &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot;" />
     <Exec Condition="Exists('$(CmdRootDir)\out\bin\$(CmdOutDirName)')" Command="xcopy &quot;$(CmdRootDir)\out\bin\$(CmdOutDirName)&quot; &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; /Q /E /I /Exclude:$(ProjectDir)..\..\src\exclude.list" />
     <Exec Condition="Exists('$(CmdRootDir)\out\bin\$(CmdOutDirName)')" Command="FOR /r &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; %%i in (*.cfg, *.qsc, *.src, *.act) do &quot;$(CmdRootDir)\out\bin\$(CmdOutDirName)\edrcon.exe&quot; file encrypt -f &quot;%%~i&quot; -o &quot;%%~i.new&quot; -e aes" />
     <Exec Condition="Exists('$(CmdRootDir)\out\bin\$(CmdOutDirName)')" Command="FOR /r &quot;$(CmdRootDir)\out\srcBinInstall\$(CmdOutDirName)&quot; %%i in (*evm.cloud.src, *evm.local.src) do copy &quot;%%~i&quot; &quot;%%~i.new&quot; /Y" />
