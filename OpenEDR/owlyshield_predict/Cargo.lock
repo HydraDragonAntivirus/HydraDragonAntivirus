@@ -744,7 +744,7 @@ dependencies = [
  "tokio-native-tls",
  "tokio-rustls",
  "tracing",
- "webpki-roots",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -1338,6 +1338,7 @@ dependencies = [
  "regex",
  "registry",
  "rmp-serde",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1350,6 +1351,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "webpki-roots 0.26.11",
  "windivert",
  "windows 0.48.0",
  "winreg",
@@ -1587,6 +1589,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -2211,6 +2214,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1b4cb0cc549fcf58d7dfc081778139b3d283a081644e833e84682ad71cea24"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]

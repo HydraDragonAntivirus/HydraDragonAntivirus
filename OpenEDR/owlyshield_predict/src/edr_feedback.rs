@@ -500,6 +500,135 @@ fn winhttp_error(what: &str, host: &str, port: u16) -> String {
     format!("{what} failed for {host}:{port}: WinHTTP error {code} / 0x{code:08X} ({meaning})")
 }
 
+/// User-space HTTPS POST over rustls. Used for all https:// cloud traffic:
+/// edrsvc runs as a PPL (Protected Process Light) process, and lsass refuses
+/// schannel package lookup for protected processes - every WinHTTP TLS call
+/// fails with SEC_E_SECPKG_NOT_FOUND (0x80090305) while the OS and every
+/// non-protected process work fine. rustls performs the whole TLS handshake
+/// in-process with a static webpki root store, never touching lsass, so it
+/// works under PPL and needs no system certificate store access.
+#[cfg(target_os = "windows")]
+fn rustls_https_post(
+    host: &str,
+    port: u16,
+    path_and_query: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout_ms: Option<u32>,
+) -> Result<(u32, Vec<u8>), String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    use std::sync::Arc;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let config = Arc::new(config);
+
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|e| format!("rustls: invalid server name {host:?}: {e}"))?;
+
+    let addr = format!("{host}:{port}");
+    let addrs: Vec<std::net::SocketAddr> = match addr.to_socket_addrs() {
+        Ok(it) => it.collect(),
+        Err(e) => return Err(format!("rustls: DNS resolve failed for {addr}: {e}")),
+    };
+    if addrs.is_empty() {
+        return Err(format!("rustls: DNS resolve failed for {addr}: no addresses"));
+    }
+
+    let mut last_err: Option<String> = None;
+    for sock_addr in &addrs {
+        let tcp = match std::net::TcpStream::connect_timeout(sock_addr, std::time::Duration::from_secs(10))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = Some(format!("rustls: connect {sock_addr}: {e}"));
+                continue;
+            }
+        };
+        let t = std::time::Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1) as u64);
+        let _ = tcp.set_read_timeout(Some(t));
+        let _ = tcp.set_write_timeout(Some(t));
+
+        let server_name = server_name.clone();
+        let conn = match rustls::ClientConnection::new(config.clone(), server_name) {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = Some(format!("rustls: handshake setup: {e}"));
+                continue;
+            }
+        };
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+
+        let mut req = format!(
+            "POST {path_and_query} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+
+        let send = |stream: &mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+                    req: &str|
+         -> Result<(), std::io::Error> {
+            stream.write_all(req.as_bytes())?;
+            stream.write_all(body)?;
+            stream.flush()?;
+            Ok(())
+        };
+        if let Err(e) = send(&mut stream, &req) {
+            last_err = Some(format!("rustls: send: {e}"));
+            continue;
+        }
+
+        let mut raw = Vec::new();
+        if let Err(e) = stream.read_to_end(&mut raw) {
+            last_err = Some(format!("rustls: read: {e}"));
+            continue;
+        }
+
+        // Parse status line + split headers/body. Trust Content-Length when
+        // present; otherwise the read-to-end already consumed the body.
+        let header_end = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| {
+                format!(
+                    "rustls: malformed response from {host} (no header terminator, {} bytes)",
+                    raw.len()
+                )
+            })?;
+        let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+        let mut resp_body = raw[header_end + 4..].to_vec();
+        let status: u32 = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| format!("rustls: malformed status line from {host}"))?;
+
+        if let Some(cl) = head
+            .lines()
+            .filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim().eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().to_string())
+            })
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            resp_body.truncate(cl);
+        }
+        return Ok((status, resp_body));
+    }
+
+    Err(last_err.unwrap_or_else(|| "rustls: connect failed (no addresses)".into()))
+}
+
 #[cfg(target_os = "windows")]
 fn winhttp_post(
     host: &str,
@@ -522,6 +651,15 @@ fn winhttp_post_timeout(
     body: &[u8],
     timeout_ms: Option<u32>,
 ) -> Result<(u32, Vec<u8>), String> {
+    // https always goes through rustls: the WinHTTP/schannel path cannot
+    // establish TLS from inside the PPL-protected edrsvc process
+    // (SEC_E_SECPKG_NOT_FOUND, see rustls_https_post). No WinHTTP fallback
+    // here: a failed first attempt must not be silently re-sent, uploads are
+    // not idempotent.
+    if is_https {
+        return rustls_https_post(host, port, path_and_query, headers, body, timeout_ms);
+    }
+
     unsafe {
         let user_agent: Vec<u16> = "VirusKov-EDR-Feedback/1.0\0".encode_utf16().collect();
         let h_session = WinHttpOpen(
