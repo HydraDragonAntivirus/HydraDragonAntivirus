@@ -522,7 +522,17 @@ fn rustls_https_post(
 
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder()
+    // Do NOT use ClientConfig::builder(): the dependency graph links BOTH
+    // crypto providers (ring via this crate, aws-lc via http-mitm-proxy's
+    // rustls-client), so the process-level default provider is ambiguous and
+    // builder() panics on first use - and this runs inside an extern "C" FFI
+    // frame (owlyshield_telemetry_emit_sysop), where a panic cannot unwind:
+    // panic_cannot_unwind -> abort -> 0xc0000409, taking edrsvc down. Pin the
+    // provider explicitly.
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls: protocol versions: {e}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let config = Arc::new(config);
