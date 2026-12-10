@@ -924,8 +924,52 @@ impl Default for FirewallSettings {
             "HydraDragon Next-Gen Firewall Configuration".to_string(),
         );
 
+        // Seed the decision map with the product's own components. When
+        // settings.json does not exist yet the engine auto-creates defaults
+        // with an EMPTY map, and then its own unsigned binaries (edrsvc.exe,
+        // edrgui.exe, edrcon.exe - and whatever else ships in the install
+        // directory) fire HIPS prompts, including for their own loopback RPC -
+        // the prompt that would answer being shown to the binary being asked
+        // about. Standard shipped paths, short-name fallbacks, and every exe
+        // found in the host process's own directory are seeded as Allow.
+        let mut app_decisions = HashMap::new();
+        for name in ["edrsvc.exe", "edrgui.exe", "edrcon.exe"] {
+            app_decisions.insert(
+                format!(
+                    "c:\\program files\\hydradragonantivirus\\openedr\\{}",
+                    name
+                ),
+                "Allow".to_string(),
+            );
+            app_decisions.insert(name.to_string(), "Allow".to_string());
+        }
+        if let Ok(host_exe) = std::env::current_exe() {
+            if let Some(dir) = host_exe.parent() {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let is_exe = entry
+                            .path()
+                            .extension()
+                            .map(|x| x.eq_ignore_ascii_case("exe"))
+                            .unwrap_or(false);
+                        if !is_exe {
+                            continue;
+                        }
+                        if let Some(path) = entry.path().to_str() {
+                            app_decisions
+                                .insert(path.to_lowercase(), "Allow".to_string());
+                        }
+                        if let Some(name) = entry.file_name().to_str() {
+                            app_decisions
+                                .insert(name.to_lowercase(), "Allow".to_string());
+                        }
+                    }
+                }
+            }
+        }
+
         Self {
-            app_decisions: HashMap::new(),
+            app_decisions,
             kernel_block_paths: Vec::new(),
             default_deny: true,
             late_blocking_mode: true,
@@ -1347,6 +1391,14 @@ pub(crate) fn query_signer_for_report(app_path: &str) -> Option<SigInfo> {
 
 pub struct AppManager {
     pub decisions: RwLock<HashMap<String, AppDecision>>,
+    /// Hash-bound whitelist entries: full lowercase path -> expected SHA-256
+    /// (hex). A decision for a path with a binding only counts as Allow while
+    /// the file at that path still hashes to the recorded value; a replaced
+    /// or tampered binary falls back to unknown/default-deny and prompts
+    /// again. Populated from settings app_decisions values of the form
+    /// "Allow|sha256:<hex>" and from firewall_rules.json lines carrying a
+    /// "sha256" field, and updated when the user answers "Allow Always".
+    pub hash_bindings: RwLock<HashMap<String, String>>,
     pub pending: RwLock<VecDeque<PendingApp>>,
     pub known_apps: RwLock<HashSet<String>>,
     pub port_map: RwLock<HashMap<u16, u32>>,
@@ -1369,6 +1421,7 @@ impl AppManager {
     pub fn new(initial_decisions: HashMap<String, AppDecision>) -> Self {
         Self {
             decisions: RwLock::new(initial_decisions),
+            hash_bindings: RwLock::new(AppManager::load_hash_bindings()),
             pending: RwLock::new(VecDeque::new()),
             known_apps: RwLock::new(HashSet::new()),
             port_map: RwLock::new(HashMap::new()),
@@ -1530,14 +1583,22 @@ impl AppManager {
             let decisions = self.decisions.read().unwrap();
             let app_path_lower = app_path.to_lowercase();
             let allow_name_fallback = !is_unresolved_identity(&app_name_lower);
-            if let Some(decision) = decisions.get(&app_path_lower).or_else(|| {
-                if allow_name_fallback {
-                    decisions.get(&app_name_lower)
-                } else {
-                    None
+            if let Some((key_hit, decision)) = decisions
+                .get(&app_path_lower)
+                .map(|d| (true, d))
+                .or_else(|| {
+                    if allow_name_fallback {
+                        decisions.get(&app_name_lower).map(|d| (false, d))
+                    } else {
+                        None
+                    }
+                })
+            {
+                // Hash-bound entries are only honored while the binary still
+                // matches; name-fallback hits are never hash-bound.
+                if !key_hit || self.hash_binding_ok(&app_path_lower) {
+                    return (decision.clone(), app_name, app_path);
                 }
-            }) {
-                return (decision.clone(), app_name, app_path);
             }
         }
 
@@ -1693,6 +1754,95 @@ impl AppManager {
         }
         None
     }
+
+    /// Split an app_decisions value into its decision and optional SHA-256
+    /// binding. Accepted forms: "Allow", "allow", "Block", ... and
+    /// "Allow|sha256:<64 hex>" (hash-bound Allow written by the HIPS
+    /// "Allow Always" flow).
+    fn split_decision_value(raw: &str) -> (Option<AppDecision>, Option<String>) {
+        let (dec_str, hash) = match raw.split_once('|') {
+            Some((d, h)) => (d, h.strip_prefix("sha256:")),
+            None => (raw, None),
+        };
+        let dec = match dec_str {
+            "Allow" | "allow" | "allow_always" => Some(AppDecision::Allow),
+            "AllowOnce" | "allow_once" => Some(AppDecision::AllowOnce),
+            "Block" | "block" | "quarantine" => Some(AppDecision::Block),
+            _ => None,
+        };
+        let hex_ok = |h: &str| {
+            h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
+        };
+        (dec, hash.filter(|h| hex_ok(h)).map(|h| h.to_lowercase()))
+    }
+
+    /// Load path -> SHA-256 bindings for hash-bound whitelist entries from
+    /// the same sources as load_persisted_decisions.
+    pub fn load_hash_bindings() -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let rules_path = PathBuf::from(r"C:\ProgramData\edrsvc\firewall_rules.json");
+        let settings_path = FirewallEngine::pdata_settings_path();
+        let local_settings_list = FirewallEngine::template_candidates();
+
+        let mut try_load_file = |path: &PathBuf| {
+            if let Ok(content) = fs::read_to_string(path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+                    if let Some(decisions_obj) =
+                        v.get("app_decisions").and_then(|d| d.as_object())
+                    {
+                        for (app_key, dec_val) in decisions_obj {
+                            if let Some(act) = dec_val.as_str() {
+                                let (_, hash) = AppManager::split_decision_value(act);
+                                if let Some(h) = hash {
+                                    map.insert(app_key.to_lowercase(), h);
+                                }
+                            }
+                        }
+                    }
+                }
+                for line in content.lines() {
+                    let line = line.trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                        if let (Some(p), Some(h)) = (
+                            v.get("path").and_then(|s| s.as_str()),
+                            v.get("sha256").and_then(|s| s.as_str()),
+                        ) {
+                            map.insert(p.to_lowercase(), h.to_lowercase());
+                        }
+                    }
+                }
+            }
+        };
+
+        for local_settings in &local_settings_list {
+            try_load_file(local_settings);
+        }
+        try_load_file(&settings_path);
+        try_load_file(&rules_path);
+
+        map
+    }
+
+    /// True when the decision for `path_lower` may be honored. Entries with
+    /// no hash binding always pass; bound entries require the on-disk file
+    /// to still hash to the recorded value (a swapped binary loses its
+    /// whitelist status).
+    fn hash_binding_ok(&self, path_lower: &str) -> bool {
+        let expected = {
+            let bindings = self.hash_bindings.read().unwrap();
+            bindings.get(path_lower).cloned()
+        };
+        let Some(expected) = expected else {
+            return true;
+        };
+        match super::quarantine::compute_sha256(std::path::Path::new(path_lower)) {
+            Ok(actual) => actual.eq_ignore_ascii_case(&expected),
+            Err(_) => false,
+        }
+    }
 }
 
 // ============================================================================
@@ -1708,6 +1858,7 @@ impl AppManager {
 #[derive(Clone)]
 pub struct TransparentNatTable {
     inner: Arc<std::sync::RwLock<HashMap<u16, (IpAddr, u16, IpAddr)>>>,
+
 }
 
 impl TransparentNatTable {
@@ -2023,12 +2174,8 @@ impl FirewallEngine {
 
         // Ingest app_decisions configured in settings (both canonical path and raw lowercase key)
         for (app_key, dec_val) in &settings.app_decisions {
-            let dec = match dec_val.as_str() {
-                "Allow" | "allow" | "allow_always" => AppDecision::Allow,
-                "AllowOnce" | "allow_once" => AppDecision::AllowOnce,
-                "Block" | "block" | "quarantine" => AppDecision::Block,
-                _ => AppDecision::Allow,
-            };
+            let (dec_parsed, _) = AppManager::split_decision_value(dec_val);
+            let dec = dec_parsed.unwrap_or(AppDecision::Allow);
             map.insert(normalize_canonical_path(app_key), dec.clone());
             map.insert(app_key.to_lowercase(), dec);
         }
@@ -2046,12 +2193,8 @@ impl FirewallEngine {
                     {
                         for (app_key, dec_val) in decisions_obj {
                             if let Some(act) = dec_val.as_str() {
-                                let dec = match act {
-                                    "Allow" | "allow" | "allow_always" => AppDecision::Allow,
-                                    "AllowOnce" | "allow_once" => AppDecision::AllowOnce,
-                                    "Block" | "block" | "quarantine" => AppDecision::Block,
-                                    _ => AppDecision::Allow,
-                                };
+                                let (dec_parsed, _) = AppManager::split_decision_value(act);
+                                let dec = dec_parsed.unwrap_or(AppDecision::Allow);
                                 map.insert(normalize_canonical_path(app_key), dec.clone());
                                 map.insert(app_key.to_lowercase(), dec);
                             }
@@ -2251,6 +2394,14 @@ impl FirewallEngine {
             for (key, decision) in persisted {
                 decisions.entry(key).or_insert(decision);
             }
+            // Refresh hash bindings; overwrite so newer recorded hashes win.
+            for (key, hash) in AppManager::load_hash_bindings() {
+                self.app_manager
+                    .hash_bindings
+                    .write()
+                    .unwrap()
+                    .insert(key, hash);
+            }
         }
     }
 
@@ -2284,6 +2435,15 @@ impl FirewallEngine {
             let mut decisions = self.app_manager.decisions.write().unwrap();
             for (key, decision) in persisted {
                 decisions.entry(key).or_insert(decision);
+            }
+            // Refresh hash bindings from the same sources; bindings merge by
+            // overwrite so a newer recorded hash replaces an older one.
+            for (key, hash) in AppManager::load_hash_bindings() {
+                self.app_manager
+                    .hash_bindings
+                    .write()
+                    .unwrap()
+                    .insert(key, hash);
             }
         }
 
@@ -5261,7 +5421,10 @@ impl FirewallEngine {
             {
                 let existing_decision = {
                     let decisions = am.decisions.read().unwrap();
-                    decisions.get(&app_path_lower).cloned()
+                    decisions
+                        .get(&app_path_lower)
+                        .cloned()
+                        .filter(|_| am.hash_binding_ok(&app_path_lower))
                 };
 
                 match existing_decision {
@@ -5842,11 +6005,27 @@ impl FirewallEngine {
                         match decision {
                             "allow_always" => {
                                 am.resolve_decision(&path_lower, AppDecision::Allow);
+                                // Bind the whitelist entry to the exact binary:
+                                // record its SHA-256 so a later replacement at
+                                // the same path loses its Allow status.
+                                let sha256 =
+                                    super::quarantine::compute_sha256(std::path::Path::new(&exe_path))
+                                        .ok();
+                                if let Some(ref h) = sha256 {
+                                    am.hash_bindings
+                                        .write()
+                                        .unwrap()
+                                        .insert(path_lower.clone(), h.to_lowercase());
+                                }
                                 let rules_file = PathBuf::from(r"C:\ProgramData\edrsvc\firewall_rules.json");
                                 if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(rules_file) {
                                     use std::io::Write;
-                                    let _ = writeln!(file, r#"{{"action":"allow_always","path":"{}","time":"{}"}}"#,
-                                        path_lower.replace('\\', "\\\\"), Self::now_ts());
+                                    let sha_field = sha256
+                                        .as_ref()
+                                        .map(|h| format!(",\"sha256\":\"{}\"", h))
+                                        .unwrap_or_default();
+                                    let _ = writeln!(file, r#"{{"action":"allow_always","path":"{}"{},"time":"{}"}}"#,
+                                        path_lower.replace('\\', "\\\\"), sha_field, Self::now_ts());
                                 }
                             }
                             "allow_once" => {
