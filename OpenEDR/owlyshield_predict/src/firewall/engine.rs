@@ -933,7 +933,15 @@ impl Default for FirewallSettings {
         // about. Standard shipped paths, short-name fallbacks, and every exe
         // found in the host process's own directory are seeded as Allow.
         let mut app_decisions = HashMap::new();
-        for name in ["edrsvc.exe", "edrgui.exe", "edrcon.exe"] {
+        for name in [
+            "edrsvc.exe",
+            "edrgui.exe",
+            "edrcon.exe",
+            "app.exe",
+            "elam_installer.exe",
+            "um_engine.exe",
+            "sanctum_ppl_runner.exe",
+        ] {
             app_decisions.insert(
                 format!(
                     "c:\\program files\\hydradragonantivirus\\openedr\\{}",
@@ -942,6 +950,20 @@ impl Default for FirewallSettings {
                 "Allow".to_string(),
             );
             app_decisions.insert(name.to_string(), "Allow".to_string());
+        }
+        for rel in [
+            "sanctum\\app.exe",
+            "sanctum\\elam_installer.exe",
+            "sanctum\\um_engine.exe",
+            "sanctum\\appdata\\sanctum_ppl_runner.exe",
+        ] {
+            app_decisions.insert(
+                format!(
+                    "c:\\program files\\hydradragonantivirus\\openedr\\{}",
+                    rel
+                ),
+                "Allow".to_string(),
+            );
         }
         if let Ok(host_exe) = std::env::current_exe() {
             if let Some(dir) = host_exe.parent() {
