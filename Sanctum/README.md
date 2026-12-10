@@ -201,3 +201,18 @@ Now to finish off, we want to move the binaries into the guest VM and run things
 ### Deployment problems
 
 If you have problems with the deployment process, please feel free to submit an issue or discussion and I will try help!
+
+
+---
+
+## Component Notes (HydraDragon fork)
+
+### Sanctum `app.exe` — DEPRECATED / UNUSED
+`Sanctum\app.exe` is no longer used or shipped. It has been removed from the
+WiX staging folders (`edrav2/out/srcBin*/.../Sanctum/`), from the firewall
+whitelist template (`owlyshield_predict/json/settings.json`), and from the
+engine's default decision seeding (`FirewallSettings::default()` in
+`src/firewall/engine.rs`). Existing installs that still have the file can
+safely delete it. Active Sanctum components: `elam_installer.exe`,
+`um_engine.exe`, `appdata\sanctum_ppl_runner.exe`, `appdata\sanctum.sys`,
+`system32\sanctum.dll`.

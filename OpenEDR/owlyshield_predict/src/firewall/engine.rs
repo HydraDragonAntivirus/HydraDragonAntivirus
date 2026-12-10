@@ -933,15 +933,10 @@ impl Default for FirewallSettings {
         // about. Standard shipped paths, short-name fallbacks, and every exe
         // found in the host process's own directory are seeded as Allow.
         let mut app_decisions = HashMap::new();
-        for name in [
-            "edrsvc.exe",
-            "edrgui.exe",
-            "edrcon.exe",
-            "app.exe",
-            "elam_installer.exe",
-            "um_engine.exe",
-            "sanctum_ppl_runner.exe",
-        ] {
+        // Short-name fallbacks only for the unambiguous core components;
+        // Sanctum entries are full-path only ("app.exe" as a short name
+        // would whitelist any unrelated binary of the same name).
+        for name in ["edrsvc.exe", "edrgui.exe", "edrcon.exe"] {
             app_decisions.insert(
                 format!(
                     "c:\\program files\\hydradragonantivirus\\openedr\\{}",
@@ -952,7 +947,6 @@ impl Default for FirewallSettings {
             app_decisions.insert(name.to_string(), "Allow".to_string());
         }
         for rel in [
-            "sanctum\\app.exe",
             "sanctum\\elam_installer.exe",
             "sanctum\\um_engine.exe",
             "sanctum\\appdata\\sanctum_ppl_runner.exe",

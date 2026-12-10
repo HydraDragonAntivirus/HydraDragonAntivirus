@@ -22,7 +22,6 @@
     "c:\\program files\\hydradragonantivirus\\openedr\\edrsvc.exe": "Allow",
     "c:\\program files\\hydradragonantivirus\\openedr\\edrgui.exe": "Allow",
     "c:\\program files\\hydradragonantivirus\\openedr\\edrcon.exe": "Allow",
-    "c:\\program files\\hydradragonantivirus\\openedr\\sanctum\\app.exe": "Allow",
     "c:\\program files\\hydradragonantivirus\\openedr\\sanctum\\elam_installer.exe": "Allow",
     "c:\\program files\\hydradragonantivirus\\openedr\\sanctum\\um_engine.exe": "Allow",
     "c:\\program files\\hydradragonantivirus\\openedr\\sanctum\\appdata\\sanctum_ppl_runner.exe": "Allow"
