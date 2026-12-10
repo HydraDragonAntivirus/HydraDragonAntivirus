@@ -2170,11 +2170,31 @@ impl FirewallEngine {
         // 2. FALLBACK: only if no template was found / valid,
         //    look at the ProgramData file.
         if let Ok(content) = fs::read_to_string(&pdata) {
-            if let Ok(settings) = serde_json::from_str::<FirewallSettings>(&content) {
-                return Some(settings);
+            match serde_json::from_str::<FirewallSettings>(&content) {
+                Ok(settings) => return Some(settings),
+                Err(e) => {
+                    // Previously swallowed: an unparsable ProgramData file fell
+                    // through to the empty default silently, and the engine ran
+                    // with no app decisions at all while every settings file
+                    // "had" the entries on disk. Say it loudly.
+                    let now = Self::now_ts();
+                    emit_log_event(LogEntry {
+                        id: format!("{}-settings-invalid-pdata", now),
+                        timestamp: now,
+                        level: LogLevel::Warning,
+                        message: format!(
+                            "Ignoring invalid settings file {}: {e} (falling back to empty defaults - all app decisions are GONE)",
+                            pdata.display()
+                        ),
+                    });
+                }
             }
         }
         // 3. Last resort: produce a default (in memory only, no disk write).
+        //    This state means NO settings file anywhere parsed: the decision
+        //    map will be empty and unsigned + cloud-unknown applications
+        //    (the product's own components included) will prompt. Announced
+        //    loudly by the reconciliation thread until a real file appears.
         Some(FirewallSettings::default())
     }
 
@@ -2212,6 +2232,31 @@ impl FirewallEngine {
                 ),
             });
         }
+    }
+
+    /// Reconciles the in-memory decision map with the settings on disk. The
+    /// map is built once at engine creation; historically a settings file that
+    /// was missing (fresh machine, restored VM snapshot) or written late left
+    /// the map empty for the engine's whole lifetime, and every unsigned +
+    /// cloud-unknown application - the product's own components included -
+    /// fired HIPS prompts that nothing would ever clear. This re-merges
+    /// entries from disk whenever it runs, as a UNION (or_insert): entries
+    /// delivered interactively through prompts are never overwritten, disk
+    /// entries only fill the gaps. Called by the reconciliation thread and
+    /// after apply_settings.
+    pub fn reconcile_decisions(&self) {
+        if let Some(settings) = Self::load_settings() {
+            let persisted = Self::load_persisted_decisions(&settings);
+            let mut decisions = self.app_manager.decisions.write().unwrap();
+            for (key, decision) in persisted {
+                decisions.entry(key).or_insert(decision);
+            }
+        }
+    }
+
+    /// True when a settings file could be found (pdata or templates).
+    fn settings_available_now() -> bool {
+        Self::load_settings_raw().is_some()
     }
 
     pub fn apply_settings(&self, new_settings: FirewallSettings) {
@@ -2356,6 +2401,32 @@ impl FirewallEngine {
             .or_else(|| bypass_target.and_then(Self::normalize_proxy_bypass_entry))
     }
 
+    /// Loopback (any port) and our own cloud endpoints: never intercepted,
+    /// regardless of ignore_bypass_hosts. See the comment at the call site.
+    fn is_non_negotiable_bypass_target(target: &str) -> bool {
+        let t = target.trim().to_ascii_lowercase();
+        if t.starts_with("127.0.0.1")
+            || t.starts_with("localhost")
+            || t.starts_with("[::1]")
+            || t.starts_with("::1")
+        {
+            return true;
+        }
+        // Our own verdict/telemetry channels and the certificate chain mirrors
+        // WinVerifyTrust needs: MITM in front of any of them breaks either the
+        // EDR's cloud link or every Authenticode check on the machine.
+        const OWN_LIFELINE_SUFFIXES: [&str; 5] = [
+            "viruskov.com",
+            "comodo.com",
+            "comodoca.com",
+            "sectigo.com",
+            "windowsupdate.com",
+        ];
+        OWN_LIFELINE_SUFFIXES
+            .iter()
+            .any(|suffix| t.ends_with(suffix))
+    }
+
     fn proxy_bypass_matches_target(
         tls_proxy: &TlsProxyConfig,
         hostname: Option<&str>,
@@ -2369,6 +2440,20 @@ impl FirewallEngine {
 
         // 1. Dynamic fallback cache for certificate pinning & custom cert apps (WFP Method A Fallback)
         if super::proxy::is_host_in_pinning_fallback(&target) {
+            return true;
+        }
+
+        // 1.5. NON-NEGOTIABLE bypasses: loopback targets and the product's own
+        // cloud lifeline. These win even when mitm_all_traffic +
+        // ignore_bypass_hosts ignore the user's list, because intercepting
+        // them is never a feature - the only possible outcomes are a proxy
+        // loop on our own listener (127.0.0.1:8877 intercepting its own
+        // upstream) and a severed verdict channel (WinHTTP to api.viruskov.com
+        // dying with schannel 0x80090305), which the EDR then reads as "cloud
+        // unreachable" and falls to offline mode. Found in the field exactly
+        // that way: flow telemetry stream failing since the bypass-hosts
+        // change reached a machine where the ignore flag was on.
+        if Self::is_non_negotiable_bypass_target(&target) {
             return true;
         }
 
@@ -3527,19 +3612,43 @@ impl FirewallEngine {
         std::thread::Builder::new()
             .name("settings-catchup".to_string())
             .spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(30));
-                let Some(engine) = super::headless::engine() else {
-                    return;
-                };
-                let empty = engine.app_manager.decisions.read().unwrap().is_empty();
-                if empty {
-                    if let Some(settings) = FirewallEngine::load_settings() {
-                        engine.apply_settings(settings);
+                // Continuous reconciliation, not a one-shot: the decision map
+                // must track the settings on disk for the engine's whole
+                // lifetime. States it heals:
+                // - settings written after the engine started (fresh install)
+                // - a restored VM snapshot that dropped ProgramData wholesale
+                // - the user adding Allow/Block entries by editing settings
+                // The map itself is only ever unioned (reconcile_decisions),
+                // so interactive prompt answers are never clobbered.
+                let mut announced_broken = false;
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    let Some(engine) = super::headless::engine() else {
+                        return; // engine unregistered: follow it down
+                    };
+                    if !FirewallEngine::settings_available_now() {
+                        if !announced_broken {
+                            announced_broken = true;
+                            emit_log_event(LogEntry {
+                                id: format!("{}-settings-missing", FirewallEngine::now_ts()),
+                                timestamp: FirewallEngine::now_ts(),
+                                level: LogLevel::Warning,
+                                message: "No settings file found - running with an empty decision map; unsigned + cloud-unknown applications will be prompted. Deploy json/settings.json to C:\\ProgramData\\edrsvc\\".to_string(),
+                            });
+                        }
+                        continue;
+                    }
+                    if announced_broken {
+                        announced_broken = false;
+                    }
+                    let was_empty = engine.app_manager.decisions.read().unwrap().is_empty();
+                    engine.reconcile_decisions();
+                    if was_empty {
                         emit_log_event(LogEntry {
-                            id: format!("{}-settings-catchup", FirewallEngine::now_ts()),
+                            id: format!("{}-settings-healed", FirewallEngine::now_ts()),
                             timestamp: FirewallEngine::now_ts(),
                             level: LogLevel::Info,
-                            message: "Decision map was empty at start - settings loaded late and merged".to_string(),
+                            message: "Decision map was empty - settings appeared and were merged".to_string(),
                         });
                     }
                 }
@@ -4151,12 +4260,48 @@ impl FirewallEngine {
                                                     && pid != 0
                                                     && pid != std::process::id()
                                                     && !http_mitm_proxy::is_registered_upstream_local_port(src_port)
-                                                    && Self::should_proxy_intercept(
-                                                        &tls_proxy_cfg,
-                                                        p_hostname,
-                                                        p_full_url,
-                                                        &sdk_w.read().unwrap(),
+                                                    // Own install binaries are never steered into
+                                                    // the MITM proxy, even if DNS snooping missed
+                                                    // their A/AAAA record and mitm_all_traffic is
+                                                    // on: steering our own components breaks the
+                                                    // telemetry/verdict channel (schannel
+                                                    // 0x80090305) for zero gain.
+                                                    && !crate::edr_feedback::is_own_install_image(
+                                                        &am_w.info_cache.get_info(pid).path,
                                                     )
+                                                    // Flow-sticky steering decision. The SYN has no
+                                                    // payload, so hostname/SNI are absent there; two
+                                                    // holes this closes:
+                                                    // 1. On SYN, resolve the dst IP through the DNS
+                                                    //    cache first - a bypassed host
+                                                    //    (api.viruskov.com) must be recognized as
+                                                    //    bypassed ALREADY at SYN time. Otherwise the
+                                                    //    SYN is steered into the proxy and the
+                                                    //    ClientHello (SNI now present -> bypass
+                                                    //    matches) is released: a half-NATed flow whose
+                                                    //    TLS is torn in two - schannel 0x80090305 on
+                                                    //    the EDR's own telemetry stream.
+                                                    // 2. Once a flow IS steered (nat entry exists),
+                                                    //    it stays steered: the ClientHello must not
+                                                    //    un-steer it mid-handshake.
+                                                    && (nat_table_w.get(src_port).is_some() || {
+                                                        let resolved_host: Option<String> = p_hostname
+                                                            .map(str::to_string)
+                                                            .or_else(|| {
+                                                                dns_w.resolve_ip(
+                                                                    &dst_ip
+                                                                        .map(|i| i.to_string())
+                                                                        .unwrap_or_default(),
+                                                                )
+                                                            })
+                                                            .filter(|h| !h.is_empty());
+                                                        Self::should_proxy_intercept(
+                                                            &tls_proxy_cfg,
+                                                            resolved_host.as_deref(),
+                                                            p_full_url,
+                                                            &sdk_w.read().unwrap(),
+                                                        )
+                                                    })
                                                 {
                                                     // SYN-anchor: steer only a NEW SYN or an
                                                     // already-NATed flow. Hijacking mid-connection
@@ -5098,6 +5243,19 @@ impl FirewallEngine {
 
             if is_system_essential_proc {
                 // Inherent OS kernel/pseudo-processes and core Windows network services, allowed
+            } else if crate::edr_feedback::is_own_install_image(&app_path) {
+                // The product's own binaries (edrsvc.exe, edrgui.exe, anything
+                // under the install directory) are part of the firewall. They
+                // are unsigned by build and unknown to the cloud, so on any
+                // deployment where the decision map starts without settings
+                // (fresh machine, restored VM snapshot, late settings file)
+                // each of them fires a HIPS prompt - including for their own
+                // loopback RPC - and the process that would answer the prompt
+                // is the one being asked about. This arm takes the product
+                // out of its own threat model; it widens nothing against
+                // malware: a sample dropped into the install dir still gets
+                // its cloud verdict and behavior judged, only the redundant
+                // "is this our own component?" question is skipped.
             } else if !is_unresolved_identity(&app_path_lower)
                 && !is_unresolved_identity(&app_name_lower)
             {
@@ -5215,6 +5373,31 @@ impl FirewallEngine {
                             am.resolve_decision(&app_path_lower, AppDecision::Pending);
 
                             let req_id = format!("ask_{}_{}", pid, Self::now_ts());
+                            // Diagnostic: exactly why this prompt fired. One line
+                            // in firewall_activity (or the console log) that names
+                            // every input of the decision, so a recurring prompt
+                            // is explainable from evidence instead of guessing:
+                            // did the decision map miss the path (settings
+                            // problem), or was the trust data unknown (cloud/
+                            // signature problem)?
+                            let had_decision = am.get_decision(&app_path_lower).is_some();
+                            emit_log_event(LogEntry {
+                                id: format!("{}-hips-ask-diag-{}", Self::now_ts(), pid),
+                                timestamp: Self::now_ts(),
+                                level: LogLevel::Info,
+                                message: format!(
+                                    "HIPS ASK DIAG: {} | pid={} | path={:?} | decisions_hit={} | sig={} | cloud_verdict={:?} | openedr_verdict={} | cloud_wait={} | offline={}",
+                                    app_name,
+                                    pid,
+                                    app_path,
+                                    had_decision,
+                                    sig_info.status.as_str(),
+                                    sig_info.cloud_verdict,
+                                    raw_verdict,
+                                    cloud_wait_mode,
+                                    crate::killchain_upload::cloud_seems_offline(),
+                                ),
+                            });
                             Self::send_hips_ask_prompt(
                                 req_id,
                                 pid,
