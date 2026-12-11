@@ -546,13 +546,17 @@ fn rustls_https_post(
         Err(e) => return Err(format!("rustls: DNS resolve failed for {addr}: {e}")),
     };
     if addrs.is_empty() {
-        return Err(format!("rustls: DNS resolve failed for {addr}: no addresses"));
+        return Err(format!(
+            "rustls: DNS resolve failed for {addr}: no addresses"
+        ));
     }
 
     let mut last_err: Option<String> = None;
     for sock_addr in &addrs {
-        let tcp = match std::net::TcpStream::connect_timeout(sock_addr, std::time::Duration::from_secs(10))
-        {
+        let tcp = match std::net::TcpStream::connect_timeout(
+            sock_addr,
+            std::time::Duration::from_secs(10),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 last_err = Some(format!("rustls: connect {sock_addr}: {e}"));
@@ -582,14 +586,15 @@ fn rustls_https_post(
         }
         req.push_str("\r\n");
 
-        let send = |stream: &mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
-                    req: &str|
-         -> Result<(), std::io::Error> {
-            stream.write_all(req.as_bytes())?;
-            stream.write_all(body)?;
-            stream.flush()?;
-            Ok(())
-        };
+        let send =
+            |stream: &mut rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+             req: &str|
+             -> Result<(), std::io::Error> {
+                stream.write_all(req.as_bytes())?;
+                stream.write_all(body)?;
+                stream.flush()?;
+                Ok(())
+            };
         if let Err(e) = send(&mut stream, &req) {
             last_err = Some(format!("rustls: send: {e}"));
             continue;
@@ -625,7 +630,8 @@ fn rustls_https_post(
             .lines()
             .filter_map(|l| {
                 let (k, v) = l.split_once(':')?;
-                k.trim().eq_ignore_ascii_case("content-length")
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
                     .then(|| v.trim().to_string())
             })
             .next()
