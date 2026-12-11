@@ -38,7 +38,20 @@ pub fn generate_cert(
     host: String,
     issuer: &rcgen::Issuer<rcgen::KeyPair>,
 ) -> Result<CertifiedKeyDer, rcgen::Error> {
-    let mut cert_params = rcgen::CertificateParams::new(vec![host.clone()])?;
+    // When the client connects by IP (no SNI, "Host: 1.2.3.4"), the host must
+    // become an IP-address-type SAN, not a DNS-name SAN. rcgen's
+    // CertificateParams::new() always emits DNS-type SANs, so an IP string
+    // would produce a certificate whose name no client can match - Chrome
+    // reports NET::ERR_CERT_COMMON_NAME_INVALID, schannel rejects with
+    // CERT_E_WRONG Principal (0x80090322).
+    let mut cert_params = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => {
+            let mut p = rcgen::CertificateParams::new(Vec::<String>::new())?;
+            p.subject_alt_names.push(rcgen::SanType::IpAddress(ip));
+            p
+        }
+        Err(_) => rcgen::CertificateParams::new(vec![host.clone()])?,
+    };
     let crl_uri = get_crl_distribution_point()
         .unwrap_or_else(|| "http://127.0.0.1:8877/ca.crl".to_string());
     cert_params.crl_distribution_points = vec![rcgen::CrlDistributionPoint {
