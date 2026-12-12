@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use daachorse::DoubleArrayAhoCorasick;
@@ -669,6 +669,8 @@ struct YamlRule {
     #[serde(default)]
     tcp_flags: Option<String>,
     #[serde(default)]
+    flowbits: Vec<YamlFlowbit>,
+    #[serde(default)]
     ja3_hash: Option<String>,
     #[serde(default)]
     ja3s_hash: Option<String>,
@@ -680,6 +682,15 @@ struct YamlRule {
     change_request_body: Option<String>,
     #[serde(default)]
     change_response_body: Option<String>,
+}
+
+/// One `flowbits:` entry of a Suricata-style rule (converted from emerging-all.rules).
+#[derive(Debug, Deserialize, Default, Clone)]
+struct YamlFlowbit {
+    #[serde(default)]
+    op: String,
+    #[serde(default)]
+    flag: String,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -758,6 +769,11 @@ struct CompiledRule {
     urilen: Option<YamlDsizeMatcher>,
     isdataat: Vec<YamlIsDataAt>,
     tcp_flags: Option<String>,
+    flowbit_isset: Vec<String>,
+    flowbit_isnotset: Vec<String>,
+    flowbit_set: Vec<String>,
+    flowbit_unset: Vec<String>,
+    flowbit_toggle: Vec<String>,
     ja3_any_hashes: Vec<String>,
     ja3_hashes: Vec<String>,
     ja3s_hashes: Vec<String>,
@@ -877,6 +893,36 @@ impl CompiledRule {
             urilen: r.urilen,
             isdataat: r.isdataat,
             tcp_flags: r.tcp_flags,
+            flowbit_isset: r
+                .flowbits
+                .iter()
+                .filter(|f| f.op.eq_ignore_ascii_case("isset") && !f.flag.is_empty())
+                .map(|f| f.flag.clone())
+                .collect(),
+            flowbit_isnotset: r
+                .flowbits
+                .iter()
+                .filter(|f| f.op.eq_ignore_ascii_case("isnotset") && !f.flag.is_empty())
+                .map(|f| f.flag.clone())
+                .collect(),
+            flowbit_set: r
+                .flowbits
+                .iter()
+                .filter(|f| f.op.eq_ignore_ascii_case("set") && !f.flag.is_empty())
+                .map(|f| f.flag.clone())
+                .collect(),
+            flowbit_unset: r
+                .flowbits
+                .iter()
+                .filter(|f| f.op.eq_ignore_ascii_case("unset") && !f.flag.is_empty())
+                .map(|f| f.flag.clone())
+                .collect(),
+            flowbit_toggle: r
+                .flowbits
+                .iter()
+                .filter(|f| f.op.eq_ignore_ascii_case("toggle") && !f.flag.is_empty())
+                .map(|f| f.flag.clone())
+                .collect(),
             ja3_any_hashes,
             ja3_hashes,
             ja3s_hashes,
@@ -1562,6 +1608,119 @@ fn index() -> &'static RwLock<FirewallRuleIndex> {
 /// Ensures all shipped and analyst firewall rules are loaded into memory.
 pub fn preload() {
     let _ = index();
+    flow_state_prune();
+}
+
+// ---------------------------------------------------------------------------
+// FLOWBITS (per-connection state)
+//
+// Suricata rules such as `sid:2060262` only make sense when the earlier
+// packets of the same flow set a flag (`ET.implantjs.ack`). Clients send one
+// packet at a time, so the engine keeps that state here, keyed by flow
+// (bidirectional 5-tuple). Without this, `isset` rules degenerate to weak
+// byte-range matches and fire on ordinary binary traffic (false positives).
+// ---------------------------------------------------------------------------
+
+const FLOW_TTL: Duration = Duration::from_secs(600);
+const FLOW_MAX_STATES: usize = 65_536;
+
+#[derive(Debug, Clone)]
+struct FlowEntry {
+    bits: HashSet<String>,
+    last_seen: Instant,
+}
+
+impl Default for FlowEntry {
+    fn default() -> Self {
+        Self {
+            bits: HashSet::new(),
+            last_seen: Instant::now(),
+        }
+    }
+}
+
+fn flow_states() -> &'static RwLock<HashMap<String, FlowEntry>> {
+    static FLOW_STATES: OnceLock<RwLock<HashMap<String, FlowEntry>>> = OnceLock::new();
+    FLOW_STATES.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Bidirectional flow key; `None` when the request carries too little
+/// addressing to identify a flow (flowbit rules are skipped then).
+fn flow_key(req: &FirewallCheckRequest) -> Option<String> {
+    let src = req.src_ip.as_deref()?;
+    let dst = req.dst_ip.as_deref()?;
+    let (a, b) = if (src, req.src_port) <= (dst, req.dst_port) {
+        (
+            format!("{src}:{}", req.src_port),
+            format!("{dst}:{}", req.dst_port),
+        )
+    } else {
+        (
+            format!("{dst}:{}", req.dst_port),
+            format!("{src}:{}", req.src_port),
+        )
+    };
+    let proto = if req.protocol.is_empty() {
+        "tcp".to_string()
+    } else {
+        req.protocol.to_ascii_lowercase()
+    };
+    Some(format!("{proto}|{a}|{b}"))
+}
+
+fn flow_bits_for(key: Option<&str>) -> Option<HashSet<String>> {
+    let key = key?;
+    let mut states = flow_states().write().unwrap();
+    let now = Instant::now();
+    let entry = states.get_mut(key).filter(|e| now.duration_since(e.last_seen) < FLOW_TTL);
+    match entry {
+        Some(e) => {
+            e.last_seen = now;
+            Some(e.bits.clone())
+        }
+        None => Some(HashSet::new()),
+    }
+}
+
+fn flow_apply(key: Option<&str>, set: &[String], unset: &[String], toggle: &[String]) {
+    if set.is_empty() && unset.is_empty() && toggle.is_empty() {
+        return;
+    }
+    let Some(key) = key else { return };
+    let mut states = flow_states().write().unwrap();
+    let now = Instant::now();
+    let entry = states.entry(key.to_string()).or_default();
+    entry.last_seen = now;
+    for f in set {
+        entry.bits.insert(f.clone());
+    }
+    for f in unset {
+        entry.bits.remove(f);
+    }
+    for f in toggle {
+        if !entry.bits.remove(f) {
+            entry.bits.insert(f.clone());
+        }
+    }
+}
+
+/// Drops expired flows; keeps the map bounded under packet floods.
+fn flow_state_prune() {
+    let mut states = flow_states().write().unwrap();
+    let now = Instant::now();
+    states.retain(|_, e| now.duration_since(e.last_seen) < FLOW_TTL);
+    if states.len() > FLOW_MAX_STATES {
+        // Drop the oldest half rather than thrashing on every packet.
+        let mut order: Vec<_> = states
+            .iter()
+            .map(|(k, e)| (e.last_seen, k.clone()))
+            .collect();
+        order.sort_unstable();
+        let drop_until = order.len() / 2;
+        for (_, k) in &order[..drop_until] {
+            states.remove(k);
+        }
+    }
 }
 
 /// Reloads shipped and analyst firewall rules from disk (after dashboard rule edits).
@@ -1618,6 +1777,9 @@ pub fn evaluate_in_index(
         ja3_lower: ja3_norm.as_deref(),
         ja3s_lower: ja3s_norm.as_deref(),
     };
+
+    let flow = flow_key(req);
+    let flow_bits = flow_bits_for(flow.as_deref());
 
     let mut candidates = Vec::with_capacity(64 + guard.fallback_rules.len());
     candidates.extend_from_slice(&guard.fallback_rules);
@@ -1679,7 +1841,33 @@ pub fn evaluate_in_index(
 
     for idx in candidates {
         let rule = &guard.rules[idx];
+        // Flowbit preconditions: without per-connection state the rule would
+        // be a false-positive factory, so gate every candidate on it.
+        if let Some(ref bits) = flow_bits {
+            if rule
+                .flowbit_isset
+                .iter()
+                .any(|f| !bits.contains(f))
+            {
+                continue;
+            }
+            if rule
+                .flowbit_isnotset
+                .iter()
+                .any(|f| bits.contains(f))
+            {
+                continue;
+            }
+        } else if !rule.flowbit_isset.is_empty() || !rule.flowbit_isnotset.is_empty() {
+            continue;
+        }
         if rule.matches(&ctx) {
+            flow_apply(
+                flow.as_deref(),
+                &rule.flowbit_set,
+                &rule.flowbit_unset,
+                &rule.flowbit_toggle,
+            );
             return FirewallCheckResult {
                 matched: true,
                 rule_name: rule.name.clone(),
@@ -1835,5 +2023,64 @@ rules:
             suri.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
             Some("TLS.Suricata.Legacy")
         );
+    }
+
+    #[test]
+    fn flowbit_gated_rules_need_flow_state() {
+        let yaml = r#"
+rules:
+  - name: "Test.Handshake.SYN"
+    description: "sets the flag"
+    protocol: tcp
+    action: traffic_attack
+    contents:
+      - hex: "13 37"
+    dsize:
+      exact: 2
+    flowbits:
+      - op: set
+        flag: "Test.flow"
+  - name: "Test.C2.DbgCmd"
+    description: "needs the flag"
+    protocol: tcp
+    action: traffic_attack
+    byte_test:
+      - nbytes: 1
+        operator: ">"
+        value: 223
+        offset: 0
+    flowbits:
+      - op: isset
+        flag: "Test.flow"
+"#;
+        let idx = build_index_from_yaml_str(yaml).unwrap();
+        let req = |payload: &[u8]| FirewallCheckRequest {
+            protocol: "tcp".to_string(),
+            ip_proto: Some(6),
+            src_ip: Some("10.9.9.9".to_string()),
+            dst_ip: Some("10.9.9.10".to_string()),
+            src_port: 44444,
+            dst_port: 55555,
+            payload_b64: Some(STANDARD.encode(payload)),
+            payload_len: Some(payload.len()),
+            ..Default::default()
+        };
+
+        // Setter packet alone matches the SYN rule and arms the flag.
+        let res = evaluate_in_index(&idx, &req(&[0x13, 0x37]));
+        assert!(res.matched);
+        assert_eq!(res.rule_name, "Test.Handshake.SYN");
+
+        // Same flow, first byte in 0xE0-0xE9: the gated C2 rule may now fire.
+        let res = evaluate_in_index(&idx, &req(&[0xE1, 0x00]));
+        assert!(res.matched);
+        assert_eq!(res.rule_name, "Test.C2.DbgCmd");
+
+        // A different flow never saw the handshake: the gated rule must stay quiet.
+        let mut other = req(&[0xE1, 0x00]);
+        other.src_ip = Some("10.9.9.11".to_string());
+        other.dst_ip = Some("10.9.9.12".to_string());
+        let res = evaluate_in_index(&idx, &other);
+        assert!(!res.matched, "isset rule fired without flow state");
     }
 }
