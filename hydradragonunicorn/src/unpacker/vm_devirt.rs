@@ -1363,6 +1363,18 @@ pub enum IrEffect {
         val: ExprId,
         cr8_ver_after: u32,
     },
+    /// `rep movsb` (or a plain `movsb`): copies RCX bytes `[rsi] -> [rdi]`,
+    /// advances RSI/RDI by RCX (DF = 0: the Windows x64 / SysV ABIs guarantee
+    /// the direction flag is clear on entry and `std` without a following
+    /// `cld` breaks every call), and clears RCX. The destination content is
+    /// runtime data: the write invalidates memory state (mem_ver bump). The
+    /// recompiled code emits the real `rep movsb`.
+    RepMovsb {
+        rsi: ExprId,
+        rdi: ExprId,
+        rcx: ExprId,
+        mem_ver_after: u32,
+    },
     CallNative {
         call_id: u32,
         target_va: u64,
@@ -5522,7 +5534,35 @@ fn lift_vm_entry_cfg_inner(
                         state.ip = next_ip;
                         continue;
                     }
-                    let Some(cond) = eval_cond_for_mnemonic(&state, &mut arena, m) else {
+                    // LOOP/Loope/LOOPNE: `dec rcx` (address-size wide) plus a
+                    // `(rcx != 0) [& ZF]` condition, built as ordinary values,
+                    // then handled by the shared conditional-branch path below.
+                    let cond = if matches!(
+                        m,
+                        Mnemonic::Loop | Mnemonic::Loope | Mnemonic::Loopne
+                    ) {
+                        if view.bitness != 64 {
+                            break IrTerm::Bailout("loop_address_size".into());
+                        }
+                        let rcx = state.reg_full(ArchReg::Rcx);
+                        let one = arena.const_u64(1);
+                        let dec = arena.sub(rcx, one);
+                        state.regs[ArchReg::Rcx.idx()] = dec;
+                        let zero = arena.const_u64(0);
+                        let nz = arena.cmp(CondPred::Ne, dec, zero);
+                        match m {
+                            Mnemonic::Loop => Some(nz),
+                            Mnemonic::Loope => state
+                                .eval_cond_code(&mut arena, ConditionCode::e)
+                                .map(|zf| arena.and(nz, zf)),
+                            _ => state
+                                .eval_cond_code(&mut arena, ConditionCode::ne)
+                                .map(|nzf| arena.and(nz, nzf)),
+                        }
+                    } else {
+                        eval_cond_for_mnemonic(&state, &mut arena, m)
+                    };
+                    let Some(cond) = cond else {
                         break exit_to_vm_or_bailout(
                             cfg,
                             &state,
@@ -7736,7 +7776,58 @@ fn lift_vm_entry_cfg_inner(
                         break IrTerm::Bailout("shld_cnt".into());
                     };
                     let Some(cnt_v) = arena.as_const(cnt_raw) else {
-                        break IrTerm::Bailout("shld_nonconst_cnt".into());
+                        // Variable count: build the shift expression. The
+                        // `cnt == 0` edge (dst unchanged, flags untouched) is
+                        // masked out: `Shr(sm, bits - 0)` is killed by the
+                        // `And(.., (1 << cnt) - 1)` term, and the result is
+                        // `dm` — the unchanged destination. The flags become
+                        // unknown: the lifter cannot prove `cnt != 0`.
+                        let cnt = arena.and_const(cnt_raw, mask_cnt);
+                        let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                        else {
+                            break IrTerm::Bailout("shld_dst".into());
+                        };
+                        let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                        else {
+                            break IrTerm::Bailout("shld_src".into());
+                        };
+                        let dm = arena.zext_mask(dst_v, w);
+                        let sm = arena.zext_mask(src_v, w);
+                        let mask_w = if w == 8 {
+                            u64::MAX
+                        } else {
+                            (1u64 << bits) - 1
+                        };
+                        let shifted = arena.shl(dm, cnt);
+                        let hi = arena.and_const(shifted, mask_w);
+                        let bits_c = arena.const_u64(bits);
+                        let inv = arena.sub(bits_c, cnt);
+                        let one_c = arena.const_u64(1);
+                        let shl_one = arena.shl(one_c, cnt);
+                        let one2 = arena.const_u64(1);
+                        let cnt_mask = arena.sub(shl_one, one2);
+                        let shr_v = arena.shr(sm, inv);
+                        let lo = arena.and(shr_v, cnt_mask);
+                        let comb = if m == Mnemonic::Shld {
+                            arena.or(hi, lo)
+                        } else {
+                            arena.or(lo, hi)
+                        };
+                        let res = arena.zext_mask(comb, w);
+                        if !write_operand(
+                            &mut state,
+                            &mut arena,
+                            &mut effects,
+                            view.bitness,
+                            &ins,
+                            next_ip,
+                            0,
+                            res,
+                        ) {
+                            break IrTerm::Bailout("shld_write".into());
+                        }
+                        state.set_flags(FlagState::Unknown);
+                        continue;
                     };
                     let c = cnt_v & mask_cnt;
                     if c == 0 {
@@ -7853,6 +7944,47 @@ fn lift_vm_entry_cfg_inner(
                     }
                 }
 
+                // String byte copy: plain `movsb` (one byte) or `rep movsb`
+                // (RCX bytes). DF = 0 per the ABIs; see `IrEffect::RepMovsb`.
+                Mnemonic::Movsb => {
+                    if view.bitness != 64 || ins.has_repne_prefix() {
+                        break exit_to_vm_or_bailout(
+                            cfg,
+                            &state,
+                            &mut arena,
+                            view,
+                            cur_ip,
+                            format!("unsupported_{m:?}"),
+                        );
+                    }
+                    let rcx = if ins.has_rep_prefix() {
+                        let rc = state.reg_full(ArchReg::Rcx);
+                        if arena.as_const(rc) == Some(0) {
+                            continue; // rep with RCX = 0: nothing happens
+                        }
+                        rc
+                    } else {
+                        arena.const_u64(1)
+                    };
+                    let rsi_v = state.reg_full(ArchReg::Rsi);
+                    let rdi_v = state.reg_full(ArchReg::Rdi);
+                    state.mem_ver += 1;
+                    state.mem_cache.clear();
+                    effects.push(IrEffect::RepMovsb {
+                        rsi: rsi_v,
+                        rdi: rdi_v,
+                        rcx,
+                        mem_ver_after: state.mem_ver,
+                    });
+                    let moved_rsi = arena.add(rsi_v, rcx);
+                    state.regs[ArchReg::Rsi.idx()] = moved_rsi;
+                    let moved_rdi = arena.add(rdi_v, rcx);
+                    state.regs[ArchReg::Rdi.idx()] = moved_rdi;
+                    if ins.has_rep_prefix() {
+                        state.regs[ArchReg::Rcx.idx()] = arena.const_u64(0);
+                    }
+                    continue;
+                }
                 // 16-byte XMM vector stack context save/restore/copy + zeroing + unpack/shuffle/scalar
                 Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa => {
                     match (ins.op0_kind(), ins.op1_kind()) {
@@ -8347,6 +8479,7 @@ fn block_root_exprs(b: &LiftedBlock) -> Vec<ExprId> {
                     ..
                 } => roots.extend([*addr, *expected_rax, *desired]),
                 IrEffect::AtomicRmw { addr, src, .. } => roots.extend([*addr, *src]),
+                IrEffect::RepMovsb { rsi, rdi, rcx, .. } => roots.extend([*rsi, *rdi, *rcx]),
                 IrEffect::WriteCr8 { val, .. } => roots.push(*val),
                 IrEffect::CallNative { .. } => {}
             }
@@ -8916,6 +9049,42 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                         cur_cr8_ver,
                     )?;
                     cur_cr8_ver = cur_cr8_ver.max(*cr8_ver_after);
+                }
+                IrEffect::RepMovsb {
+                    rsi,
+                    rdi,
+                    rcx,
+                    mem_ver_after,
+                } => {
+                    check_expr_clean(
+                        *rsi,
+                        "rep_movsb_rsi",
+                        &cur_stores,
+                        cur_all_aliasing,
+                        cur_max_ver,
+                        cur_cr8_ver,
+                    )?;
+                    check_expr_clean(
+                        *rdi,
+                        "rep_movsb_rdi",
+                        &cur_stores,
+                        cur_all_aliasing,
+                        cur_max_ver,
+                        cur_cr8_ver,
+                    )?;
+                    check_expr_clean(
+                        *rcx,
+                        "rep_movsb_rcx",
+                        &cur_stores,
+                        cur_all_aliasing,
+                        cur_max_ver,
+                        cur_cr8_ver,
+                    )?;
+                    // The copy destination is runtime data: treat the block's
+                    // store set as aliasing from here on.
+                    cur_max_ver = cur_max_ver.max(*mem_ver_after);
+                    cur_all_aliasing = true;
+                    cur_stores.clear();
                 }
                 IrEffect::CallNative { .. } => {
                     return Err("call_native_in_block".into());
@@ -10258,6 +10427,7 @@ fn effect_exprs(e: &IrEffect) -> Vec<ExprId> {
         } => vec![*addr, *expected_rax, *desired],
         IrEffect::AtomicRmw { addr, src, .. } => vec![*addr, *src],
         IrEffect::WriteCr8 { val, .. } => vec![*val],
+        IrEffect::RepMovsb { rsi, rdi, rcx, .. } => vec![*rsi, *rdi, *rcx],
         IrEffect::CallNative { .. } => Vec::new(),
     }
 }
@@ -10267,7 +10437,8 @@ fn effect_store_ver(e: &IrEffect) -> Option<u32> {
     match e {
         IrEffect::Store { mem_ver_after, .. }
         | IrEffect::AtomicCmpXchg { mem_ver_after, .. }
-        | IrEffect::AtomicRmw { mem_ver_after, .. } => Some(*mem_ver_after),
+        | IrEffect::AtomicRmw { mem_ver_after, .. }
+        | IrEffect::RepMovsb { mem_ver_after, .. } => Some(*mem_ver_after),
         IrEffect::WriteCr8 { .. } | IrEffect::CallNative { .. } => None,
     }
 }
@@ -11158,6 +11329,13 @@ fn emit_block_effects(
                 use iced_x86::code_asm::registers::cr::cr8;
                 a.mov(cr8, to_asm64(w0)).map_err(|e| e.to_string())?;
             }
+            IrEffect::RepMovsb { .. } => {
+                // RSI/RDI/RCX still hold their values (no scratch was used);
+                // the real `rep movsb` does the copy and the register updates
+                // are materialized from the lifter's final register values
+                // (RSI/RCX += RCX, RCX = 0, DF = 0 per the ABIs).
+                a.rep().movsb().map_err(|e| e.to_string())?;
+            }
             IrEffect::CallNative { .. } => return Err("call_native_in_block".into()),
         }
     }
@@ -11451,6 +11629,11 @@ fn emit_block_outputs_and_jump(
                 collect_read_regs_into(arena, *addr, &mut read_inputs);
                 collect_read_regs_into(arena, *src, &mut read_inputs);
             }
+            IrEffect::RepMovsb { rsi, rdi, rcx, .. } => {
+                collect_read_regs_into(arena, *rsi, &mut read_inputs);
+                collect_read_regs_into(arena, *rdi, &mut read_inputs);
+                collect_read_regs_into(arena, *rcx, &mut read_inputs);
+            }
             IrEffect::WriteCr8 { val, .. } => {
                 collect_read_regs_into(arena, *val, &mut read_inputs);
             }
@@ -11517,6 +11700,11 @@ fn emit_block_outputs_and_jump(
                 expr_uses_spill(arena, bitness, *addr) || expr_uses_spill(arena, bitness, *src)
             }
             IrEffect::WriteCr8 { val, .. } => expr_uses_spill(arena, bitness, *val),
+            IrEffect::RepMovsb { rsi, rdi, rcx, .. } => {
+                expr_uses_spill(arena, bitness, *rsi)
+                    || expr_uses_spill(arena, bitness, *rdi)
+                    || expr_uses_spill(arena, bitness, *rcx)
+            }
             IrEffect::CallNative { .. } => false,
         })
         || modified
@@ -11983,6 +12171,11 @@ fn compile_function_into_asm(
                         }
                         IrEffect::WriteCr8 { val, .. } => {
                             collect_read_regs_into(&func.arena, *val, &mut avoid);
+                        }
+                        IrEffect::RepMovsb { rsi, rdi, rcx, .. } => {
+                            collect_read_regs_into(&func.arena, *rsi, &mut avoid);
+                            collect_read_regs_into(&func.arena, *rdi, &mut avoid);
+                            collect_read_regs_into(&func.arena, *rcx, &mut avoid);
                         }
                         IrEffect::CallNative { .. } => {}
                     }
