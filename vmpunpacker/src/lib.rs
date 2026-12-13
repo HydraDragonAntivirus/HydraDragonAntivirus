@@ -195,7 +195,7 @@ mod tests {
     #[test]
     fn vmp38_encrypted_dst_table_is_detected_and_unpacked() {
         // Build a PE32 with 2 virtual sections (VA 0x2000 and 0x3000) and one raw `.vmp` section
-        // at VA 0x1000, Raw 0x400 containing a VMP 3.8+ PACKER_INFO table:
+        // at VA 0x1000, Raw 0x400 containing a VMP 3.12+ PACKER_INFO table:
         //   +0x00: props_rva: u32
         //   +0x04: (src_rva_0, scrambled_dst_0)
         //   +0x0c: (src_rva_1, scrambled_dst_1)
@@ -251,9 +251,9 @@ mod tests {
 
         assert!(
             detect(&pe),
-            "VMP 3.8+ encrypted-Dst table should be detected"
+            "VMP 3.12+ encrypted-Dst table should be detected"
         );
-        let unpacked = unpack(&pe).expect("VMP 3.8+ unpack should succeed");
+        let unpacked = unpack(&pe).expect("VMP 3.12+ unpack should succeed");
         assert_eq!(&unpacked[0x1000..0x1008], b"ABCDEFGH");
         assert_eq!(&unpacked[0x2000..0x2008], b"12345678");
     }
@@ -336,7 +336,7 @@ fn rva_pattern_bytes(virt: &[&Section]) -> Vec<u8> {
 }
 
 /// Locate the `PACKER_INFO` table (either classic VMP 3.x `{wildcard, dst_rva}` or
-/// VMP 3.8+ encrypted-Dst `{props_rva, (src_rva, enc_dst)...}`). Returns `None` if the
+/// VMP 3.12+ encrypted-Dst `{props_rva, (src_rva, enc_dst)...}`). Returns `None` if the
 /// file has no virtual sections or neither table format is valid.
 fn locate_packer_info(data: &[u8], pe: &Pe) -> Option<PackerTable> {
     let virt = virtual_sections(pe);
@@ -366,7 +366,7 @@ fn locate_packer_info(data: &[u8], pe: &Pe) -> Option<PackerTable> {
         }
     }
 
-    // Path 2: VMP 3.8+ encrypted-Dst table: `props_rva: u32`, then N * `(src_rva: u32, enc_dst: u32)`.
+    // Path 2: VMP 3.12+ encrypted-Dst table: `props_rva: u32`, then N * `(src_rva: u32, enc_dst: u32)`.
     locate_packer_info_vmp38(data, pe, &virt)
 }
 

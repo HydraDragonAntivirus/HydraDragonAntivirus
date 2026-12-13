@@ -340,6 +340,11 @@ pub enum ExprNode {
     },
     EntryFlag(u8),
     Cr8Read(u32),
+    /// Segment-relative absolute address `gs:[disp32]` (x64 TEB access, e.g.
+    /// `mov rax, gs:[0x30]`). Appears only as a `Load.addr`: the recompiled
+    /// code re-issues the segment-relative load, the address itself is never a
+    /// value. `GsAbs` in an effect address is rejected at validation.
+    GsAbs(u32),
     Opaque(u32),
 }
 
@@ -417,6 +422,7 @@ impl ExprArena {
             ExprNode::Const(_)
                 | ExprNode::RegIn(_)
                 | ExprNode::XmmIn(_, _)
+                | ExprNode::GsAbs(_)
                 | ExprNode::StackBase
                 | ExprNode::EntryRflags
                 | ExprNode::AlignedBase(_)
@@ -1985,6 +1991,7 @@ impl ExprArena {
                 | ExprNode::StackBase
                 | ExprNode::EntryRflags
                 | ExprNode::AlignedBase(_)
+                | ExprNode::GsAbs(_)
                 | ExprNode::CallRet { .. }
                 | ExprNode::EffectOut { .. }
                 | ExprNode::EntryFlag(_)
