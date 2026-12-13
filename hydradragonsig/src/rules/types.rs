@@ -809,14 +809,17 @@ pub enum RuleCondition {
     /// True when the file does not start with the `MZ` DOS header magic.
     NotMz,
 
-    /// PE Authenticode code-signing check: `signed: true|false` and/or a glob
-    /// over certificate subject CN / O / OU strings, and/or a Code Integrity
-    /// signer: one signature whose chain holds a certificate with a listed
-    /// `tbsCertificate` hash, whose leaf CN is `publisher` and whose OPUS
+    /// PE Authenticode code-signing check: `signed: true|false`, `tampered: true|false`
+    /// (intact PKCS#7 signature whose image digest does not match the PE bytes),
+    /// and/or a glob over certificate subject CN / O / OU strings, and/or a Code
+    /// Integrity signer: one signature whose chain holds a certificate with a
+    /// listed `tbsCertificate` hash, whose leaf CN is `publisher` and whose OPUS
     /// program name is `oem_id` (WDAC `CertRoot` / `CertPublisher` / `CertOemID`).
     Authenticode {
         #[serde(default)]
         signed: Option<bool>,
+        #[serde(default)]
+        tampered: Option<bool>,
         #[serde(default)]
         subject_glob: Option<String>,
         #[serde(default)]

@@ -89,8 +89,21 @@ fn exit_report(message: &str) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn ignore_ctrl_c() {
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+    unsafe {
+        SetConsoleCtrlHandler(std::ptr::null(), 1);
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "windows")]
+    ignore_ctrl_c();
+
     // Panics are written down too (a panic on another thread may not stop the server;
     // the updater only looks when it did stop).
     let default_hook = std::panic::take_hook();
@@ -530,19 +543,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let dash_router = dashboard_router(Arc::clone(&app_state));
 
-    let shutdown_app = Arc::clone(&app_state);
-    let serve_fut = axum::serve(
+    axum::serve(
         dash_listener,
         dash_router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        eprintln!("shutting down...");
-        uptime::save_now();
-        shutdown_app.stop_listener(false).await;
-    });
-
-    serve_fut.await?;
+    .await?;
     Ok(())
 }
 

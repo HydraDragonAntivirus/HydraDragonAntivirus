@@ -5809,8 +5809,21 @@ fn lift_vm_entry_cfg_inner(
             }
 
             let Some(ins) = view.decode_insn(cur_ip) else {
+                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                    let ctx = view
+                        .read_exec_slice(cur_ip, 16)
+                        .map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" "))
+                        .unwrap_or_default();
+                    eprintln!("[decode_failed] @{cur_ip:#x} bytes=[{ctx}]");
+                }
                 last_ins = None;
-                break IrTerm::Bailout("decode_failed".into());
+                // The bytes may be runtime-decrypted junk (VMP polymorphic
+                // junk code): the VM itself resumes fine at this address, so
+                // try an exit back to the VM first.
+                break exit_to_vm_or_bailout(
+                    cfg, &state, &mut arena, view, cur_ip,
+                    "decode_failed".into(),
+                );
             };
             last_ins = Some(ins);
             let next_ip = cur_ip + ins.len() as u64;
@@ -6038,6 +6051,9 @@ fn lift_vm_entry_cfg_inner(
                         eval_cond_for_mnemonic(&state, &mut arena, m)
                     };
                     let Some(cond) = cond else {
+                        if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                            eprintln!("[jcc] {m:?} @{cur_ip:#x} flags={:?}", state.flags);
+                        }
                         break exit_to_vm_or_bailout(
                             cfg,
                             &state,
@@ -7352,7 +7368,37 @@ fn lift_vm_entry_cfg_inner(
                                 let eq = arena.cmp(CondPred::Eq, res, zl);
                                 let ceq = arena.and(cf_in, eq);
                                 let cf_out = arena.or(lt, ceq);
-                                state.set_flags(FlagState::CarryExpr(cf_out));
+                                // ZF/SF/PF come from the result (`Add` base);
+                                // CF is overridden exactly. OF: exact via a
+                                // one-bit-wider sum for widths that fit; for
+                                // 64-bit operands keep CF-only (any jcc on
+                                // the lost bits bails, which stays sound).
+                                let flags_state = if w <= 4 {
+                                    let sa = arena.sext(lhs, w * 8);
+                                    let sb = arena.sext(rhs, w * 8);
+                                    let t = arena.add(sa, sb);
+                                    let t1 = arena.add(t, cf_in);
+                                    let max =
+                                        arena.const_u64(((1i64 << (w * 8 - 1)) - 1) as u64);
+                                    let min =
+                                        arena.const_u64((-1i64 << (w * 8 - 1)) as u64);
+                                    let gt = arena.cmp(CondPred::Sgt, t1, max);
+                                    let lt = arena.cmp(CondPred::Slt, t1, min);
+                                    let ov = arena.or(gt, lt);
+                                    FlagState::CarryOverride {
+                                        base: Box::new(FlagState::Add {
+                                            lhs,
+                                            rhs,
+                                            res,
+                                            width: w,
+                                        }),
+                                        cf: cf_out,
+                                        of: Some(Some(ov)),
+                                    }
+                                } else {
+                                    FlagState::CarryExpr(cf_out)
+                                };
+                                state.set_flags(flags_state);
                                 continue;
                             }
                         }
@@ -7471,7 +7517,33 @@ fn lift_vm_entry_cfg_inner(
                                 let eq = arena.cmp(CondPred::Eq, zl, zrh);
                                 let ceq = arena.and(cf_in, eq);
                                 let cf_out = arena.or(lt, ceq);
-                                state.set_flags(FlagState::CarryExpr(cf_out));
+                                // Same flag-shape reasoning as the `adc` site:
+                                // exact ZF/SF/PF/CF; exact OF for w <= 4.
+                                let flags_state = if w <= 4 {
+                                    let sa = arena.sext(lhs, w * 8);
+                                    let sb = arena.sext(rhs, w * 8);
+                                    let t = arena.sub(sa, sb);
+                                    let t1 = arena.sub(t, cf_in);
+                                    let max =
+                                        arena.const_u64(((1i64 << (w * 8 - 1)) - 1) as u64);
+                                    let min =
+                                        arena.const_u64((-1i64 << (w * 8 - 1)) as u64);
+                                    let gt = arena.cmp(CondPred::Sgt, t1, max);
+                                    let lt = arena.cmp(CondPred::Slt, t1, min);
+                                    let ov = arena.or(gt, lt);
+                                    FlagState::CarryOverride {
+                                        base: Box::new(FlagState::SubCmp {
+                                            lhs,
+                                            rhs,
+                                            width: w,
+                                        }),
+                                        cf: cf_out,
+                                        of: Some(Some(ov)),
+                                    }
+                                } else {
+                                    FlagState::CarryExpr(cf_out)
+                                };
+                                state.set_flags(flags_state);
                                 continue;
                             }
                         }
@@ -7629,7 +7701,13 @@ fn lift_vm_entry_cfg_inner(
                                 let off = arena.const_u64((poff & mask as i64) as u64);
                                 let nb = arena.add(pb, off);
                                 state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, nb);
-                                state.set_flags(FlagState::Unknown);
+                                // `and rsp, -N` sets ZF/SF/PF from the result:
+                                // the aligned value is re-materializable, so
+                                // the real flags are computable (was Unknown).
+                                state.set_flags(FlagState::TestBitwise {
+                                    val: nb,
+                                    width: w,
+                                });
                                 continue;
                             }
                         }
@@ -7648,7 +7726,11 @@ fn lift_vm_entry_cfg_inner(
                         }
                         let abase = arena.aligned_base(aid);
                         state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, abase);
-                        state.set_flags(FlagState::Unknown);
+                        // Real AND flags from the (re-materializable) result.
+                        state.set_flags(FlagState::TestBitwise {
+                            val: abase,
+                            width: w,
+                        });
                         continue;
                     }
                     let and_v = arena.and(lhs, rhs);
@@ -9420,7 +9502,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                     // the pad reads back the slot's real memory, so the whole
                     // node's byte is exact (part terms evaluate pre-store).
                     ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
-                    other => other,
+                    other => Some(other),
                 }
             }
             ExprNode::Shl(x, s)
@@ -9471,7 +9553,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                         }
                     } else {
                         match eval_byte(arena, *x, byte + k, depth + 1, memo)? {
-                            ByteInfo::Untouched => None,
+                            ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
                             ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
                         }
@@ -13684,9 +13766,13 @@ fn test_compile_entry(
         .any(|b| matches!(b.term, IrTerm::ExitToVm { .. }));
     if lifted.entry.kind == VmEntryKind::CrossSectionVmEnter || has_vm_exit {
         if lifted.raw_vm_insns < cfg.min_vm_insns_replaced {
-            return Ok(Err("too_little_vm_code".into()));
-        }
-        if native_insns.saturating_mul(100)
+            // A fully-lifted tiny stub is real code: the percentage check
+            // below is meaningless for a tiny base. Keep an absolute size
+            // cap instead (bloat protection, not a soundness rule).
+            if native_insns > 4096 {
+                return Ok(Err("code_growth_limit".into()));
+            }
+        } else if native_insns.saturating_mul(100)
             > lifted
                 .raw_vm_insns
                 .saturating_mul(cfg.max_code_growth_percent)
@@ -16953,18 +17039,17 @@ mod tests {
             "{:?}",
             report.bailout_reasons
         );
+        // A minimum far above the stub size no longer rejects small stubs
+        // outright: tiny VM enters are lifted when the native output stays
+        // modest (the absolute growth cap still applies to them).
         let big_min = BinaryDevirtConfig {
             min_vm_insns_replaced: 10_000,
             ..BinaryDevirtConfig::default()
         };
         let (_, report) = devirtualize_pe_bytes(&orig_pe, big_min).unwrap();
-        assert_eq!(report.devirtualized_total, 0);
-        assert!(
-            report
-                .bailout_reasons
-                .iter()
-                .any(|(r, _)| r.contains("too_little_vm_code")),
-            "{:?}",
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts: {:?}",
             report.bailout_reasons
         );
     }

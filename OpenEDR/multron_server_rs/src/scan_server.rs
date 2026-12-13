@@ -2880,10 +2880,11 @@ pub fn apply_imphash_sigs(
 }
 
 /// Everything a verdict gets on top of the engine scan, in this order: analyst TLSH
-/// signatures, the TLSH blacklist, analyst imphash signatures, then the TLSH smart
-/// whitelist. Every scan path (live scans, rescans, VirusKovAlyzer, disinfection)
-/// uses this, so they all give the same verdict. Returns the static report when the
-/// smart whitelist had to build it.
+/// signatures, the TLSH blacklist, analyst imphash signatures, the TLSH smart
+/// whitelist, and the post-`possible_clean` unsigned FakeMS check. Every scan path
+/// (live scans, rescans, VirusKovAlyzer, disinfection) uses this, so they all
+/// give the same verdict. Returns the static report when the smart whitelist had
+/// to build it.
 pub fn apply_threat_intel(
     ti: &crate::threat_intel::ThreatIntelStore,
     data: &[u8],
@@ -2896,6 +2897,7 @@ pub fn apply_threat_intel(
     apply_tlsh_blacklist(ti, data, &query, &trace, res);
     apply_imphash_sigs(ti, data, &trace, res);
     let report = apply_smart_whitelist(ti, data, name, &query, &trace, res);
+    apply_fake_ms_unsigned(ti, report.as_ref(), &trace, res);
     trace.log_if_slow(name, data.len(), res);
     trace.record(name, data.len(), res);
     report
@@ -3077,6 +3079,60 @@ pub fn apply_smart_whitelist(
         }
     }
     Some(rep)
+}
+
+/// Flags completely unsigned PE EXEs impersonating Microsoft Corporation after
+/// `apply_smart_whitelist` has run, so files recognized as `clean` (benign corpus /
+/// Catalog / trusted signer / human review) or `possible_clean` (TLSH smart
+/// whitelist) are never touched.
+pub fn apply_fake_ms_unsigned(
+    ti: &crate::threat_intel::ThreatIntelStore,
+    report: Option<&crate::analyzer::FileReport>,
+    trace: &TiTrace,
+    res: &mut ResultMessage,
+) {
+    if res.verdict != "unknown" {
+        return;
+    }
+    if res.signer.as_ref().is_some_and(|s| s.signed) {
+        return;
+    }
+    let Some(pe) = report.and_then(|r| r.pe.as_ref()) else {
+        return;
+    };
+    if pe.is_dll || pe.import_count == 0 || pe.has_signature {
+        return;
+    }
+    let Some(company) = pe.version_info.get("companyname") else {
+        return;
+    };
+    if !company.to_ascii_lowercase().contains("microsoft corporation") {
+        return;
+    }
+    if trace.step("server:ti_review_check", |_| {
+        ti.reviews.is_completed_clean(&res.sha256)
+    }) {
+        return;
+    }
+    let before = res.verdict.clone();
+    crate::engine_adapter::apply_analyst_hit(
+        res,
+        &crate::analyst_engine::AnalystHit {
+            engine: "fake_ms",
+            name: "Trojan.Win32.FakeMS.gen".to_string(),
+            verdict: "malicious",
+        },
+    );
+    if res.verdict == before {
+        return;
+    }
+    let detail = format!(
+        "Unsigned PE EXE impersonating {company} (not signed, not in benign corpus, not possible_clean)"
+    );
+    res.detail = Some(detail.clone());
+    if let Some(o) = res.antivirus.as_mut().and_then(|a| a.as_object_mut()) {
+        o.insert("detail".into(), serde_json::json!(detail));
+    }
 }
 
 fn simple_event(
@@ -5542,5 +5598,131 @@ async fn handle_dataset_stats(
             serde_json::json!({"status": "error"}),
             "no-store",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn sample_pe_report(is_dll: bool, import_count: usize, has_signature: bool, company: Option<&str>) -> crate::analyzer::FileReport {
+        let mut version_info = BTreeMap::new();
+        if let Some(c) = company {
+            version_info.insert("companyname".to_string(), c.to_string());
+        }
+        crate::analyzer::FileReport {
+            version: crate::analyzer::REPORT_VERSION,
+            generated_at: String::new(),
+            file_name: "sample.exe".to_string(),
+            size: 4096,
+            file_type: "PE32 executable".to_string(),
+            mime: "application/vnd.microsoft.portable-executable".to_string(),
+            entropy: 5.5,
+            hashes: crate::analyzer::Hashes {
+                crc32: "00000000".to_string(),
+                md5: "0".repeat(32),
+                sha1: "0".repeat(40),
+                sha256: "a".repeat(64),
+                imphash: None,
+                tlsh: None,
+                dex_tlsh: None,
+            },
+            pe: Some(crate::analyzer::PeInfo {
+                kind: "PE32".to_string(),
+                machine: "x86".to_string(),
+                machine_raw: 0x014c,
+                is_64bit: false,
+                is_dll,
+                is_dotnet: false,
+                subsystem: "windows_cui".to_string(),
+                timestamp: 0,
+                timestamp_utc: None,
+                entry_point: "0x1000".to_string(),
+                entry_section: Some(".text".to_string()),
+                image_base: "0x400000".to_string(),
+                section_alignment: 0x1000,
+                file_alignment: 0x200,
+                size_of_image: 0x3000,
+                size_of_headers: 0x200,
+                characteristics: Vec::new(),
+                dll_characteristics: Vec::new(),
+                sections: Vec::new(),
+                imports: Vec::new(),
+                import_count,
+                export_name: None,
+                exports: Vec::new(),
+                exphash: None,
+                sections_raw_size: 0,
+                sections_md5: String::new(),
+                sections_crc32: String::new(),
+                overlay_offset: 0,
+                overlay_size: 0,
+                overlay_entropy: None,
+                has_signature,
+                authenticode_subjects: Vec::new(),
+                version_info,
+                resources: Vec::new(),
+            }),
+            apk: None,
+            strings: Default::default(),
+            indicators: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fake_ms_unsigned_flags_unknown_ms_exe() {
+        let ti = ThreatIntelStore::new(None);
+        let trace = TiTrace::new();
+        let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
+        let mut res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut res);
+        assert_eq!(res.verdict, "malicious");
+        assert_eq!(res.threat.as_deref(), Some("Trojan.Win32.FakeMS.gen"));
+    }
+
+    #[test]
+    fn fake_ms_unsigned_skips_possible_clean_and_clean() {
+        let ti = ThreatIntelStore::new(None);
+        let trace = TiTrace::new();
+        let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
+
+        let mut pc = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        crate::engine_adapter::mark_possible_clean(&mut pc, "Smart whitelist".into(), "smart_whitelist/tlsh");
+        apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut pc);
+        assert_eq!(pc.verdict, "possible_clean");
+        assert_eq!(pc.threat, None);
+
+        let mut clean = crate::engine_adapter::hash_result("clean", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut clean);
+        assert_eq!(clean.verdict, "clean");
+        assert_eq!(clean.threat, None);
+    }
+
+    #[test]
+    fn fake_ms_unsigned_skips_dll_mui_signed_and_other_vendors() {
+        let ti = ThreatIntelStore::new(None);
+        let trace = TiTrace::new();
+
+        for rep in [
+            sample_pe_report(true, 12, false, Some("Microsoft Corporation")),
+            sample_pe_report(false, 0, false, Some("Microsoft Corporation")),
+            sample_pe_report(false, 12, true, Some("Microsoft Corporation")),
+            sample_pe_report(false, 12, false, Some("Acme Corp")),
+            sample_pe_report(false, 12, false, None),
+        ] {
+            let mut res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+            apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut res);
+            assert_eq!(res.verdict, "unknown");
+        }
+
+        let mut signed_res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        signed_res.signer = Some(crate::threat_intel::SignerSummary {
+            signed: true,
+            ..Default::default()
+        });
+        let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
+        apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut signed_res);
+        assert_eq!(signed_res.verdict, "unknown");
     }
 }

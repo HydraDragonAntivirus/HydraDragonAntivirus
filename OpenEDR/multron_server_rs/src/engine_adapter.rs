@@ -2289,6 +2289,7 @@ pub fn apply_analyst_hit(res: &mut ResultMessage, hit: &crate::analyst_engine::A
         "tlsh_blacklist" => "TLSH blacklist".to_string(),
         "analyst_tlsh" => "Analyst TLSH".to_string(),
         "analyst_imphash" => "Analyst imphash".to_string(),
+        "fake_ms" => "FakeMS heuristic".to_string(),
         e => format!("Analyst {e}"),
     };
     let d = crate::threat_intel::DetectionRef {

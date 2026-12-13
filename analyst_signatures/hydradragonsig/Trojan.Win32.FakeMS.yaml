@@ -1,0 +1,441 @@
+# Trojan.Win32.FakeMS: detects PE EXEs impersonating Microsoft Corporation via
+# stolen/tampered Authenticode certificates (`TRUST_E_BAD_DIGEST`) or unsigned
+# structural/toolchain/typosquat/ML anomalies.
+# Legitimate Windows binaries signed via embedded PKCS#7 or Windows Catalog
+# (`CatRoot`) are already cleared before this layer; any remaining clean
+# unknowns are handled by the post-smart-whitelist (`possible_clean`) gate.
+rules:
+- id: VK-FAKEMS-PEEXE
+  title: 'Helper: PE executable (non-DLL, non-resource-only)'
+  severity: info
+  private: true
+  logic: all
+  conditions:
+  - type: file_type
+    values:
+    - pe
+  - type: native_signature
+    expression: PE and (uint16(uint32(0x3c) + 22) & 0x2000) == 0
+  - type: feature_gte
+    name: pe_import_count
+    value: 1
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-MS-IDENTITY
+  title: 'Helper: Microsoft identity in Authenticode subject or CompanyName'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: authenticode
+    subject_glob: '*Microsoft*'
+  - type: version_info
+    fields:
+      CompanyName: '*Microsoft*'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-MS-COMPANY
+  title: 'Helper: Microsoft CompanyName in RT_VERSION'
+  severity: info
+  private: true
+  conditions:
+  - type: version_info
+    fields:
+      CompanyName: '*Microsoft*'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-PACKER-RWX
+  title: 'Helper: packer, RWX section, or encoded embedded PE'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: packed_pe
+  - type: section_name_regex
+    pattern: '(?i)^(\.themida|\.winlice|\.vmp[0-9]|\.enigma[0-9]?|\.aspack|\.adata|mpress[12]|\.petite|\.nsp[0-2]|\.boom|\.ccg|\.yp|\.maskpe|\.mew|pec2|\.perplex|\.spack|\.svkp|\.taz|\.vlizer|\.y0da|\.packed|upx[0-9]|confuser)'
+  - type: pe_section
+    flags_all:
+    - read
+    - write
+    - execute
+  - type: native_signature
+    expression: any of them
+    atoms:
+    - id: stub_xor
+      value: This program cannot be run in DOS mode
+      ascii: true
+      xor: true
+      xor_min: 1
+      xor_max: 255
+    - id: stub_b64
+      value: This program cannot be run in DOS mode
+      base64: true
+      base64wide: true
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-FOREIGN-TOOLCHAIN
+  title: 'Helper: non-Microsoft compiler or script wrapper artifact'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: string_set
+    min: 1
+    ascii: true
+    wide: true
+    values:
+    - AU3!EA06
+    - PYZ-00.pyz
+    - pyi-runtime-tmpdir
+    - 'Borland\Delphi'
+    - Embarcadero
+    - 'GCC: (GNU)'
+    - libgcc_s_dw2-1.dll
+    - libgcc_s_seh-1.dll
+    - Inno Setup Setup Data
+    - NullsoftInst
+    - nim_program_result
+    - '@nimMain'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-TYPOSQUAT-COMPANY
+  title: 'Helper: misspelled Microsoft CompanyName'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: version_info
+    fields:
+      CompanyName: '*Micros0ft*'
+  - type: version_info
+    fields:
+      CompanyName: '*Mircosoft*'
+  - type: version_info
+    fields:
+      CompanyName: '*Micrsoft*'
+  - type: version_info
+    fields:
+      CompanyName: '*Microsft*'
+  - type: version_info
+    fields:
+      CompanyName: '*Micosoft*'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-FAKE-SYSNAME
+  title: 'Helper: typosquatted Windows system binary InternalName or OriginalFilename'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: version_info
+    fields:
+      InternalName: 'swihost*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'swihost*'
+  - type: version_info
+    fields:
+      InternalName: 'scvhost*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'scvhost*'
+  - type: version_info
+    fields:
+      InternalName: 'svch0st*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'svch0st*'
+  - type: version_info
+    fields:
+      InternalName: 'svhost*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'svhost*'
+  - type: version_info
+    fields:
+      InternalName: 'csrs'
+  - type: version_info
+    fields:
+      OriginalFilename: 'csrs.exe'
+  - type: version_info
+    fields:
+      InternalName: 'lsas'
+  - type: version_info
+    fields:
+      OriginalFilename: 'lsas.exe'
+  - type: version_info
+    fields:
+      InternalName: 'expl0rer*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'expl0rer*'
+  - type: version_info
+    fields:
+      InternalName: 'winl0gon*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'winl0gon*'
+  - type: version_info
+    fields:
+      InternalName: 'taskh0st*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'taskh0st*'
+  - type: version_info
+    fields:
+      InternalName: 'rundl132*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'rundl132*'
+  - type: version_info
+    fields:
+      InternalName: 'spoo1sv*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'spoo1sv*'
+  - type: version_info
+    fields:
+      InternalName: 'msmpeng0*'
+  - type: version_info
+    fields:
+      OriginalFilename: 'msmpeng0*'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-TYPOSQUAT-SYSNAME
+  title: 'Helper: Microsoft CompanyName with typosquatted system binary name'
+  severity: info
+  private: true
+  logic: all
+  conditions:
+  - type: rule_match
+    ids:
+    - VK-FAKEMS-MS-COMPANY
+    - VK-FAKEMS-FAKE-SYSNAME
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-WINOS-ZERO-CHECKSUM
+  title: 'Helper: Windows Operating System ProductName with zero PE CheckSum'
+  severity: info
+  private: true
+  logic: all
+  conditions:
+  - type: version_info
+    fields:
+      ProductName: '*Windows*Operating System*'
+  - type: native_signature
+    expression: PE and uint32(uint32(0x3c) + 88) == 0
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-STRONG-MALWARE
+  title: 'Helper: high-confidence C2, stealer, keylogger, or ransomware artifacts'
+  severity: info
+  private: true
+  logic: any
+  conditions:
+  - type: string_set
+    min: 1
+    nocase: true
+    ascii: true
+    wide: true
+    decoded: true
+    values:
+    - api.telegram.org/bot
+    - discord.com/api/webhooks
+    - discordapp.com/api/webhooks
+    - .ngrok.io
+    - .ngrok-free.app
+    - .trycloudflare.com
+    - .duckdns.org
+    - pastebin.com/raw/
+  - type: string_set
+    min: 2
+    nocase: true
+    ascii: true
+    wide: true
+    decoded: true
+    values:
+    - Login Data
+    - logins.json
+    - key4.db
+    - cookies.sqlite
+    - wallet.dat
+    - Exodus\exodus.wallet
+    - Electrum\wallets
+    - nkbihfbeogaeaoehlefnkodbefgpgknn
+  - type: string_set
+    min: 1
+    nocase: true
+    ascii: true
+    wide: true
+    decoded: true
+    values:
+    - vssadmin delete shadows
+    - vssadmin.exe delete shadows
+    - wbadmin delete catalog
+    - bcdedit /set {default} recoveryenabled no
+  - type: string_set
+    min: 4
+    nocase: true
+    ascii: true
+    wide: true
+    values:
+    - '[ENTER]'
+    - '[BACKSPACE]'
+    - '[CAPSLOCK]'
+    - '[SHIFT]'
+    - '[CTRL]'
+    - '[ALT]'
+    - '[ESC]'
+    - '[DEL]'
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - helper
+
+- id: VK-FAKEMS-TAMPERED-CERT
+  title: 'FakeMS: PE EXE claiming Microsoft identity with tampered Authenticode signature'
+  description: 'Detects PE EXEs with a Microsoft Authenticode subject or CompanyName whose intact PKCS#7 certificate digest does not match the file bytes (stolen or tampered signature).'
+  severity: critical
+  verdict: malware
+  confidence: 98
+  score: 95
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - fakems
+  - masquerading
+  - tampered-signature
+  mitre:
+  - id: T1036.001
+    name: 'Masquerading: Invalid Code Signature'
+    tactic: Defense Evasion
+  - id: T1553.002
+    name: 'Subvert Trust Controls: Code Signing'
+    tactic: Defense Evasion
+  logic: all
+  conditions:
+  - type: rule_match
+    ids:
+    - VK-FAKEMS-PEEXE
+    - VK-FAKEMS-MS-IDENTITY
+  - type: authenticode
+    tampered: true
+
+- id: VK-FAKEMS-UNSIGNED-ANOMALY
+  title: 'FakeMS: unsigned PE EXE impersonating Microsoft with structural or malware anomaly'
+  description: 'Detects unsigned PE EXEs claiming Microsoft CompanyName combined with packers, RWX sections, non-Microsoft toolchains, zero PE checksum on Windows OS ProductName, or malicious C2/stealer/ransomware artifacts.'
+  severity: high
+  verdict: malware
+  confidence: 92
+  score: 90
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - fakems
+  - masquerading
+  - unsigned
+  mitre:
+  - id: T1036.005
+    name: 'Masquerading: Match Legitimate Name or Location'
+    tactic: Defense Evasion
+  logic: all
+  conditions:
+  - type: rule_match
+    ids:
+    - VK-FAKEMS-PEEXE
+    - VK-FAKEMS-MS-COMPANY
+  - type: authenticode
+    signed: false
+  - type: rule_match
+    min: 1
+    ids:
+    - VK-FAKEMS-PACKER-RWX
+    - VK-FAKEMS-FOREIGN-TOOLCHAIN
+    - VK-FAKEMS-WINOS-ZERO-CHECKSUM
+    - VK-FAKEMS-STRONG-MALWARE
+
+- id: VK-FAKEMS-UNSIGNED-TYPOSQUAT
+  title: 'FakeMS: unsigned PE EXE with typosquatted Microsoft identity'
+  description: 'Detects unsigned PE EXEs using misspelled Microsoft CompanyName values or typosquatted Windows system binary names.'
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 92
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - fakems
+  - masquerading
+  - typosquat
+  mitre:
+  - id: T1036.005
+    name: 'Masquerading: Match Legitimate Name or Location'
+    tactic: Defense Evasion
+  logic: all
+  conditions:
+  - type: rule_match
+    ids:
+    - VK-FAKEMS-PEEXE
+  - type: authenticode
+    signed: false
+  - type: rule_match
+    min: 1
+    ids:
+    - VK-FAKEMS-TYPOSQUAT-COMPANY
+    - VK-FAKEMS-TYPOSQUAT-SYSNAME
+
+- id: VK-FAKEMS-UNSIGNED-ML
+  title: 'FakeMS: unsigned PE EXE impersonating Microsoft flagged by PE ML'
+  description: 'Detects unsigned PE EXEs claiming Microsoft CompanyName with elevated PE ML malware probability.'
+  severity: high
+  verdict: malware
+  confidence: 90
+  score: 85
+  family: Trojan.Win32.FakeMS.GEN
+  tags:
+  - analyst
+  - fakems
+  - masquerading
+  - ml
+  mitre:
+  - id: T1036.005
+    name: 'Masquerading: Match Legitimate Name or Location'
+    tactic: Defense Evasion
+  logic: all
+  conditions:
+  - type: rule_match
+    ids:
+    - VK-FAKEMS-PEEXE
+    - VK-FAKEMS-MS-COMPANY
+  - type: authenticode
+    signed: false
+  - type: feature_gte
+    name: ml_pe_probability
+    value: 0.4

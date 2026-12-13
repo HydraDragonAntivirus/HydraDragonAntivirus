@@ -3527,6 +3527,7 @@ fn evaluate_condition(
         }
         RuleCondition::Authenticode {
             signed,
+            tampered,
             subject_glob,
             cert_tbs_any,
             publisher,
@@ -3540,6 +3541,13 @@ fn evaluate_condition(
                 return None;
             }
             let mut why = Vec::new();
+            if let Some(want_tampered) = tampered {
+                let is_tampered = super::pe_extra::signature_tampered(bytes);
+                if is_tampered != *want_tampered {
+                    return None;
+                }
+                why.push(format!("authenticode tampered={is_tampered}"));
+            }
             if let Some(glob) = subject_glob.as_deref().filter(|g| !g.is_empty()) {
                 if !auth.has_certificate {
                     return None;

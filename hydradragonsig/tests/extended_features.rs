@@ -1654,3 +1654,154 @@ rules:
     let json = serde_json::to_value(&report.findings).unwrap();
     assert_eq!(json[0]["references"][0], "https://example.test/report");
 }
+
+fn build_authentihash_pkcs7(cn: &str, sha256_digest: &[u8]) -> Vec<u8> {
+    let oid_cn = der_tlv(0x06, &[0x55, 0x04, 0x03]);
+    let val_cn = der_tlv(0x0C, cn.as_bytes());
+    let mut atv_body = oid_cn;
+    atv_body.extend_from_slice(&val_cn);
+    let rdn = der_tlv(0x31, &der_tlv(0x30, &atv_body));
+    let name = der_tlv(0x30, &rdn);
+
+    let mut tbs_body = Vec::new();
+    tbs_body.extend_from_slice(&der_tlv(0xA0, &der_tlv(0x02, &[2])));
+    tbs_body.extend_from_slice(&der_tlv(0x02, &[1]));
+    tbs_body.extend_from_slice(&der_tlv(0x30, &[]));
+    tbs_body.extend_from_slice(&name);
+    let cert = der_tlv(0x30, &der_tlv(0x30, &tbs_body));
+    let certs = der_tlv(0xA0, &cert);
+
+    // Encapsulated SpcIndirectDataContent holding OID_SPC_INDIRECT_DATA + SHA-256 digest
+    let oid_spc = der_tlv(0x06, &[0x2B, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x04]);
+    let digest_oct = der_tlv(0x04, sha256_digest);
+    let mut spc_body = oid_spc;
+    spc_body.extend_from_slice(&digest_oct);
+    let encap = der_tlv(0x30, &spc_body);
+
+    let mut sd_body = Vec::new();
+    sd_body.extend_from_slice(&der_tlv(0x02, &[1]));
+    sd_body.extend_from_slice(&der_tlv(0x31, &[]));
+    sd_body.extend_from_slice(&encap);
+    sd_body.extend_from_slice(&certs);
+    let signed_data = der_tlv(0x30, &sd_body);
+
+    let mut ci_body = der_tlv(
+        0x06,
+        &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x02],
+    );
+    ci_body.extend_from_slice(&der_tlv(0xA0, &signed_data));
+    der_tlv(0x30, &ci_body)
+}
+
+fn attach_authentihash_cert(unsigned_pe: &[u8], cn: &str) -> Vec<u8> {
+    let hashes = hydradragonsig::rules::pe_extra::ci_image_hashes(unsigned_pe).expect("pe hashes");
+    let digest = hex::decode(&hashes.authentihash_sha256).expect("hex");
+    let pkcs7 = build_authentihash_pkcs7(cn, &digest);
+
+    let mut buf = unsigned_pe.to_vec();
+    let cert_off = buf.len() as u32;
+    let win_cert_len = (8 + pkcs7.len()) as u32;
+    buf.extend_from_slice(&win_cert_len.to_le_bytes());
+    buf.extend_from_slice(&0x0200u16.to_le_bytes());
+    buf.extend_from_slice(&0x0002u16.to_le_bytes());
+    buf.extend_from_slice(&pkcs7);
+
+    let e_lfanew = u32::from_le_bytes(buf[0x3C..0x40].try_into().unwrap()) as usize;
+    let sec_dd = e_lfanew + 24 + 96 + 4 * 8;
+    buf[sec_dd..sec_dd + 4].copy_from_slice(&cert_off.to_le_bytes());
+    buf[sec_dd + 4..sec_dd + 8].copy_from_slice(&win_cert_len.to_le_bytes());
+    buf
+}
+
+#[test]
+fn authenticode_tampered_detection_and_validation() {
+    let base_pe = build_test_pe(true, false, None);
+    let intact = attach_authentihash_cert(&base_pe, "Microsoft Corporation");
+
+    let mut tampered = intact.clone();
+    tampered[0x210] ^= 0xFF;
+
+    let mut tampered_zero_pad = tampered.clone();
+    tampered_zero_pad.extend_from_slice(&[0u8; 4]);
+
+    let mut tampered_overlay = tampered.clone();
+    tampered_overlay.extend_from_slice(&[0x41u8; 64]);
+
+    let mut junk_cert = intact.clone();
+    let e_lfanew = u32::from_le_bytes(junk_cert[0x3C..0x40].try_into().unwrap()) as usize;
+    let sec_dd = e_lfanew + 24 + 96 + 4 * 8;
+    let cert_off = u32::from_le_bytes(junk_cert[sec_dd..sec_dd + 4].try_into().unwrap()) as usize;
+    for b in &mut junk_cert[cert_off + 8..] {
+        *b = 0x5A;
+    }
+
+    let yaml = r#"
+rules:
+  - id: AUTH-TAMPERED
+    title: "Tampered Authenticode"
+    severity: critical
+    verdict: malware
+    conditions:
+      - type: authenticode
+        tampered: true
+  - id: AUTH-INTACT
+    title: "Not tampered"
+    severity: info
+    verdict: clean
+    conditions:
+      - type: authenticode
+        signed: true
+        tampered: false
+"#;
+    let rules = RuleSet::from_yaml_str_strict(yaml).expect("valid rules");
+    let opts = ScanOptions {
+        stop_on_detection: false,
+        ..ScanOptions::default()
+    };
+    let hits = |bytes: &[u8]| -> Vec<String> {
+        scan_bytes(bytes, &rules, &opts)
+            .findings
+            .into_iter()
+            .map(|f| f.rule_id)
+            .collect()
+    };
+
+    assert_eq!(hits(&intact), vec!["AUTH-INTACT"]);
+    assert_eq!(hits(&tampered), vec!["AUTH-TAMPERED"]);
+    assert_eq!(hits(&tampered_zero_pad), vec!["AUTH-TAMPERED"]);
+    assert_eq!(hits(&tampered_overlay), vec!["AUTH-INTACT"]);
+    assert!(hits(&base_pe).is_empty());
+    assert_eq!(hits(&junk_cert), vec!["AUTH-INTACT"]);
+
+    let bad_yaml = r#"
+rules:
+  - id: BAD-AUTH
+    title: "contradictory"
+    severity: low
+    conditions:
+      - type: authenticode
+        signed: false
+        tampered: true
+"#;
+    let bad = RuleSet::from_yaml_str(bad_yaml).expect("parses");
+    assert!(
+        bad.warnings()
+            .iter()
+            .any(|w| w.contains("`signed: false` with `tampered: true` never matches")),
+        "{:?}",
+        bad.warnings()
+    );
+}
+
+#[test]
+fn fakems_rulesets_load_strict_without_warnings() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let analyst_path = manifest_dir.join("../analyst_signatures/hydradragonsig/Trojan.Win32.FakeMS.yaml");
+    let analyst_yaml = std::fs::read_to_string(&analyst_path).expect("read Trojan.Win32.FakeMS.yaml");
+    let analyst_rs = RuleSet::from_yaml_str_strict(&analyst_yaml).expect("strict analyst FakeMS rules");
+    assert!(analyst_rs.warnings().is_empty(), "{:?}", analyst_rs.warnings());
+
+    let builtin_path = manifest_dir.join("src/rules/file_rules.yaml");
+    let builtin_rs = RuleSet::from_yaml_file(&builtin_path).expect("load builtin file_rules.yaml");
+    assert!(builtin_rs.warnings().is_empty(), "{:?}", builtin_rs.warnings());
+}

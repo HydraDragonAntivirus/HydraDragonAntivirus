@@ -203,6 +203,7 @@ pub const CONDITION_KEYS: &[(&str, &[&str])] = &[
         "authenticode",
         &[
             "signed",
+            "tampered",
             "subject_glob",
             "cert_tbs_any",
             "publisher",
@@ -1315,6 +1316,7 @@ fn check_condition(
         }
         RuleCondition::Authenticode {
             signed,
+            tampered,
             subject_glob,
             cert_tbs_any,
             publisher,
@@ -1322,12 +1324,16 @@ fn check_condition(
         } => {
             let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
             if signed.is_none()
+                && tampered.is_none()
                 && blank(subject_glob)
                 && cert_tbs_any.is_empty()
                 && blank(publisher)
                 && blank(oem_id)
             {
-                out.push("authenticode needs `signed`, `subject_glob`, `cert_tbs_any`, `publisher` or `oem_id`".into());
+                out.push("authenticode needs `signed`, `tampered`, `subject_glob`, `cert_tbs_any`, `publisher` or `oem_id`".into());
+            }
+            if *signed == Some(false) && *tampered == Some(true) {
+                out.push("`signed: false` with `tampered: true` never matches".into());
             }
             if *signed == Some(false)
                 && (!cert_tbs_any.is_empty() || !blank(publisher) || !blank(oem_id))

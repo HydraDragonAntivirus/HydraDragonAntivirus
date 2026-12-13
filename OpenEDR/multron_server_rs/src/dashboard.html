@@ -3691,6 +3691,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     packed_pe: { help: "Packer heuristics: UPX* section, several high-entropy or unnamed sections. No parameters.", p: [] },
     pe_subsystem: { help: "Cheap first condition for driver-only rules.", p: [P("values", "la", "values (one per line)", "<code>native</code>, <code>windows_gui</code>, <code>windows_cui</code>, <code>efi_application</code>, ... or a number.", { req: 1 })] },
     authenticode: { help: "Authenticode signature; the signer keys must all hold on one signature.", p: [P("signed", "tri", "signed", "true: carries a WIN_CERTIFICATE; false: unsigned."),
+      P("tampered", "tri", "tampered", "true: intact PKCS#7 signature whose digest does not match the file (TRUST_E_BAD_DIGEST)."),
       P("subject_glob", "s", "subject_glob", "Glob on the certificate subject CN / O / OU."), P("publisher", "s", "publisher", "CN of the signing certificate (case-insensitive)."),
       P("oem_id", "s", "oem_id", "SpcSpOpusInfo program name."), P("cert_tbs_any", "l", "cert_tbs_any (one per line)", "TBS hash of a chain certificate: 40 / 64 / 96 hex.", { re: /^([0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{96})$/, reMsg: "40, 64 or 96 hex characters" })] },
     version_info: { help: "VS_VERSIONINFO checks; every given key must hold.", p: [P("fields", "map", "fields (Key = glob, one per line)", "e.g. <code>CompanyName = *Example*</code>; <code>%NULL%</code> = empty; a leading <code>!</code> negates."),

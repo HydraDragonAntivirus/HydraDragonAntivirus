@@ -909,6 +909,79 @@ pub fn ci_image_hashes(bytes: &[u8]) -> Option<CiImageHashes> {
     Some(out)
 }
 
+/// OID 1.2.840.113549.1.7.2 (PKCS#7 signedData), DER-encoded with its tag and length.
+const OID_SIGNED_DATA: &[u8] = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02";
+/// OID 1.3.6.1.4.1.311.2.1.4 (SPC_INDIRECT_DATA: holds the image digest).
+const OID_SPC_INDIRECT_DATA: &[u8] = b"\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x02\x01\x04";
+
+/// True for an intact embedded PKCS#7 Authenticode signature whose image digest
+/// does not match the PE bytes (`TRUST_E_BAD_DIGEST`).
+///
+/// Deliberately `false` for unsigned PEs, intact self-signed / untrusted /
+/// expired signatures, junk certificate tables without PKCS#7 SignedData +
+/// SpcIndirectDataContent, out-of-bounds certificate tables, and PEs with
+/// non-zero appended data after the certificate table (0..=7 zero alignment
+/// padding bytes are tolerated).
+pub fn signature_tampered(bytes: &[u8]) -> bool {
+    use md5::Md5;
+    use sha2::{Digest, Sha256, Sha384, Sha512};
+
+    let Some(l) = pe_digest_layout(bytes) else {
+        return false;
+    };
+    let Some(se) = l.security_entry else {
+        return false;
+    };
+    let (Some(cert_off), Some(cert_size)) = (rd_u32(bytes, se), rd_u32(bytes, se + 4)) else {
+        return false;
+    };
+    let (cert_off, cert_size) = (cert_off as usize, cert_size as usize);
+    if cert_off == 0 || cert_size < 8 || cert_off < se + 8 {
+        return false;
+    }
+    let Some(cert_end) = cert_off.checked_add(cert_size) else {
+        return false;
+    };
+    if cert_end > bytes.len() {
+        return false;
+    }
+    let tail = &bytes[cert_end..];
+    if !tail.is_empty() && (tail.len() > 7 || !tail.iter().all(|&b| b == 0)) {
+        return false;
+    }
+    let blob = &bytes[cert_off..cert_end];
+    if rd_u16(blob, 4) != Some(0x0200) || rd_u16(blob, 6) != Some(0x0002) || blob.get(8) != Some(&0x30) {
+        return false;
+    }
+    let head = &blob[8..];
+    let has_bytes = |hay: &[u8], needle: &[u8]| !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle);
+    if !has_bytes(&head[..head.len().min(64)], OID_SIGNED_DATA)
+        || !has_bytes(&head[..head.len().min(2048)], OID_SPC_INDIRECT_DATA)
+    {
+        return false;
+    }
+
+    let mut s256 = Sha256::new();
+    let mut s1 = crate::utils::hash::Sha1::new();
+    let mut md5h = Md5::new();
+    let mut s384 = Sha384::new();
+    let mut s512 = Sha512::new();
+    feed_digest_ranges(bytes, &l, cert_off, |part| {
+        s256.update(part);
+        s1.update(part);
+        md5h.update(part);
+        s384.update(part);
+        s512.update(part);
+    });
+
+    let found = has_bytes(blob, &s256.finalize())
+        || has_bytes(blob, &s1.finalize())
+        || has_bytes(blob, &md5h.finalize())
+        || has_bytes(blob, &s384.finalize())
+        || has_bytes(blob, &s512.finalize());
+    !found
+}
+
 /// One Authenticode signature (the primary one or a nested one).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CiSignature {
