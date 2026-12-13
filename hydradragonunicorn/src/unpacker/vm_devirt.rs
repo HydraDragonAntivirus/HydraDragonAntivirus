@@ -4155,7 +4155,7 @@ fn plan_vm_exit(
                     FlagState::Shift {
                         res,
                         width,
-                        cf: base_cf,
+                        cf: _base_cf,
                         of: base_of,
                     } => {
                         flag_vals = vec![*res, cf_final.unwrap()];

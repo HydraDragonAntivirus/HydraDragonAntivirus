@@ -11,6 +11,7 @@ pub mod recipe;
 pub mod upx;
 pub mod vid;
 pub mod vm;
+pub mod vm_concolic;
 pub mod vm_devirt;
 pub mod vm_ir;
 pub mod vmp_rebuild;

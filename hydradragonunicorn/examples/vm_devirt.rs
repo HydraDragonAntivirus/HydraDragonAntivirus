@@ -12,7 +12,8 @@ use hydradragonunicorn::unpacker::engine::{
     ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint, parse_pe_bytes,
 };
 use hydradragonunicorn::unpacker::vm::{DevirtConfig, SectionVmKind, detect_vm_sections};
-use hydradragonunicorn::unpacker::vm_devirt::{BinaryDevirtConfig, devirtualize_pe_bytes};
+use hydradragonunicorn::unpacker::vm_concolic::{ConcolicProbe, ConcolicVerdict};
+use hydradragonunicorn::unpacker::vm_devirt::{BinaryDevirtConfig, PeImageView, devirtualize_pe_bytes};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 fn parse_hex_u64(s: &str) -> Result<u64, String> {
@@ -119,6 +120,7 @@ fn run_binary_devirt(
     out_path: Option<&str>,
     max_entries: usize,
     diagnose_bailouts: bool,
+    concolic: bool,
     max_blocks: Option<usize>,
     max_entry_insns: Option<usize>,
     max_code_growth: Option<usize>,
@@ -162,6 +164,43 @@ fn run_binary_devirt(
         if let Err(e) = fs::write(p, &devirt_pe) {
             eprintln!("Failed to write devirtualized PE {p}: {e}");
             process::exit(1);
+        }
+    }
+
+    // `--concolic`: probe the opaque_in_caller_store entries with randomized
+    // Unicorn contexts and report invariant caller-stack qwords.
+    if concolic {
+        if let Ok(view) = PeImageView::from_pe_bytes(pe_bytes) {
+            let probe = ConcolicProbe::default();
+            println!("
+=== Concolic probe (opaque_in_caller_store entries) ===");
+            for (kind, patch_rva, _bip, reason, _detail) in rep.bailout_samples.iter() {
+                if !reason.starts_with("opaque_in_caller_store") {
+                    continue;
+                }
+                let entry_va = view.image_base + *patch_rva as u64;
+                match probe.probe_entry(&view, entry_va) {
+                    ConcolicVerdict::Invariant(pins) => {
+                        println!(
+                            "  {:?} @ {entry_va:#x}: {} invariant qwords: {}",
+                            kind,
+                            pins.len(),
+                            pins.iter().take(8).map(|(o, v)| format!("{o:#x}={v:#x}")).collect::<Vec<_>>().join(" ")
+                        );
+                    }
+                    ConcolicVerdict::Dynamic(dyns) => {
+                        println!(
+                            "  {:?} @ {entry_va:#x}: dynamic ({} varying slots, e.g. {})",
+                            kind,
+                            dyns.len(),
+                            dyns.iter().take(6).map(|(o, v)| format!("{o:#x}={v:#x}")).collect::<Vec<_>>().join(" ")
+                        );
+                    }
+                    ConcolicVerdict::Unusable(e) => {
+                        println!("  {:?} @ {entry_va:#x}: unusable: {e}", kind);
+                    }
+                }
+            }
         }
     }
 
@@ -392,6 +431,7 @@ fn main() {
     let mut devirt_pe_path: Option<String> = None;
     let mut max_entries: usize = usize::MAX;
     let mut diagnose_bailouts = false;
+    let mut concolic = false;
     let mut max_blocks: Option<usize> = None;
     let mut max_entry_insns: Option<usize> = None;
     let mut max_code_growth: Option<usize> = None;
@@ -433,6 +473,9 @@ fn main() {
             }
             "--diagnose-bailouts" => {
                 diagnose_bailouts = true;
+            }
+            "--concolic" => {
+                concolic = true;
             }
             "--asm" => {
                 i += 1;
@@ -692,6 +735,7 @@ fn main() {
             devirt_pe_path.as_deref(),
             max_entries,
             diagnose_bailouts,
+            concolic,
             max_blocks,
             max_entry_insns,
             max_code_growth,
