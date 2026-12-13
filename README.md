@@ -1,6 +1,6 @@
 # Hydra Dragon Antivirus
 ## WARNING: Highly outdated documenation here but for reference I keep it.
-## Other than OpenEDR, MBRFilter, Sanctum etc. directories are fully deperecated  for performance (so detection rate may decrease also we removed commerical YARA rules).
+## Other than OpenEDR, MBRFilter, Sanctum etc. directories are fully deperecated  for performance (so detection rate may decrease also we removed commerical YARA rules and analyst_signatures may not contain latest rules).
 
 <p align="center">
   <img
