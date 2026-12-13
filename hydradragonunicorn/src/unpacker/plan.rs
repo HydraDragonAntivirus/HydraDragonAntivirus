@@ -345,6 +345,8 @@ mod tests {
     #[test]
     fn the_format_document_example_loads() {
         let doc = include_str!("../../UNPACK_FORMAT.md");
+        // The checkout may carry CRLF line endings: normalize before splitting.
+        let doc = doc.replace("\r\n", "\n");
         let yaml = doc
             .split("```yaml\n")
             .nth(1)

@@ -8457,6 +8457,232 @@ fn function_uses_entry_rflags(func: &LiftedFunction) -> bool {
         .any(|r| expr_contains_node(&func.arena, r, &ExprNode::EntryRflags))
 }
 
+/// One byte range of a caller-stack slot that the lifted code's exit stores.
+/// The slot's remaining bytes are either fully known (constants) or untouched
+/// memory (`And(Opaque, mask)` merges): at run time untouched bytes still hold
+/// what the caller's stack had there, so storing only the parts below
+/// reproduces the original state exactly (the same policy as
+/// `VmExit::temp_stores`' kept-bytes for aligned slots).
+enum PartialVal {
+    /// Fully known bytes: a plain constant.
+    Const(u64),
+    /// Bytes taken from `eval(term) >> shift` (low `n_bytes` bytes).
+    Expr { term: ExprId, shift: u32 },
+}
+
+struct PartialStorePart {
+    /// Byte offset of the range inside the slot's qword.
+    byte_off: u32,
+    /// Width of the range in bytes.
+    n_bytes: u8,
+    val: PartialVal,
+}
+
+/// `(known_zero_bits, known_one_bits)` of `id`'s value (conservative;
+/// unsupported nodes contribute nothing).
+fn known_bits(arena: &ExprArena, id: ExprId) -> (u64, u64) {
+    match arena.get(id) {
+        ExprNode::Const(c) => (!*c, *c),
+        ExprNode::And(l, r) | ExprNode::Or(l, r) => {
+            let (zl, ol) = known_bits(arena, *l);
+            let (zr, or_) = known_bits(arena, *r);
+            if matches!(arena.get(id), ExprNode::And(_, _)) {
+                (zl | zr, ol & or_)
+            } else {
+                (zl & zr, ol | or_)
+            }
+        }
+        ExprNode::Not(l) => {
+            let (z, o) = known_bits(arena, *l);
+            (o, z)
+        }
+        ExprNode::Xor(l, r) => {
+            let (zl, ol) = known_bits(arena, *l);
+            let (zr, or_) = known_bits(arena, *r);
+            ((zl & zr) | (ol & or_), (zl & or_) | (ol & zr))
+        }
+        _ => (0, 0),
+    }
+}
+
+fn byte_mask_u64(n_bytes: usize) -> u64 {
+    if n_bytes >= 8 { u64::MAX } else { (1u64 << (8 * n_bytes)) - 1 }
+}
+
+/// Byte-splits a caller-stack slot value of the shape the VM's partial-width
+/// writes produce: `Or(<known byte exprs>, And(Opaque, mask))` merges. Every
+/// byte not covered by an opaque (untouched-memory) range must be either fully
+/// determined by known bits (a constant) or come from exactly one known leaf
+/// whose evaluation defines it; the others keep their memory. Returns `None`
+/// whenever the shape does not fit: such values keep the old
+/// `opaque_in_caller_store` rejection.
+fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<PartialStorePart>> {
+    let mut terms: Vec<ExprId> = vec![val];
+    let mut leaves: Vec<ExprId> = Vec::new();
+    while let Some(id) = terms.pop() {
+        match arena.get(id) {
+            ExprNode::Or(l, r) => {
+                terms.push(*l);
+                terms.push(*r);
+            }
+            _ => leaves.push(id),
+        }
+    }
+    if leaves.len() == 1 && !matches!(arena.get(val), ExprNode::Or(_, _)) {
+        // A single leaf that is not an And merge carries no untouched-byte
+        // range: it is either fully clean (no need to split) or unshapely.
+        if !matches!(arena.get(val), ExprNode::And(_, _)) {
+            return None;
+        }
+    }
+
+    enum Leaf {
+        Untouched { mask: u64 },
+        Known { id: ExprId, zeros: u64, ones: u64 },
+    }
+    let mut parsed: Vec<Leaf> = Vec::new();
+    for leaf in leaves {
+        if let ExprNode::And(l, r) = arena.get(leaf) {
+            let (cm, op) = match (arena.as_const(*l), arena.as_const(*r)) {
+                (Some(m), _) => (m, *r),
+                (_, Some(m)) => (m, *l),
+                _ => {
+                    let (z, o) = known_bits(arena, leaf);
+                    if arena.contains_opaque(leaf) {
+                        return None;
+                    }
+                    parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
+                    continue;
+                }
+            };
+            if matches!(arena.get(op), ExprNode::Opaque(_)) {
+                parsed.push(Leaf::Untouched { mask: cm });
+            } else {
+                if arena.contains_opaque(leaf) {
+                    return None;
+                }
+                let (z, o) = known_bits(arena, leaf);
+                parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
+            }
+        } else {
+            if arena.contains_opaque(leaf) {
+                return None;
+            }
+            let (z, o) = known_bits(arena, leaf);
+            parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
+        }
+    }
+
+    // Untouched bytes: byte-aligned opaque masks only.
+    let mut untouched: u64 = 0;
+    for leaf in &parsed {
+        if let Leaf::Untouched { mask } = leaf {
+            let tz = mask.trailing_zeros();
+            let ones = mask.count_ones();
+            if ones % 8 != 0 || tz % 8 != 0 || ones == 64 {
+                return None;
+            }
+            untouched |= mask;
+        }
+    }
+
+    // Per byte: constant (all bits known), single contributing expression, or
+    // untouched. Two expression bytes overlapping in one byte are rejected
+    // (the arena is shared, so no Or node can be synthesized here).
+    let mut byte_val: [Option<PartialVal>; 8] = Default::default();
+    for i in 0..8usize {
+        if untouched >> (8 * i) & 1 == 1 {
+            continue; // untouched byte: keeps its memory
+        }
+        let byte_bits = 0xffu64 << (8 * i);
+        let mut zeros = !0u64;
+        let mut ones = 0u64;
+        let mut contribs: Vec<ExprId> = Vec::new();
+        for leaf in &parsed {
+            match leaf {
+                Leaf::Untouched { mask } => {
+                    if mask & byte_bits != 0 {
+                        return None; // byte must not straddle an opaque mask
+                    }
+                }
+                Leaf::Known { id, zeros: z, ones: o } => {
+                    zeros &= z | !byte_bits;
+                    ones |= o & byte_bits;
+                    if z & byte_bits & !o != byte_bits {
+                        // This leaf may set bits in the byte: a contributor.
+                        contribs.push(*id);
+                    }
+                }
+            }
+        }
+        if zeros & byte_bits == byte_bits {
+            byte_val[i] = Some(PartialVal::Const(ones & byte_bits));
+        } else if contribs.len() == 1 {
+            // All other leaves have the byte statically zero (`zeros` covers
+            // it), so the byte is exactly the one contributor's byte.
+            byte_val[i] = Some(PartialVal::Expr { term: contribs[0], shift: 8 * i as u32 });
+        } else {
+            return None;
+        }
+    }
+
+    // Group consecutive constant bytes into the widths the codegen stores;
+    // expression bytes become single-byte stores.
+    let mut parts: Vec<PartialStorePart> = Vec::new();
+    let mut i = 0usize;
+    while i < 8 {
+        match byte_val[i].take() {
+            None => {
+                i += 1;
+            }
+            Some(PartialVal::Const(_)) => {
+                let mut run = 1usize;
+                while i + run < 8 && matches!(byte_val[i + run], Some(PartialVal::Const(_))) {
+                    run += 1;
+                }
+                let mut word = 0u64;
+                for k in 0..run {
+                    if let Some(PartialVal::Const(b)) = byte_val[i + k] {
+                        word |= b;
+                    }
+                }
+                let mut done = 0usize;
+                while done < run {
+                    let left = run - done;
+                    let take = if left >= 8 {
+                        8
+                    } else if left >= 4 {
+                        4
+                    } else if left >= 2 {
+                        2
+                    } else {
+                        1
+                    };
+                    let piece = (word >> (8 * (i + done))) & byte_mask_u64(take);
+                    parts.push(PartialStorePart {
+                        byte_off: (i + done) as u32,
+                        n_bytes: take as u8,
+                        val: PartialVal::Const(piece),
+                    });
+                    done += take;
+                }
+                i += run;
+            }
+            Some(PartialVal::Expr { term, shift }) => {
+                parts.push(PartialStorePart {
+                    byte_off: i as u32,
+                    n_bytes: 1,
+                    val: PartialVal::Expr { term, shift },
+                });
+                i += 1;
+            }
+        }
+    }
+    // `parts` may be empty when every byte is untouched: the store is a no-op
+    // and is dropped (the caller treats that as accepted).
+    Some(parts)
+}
+
 fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Result<(), String> {
     let bitness = view.bitness;
     if let Some(ref b) = func.first_bailout {
@@ -8708,20 +8934,44 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
          -> Result<(), String> {
             check_xmms(final_xmms, stores, all_aliasing, max_ver, max_cr8_ver)?;
             for &(off, val) in pending {
-                if let Err(e) = check_expr_clean(
-                    val,
-                    "caller_store",
-                    stores,
-                    all_aliasing,
-                    max_ver,
-                    max_cr8_ver,
-                ) {
-                    eprintln!(
-                        "opaque_in_caller_store caller_off={off:#x} val={} | err={e} | contains_opaque={} | cond=reject if contains_opaque(val); caller-store off>=final_rsp_delta",
-                        expr_full(&func.arena, val),
-                        func.arena.contains_opaque(val)
-                    );
-                    return Err(e);
+                let accepted = if func.arena.contains_opaque(val) {
+                    // A byte-wise partial write keeps the slot's untouched bytes
+                    // as memory has them (`And(Opaque, mask)`); storing only the
+                    // written byte ranges is exact. Anything else stays rejected.
+                    match split_partial_stack_store(&func.arena, val) {
+                        Some(parts) => parts.iter().all(|p| match p.val {
+                            PartialVal::Const(_) => true,
+                            PartialVal::Expr { term, shift: _ } => check_expr_clean(
+                                term,
+                                "caller_store_part",
+                                stores,
+                                all_aliasing,
+                                max_ver,
+                                max_cr8_ver,
+                            )
+                            .is_ok(),
+                        }),
+                        None => false,
+                    }
+                } else {
+                    true
+                };
+                if !accepted {
+                    if let Err(e) = check_expr_clean(
+                        val,
+                        "caller_store",
+                        stores,
+                        all_aliasing,
+                        max_ver,
+                        max_cr8_ver,
+                    ) {
+                        eprintln!(
+                            "opaque_in_caller_store caller_off={off:#x} val={} | err={e} | contains_opaque={} | cond=reject if contains_opaque(val); caller-store off>=final_rsp_delta",
+                            expr_full(&func.arena, val),
+                            func.arena.contains_opaque(val)
+                        );
+                        return Err(e);
+                    }
                 }
             }
             for r in &ArchReg::ALL[..reg_limit] {
@@ -10656,6 +10906,9 @@ fn precompute_shared(
         .saturating_sub(ctx.spills.len());
     let mut picked: Vec<(ExprId, u64)> = shared_subexprs(ctx, roots)
         .into_iter()
+        // Opaque-containing expressions cannot be materialized: leave them to
+        // the narrow-store byte-split path in the pending-store emission.
+        .filter(|&(id, _)| !ctx.arena.contains_opaque(id))
         .filter(|&(id, _)| ctx.spill_free || !expr_uses_spill(ctx.arena, ctx.bitness, id))
         .collect();
     if picked.len() > room {
@@ -11330,10 +11583,34 @@ fn emit_block_outputs_and_jump(
         }
     }
 
+    // Byte-split partial caller-frame writes (`And(Opaque, mask)` = untouched
+    // bytes that keep their memory). Part terms become the precompute roots so
+    // their loads read memory BEFORE any store overwrites it.
+    let mut splits: HashMap<ExprId, Vec<PartialStorePart>> = HashMap::new();
+    for &(_, v) in pending_caller_stores {
+        if ctx.arena.contains_opaque(v) {
+            if let Some(parts) = split_partial_stack_store(ctx.arena, v) {
+                splits.insert(v, parts);
+            }
+        }
+    }
+
     // Memory effects first, in program order: loads that a later write could change
     // are read before it (see `emit_block_effects`). Then the caller-frame slots, which
     // hold the final values (an effect writing the same slot comes before them).
-    let mut later: Vec<ExprId> = pending_caller_stores.iter().map(|&(_, v)| v).collect();
+    let mut later: Vec<ExprId> = pending_caller_stores
+        .iter()
+        .flat_map(|&(_, v)| match splits.get(&v) {
+            Some(parts) => parts
+                .iter()
+                .filter_map(|p| match p.val {
+                    PartialVal::Expr { term, shift: _ } => Some(term),
+                    PartialVal::Const(_) => None,
+                })
+                .collect::<Vec<_>>(),
+            None => vec![v],
+        })
+        .collect();
     later.extend(modified.iter().map(|&(_, e)| e));
     for &(_, (lo, hi)) in &modified_xmms {
         later.extend([lo, hi]);
@@ -11454,25 +11731,68 @@ fn emit_block_outputs_and_jump(
         let rel = i64::from(
             i32::try_from(ctx.rsp_depth + off).map_err(|_| "caller_slot_disp".to_string())?,
         );
-        let m = mem_disp(ctx.bitness, ArchReg::Rsp, rel, word_bytes as u8);
-        if ctx.bitness == 64 && !ctx.spills.contains_key(&val) && !ctx.pinned.contains_key(&val) {
-            // A constant, or an input register that still holds it: one store.
-            match ctx.arena.get(val) {
-                ExprNode::Const(c) if i32::try_from(*c as i64).is_ok() => {
-                    a.mov(m, *c as i64 as i32).map_err(|e| e.to_string())?;
-                    continue;
+        // Byte-split partial write: store only the bytes the lifted code
+        // wrote; untouched bytes keep their memory (`VmExit::temp_stores`'s
+        // kept-bytes policy, for caller-frame slots). The part terms were
+        // precomputed (spilled) above, so their loads see pre-store memory.
+        if let Some(parts) = splits.get(&val) {
+            for p in parts {
+                match &p.val {
+                    PartialVal::Const(c) => {
+                        if p.n_bytes == 8 && i32::try_from(*c as i64).is_ok() {
+                            let m = mem_disp(
+                                ctx.bitness,
+                                ArchReg::Rsp,
+                                rel + p.byte_off as i64,
+                                8,
+                            );
+                            a.mov(m, *c as i64 as i32).map_err(|e| e.to_string())?;
+                        } else {
+                            a.mov(to_asm64(w0), *c).map_err(|e| e.to_string())?;
+                            let m = mem_disp(
+                                ctx.bitness,
+                                ArchReg::Rsp,
+                                rel + p.byte_off as i64,
+                                p.n_bytes,
+                            );
+                            ctx.emit_store_to_mem(a, m, w0, p.n_bytes)?;
+                        }
+                    }
+                    PartialVal::Expr { term, shift } => {
+                        ctx.eval_expr_into(a, *term, w0, w2)?;
+                        if *shift > 0 {
+                            a.shr(to_asm64(w0), *shift).map_err(|e| e.to_string())?;
+                        }
+                        let m = mem_disp(
+                            ctx.bitness,
+                            ArchReg::Rsp,
+                            rel + p.byte_off as i64,
+                            p.n_bytes,
+                        );
+                        ctx.emit_store_to_mem(a, m, w0, p.n_bytes)?;
+                    }
                 }
-                ExprNode::RegIn(r)
-                    if *r != ArchReg::Rsp
-                        && !ctx.saved_regs.contains_key(r)
-                        && !ctx.scratch.contains(r) =>
-                {
-                    ctx.emit_store_to_mem(a, m, *r, 8)?;
-                    continue;
-                }
-                _ => {}
             }
+            continue;
         }
+        // A constant, or an input register that still holds it: one store.
+        let m = mem_disp(ctx.bitness, ArchReg::Rsp, rel, word_bytes as u8);
+        match ctx.arena.get(val) {
+            ExprNode::Const(c) if i32::try_from(*c as i64).is_ok() => {
+                a.mov(m, *c as i64 as i32).map_err(|e| e.to_string())?;
+                continue;
+            }
+            ExprNode::RegIn(r)
+                if *r != ArchReg::Rsp
+                    && !ctx.saved_regs.contains_key(r)
+                    && !ctx.scratch.contains(r) =>
+            {
+                ctx.emit_store_to_mem(a, m, *r, 8)?;
+                continue;
+            }
+            _ => {}
+        }
+        let m = mem_disp(ctx.bitness, ArchReg::Rsp, rel, word_bytes as u8);
         ctx.eval_expr_into(a, val, w0, w2)?;
         ctx.emit_store_to_mem(a, m, w0, word_bytes as u8)?;
     }
