@@ -1672,7 +1672,9 @@ fn flow_bits_for(key: Option<&str>) -> Option<HashSet<String>> {
     let key = key?;
     let mut states = flow_states().write().unwrap();
     let now = Instant::now();
-    let entry = states.get_mut(key).filter(|e| now.duration_since(e.last_seen) < FLOW_TTL);
+    let entry = states
+        .get_mut(key)
+        .filter(|e| now.duration_since(e.last_seen) < FLOW_TTL);
     match entry {
         Some(e) => {
             e.last_seen = now;
@@ -1844,18 +1846,10 @@ pub fn evaluate_in_index(
         // Flowbit preconditions: without per-connection state the rule would
         // be a false-positive factory, so gate every candidate on it.
         if let Some(ref bits) = flow_bits {
-            if rule
-                .flowbit_isset
-                .iter()
-                .any(|f| !bits.contains(f))
-            {
+            if rule.flowbit_isset.iter().any(|f| !bits.contains(f)) {
                 continue;
             }
-            if rule
-                .flowbit_isnotset
-                .iter()
-                .any(|f| bits.contains(f))
-            {
+            if rule.flowbit_isnotset.iter().any(|f| bits.contains(f)) {
                 continue;
             }
         } else if !rule.flowbit_isset.is_empty() || !rule.flowbit_isnotset.is_empty() {
