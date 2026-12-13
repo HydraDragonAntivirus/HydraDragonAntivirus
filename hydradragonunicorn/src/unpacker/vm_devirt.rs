@@ -3945,6 +3945,9 @@ fn plan_vm_exit(
         Some((StackSpace::AlignedScratch(k), off)) => (Some(k), off),
         None => {
             _trace("rsp_not_offset");
+            if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                eprintln!("[rsp_not_offset] @{va:#x} rsp={}", expr_brief(arena, state.regs[ArchReg::Rsp.idx()], 0));
+            }
             return None;
         }
     };
@@ -7324,24 +7327,14 @@ fn lift_vm_entry_cfg_inner(
                                 // for a carry-in of 1 and r == lhs.
                                 let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
                                 else {
-                                    let res = arena.opaque();
-                                    if !write_operand(
-                                        &mut state,
-                                        &mut arena,
-                                        &mut effects,
-                                        view.bitness,
-                                        &ins,
-                                        next_ip,
-                                        0,
-                                        res,
-                                    ) {
-                                        break exit_to_vm_or_bailout(
-                                            cfg, &state, &mut arena, view, cur_ip,
-                                            "adc_write".into(),
-                                        );
-                                    }
-                                    state.set_flags(FlagState::Unknown);
-                                    continue;
+                                    // Carry unknown: the result would be an
+                                    // opaque, and a memory destination must
+                                    // store a materializable value. Exit to
+                                    // the VM so it runs the `adc` natively.
+                                    break exit_to_vm_or_bailout(
+                                        cfg, &state, &mut arena, view, cur_ip,
+                                        "adc_cf_unknown".into(),
+                                    );
                                 };
                                 let zl = arena.zext_mask(lhs, w);
                                 let zrh = arena.zext_mask(rhs, w);
@@ -7473,24 +7466,12 @@ fn lift_vm_entry_cfg_inner(
                                 // borrow out exactly.
                                 let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
                                 else {
-                                    let res = arena.opaque();
-                                    if !write_operand(
-                                        &mut state,
-                                        &mut arena,
-                                        &mut effects,
-                                        view.bitness,
-                                        &ins,
-                                        next_ip,
-                                        0,
-                                        res,
-                                    ) {
-                                        break exit_to_vm_or_bailout(
-                                            cfg, &state, &mut arena, view, cur_ip,
-                                            "sbb_write".into(),
-                                        );
-                                    }
-                                    state.set_flags(FlagState::Unknown);
-                                    continue;
+                                    // Borrow unknown: exit instead of writing
+                                    // an unmaterializable opaque (see `adc`).
+                                    break exit_to_vm_or_bailout(
+                                        cfg, &state, &mut arena, view, cur_ip,
+                                        "sbb_cf_unknown".into(),
+                                    );
                                 };
                                 let zl = arena.zext_mask(lhs, w);
                                 let zrh = arena.zext_mask(rhs, w);

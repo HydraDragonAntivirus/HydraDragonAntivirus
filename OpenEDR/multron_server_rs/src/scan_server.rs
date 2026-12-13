@@ -5670,12 +5670,36 @@ mod tests {
         }
     }
 
+    fn sample_result(verdict: &str) -> ResultMessage {
+        ResultMessage {
+            r#type: "result".to_string(),
+            id: 0,
+            timestamp: None,
+            ecs: None,
+            event: None,
+            file: None,
+            antivirus: Some(serde_json::json!({ "verdict": verdict })),
+            threat_indicator: None,
+            rule: None,
+            verdict: verdict.to_string(),
+            threat: None,
+            detail: None,
+            score: 0.0,
+            sha256: "a".repeat(64),
+            scan_ms: 0,
+            source: "scan".to_string(),
+            extracted_objects: Vec::new(),
+            signer: None,
+            detections: Vec::new(),
+        }
+    }
+
     #[test]
     fn fake_ms_unsigned_flags_unknown_ms_exe() {
         let ti = ThreatIntelStore::new(None);
         let trace = TiTrace::new();
         let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
-        let mut res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        let mut res = sample_result("unknown");
         apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut res);
         assert_eq!(res.verdict, "malicious");
         assert_eq!(res.threat.as_deref(), Some("Trojan.Win32.FakeMS.gen"));
@@ -5687,13 +5711,13 @@ mod tests {
         let trace = TiTrace::new();
         let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
 
-        let mut pc = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        let mut pc = sample_result("unknown");
         crate::engine_adapter::mark_possible_clean(&mut pc, "Smart whitelist".into(), "smart_whitelist/tlsh");
         apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut pc);
         assert_eq!(pc.verdict, "possible_clean");
         assert_eq!(pc.threat, None);
 
-        let mut clean = crate::engine_adapter::hash_result("clean", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        let mut clean = sample_result("clean");
         apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut clean);
         assert_eq!(clean.verdict, "clean");
         assert_eq!(clean.threat, None);
@@ -5711,12 +5735,12 @@ mod tests {
             sample_pe_report(false, 12, false, Some("Acme Corp")),
             sample_pe_report(false, 12, false, None),
         ] {
-            let mut res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+            let mut res = sample_result("unknown");
             apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut res);
             assert_eq!(res.verdict, "unknown");
         }
 
-        let mut signed_res = crate::engine_adapter::hash_result("unknown", None, "sample.exe", 0.0, &"a".repeat(64), "scan");
+        let mut signed_res = sample_result("unknown");
         signed_res.signer = Some(crate::threat_intel::SignerSummary {
             signed: true,
             ..Default::default()

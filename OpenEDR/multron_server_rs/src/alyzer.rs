@@ -18,6 +18,8 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use hydradragonunicorn::unpacker::vm_devirt::BinaryDevirtConfig;
+
 use crate::dashboard::AppState;
 
 const MAX_DOCS: usize = 16;
@@ -626,11 +628,94 @@ pub async fn handle_unpack(State(app): State<Arc<AppState>>, Json(b): Json<Token
 /// that is still going when it expires finishes on its own thread and is dropped.
 const DEVIRT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// Optional lifter budgets for `handle_devirt` (analyzer-only settings: they tune
+/// how far the symbolic lift may go, never what is sound — a lifted function is
+/// always validated the same way). Every field is optional; missing ones keep the
+/// lifter's own defaults (`BinaryDevirtConfig::default`).
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct DevirtConfigIn {
+    /// Cap on discovered entries lifted per run.
+    max_entries: Option<usize>,
+    /// Blocks per entry.
+    max_blocks_per_entry: Option<usize>,
+    /// Instructions per basic block.
+    max_insns_per_block: Option<usize>,
+    /// Total instructions per entry.
+    max_total_insns_per_entry: Option<usize>,
+    /// Inlining depth for nested calls/jumps.
+    max_inline_depth: Option<usize>,
+    /// A replaced VM enter must cover at least this many VM instructions.
+    min_vm_insns_replaced: Option<usize>,
+    /// Recompiled size cap, in percent of the VM code it replaces.
+    max_code_growth_percent: Option<usize>,
+    /// Let partial lifts hand control back to the VM (default on; off = only
+    /// fully native functions are patched).
+    allow_vm_exits: Option<bool>,
+    /// Include per-entry diagnostics in the report.
+    collect_diagnostics: Option<bool>,
+    /// Rebuild a directly runnable PE.
+    rebuild_runnable_pe: Option<bool>,
+}
+
+impl DevirtConfigIn {
+    fn apply(self, c: &mut BinaryDevirtConfig) {
+        const fn clamp(v: usize, lo: usize, hi: usize) -> usize {
+            if v < lo {
+                lo
+            } else if v > hi {
+                hi
+            } else {
+                v
+            }
+        }
+        if let Some(v) = self.max_entries {
+            c.max_entries = clamp(v, 1, 100_000);
+        }
+        if let Some(v) = self.max_blocks_per_entry {
+            c.max_blocks_per_entry = clamp(v, 1, 4_096);
+        }
+        if let Some(v) = self.max_insns_per_block {
+            c.max_insns_per_block = clamp(v, 1, 100_000);
+        }
+        if let Some(v) = self.max_total_insns_per_entry {
+            c.max_total_insns_per_entry = clamp(v, 1, 1_000_000);
+        }
+        if let Some(v) = self.max_inline_depth {
+            c.max_inline_depth = clamp(v, 0, 100_000);
+        }
+        if let Some(v) = self.min_vm_insns_replaced {
+            c.min_vm_insns_replaced = clamp(v, 0, 10_000);
+        }
+        if let Some(v) = self.max_code_growth_percent {
+            c.max_code_growth_percent = clamp(v, 100, 1_000_000);
+        }
+        if let Some(v) = self.allow_vm_exits {
+            c.allow_vm_exits = v;
+        }
+        if let Some(v) = self.collect_diagnostics {
+            c.collect_diagnostics = v;
+        }
+        if let Some(v) = self.rebuild_runnable_pe {
+            c.rebuild_runnable_pe = v;
+        }
+    }
+}
+
+/// Body of the devirt endpoint: the open document token plus optional lifter
+/// budgets. `{ token }` alone stays valid (defaults).
+#[derive(Deserialize)]
+pub struct DevirtBody {
+    token: String,
+    #[serde(default)]
+    config: Option<DevirtConfigIn>,
+}
+
 /// VM devirtualizer (hydradragonunicorn `vm_devirt`): finds the VM entries, lifts each
 /// one symbolically, recompiles the verified ones into a `.devirt` section and patches
 /// their call sites. The rebuilt PE opens as a new document; the lifter's report
 /// (coverage, bailout reasons, patched sites) comes back with it as `devirt`.
-pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<TokenBody>) -> Response {
+pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<DevirtBody>) -> Response {  // budget controls
     let Some((name, data)) = doc(&b.token) else {
         return err(
             StatusCode::NOT_FOUND,
@@ -644,6 +729,21 @@ pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<Token
         );
     }
     let started = std::time::Instant::now();
+    let mut cfg = BinaryDevirtConfig::default();
+    if let Some(o) = b.config {
+        o.apply(&mut cfg);
+    }
+    let budget = format!(
+        "growth<={}% blocks<={} insns/block<={} total<={} depth<={} min_vm_insns>={} exits={}",
+        cfg.max_code_growth_percent,
+        cfg.max_blocks_per_entry,
+        cfg.max_insns_per_block,
+        cfg.max_total_insns_per_entry,
+        cfg.max_inline_depth,
+        cfg.min_vm_insns_replaced,
+        if cfg.allow_vm_exits { "on" } else { "off" },
+    );
+    let budget_in_thread = budget.clone();
     type DevirtOut = Result<(Vec<u8>, serde_json::Value), String>;
     let (tx, rx) = tokio::sync::oneshot::channel::<DevirtOut>();
     // Deep symbolic expressions recurse: the same big stack as the emulator thread.
@@ -651,13 +751,14 @@ pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<Token
         .name("alyzer-devirt".into())
         .stack_size(256 * 1024 * 1024)
         .spawn(move || {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> DevirtOut {
-                use hydradragonunicorn::unpacker::vm_devirt::{
-                    BinaryDevirtConfig, devirtualize_pe_bytes,
-                };
-                let (rebuilt, report) = devirtualize_pe_bytes(&data, BinaryDevirtConfig::default())
-                    .map_err(|e| format!("devirtualization failed: {e}"))?;
-                let report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> DevirtOut {
+                use hydradragonunicorn::unpacker::vm_devirt::devirtualize_pe_bytes;
+                let (rebuilt, report) =
+                    devirtualize_pe_bytes(&data, cfg).map_err(|e| format!("devirtualization failed: {e}"))?;
+                let mut report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+                if let serde_json::Value::Object(map) = &mut report {
+                    map.insert("budget".into(), serde_json::json!(budget_in_thread));
+                }
                 Ok((rebuilt, report))
             }))
             .unwrap_or_else(|_| Err("the devirtualizer crashed on this file".into()));
@@ -689,7 +790,7 @@ pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<Token
         // each entry bailed out.
         return Json(serde_json::json!({
             "ok": false,
-            "message": format!("No VM entry devirtualized ({ms} ms)."),
+            "message": format!("No VM entry devirtualized ({ms} ms). {budget}"),  // clone before move
             "devirt": report,
         }))
         .into_response();

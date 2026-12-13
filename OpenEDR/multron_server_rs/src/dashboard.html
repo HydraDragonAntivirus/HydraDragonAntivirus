@@ -1209,10 +1209,24 @@
         <button class="ghost" id="vaImphash" disabled title="Make an analyst imphash signature from this PE (Signature room)">Imphash signature</button>
         <button class="ghost" id="vaUnpack" disabled title="Runs the PE in the engine's Unicorn emulator and opens the memory image">Unpack (Unicorn)</button>
         <button class="ghost" id="vaDevirt" disabled title="VM devirtualizer (hydradragonunicorn): lifts the VM entries symbolically, recompiles the verified ones into a .devirt section and opens the rebuilt PE with the lifter's report">Devirtualize</button>
+        <button class="ghost" id="vaDevirtCfgBtn" disabled title="Adjust the lifter budgets (analysis only — these tune how far the lift goes, never what is sound)">Budget…</button>
         <button class="ghost" id="vaExport" disabled title="Saves the open file as it is now (Unicorn memory image, file extracted from an archive, …) to alyzer_saved\ next to the server">Save copy</button>
         <button class="ghost" id="vaDownload" disabled title="Downloads the open file through the browser (runnable extensions get .bin appended)">Download</button>
       </div>
       <div id="vaDevirtRes" hidden style="margin:4px 0 8px"></div>
+      <details id="vaDevirtCfg" hidden style="margin:4px 0 8px" class="card">
+        <summary><b>Lifter budgets</b> — analysis-only tuning; empty = lifter default. Raise to buy coverage, lower for smaller output.</summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px">
+          <label>Max growth %<input id="vaCfgGrowth" type="number" min="100" placeholder="400" title="Recompiled size cap, in percent of the VM code replaced. The main lever: code_growth_limit bailouts clear here first."></label>
+          <label>Blocks / entry<input id="vaCfgBlocks" type="number" min="1" placeholder="64"></label>
+          <label>Insns / block<input id="vaCfgInsnsBlock" type="number" min="1" placeholder="4000"></label>
+          <label>Total insns / entry<input id="vaCfgInsnsTotal" type="number" min="1" placeholder="25000"></label>
+          <label>Inline depth<input id="vaCfgDepth" type="number" min="0" placeholder="512"></label>
+          <label>Min VM insns<input id="vaCfgMinVm" type="number" min="0" placeholder="8" title="A replaced VM enter must cover at least this many VM instructions. 0 = lift every stub, however small."></label>
+          <label>Max entries<input id="vaCfgMaxEntries" type="number" min="1" placeholder="unlimited"></label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px"><input id="vaCfgExits" type="checkbox" checked style="width:auto"> Allow VM exits (partial lifts)</label>
+        </div>
+      </details>
       <div class="hint" id="vaMsg" style="margin:4px 0 8px">Opens a kept upload or any file on this server: hashes, PE headers, sections with entropy, imports / exports, strings, indicators, a disassembler (x86 / x64, ARM, Thumb, ARM64 for PE, ELF, Mach-O and raw code, with import names), the scanner's own decompiler, archive extractor and Unicorn unpacker, and a hex editor. The original file is never changed; edits are saved as a copy in <code>alyzer_edited\</code>.</div>
       <div id="vaBody" hidden>
         <div class="va-title" id="vaTitle"></div>
@@ -5123,6 +5137,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     $("vaFp").disabled = !d.engine_detail;
     $("vaUnpack").disabled = !r.pe;
     $("vaDevirt").disabled = !r.pe;
+    $("vaDevirtCfgBtn").disabled = !r.pe;
     devirtShow(d.devirt, d.devirt_ms);
     $("vaExport").disabled = false;
     $("vaDownload").disabled = false;
@@ -5424,6 +5439,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       ["Opaque branches folded", n(rep.opaque_branches_folded)],
       [".devirt section", rep.devirt_section_rva != null ? `RVA ${hx(rep.devirt_section_rva)}, ${n(rep.devirt_section_size)} bytes` : "—"],
       ["Arch / time", `${rep.is_64 ? "x64" : "x86"}${ms != null ? ` · ${n(ms)} ms` : ""}`],
+      ...(rep.budget ? [["Budgets", String(rep.budget)]] : []),
     ];
     const bail = (rep.bailout_reasons || []).slice().sort((a, b) => b[1] - a[1]);
     const sites = rep.patched_sites || [];
@@ -5445,12 +5461,31 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     showSub("Disasm");
     disGo((base + Number(a.dataset.devirtRva)).toString(16).toUpperCase());
   });
+  // Budget panel: numbers left empty fall back to the lifter's own defaults
+  // server-side, so the panel only ever sends what the analyst actually set.
+  function devirtConfigFromUi() {
+    const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+    const cfg = {};
+    const map = [
+      ["vaCfgGrowth", "max_code_growth_percent"],
+      ["vaCfgBlocks", "max_blocks_per_entry"],
+      ["vaCfgInsnsBlock", "max_insns_per_block"],
+      ["vaCfgInsnsTotal", "max_total_insns_per_entry"],
+      ["vaCfgDepth", "max_inline_depth"],
+      ["vaCfgMinVm", "min_vm_insns_replaced"],
+      ["vaCfgMaxEntries", "max_entries"],
+    ];
+    for (const [id, key] of map) { const v = num(id); if (v != null && !Number.isNaN(v)) cfg[key] = v; }
+    if (!$("vaCfgExits").checked) cfg.allow_vm_exits = false;
+    return Object.keys(cfg).length ? cfg : null;
+  }
+  $("vaDevirtCfgBtn").onclick = () => { const d = $("vaDevirtCfg"); d.hidden = !d.hidden; };
   $("vaDevirt").onclick = async () => {
     if (!doc) return;
     if (hasEdits() && !confirm("Discard the unsaved hex edits of the current file?")) return;
     $("vaDevirt").disabled = true; msg("Devirtualizing… (symbolic lifting can take minutes)");
     try {
-      const r = await api("/api/alyzer/devirt", { token: doc.token });
+      const r = await api("/api/alyzer/devirt", { token: doc.token, config: devirtConfigFromUi() });
       if (r.ok === false) { devirtShow(r.devirt); msg(r.message || "Nothing devirtualized."); $("vaDevirt").disabled = false; return; }
       setDoc(r); msg(`Devirtualized: ${r.source}`); refreshDocs();
     } catch (e) { msg(e.message, true); $("vaDevirt").disabled = false; }
