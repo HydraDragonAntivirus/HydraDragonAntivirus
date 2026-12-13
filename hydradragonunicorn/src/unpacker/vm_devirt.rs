@@ -1513,6 +1513,11 @@ pub struct VmExit {
     /// Final RSP: `bases[i] + final_off`, or `entry + final_off` for `None`.
     pub final_base: Option<u32>,
     pub final_off: i64,
+    /// A dynamic final RSP the lift deferred (e.g. `mov esp, eax`): the machine
+    /// RSP stayed at the static frame, and this pending slot holds the final
+    /// RSP value, materialized with the other temps. `None` = the static form
+    /// above.
+    pub final_rsp_expr: Option<i64>,
     /// Status flags to recreate; `None` when the code at the target overwrites them
     /// before reading any.
     pub flags: Option<FlagsReplay>,
@@ -1563,6 +1568,13 @@ pub enum FlagsReplay {
     },
     /// `push a; popfq`: the flags are still the entry ones, `a` holds the saved RFLAGS.
     Popf { a: i64 },
+    /// Synthesize an RFLAGS image whose status bits come from exact 0/1
+    /// slots (`ShiftSel`'s ZF/SF, `CarryExpr`'s CF); every other bit keeps
+    /// the live flags. Bit indexes: CF = 0, ZF = 6, SF = 7.
+    Bits {
+        a: (u8, i64),
+        b: Option<(u8, i64)>,
+    },
 }
 
 impl FlagsReplay {
@@ -2047,6 +2059,13 @@ enum FlagState {
     /// which comes from an in-stub `EffectOut` inheriting the frame's entry system bits).
     PoppedRflags(ExprId),
     CarryExpr(ExprId),
+    /// `imul` / `mul`-style: `CF` = `OF` = this exact 0/1 expression; the
+    /// other status bits are architecturally undefined (any value is sound).
+    CarryOfExpr(ExprId),
+    /// Variable-count shift / `shld` / `shrd`: `ZF`/`SF` are exact selects on
+    /// the count (`cnt == 0` keeps the previous flags). `CF`/`OF` are not
+    /// modeled: conditions on them return `None` (a jcc bails, which is sound).
+    ShiftSel { zf: ExprId, sf: ExprId },
 }
 
 #[derive(Debug, Clone)]
@@ -2275,6 +2294,12 @@ impl SymState {
 
     #[inline]
     fn set_flags(&mut self, flags: FlagState) {
+        if std::env::var("HYDRADRAGON_DEBUG_FLAGS").is_ok()
+            && matches!(flags, FlagState::Unknown)
+            && !matches!(self.flags, FlagState::Unknown)
+        {
+            eprintln!("[flags->Unknown] at {:?}", std::backtrace::Backtrace::force_capture());
+        }
         self.flags = flags;
         self.known_rflags_bits = None;
     }
@@ -2758,6 +2783,18 @@ impl SymState {
             FlagState::CarryExpr(bit) => match cc {
                 ConditionCode::b => Some(*bit),
                 ConditionCode::ae => Some(arena.xor_const(*bit, 1)),
+                _ => None,
+            },
+            FlagState::ShiftSel { zf, sf } => match cc {
+                ConditionCode::e => Some(*zf),
+                ConditionCode::ne => Some(arena.xor_const(*zf, 1)),
+                ConditionCode::s => Some(*sf),
+                ConditionCode::ns => Some(arena.xor_const(*sf, 1)),
+                _ => None,
+            },
+            FlagState::CarryOfExpr(bit) => match cc {
+                ConditionCode::b | ConditionCode::o => Some(*bit),
+                ConditionCode::ae | ConditionCode::no => Some(arena.xor_const(*bit, 1)),
                 _ => None,
             },
             FlagState::Entry => {
@@ -3940,16 +3977,32 @@ fn plan_vm_exit(
     if view.bitness != 64 || !view.is_executable_va(va) {
         return None;
     }
-    let (final_base, final_off) = match arena.as_stack_offset(state.regs[ArchReg::Rsp.idx()]) {
+    let rsp_expr = state.regs[ArchReg::Rsp.idx()];
+    let (final_base, final_off) = match arena.as_stack_offset(rsp_expr) {
         Some((StackSpace::CallerStack, off)) => (None, off),
         Some((StackSpace::AlignedScratch(k), off)) => (Some(k), off),
         None => {
-            _trace("rsp_not_offset");
+            // A dynamic RSP the codegen deferred (`mov esp, eax` - the
+            // machine RSP is still the static frame): the final RSP is the
+            // value of this expression, materialized with the other temps.
             if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                eprintln!("[rsp_not_offset] @{va:#x} rsp={}", expr_brief(arena, state.regs[ArchReg::Rsp.idx()], 0));
+                eprintln!("[rsp_not_offset] @{va:#x} rsp={}", expr_brief(arena, rsp_expr, 0));
             }
-            return None;
+            if !state.aligned_defs.is_empty() || state.aligned_dyn.iter().any(|d| d.is_some()) {
+                _trace("rsp_expr_with_bases");
+                return None;
+            }
+            if !expr_is_pure_arith(arena, rsp_expr) {
+                _trace("rsp_expr_impure");
+                return None;
+            }
+            (None, 0)
         }
+    };
+    let final_rsp_expr = if matches!(arena.as_stack_offset(rsp_expr), None) {
+        Some(rsp_expr)
+    } else {
+        None
     };
     let bases = state.aligned_defs.clone();
     if bases.len() != state.next_aligned_id as usize
@@ -4065,6 +4118,9 @@ fn plan_vm_exit(
             cf: Option<ExprId>,
             of: Option<ExprId>,
         },
+        /// Push an RFLAGS image with these status bits taken from the plan's
+        /// values (0/1 expressions): `(bit index, flag value index)`.
+        Bits(Vec<(u8, usize)>),
         Popf,
     }
     let mut flag_vals: Vec<ExprId>;
@@ -4239,11 +4295,34 @@ fn plan_vm_exit(
                             of: Some(ofv),
                         });
                     }
-                    _ => {
+                    FlagState::CarryOfExpr(base_bit) => {
+                        // Undefined ZF/SF/PF; CF from the override, OF from
+                        // the override or the base's CF=OF bit.
+                        let cf = cf_final.unwrap();
+                        let ofv = of_explicit.unwrap_or(*base_bit);
+                        flag_vals = vec![cf, ofv];
+                        flags_kind = Some(FlagPlan::Bits(vec![(0, 0), (11, 1)]));
+                    }
+                    other => {
                         _trace("override_base");
+                        if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                            eprintln!("[flags_kind] override base={other:?}");
+                        }
                         return None;
                     }
                 }
+            }
+            FlagState::ShiftSel { zf, sf } => {
+                // Exact 0/1 ZF/SF bit expressions; replay synthesizes the
+                // RFLAGS image from them.
+                flag_vals = vec![*zf, *sf];
+                flags_kind = Some(FlagPlan::Bits(vec![(6, 0), (7, 1)]));
+            }
+            FlagState::CarryOfExpr(bit) => {
+                // `imul` / `mul`: CF = OF exact, the other bits undefined -
+                // the replay keeps the live (don't-care) ones.
+                flag_vals = vec![*bit];
+                flags_kind = Some(FlagPlan::Bits(vec![(0, 0), (11, 0)]));
             }
             FlagState::Entry => {
                 // The frame's entry RFLAGS, saved where the frame began.
@@ -4254,8 +4333,11 @@ fn plan_vm_exit(
                 flag_vals = vec![*v];
                 flags_kind = Some(FlagPlan::Popf);
             }
-            _ => {
+            other => {
                 _trace("flags_kind");
+                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                    eprintln!("[flags_kind] state={other:?}");
+                }
                 return None;
             }
         }
@@ -4352,6 +4434,12 @@ fn plan_vm_exit(
         flag_offs.push(t);
         t += 8;
     }
+    let rsp_expr_slot = final_rsp_expr.map(|v| {
+        pending.push((t, v));
+        let o = t;
+        t += 8;
+        o
+    });
     let mut base_dyn = Vec::with_capacity(bases.len());
     for d in &state.aligned_dyn {
         base_dyn.push(match *d {
@@ -4370,6 +4458,10 @@ fn plan_vm_exit(
             let off = flag_offs[*next];
             *next += 1;
             off
+        };
+        let slot_at = |next: &mut usize, vi: usize| {
+            *next = vi;
+            slot(next)
         };
         let check_width = |w: u8| -> Option<()> {
             if matches!(w, 1 | 2 | 4 | 8) {
@@ -4444,6 +4536,16 @@ fn plan_vm_exit(
                 })
             }
             FlagPlan::Popf => Some(FlagsReplay::Popf { a: slot(&mut next) }),
+        FlagPlan::Bits(planned) => {
+            let get = |vi: usize| -> i64 {
+                let mut n = 0usize;
+                slot_at(&mut n, vi)
+            };
+            Some(FlagsReplay::Bits {
+                a: (planned[0].0, get(planned[0].1)),
+                b: planned.get(1).map(|&(b, vi)| (b, get(vi))),
+            })
+        }
         }
     });
     let flags = flags.flatten();
@@ -4456,6 +4558,7 @@ fn plan_vm_exit(
         bases,
         final_base,
         final_off,
+        final_rsp_expr: rsp_expr_slot,
         flags,
     })
 }
@@ -5107,6 +5210,13 @@ fn subst_flag_state(
         FlagState::CarryExpr(e) | FlagState::Rflags(e) | FlagState::PoppedRflags(e) => {
             *e = arena.substitute_memo(*e, from, to, memo);
         }
+        FlagState::ShiftSel { zf, sf } => {
+            *zf = arena.substitute_memo(*zf, from, to, memo);
+            *sf = arena.substitute_memo(*sf, from, to, memo);
+        }
+        FlagState::CarryOfExpr(e) => {
+            *e = arena.substitute_memo(*e, from, to, memo);
+        }
         FlagState::Entry | FlagState::Unknown => {}
     }
 }
@@ -5640,6 +5750,48 @@ fn materialize_select_node(
             }
         }
     }
+}
+
+/// True when the expression is built from plain register reads and arithmetic
+/// only: the exit epilogue can materialize it with the other temp values
+/// (no memory, no system state, no opaque parts).
+fn expr_is_pure_arith(arena: &ExprArena, expr: ExprId) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut st = vec![expr];
+    while let Some(id) = st.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match arena.get(id) {
+            ExprNode::Const(_) | ExprNode::RegIn(_) => {}
+            ExprNode::Not(x) | ExprNode::Neg(x) | ExprNode::SExt { val: x, .. } => st.push(*x),
+            ExprNode::Select {
+                cond,
+                if_true,
+                if_false,
+            } => {
+                st.push(*cond);
+                st.push(*if_true);
+                st.push(*if_false);
+            }
+            ExprNode::Add(a, b)
+            | ExprNode::Sub(a, b)
+            | ExprNode::Mul(a, b)
+            | ExprNode::And(a, b)
+            | ExprNode::Or(a, b)
+            | ExprNode::Xor(a, b)
+            | ExprNode::Shl(a, b)
+            | ExprNode::Shr(a, b)
+            | ExprNode::Sar(a, b)
+            | ExprNode::Rol(a, b)
+            | ExprNode::Ror(a, b) => {
+                st.push(*a);
+                st.push(*b);
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn check_pure_rsp_delta(arena: &ExprArena, rsp: ExprId) -> Option<i64> {
@@ -7802,6 +7954,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Imul => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
+                    let mut imul_cfo: Option<ExprId> = None;
                     match ins.op_count() {
                         1 => {
                             let Some(rhs) =
@@ -7827,12 +7980,16 @@ fn lift_vm_entry_cfg_inner(
                                     let hi = arena.const_u64((prod >> 64) as u64);
                                     state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Full64, lo);
                                     state.write_reg(&mut arena, ArchReg::Rdx, RegSlice::Full64, hi);
+                                    let sext_lo = arena.sext(lo, w * 8);
+                                    imul_cfo = Some(arena.cmp(CondPred::Ne, hi, sext_lo));
                                 } else {
                                     let prod = (a as i32 as i64).wrapping_mul(b as i32 as i64);
                                     let lo = arena.const_u64((prod as u32) as u64);
                                     let hi = arena.const_u64(((prod >> 32) as u32) as u64);
                                     state.write_reg(&mut arena, ArchReg::Rax, RegSlice::Low32, lo);
                                     state.write_reg(&mut arena, ArchReg::Rdx, RegSlice::Low32, hi);
+                                    let sext_lo = arena.sext(lo, w * 8);
+                                    imul_cfo = Some(arena.cmp(CondPred::Ne, hi, sext_lo));
                                 }
                             } else {
                                 let mv = arena.mul(rax_v, rhs);
@@ -7845,6 +8002,8 @@ fn lift_vm_entry_cfg_inner(
                                 };
                                 state.write_reg(&mut arena, ArchReg::Rax, sl, lo);
                                 state.write_reg(&mut arena, ArchReg::Rdx, sl, hi);
+                                let sext_lo = arena.sext(lo, w * 8);
+                                imul_cfo = Some(arena.cmp(CondPred::Ne, hi, sext_lo));
                             }
                         }
                         2 => {
@@ -7875,6 +8034,11 @@ fn lift_vm_entry_cfg_inner(
                                     "imul2_write".into(),
                                 );
                             }
+                            // CF = OF = the signed product does not fit in w
+                            // bytes (the high half is not its sign extension).
+                            let hi = mul_high_half(&mut arena, lhs, rhs, w, true);
+                            let sext_lo = arena.sext(res, w * 8);
+                            imul_cfo = Some(arena.cmp(CondPred::Ne, hi, sext_lo));
                         }
                         3 => {
                             let Some(lhs) =
@@ -7904,10 +8068,17 @@ fn lift_vm_entry_cfg_inner(
                                     "imul3_write".into(),
                                 );
                             }
+                            let hi = mul_high_half(&mut arena, lhs, rhs, w, true);
+                            let sext_lo = arena.sext(res, w * 8);
+                            imul_cfo = Some(arena.cmp(CondPred::Ne, hi, sext_lo));
                         }
                         _ => break IrTerm::Bailout("imul_opcount".into()),
                     }
-                    state.set_flags(FlagState::Unknown);
+                    // ZF/SF/PF are undefined after `imul`: only CF = OF is
+                    // replayed, the rest stays don't-care.
+                    state.set_flags(FlagState::CarryOfExpr(
+                        imul_cfo.unwrap_or_else(|| arena.const_u64(0)),
+                    ));
                 }
                 Mnemonic::Mul => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
@@ -8171,7 +8342,26 @@ fn lift_vm_entry_cfg_inner(
                                 of,
                             });
                         }
-                        None => state.set_flags(FlagState::Unknown),
+                        None => {
+                            // Variable count: `cnt == 0` keeps the previous
+                            // flags, otherwise ZF/SF come from the result -
+                            // exact as a select on the count.
+                            let zero = arena.const_u64(0);
+                            let cnt0 = arena.cmp(CondPred::Eq, cnt_masked, zero);
+                            let pz = state.eval_cond_code(&mut arena, ConditionCode::e);
+                            let ps = state.eval_cond_code(&mut arena, ConditionCode::s);
+                            if let (Some(pz), Some(ps)) = (pz, ps) {
+                                let zres = arena.cmp(CondPred::Eq, res, zero);
+                                let zf = arena.select(cnt0, pz, zres);
+                                let bits_u64 = bits as u64;
+                                let sb = arena.shr_const(res, bits_u64 - 1);
+                                let sres = arena.and_const(sb, 1);
+                                let sf = arena.select(cnt0, ps, sres);
+                                state.set_flags(FlagState::ShiftSel { zf, sf });
+                            } else {
+                                state.set_flags(FlagState::Unknown);
+                            }
+                        }
                     }
                 }
                 Mnemonic::Rcl | Mnemonic::Rcr => {
@@ -8451,7 +8641,22 @@ fn lift_vm_entry_cfg_inner(
                                 "shld_write".into(),
                             );
                         }
-                        state.set_flags(FlagState::Unknown);
+                        // Variable count: exact ZF/SF as a select on
+                        // `cnt == 0` (see the shift handler above).
+                        let zero = arena.const_u64(0);
+                        let cnt0 = arena.cmp(CondPred::Eq, cnt, zero);
+                        let pz = state.eval_cond_code(&mut arena, ConditionCode::e);
+                        let ps = state.eval_cond_code(&mut arena, ConditionCode::s);
+                        if let (Some(pz), Some(ps)) = (pz, ps) {
+                            let zres = arena.cmp(CondPred::Eq, res, zero);
+                            let zf = arena.select(cnt0, pz, zres);
+                            let sb = arena.shr_const(res, bits - 1);
+                            let sres = arena.and_const(sb, 1);
+                            let sf = arena.select(cnt0, ps, sres);
+                            state.set_flags(FlagState::ShiftSel { zf, sf });
+                        } else {
+                            state.set_flags(FlagState::Unknown);
+                        }
                         continue;
                     };
                     let c = cnt_v & mask_cnt;
@@ -12647,13 +12852,36 @@ fn inject_cf_of(
             None => None,
         };
         inject_cf_of(a, rsp, cf_off, of_off)?;
+    } else if let Some(FlagsReplay::Bits { a: bit_a, b: bit_b }) = exit.flags {
+        // Synthesize an RFLAGS image: keep every bit the code at the target
+        // may read from the current flags, take the named status bits from
+        // the exact 0/1 slots.
+        let pairs = core::iter::once(bit_a).chain(bit_b.iter().copied());
+        let mut mask = 0i32;
+        for (bit, _) in pairs.clone() {
+            mask |= 1i32 << bit;
+        }
+        a.pushfq().map_err(|e| e.to_string())?;
+        a.pop(gpr64::rcx).map_err(|e| e.to_string())?;
+        a.and(gpr64::rcx, !mask).map_err(|e| e.to_string())?;
+        for (bit, off) in pairs {
+            a.mov(gpr64::rdx, qword_ptr(rsp + temp(off)?)).map_err(|e| e.to_string())?;
+            a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
+            if bit > 0 {
+                a.shl(gpr64::rdx, bit as u32).map_err(|e| e.to_string())?;
+            }
+            a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+        }
+        a.push(gpr64::rcx).map_err(|e| e.to_string())?;
+        a.popfq().map_err(|e| e.to_string())?;
     } else if let Some(f) = exit.flags {
         let (a_off, b_off, width) = match f {
             FlagsReplay::Cmp { a, b, width, .. } | FlagsReplay::Add { a, b, width, .. } => {
                 (a, Some(b), width)
             }
             FlagsReplay::Test { a, width, .. } => (a, None, width),
-            FlagsReplay::Popf { .. } | FlagsReplay::StatusFromRes { .. } => {
+            FlagsReplay::Popf { .. } | FlagsReplay::StatusFromRes { .. }
+            | FlagsReplay::Bits { .. } => {
                 unreachable!("handled above")
             }
         };
@@ -12674,7 +12902,8 @@ fn inject_cf_of(
             (FlagsReplay::Test { .. }, 4) => a.test(gpr32::eax, gpr32::eax),
             (FlagsReplay::Test { .. }, 2) => a.test(gpr16::ax, gpr16::ax),
             (FlagsReplay::Test { .. }, _) => a.test(gpr8::al, gpr8::al),
-            (FlagsReplay::Popf { .. }, _) | (FlagsReplay::StatusFromRes { .. }, _) => {
+            (FlagsReplay::Popf { .. }, _) | (FlagsReplay::StatusFromRes { .. }, _)
+            | (FlagsReplay::Bits { .. }, _) => {
                 unreachable!("handled above")
             }
         }
@@ -12692,17 +12921,22 @@ fn inject_cf_of(
         }
     }
     // RSP = final value; the final RAX rides on the new stack top.
-    match exit.final_base {
+    if let Some(t) = exit.final_rsp_expr {
+        // A deferred dynamic RSP: the value was materialized with the temps.
+        a.mov(rax, qword_ptr(rsp + temp(t)?)).map_err(err)?;
+    } else {
+        match exit.final_base {
         Some(k) => {
             a.mov(rax, qword_ptr(rsp + d32(base_at(k))?)).map_err(err)?;
             a.lea(rax, ptr(rax) + d32(exit.final_off)?).map_err(err)?;
         }
-        None => {
-            a.lea(
-                rax,
-                ptr(rsp) + d32(depth + exit.final_off - exit.rsp_delta)?,
-            )
-            .map_err(err)?;
+            None => {
+                a.lea(
+                    rax,
+                    ptr(rsp) + d32(depth + exit.final_off - exit.rsp_delta)?,
+                )
+                .map_err(err)?;
+            }
         }
     }
     a.mov(rcx, qword_ptr(rsp + d32(8 * nb + 8)?)).map_err(err)?; // final RAX
