@@ -1531,13 +1531,50 @@ pub enum DirectVal {
 #[derive(Debug, Clone, Copy)]
 pub enum FlagsReplay {
     /// `cmp a, b` (also stands for `sub` / `neg`: same flags).
-    Cmp { a: i64, b: i64, width: u8 },
+    Cmp {
+        a: i64,
+        b: i64,
+        width: u8,
+        /// After the op: overwrite CF and/or OF with the 0/1 values of these
+        /// slots (`CarryOverride` bases). The per-bit `None` keeps the op's own
+        /// bit.
+        inject: Option<(Option<i64>, Option<i64>)>,
+    },
     /// `test a, a` (the flags of `and` / `or` / `xor` / `test` results).
-    Test { a: i64, width: u8 },
+    Test {
+        a: i64,
+        width: u8,
+        inject: Option<(Option<i64>, Option<i64>)>,
+    },
     /// `add a, b`.
-    Add { a: i64, b: i64, width: u8 },
+    Add {
+        a: i64,
+        b: i64,
+        width: u8,
+        inject: Option<(Option<i64>, Option<i64>)>,
+    },
+    /// `test res, res` reproduces ZF/SF/PF of a shift / `inc` / `dec` result
+    /// (CF = 0, OF = 0); the real CF/OF bits come from slots.
+    StatusFromRes {
+        res: i64,
+        width: u8,
+        cf: Option<i64>,
+        of: Option<i64>,
+    },
     /// `push a; popfq`: the flags are still the entry ones, `a` holds the saved RFLAGS.
     Popf { a: i64 },
+}
+
+impl FlagsReplay {
+    /// The injected CF/OF slots, if this replay overrides those bits.
+    fn inject(&self) -> Option<(Option<i64>, Option<i64>)> {
+        match self {
+            FlagsReplay::Cmp { inject, .. }
+            | FlagsReplay::Test { inject, .. }
+            | FlagsReplay::Add { inject, .. } => *inject,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2034,6 +2071,9 @@ struct SymState {
     /// Full RFLAGS expression supplying non-status (`!0x8D5`) bits when `system_flags_changed`
     /// is true (`None` = unknown system bits).
     system_rflags: Option<ExprId>,
+    /// The direction flag is known clear at this point (`cld` or never touched):
+    /// the ABI / VMP default. `std` makes it unknown.
+    df_is_zero: bool,
     inline_depth: usize,
     cum_rsp_offset: i64,
     entry_caller_slot_versions: HashMap<i64, ExprId>,
@@ -2191,6 +2231,7 @@ impl SymState {
                 aligned_dyn: Vec::new(),
                 stack_masks_accessed: HashSet::new(),
                 system_flags_changed: false,
+            df_is_zero: true,
                 system_rflags: None,
                 inline_depth: 0,
                 cum_rsp_offset: 0,
@@ -2215,6 +2256,7 @@ impl SymState {
             aligned_dyn: Vec::new(),
             stack_masks_accessed: HashSet::new(),
             system_flags_changed: false,
+            df_is_zero: true,
             system_rflags: None,
             inline_depth: 0,
             cum_rsp_offset: 0,
@@ -3058,7 +3100,7 @@ fn split_dynamic_stack_addr(
     state: &SymState,
     arena: &mut ExprArena,
     x: ExprId,
-) -> Option<((StackSpace, i64), ExprId)> {
+) -> Option<((StackSpace, i64), Option<ExprId>)> {
     // `x` as a sum: exactly one stack base (added), constants, and the rest.
     fn terms(
         arena: &ExprArena,
@@ -3088,6 +3130,19 @@ fn split_dynamic_stack_addr(
                     && terms(arena, *b, !neg, depth + 1, out, k)
             }
             ExprNode::Neg(a) => terms(arena, *a, !neg, depth + 1, out, k),
+            // Exact two's-complement identity: `Not(x) == -x - 1`. With the sign
+            // flag, `-Not(x) == x + 1`.
+            ExprNode::Not(a) => {
+                if !terms(arena, *a, !neg, depth + 1, out, k) {
+                    return false;
+                }
+                *k = if neg {
+                    k.wrapping_add(1)
+                } else {
+                    k.wrapping_sub(1)
+                };
+                true
+            }
             _ => {
                 out.push((neg, id));
                 true
@@ -3110,15 +3165,18 @@ fn split_dynamic_stack_addr(
     if base_neg || bases.next().is_some() {
         return None;
     }
-    let mut dyn_off: Option<ExprId> = None;
-    for &(neg, id) in parts.iter().filter(|&&(_, id)| id != base) {
-        let t = if neg { arena.neg(id) } else { id };
-        dyn_off = Some(match dyn_off {
-            None => t,
-            Some(acc) => arena.add(acc, t),
-        });
-    }
-    let dyn_off = dyn_off?;
+    // Non-base terms become the run-time part; a pure base+const sum has none.
+    let dyn_off: Option<ExprId> = {
+        let mut acc: Option<ExprId> = None;
+        for &(neg, id) in parts.iter().filter(|&&(_, id)| id != base) {
+            let t = if neg { arena.neg(id) } else { id };
+            acc = Some(match acc {
+                None => t,
+                Some(prev) => arena.add(prev, t),
+            });
+        }
+        acc
+    };
     let (space, off0) = arena.as_stack_offset(base)?;
     let off = off0.wrapping_add(k);
     if let StackSpace::AlignedScratch(p) = space {
@@ -3132,8 +3190,10 @@ fn split_dynamic_stack_addr(
             return None;
         }
     }
-    if arena.as_const(dyn_off).is_some() || !dynamic_part_ok(arena, dyn_off) {
-        return None;
+    if let Some(d) = dyn_off {
+        if arena.as_const(d).is_some() || !dynamic_part_ok(arena, d) {
+            return None;
+        }
     }
     Some(((space, off), dyn_off))
 }
@@ -3192,7 +3252,7 @@ fn adopt_rsp_alignment(state: &mut SymState, arena: &mut ExprArena) -> bool {
             let Some(((p, o), d)) = split_dynamic_stack_addr(state, arena, x) else {
                 return false;
             };
-            (p, o, mask, Some(d))
+            (p, o, mask, d)
         }
     };
     if state.stack_masks_accessed.contains(&masked)
@@ -3272,9 +3332,18 @@ fn read_memory_expr_depth(
             }
         }
     }
+    // An indexed read through an aligned-frame address cannot be a slot and the
+    // address must not leak into an expression: the value is unknown run-time
+    // data.
+    if expr_contains_aligned_base(arena, addr) {
+        return arena.opaque();
+    }
     arena.load(addr, width, state.mem_ver)
 }
 
+/// Returns `false` when the store cannot be modeled (an aligned-frame address in
+/// a raw effect): the caller exits to the VM and the instruction re-executes
+/// there. Refused *before any state mutation*.
 fn write_memory_expr(
     state: &mut SymState,
     arena: &mut ExprArena,
@@ -3282,7 +3351,7 @@ fn write_memory_expr(
     addr: ExprId,
     width: u8,
     val: ExprId,
-) {
+) -> bool {
     let masked = arena.zext_mask(val, width);
     if let Some((space, off)) = stack_slot_addr(arena, addr) {
         if space == StackSpace::CallerStack && off >= 0 {
@@ -3293,12 +3362,17 @@ fn write_memory_expr(
                 .stack
                 .write_scalar(arena, space, off, width, masked, state.mem_ver);
             state.mem_ver += 1;
-            return;
+            return true;
         }
         state
             .stack
             .write_scalar(arena, space, off, width, masked, state.mem_ver);
-        return;
+        return true;
+    }
+    // An aligned-frame address must not reach a raw effect: only `ExitToVm` can
+    // rebuild those frames, and it replays slots, not indexed effects.
+    if expr_contains_aligned_base(arena, addr) {
+        return false;
     }
     if arena.as_const(addr).is_none() {
         if let Some((cond, ea1, ea0)) = try_resolve_select_mem_pair(arena, addr) {
@@ -3332,7 +3406,7 @@ fn write_memory_expr(
                 if visible {
                     state.mem_ver += 1;
                 }
-                return;
+                return true;
             }
         }
     }
@@ -3360,6 +3434,7 @@ fn write_memory_expr(
         value: masked,
         mem_ver_after: state.mem_ver,
     });
+    true
 }
 
 fn op_width_bytes(ins: &Instruction, bitness: u32, op_idx: u32) -> u8 {
@@ -3480,8 +3555,7 @@ fn write_operand(
                 return false;
             }
             let ea = eval_mem_ea(state, arena, bitness, ins, next_ip);
-            write_memory_expr(state, arena, effects, ea, w, val);
-            true
+            write_memory_expr(state, arena, effects, ea, w, val)
         }
         _ => false,
     }
@@ -3784,6 +3858,21 @@ fn unsigned_bound(arena: &ExprArena, id: ExprId, depth: u8) -> Option<u64> {
     }
 }
 
+/// The instruction at `va` reads no status-flag bits (a `ret` dispatch, `mov`, ...).
+fn insn_reads_status_flags(view: &PeImageView, va: u64) -> bool {
+    use iced_x86::RflagsBits;
+    const STATUS: u32 = RflagsBits::OF
+        | RflagsBits::SF
+        | RflagsBits::ZF
+        | RflagsBits::AF
+        | RflagsBits::CF
+        | RflagsBits::PF;
+    match view.decode_insn(va) {
+        Some(ins) => ins.rflags_read() & STATUS != 0,
+        None => true,
+    }
+}
+
 fn plan_vm_exit(
     state: &SymState,
     arena: &mut ExprArena,
@@ -3791,50 +3880,87 @@ fn plan_vm_exit(
     va: u64,
 ) -> Option<VmExit> {
     const GAP: i64 = 64;
+    let _stage = std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some();
+    let _trace = |name: &str| {
+        if _stage {
+            eprintln!("[plan_vm_exit] {va:#x} stage={name}");
+        }
+    };
     if view.bitness != 64 || !view.is_executable_va(va) {
         return None;
     }
-    let (final_base, final_off) = match arena.as_stack_offset(state.regs[ArchReg::Rsp.idx()])? {
-        (StackSpace::CallerStack, off) => (None, off),
-        (StackSpace::AlignedScratch(k), off) => (Some(k), off),
+    let (final_base, final_off) = match arena.as_stack_offset(state.regs[ArchReg::Rsp.idx()]) {
+        Some((StackSpace::CallerStack, off)) => (None, off),
+        Some((StackSpace::AlignedScratch(k), off)) => (Some(k), off),
+        None => {
+            _trace("rsp_not_offset");
+            return None;
+        }
     };
     let bases = state.aligned_defs.clone();
     if bases.len() != state.next_aligned_id as usize
         || final_base.is_some_and(|k| k as usize >= bases.len())
     {
+        _trace("aligned_defs_mismatch");
         return None;
     }
     if state.aligned_dyn.len() != bases.len() {
+        _trace("aligned_dyn_mismatch");
         return None;
     }
     // Lowest address (from the entry RSP) each aligned base can have; a run-time part
     // counts with the lowest value it can take (`value_range`).
     let mut lower: Vec<i64> = Vec::with_capacity(bases.len());
     for (k, &(parent, off, mask)) in bases.iter().enumerate() {
-        let align = (!mask).checked_add(1)? as i64;
+        let align = match (!mask).checked_add(1) {
+            Some(a) => a as i64,
+            None => {
+                _trace("align_overflow");
+                return None;
+            }
+        };
         if !(2..=256).contains(&align) {
+            _trace("align_range");
             return None;
         }
         let parent_lower = match parent {
             StackSpace::CallerStack => 0,
-            StackSpace::AlignedScratch(p) => *lower.get(p as usize)?,
+            StackSpace::AlignedScratch(p) => match lower.get(p as usize) {
+                Some(v) => *v,
+                None => {
+                    _trace("parent_lower");
+                    return None;
+                }
+            },
         };
         let dyn_lo = match state.aligned_dyn[k] {
             Some(d) => {
-                let (lo, _) = value_range(arena, d, 0)?;
+                let (lo, _) = match value_range(arena, d, 0) {
+                    Some(v) => v,
+                    None => {
+                        _trace("dyn_value_range");
+                        return None;
+                    }
+                };
                 if lo < -(1 << 24) {
+                    _trace("dyn_lo_range");
                     return None;
                 }
                 lo
             }
             None => 0,
         };
-        lower.push(
-            parent_lower
-                .checked_add(off)?
-                .checked_add(dyn_lo)?
-                .checked_sub(align - 1)?,
-        );
+        match parent_lower
+            .checked_add(off)
+            .and_then(|v| v.checked_add(dyn_lo))
+            .and_then(|v| v.checked_sub(align - 1))
+        {
+            Some(v) => lower.push(v),
+            None => {
+                _trace("lower_overflow");
+                return None;
+            }
+        }
     }
 
     let mut caller: Vec<(i64, ExprId)> = Vec::new();
@@ -3862,48 +3988,231 @@ fn plan_vm_exit(
     aligned.sort_by_key(|&(k, o, _, _)| (k, o));
 
     // Flags: dead at the target, or replayed from the last flag-setting operation.
-    let flag_vals: Vec<ExprId>;
-    let flags_kind: Option<(u8, u8)>; // (0 cmp / 1 test / 2 add / 3 popf, width)
-    if flags_dead_at(view, va) {
+    // The replay plan per kind: the op's operands first, then the injected CF/OF
+    // values, so the trampoline can address them by slot index.
+    enum FlagPlan {
+        Cmp {
+            width: u8,
+            inject_cf: Option<ExprId>,
+            inject_of: Option<ExprId>,
+        },
+        Test {
+            width: u8,
+            inject_cf: Option<ExprId>,
+            inject_of: Option<ExprId>,
+        },
+        Add {
+            width: u8,
+            inject_cf: Option<ExprId>,
+            inject_of: Option<ExprId>,
+        },
+        StatusFromRes {
+            width: u8,
+            cf: Option<ExprId>,
+            of: Option<ExprId>,
+        },
+        Popf,
+    }
+    let mut flag_vals: Vec<ExprId>;
+    let flags_kind: Option<FlagPlan>;
+    // Dispatch-boundary resume (`ret`): the resumed instruction reads no flag
+    // bits, and the code after the dispatch is the VM's own dispatcher, whose
+    // flag discipline is the same assumption `ExitJmp` already makes. Any other
+    // resume replays (the tests pin this contract).
+    let ret_resume = view
+        .decode_insn(va)
+        .is_some_and(|ins| ins.flow_control() == FlowControl::Return)
+        && !insn_reads_status_flags(view, va)
+        && state.df_is_zero;
+    if flags_dead_at(view, va) || ret_resume {
         flag_vals = Vec::new();
         flags_kind = None;
     } else {
+        // `inc`/`dec` overflow is a pure function of the result.
+        let of_of_res = |arena: &mut ExprArena, res: ExprId, is_inc: bool, width: u8| -> ExprId {
+            let bits = u64::from(width) * 8;
+            let limit = if is_inc {
+                (1u64 << (bits - 1)) - 1
+            } else {
+                1u64 << (bits - 1)
+            };
+            let lim = arena.const_u64(limit);
+            arena.cmp(CondPred::Eq, res, lim)
+        };
         match &state.flags {
             FlagState::SubCmp { lhs, rhs, width } => {
                 flag_vals = vec![*lhs, *rhs];
-                flags_kind = Some((0, *width));
+                flags_kind = Some(FlagPlan::Cmp {
+                    width: *width,
+                    inject_cf: None,
+                    inject_of: None,
+                });
             }
             FlagState::TestBitwise { val, width } => {
                 flag_vals = vec![*val];
-                flags_kind = Some((1, *width));
+                flags_kind = Some(FlagPlan::Test {
+                    width: *width,
+                    inject_cf: None,
+                    inject_of: None,
+                });
             }
             FlagState::Add {
                 lhs, rhs, width, ..
             } => {
                 flag_vals = vec![*lhs, *rhs];
-                flags_kind = Some((2, *width));
+                flags_kind = Some(FlagPlan::Add {
+                    width: *width,
+                    inject_cf: None,
+                    inject_of: None,
+                });
+            }
+            FlagState::Shift { res, width, cf, of } => {
+                // ZF/SF/PF come from the result. A `None` CF/OF means the
+                // architecture leaves the bit undefined (multi-bit shifts):
+                // a don't-care, so the replayed op's own bit stays.
+                flag_vals = vec![*res];
+                flag_vals.extend(*cf);
+                flag_vals.extend(*of);
+                flags_kind = Some(FlagPlan::StatusFromRes {
+                    width: *width,
+                    cf: *cf,
+                    of: *of,
+                });
+            }
+            FlagState::IncDec {
+                res,
+                is_inc,
+                cf,
+                width,
+            } => {
+                let Some(cfv) = cf else {
+                    _trace("incdec_cf_unknown");
+                    return None;
+                };
+                let ofv = of_of_res(arena, *res, *is_inc, *width);
+                flag_vals = vec![*res, *cfv, ofv];
+                flags_kind = Some(FlagPlan::StatusFromRes {
+                    width: *width,
+                    cf: Some(*cfv),
+                    of: Some(ofv),
+                });
+            }
+            FlagState::CarryOverride { .. } => {
+                // Flatten the override chain (`set_carry_override` stacks): the
+                // newest override's CF wins; its OF wins when it names one, an
+                // older one fills in, and `Some(None)` is an architecturally
+                // undefined OF - a don't-care.
+                let mut cf_final: Option<ExprId> = None;
+                let mut of_final: Option<Option<ExprId>> = None;
+                let mut cur: &FlagState = &state.flags;
+                while let FlagState::CarryOverride { base, cf, of } = cur {
+                    if cf_final.is_none() {
+                        cf_final = Some(*cf);
+                    }
+                    if of_final.is_none() {
+                        of_final = (*of).clone();
+                    }
+                    cur = base;
+                }
+                let of_explicit = of_final.and_then(|o| o);
+                // ZF/SF/PF (and the default CF/OF) come from the innermost base.
+                match cur {
+                    FlagState::SubCmp { lhs, rhs, width } => {
+                        flag_vals = vec![*lhs, *rhs, cf_final.unwrap()];
+                        if let Some(v) = of_explicit {
+                            flag_vals.push(v);
+                        }
+                        flags_kind = Some(FlagPlan::Cmp {
+                            width: *width,
+                            inject_cf: cf_final,
+                            inject_of: of_explicit,
+                        });
+                    }
+                    FlagState::TestBitwise { val, width } => {
+                        flag_vals = vec![*val, cf_final.unwrap()];
+                        if let Some(v) = of_explicit {
+                            flag_vals.push(v);
+                        }
+                        flags_kind = Some(FlagPlan::Test {
+                            width: *width,
+                            inject_cf: cf_final,
+                            inject_of: of_explicit,
+                        });
+                    }
+                    FlagState::Add {
+                        lhs, rhs, width, ..
+                    } => {
+                        flag_vals = vec![*lhs, *rhs, cf_final.unwrap()];
+                        if let Some(v) = of_explicit {
+                            flag_vals.push(v);
+                        }
+                        flags_kind = Some(FlagPlan::Add {
+                            width: *width,
+                            inject_cf: cf_final,
+                            inject_of: of_explicit,
+                        });
+                    }
+                    FlagState::Shift {
+                        res,
+                        width,
+                        cf: base_cf,
+                        of: base_of,
+                    } => {
+                        flag_vals = vec![*res, cf_final.unwrap()];
+                        let ofv = of_explicit.or(*base_of);
+                        if let Some(v) = ofv {
+                            flag_vals.push(v);
+                        }
+                        flags_kind = Some(FlagPlan::StatusFromRes {
+                            width: *width,
+                            cf: cf_final,
+                            of: ofv,
+                        });
+                    }
+                    FlagState::IncDec {
+                        res,
+                        is_inc,
+                        width,
+                        ..
+                    } => {
+                        let ofv = of_explicit.unwrap_or_else(|| {
+                            of_of_res(arena, *res, *is_inc, *width)
+                        });
+                        flag_vals = vec![*res, cf_final.unwrap(), ofv];
+                        flags_kind = Some(FlagPlan::StatusFromRes {
+                            width: *width,
+                            cf: cf_final,
+                            of: Some(ofv),
+                        });
+                    }
+                    _ => {
+                        _trace("override_base");
+                        return None;
+                    }
+                }
             }
             FlagState::Entry => {
                 // The frame's entry RFLAGS, saved where the frame began.
                 flag_vals = vec![arena.entry_rflags()];
-                flags_kind = Some((3, 8));
+                flags_kind = Some(FlagPlan::Popf);
             }
             FlagState::Rflags(v) | FlagState::PoppedRflags(v) => {
                 flag_vals = vec![*v];
-                flags_kind = Some((3, 8));
+                flags_kind = Some(FlagPlan::Popf);
             }
-            _ => return None,
-        }
-        if !matches!(flags_kind, Some((_, 1 | 2 | 4 | 8))) {
-            return None;
+            _ => {
+                _trace("flags_kind");
+                return None;
+            }
         }
         // `popfq` puts back every bit: the system ones are the frame's entry ones, wrong
         // once the VM changed them (`cld` / `std`, ...), unless `PoppedRflags` carries
         // the popped value's own system bits explicitly.
-        if matches!(flags_kind, Some((3, _)))
+        if matches!(flags_kind, Some(FlagPlan::Popf))
             && state.system_flags_changed
             && !matches!(state.flags, FlagState::PoppedRflags(_))
         {
+            _trace("system_flags");
             return None;
         }
     }
@@ -3913,18 +4222,50 @@ fn plan_vm_exit(
         lowest = lowest.min(o);
     }
     for &(k, o, _, _) in &aligned {
-        lowest = lowest.min(lower[k as usize].checked_add(o)?);
+        match lower[k as usize].checked_add(o) {
+            Some(v) => lowest = lowest.min(v),
+            None => {
+                _trace("aligned_lower");
+                return None;
+            }
+        }
     }
     let final_lower = match final_base {
-        Some(k) => lower[k as usize].checked_add(final_off)?,
+        Some(k) => match lower[k as usize].checked_add(final_off) {
+            Some(v) => v,
+            None => {
+                _trace("final_lower");
+                return None;
+            }
+        },
         None => final_off,
     };
-    lowest = lowest.min(final_lower.checked_sub(GAP)?);
-    let temp_end = lowest.checked_sub(GAP)?;
+    match final_lower.checked_sub(GAP) {
+        Some(v) => lowest = lowest.min(v),
+        None => {
+            _trace("gap_lower");
+            return None;
+        }
+    }
+    let temp_end = match lowest.checked_sub(GAP) {
+        Some(v) => v,
+        None => {
+            _trace("temp_end");
+            return None;
+        }
+    };
     let n_dyn = state.aligned_dyn.iter().filter(|d| d.is_some()).count();
-    let temp_start = temp_end.checked_sub(8 * (aligned.len() + flag_vals.len() + n_dyn) as i64)?;
+    let temp_start = match temp_end.checked_sub(8 * (aligned.len() + flag_vals.len() + n_dyn) as i64)
+    {
+        Some(v) => v,
+        None => {
+            _trace("temp_start");
+            return None;
+        }
+    };
     let rsp_delta = (temp_start - 16).div_euclid(16) * 16;
     if rsp_delta < -0x4000_0000 {
+        _trace("rsp_delta_range");
         return None;
     }
 
@@ -3968,23 +4309,90 @@ fn plan_vm_exit(
             None => None,
         });
     }
-    let flags = flags_kind.map(|(kind, width)| match kind {
-        0 => FlagsReplay::Cmp {
-            a: flag_offs[0],
-            b: flag_offs[1],
-            width,
-        },
-        1 => FlagsReplay::Test {
-            a: flag_offs[0],
-            width,
-        },
-        2 => FlagsReplay::Add {
-            a: flag_offs[0],
-            b: flag_offs[1],
-            width,
-        },
-        _ => FlagsReplay::Popf { a: flag_offs[0] },
+    let flags = flags_kind.map(|plan| -> Option<FlagsReplay> {
+        // Slots follow the plan's value order: operands, then injected CF/OF.
+        let mut next = 0usize;
+        let mut slot = |next: &mut usize| {
+            let off = flag_offs[*next];
+            *next += 1;
+            off
+        };
+        let check_width = |w: u8| -> Option<()> {
+            if matches!(w, 1 | 2 | 4 | 8) {
+                Some(())
+            } else {
+                _trace("flags_width");
+                None
+            }
+        };
+        match plan {
+            FlagPlan::Cmp {
+                width,
+                inject_cf,
+                inject_of,
+            } => {
+                check_width(width)?;
+                let a = slot(&mut next);
+                let b = slot(&mut next);
+                let inject = match (inject_cf, inject_of) {
+                    (None, None) => None,
+                    (cf, of) => {
+                        let c = cf.map(|_| slot(&mut next));
+                        let o = of.map(|_| slot(&mut next));
+                        Some((c, o))
+                    }
+                };
+                Some(FlagsReplay::Cmp { a, b, width, inject })
+            }
+            FlagPlan::Test {
+                width,
+                inject_cf,
+                inject_of,
+            } => {
+                check_width(width)?;
+                let a = slot(&mut next);
+                let inject = match (inject_cf, inject_of) {
+                    (None, None) => None,
+                    (cf, of) => {
+                        let c = cf.map(|_| slot(&mut next));
+                        let o = of.map(|_| slot(&mut next));
+                        Some((c, o))
+                    }
+                };
+                Some(FlagsReplay::Test { a, width, inject })
+            }
+            FlagPlan::Add {
+                width,
+                inject_cf,
+                inject_of,
+            } => {
+                check_width(width)?;
+                let a = slot(&mut next);
+                let b = slot(&mut next);
+                let inject = match (inject_cf, inject_of) {
+                    (None, None) => None,
+                    (cf, of) => {
+                        let c = cf.map(|_| slot(&mut next));
+                        let o = of.map(|_| slot(&mut next));
+                        Some((c, o))
+                    }
+                };
+                Some(FlagsReplay::Add { a, b, width, inject })
+            }
+            FlagPlan::StatusFromRes { width, cf, of } => {
+                check_width(width)?;
+                let res = slot(&mut next);
+                Some(FlagsReplay::StatusFromRes {
+                    res,
+                    width,
+                    cf: cf.map(|_| slot(&mut next)),
+                    of: of.map(|_| slot(&mut next)),
+                })
+            }
+            FlagPlan::Popf => Some(FlagsReplay::Popf { a: slot(&mut next) }),
+        }
     });
+    let flags = flags.flatten();
     Some(VmExit {
         rsp_delta,
         pending,
@@ -4518,6 +4926,7 @@ struct StateDedupKey {
     aligned_defs: Vec<(StackSpace, i64, u64)>,
     aligned_dyn: Vec<Option<ExprId>>,
     system_flags_changed: bool,
+    df_is_zero: bool,
     system_rflags: Option<ExprId>,
     /// Paths that differ in these read the same slot differently later on.
     fresh_aligned: Vec<(u32, i64)>,
@@ -4560,6 +4969,7 @@ fn make_state_dedup_key(s: &SymState) -> StateDedupKey {
         aligned_defs: s.aligned_defs.clone(),
         aligned_dyn: s.aligned_dyn.clone(),
         system_flags_changed: s.system_flags_changed,
+        df_is_zero: s.df_is_zero,
         system_rflags: s.system_rflags,
         fresh_aligned: {
             let mut v: Vec<(u32, i64)> = s
@@ -5280,6 +5690,7 @@ fn lift_vm_entry_cfg_inner(
         let mut ip_visit_counts: HashMap<u64, usize> = HashMap::new();
         let mut last_cur_ip: u64;
         let mut last_ins: Option<Instruction>;
+        let mut rsp_was_pure = true;
         let mut pending_diag_detail: Option<String> = None;
         // The aligned frames of this block's path (`LiftedBlock::aligned_defs`).
         let mut block_aligned = state.aligned_defs.clone();
@@ -5288,6 +5699,19 @@ fn lift_vm_entry_cfg_inner(
             last_cur_ip = state.ip;
             if view.bitness == 64 && adopt_rsp_alignment(&mut state, &mut arena) {
                 block_aligned = state.aligned_defs.clone();
+            }
+            let dbg_rsp = std::env::var_os("HYDRADRAGON_DEBUG_RSP").is_some();
+            if dbg_rsp {
+                let pure = arena.as_stack_offset(state.regs[ArchReg::Rsp.idx()]).is_some();
+                if pure != rsp_was_pure {
+                    let f = expr_full(&arena, state.regs[ArchReg::Rsp.idx()]);
+                    eprintln!(
+                        "[rsp] entry={entry_va:#x} at={:#x} pure={pure} rsp={}",
+                        state.ip,
+                        f.chars().take(160).collect::<String>()
+                    );
+                    rsp_was_pure = pure;
+                }
             }
             if block_insns >= cfg.max_insns_per_block
                 || raw_vm_insns >= cfg.max_total_insns_per_entry
@@ -5855,14 +6279,16 @@ fn lift_vm_entry_cfg_inner(
                                 arena.sub_const(state.reg_full(ArchReg::Rsp), word_bytes as u64);
                             state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
                             let ret_const = arena.const_u64(next_ip);
-                            write_memory_expr(
+                            if !write_memory_expr(
                                 &mut state,
                                 &mut arena,
                                 &mut effects,
                                 new_rsp,
                                 word_bytes,
                                 ret_const,
-                            );
+                            ) {
+                                break IrTerm::Bailout("call_push_aligned".into());
+                            }
                             state.inline_depth += 1;
                             state.ip = target_va;
                             continue;
@@ -5938,7 +6364,18 @@ fn lift_vm_entry_cfg_inner(
                         break IrTerm::Bailout("unresolved_indirect_call".into());
                     };
                     let Some(rsp_delta) = rsp_delta_opt else {
-                        break IrTerm::Bailout("exit_call_dirty_rsp".into());
+                        // Aligned-frame RSP: re-execute the call in the VM instead
+                        // (`plan_vm_exit` supports an aligned final RSP via
+                        // `final_base`; the re-executed call pushes the original
+                        // return address itself).
+                        break exit_to_vm_or_bailout(
+                            cfg,
+                            &state,
+                            &mut arena,
+                            view,
+                            cur_ip,
+                            "exit_call_dirty_rsp".into(),
+                        );
                     };
                     let pending = state.collect_pending_caller_stores(rsp_delta);
                     break IrTerm::ExitCall {
@@ -6205,6 +6642,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Cld => {
                     state.system_flags_changed = true;
+                    state.df_is_zero = true;
                     state.system_rflags = None;
                     if let FlagState::PoppedRflags(v) = state.flags {
                         state.flags = FlagState::PoppedRflags(arena.and_const(v, !0x400u64));
@@ -6212,6 +6650,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Std => {
                     state.system_flags_changed = true;
+                    state.df_is_zero = false;
                     state.system_rflags = None;
                     if let FlagState::PoppedRflags(v) = state.flags {
                         let df = arena.const_u64(0x400u64);
@@ -6496,7 +6935,9 @@ fn lift_vm_entry_cfg_inner(
                         ) {
                             break IrTerm::Bailout("xadd_write".into());
                         }
-                        write_memory_expr(&mut state, &mut arena, &mut effects, ea, w, res);
+                        if !write_memory_expr(&mut state, &mut arena, &mut effects, ea, w, res) {
+                            break IrTerm::Bailout("xadd_raw_write".into());
+                        }
                     } else if !write_operand(
                         &mut state,
                         &mut arena,
@@ -6537,7 +6978,9 @@ fn lift_vm_entry_cfg_inner(
                     };
                     let new_rsp = arena.sub_const(state.reg_full(ArchReg::Rsp), w as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
-                    write_memory_expr(&mut state, &mut arena, &mut effects, new_rsp, w, val);
+                    if !write_memory_expr(&mut state, &mut arena, &mut effects, new_rsp, w, val) {
+                        break IrTerm::Bailout("push_raw".into());
+                    }
                 }
                 Mnemonic::Pop => {
                     let w = op_width_bytes(&ins, view.bitness, 0).max(word_bytes);
@@ -6594,14 +7037,16 @@ fn lift_vm_entry_cfg_inner(
                     }
                     let new_rsp = arena.sub_const(state.reg_full(ArchReg::Rsp), word_bytes as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
-                    write_memory_expr(
+                    if !write_memory_expr(
                         &mut state,
                         &mut arena,
                         &mut effects,
                         new_rsp,
                         word_bytes,
                         rfl,
-                    );
+                    ) {
+                        break IrTerm::Bailout("pushf_raw".into());
+                    }
                 }
                 Mnemonic::Popfq | Mnemonic::Popfd => {
                     let old_rsp = state.reg_full(ArchReg::Rsp);
@@ -6710,7 +7155,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         sel,
                     ) {
-                        break IrTerm::Bailout("cmov_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "cmov_write".into(),
+                        );
                     }
                 }
                 Mnemonic::Seta
@@ -6741,7 +7189,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         cond,
                     ) {
-                        break IrTerm::Bailout("setcc_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "setcc_write".into(),
+                        );
                     }
                 }
 
@@ -6817,7 +7268,10 @@ fn lift_vm_entry_cfg_inner(
                                         0,
                                         res,
                                     ) {
-                                        break IrTerm::Bailout("adc_write".into());
+                                        break exit_to_vm_or_bailout(
+                                            cfg, &state, &mut arena, view, cur_ip,
+                                            "adc_write".into(),
+                                        );
                                     }
                                     state.set_flags(FlagState::Unknown);
                                     continue;
@@ -6837,7 +7291,10 @@ fn lift_vm_entry_cfg_inner(
                                     0,
                                     res,
                                 ) {
-                                    break IrTerm::Bailout("adc_write".into());
+                                    break exit_to_vm_or_bailout(
+                                        cfg, &state, &mut arena, view, cur_ip,
+                                        "adc_write".into(),
+                                    );
                                 }
                                 // CF' = r < lhs  |  (CF & r == lhs)
                                 let lt = arena.cmp(CondPred::Ult, res, zl);
@@ -6861,7 +7318,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("add_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "add_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::Add {
                         lhs,
@@ -6927,7 +7387,10 @@ fn lift_vm_entry_cfg_inner(
                                         0,
                                         res,
                                     ) {
-                                        break IrTerm::Bailout("sbb_write".into());
+                                        break exit_to_vm_or_bailout(
+                                            cfg, &state, &mut arena, view, cur_ip,
+                                            "sbb_write".into(),
+                                        );
                                     }
                                     state.set_flags(FlagState::Unknown);
                                     continue;
@@ -6947,7 +7410,10 @@ fn lift_vm_entry_cfg_inner(
                                     0,
                                     res,
                                 ) {
-                                    break IrTerm::Bailout("sbb_write".into());
+                                    break exit_to_vm_or_bailout(
+                                        cfg, &state, &mut arena, view, cur_ip,
+                                        "sbb_write".into(),
+                                    );
                                 }
                                 // CF' = lhs < rhs  |  (CF & lhs == rhs)
                                 let lt = arena.cmp(CondPred::Ult, zl, zrh);
@@ -6971,7 +7437,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("sub_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "sub_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::SubCmp {
                         lhs,
@@ -7002,7 +7471,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("incdec_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "incdec_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::IncDec {
                         res,
@@ -7030,7 +7502,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("neg_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "neg_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::SubCmp {
                         lhs: zero,
@@ -7056,7 +7531,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("not_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "not_write".into(),
+                        );
                     }
                 }
                 Mnemonic::And => {
@@ -7134,7 +7612,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("and_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "and_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
@@ -7160,7 +7641,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("or_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "or_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
@@ -7195,7 +7679,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("xor_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "xor_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
@@ -7269,7 +7756,10 @@ fn lift_vm_entry_cfg_inner(
                                 0,
                                 res,
                             ) {
-                                break IrTerm::Bailout("imul2_write".into());
+                                break exit_to_vm_or_bailout(
+                                    cfg, &state, &mut arena, view, cur_ip,
+                                    "imul2_write".into(),
+                                );
                             }
                         }
                         3 => {
@@ -7295,7 +7785,10 @@ fn lift_vm_entry_cfg_inner(
                                 0,
                                 res,
                             ) {
-                                break IrTerm::Bailout("imul3_write".into());
+                                break exit_to_vm_or_bailout(
+                                    cfg, &state, &mut arena, view, cur_ip,
+                                    "imul3_write".into(),
+                                );
                             }
                         }
                         _ => break IrTerm::Bailout("imul_opcount".into()),
@@ -7481,7 +7974,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("shift_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "shift_write".into(),
+                        );
                     }
                     match arena.as_const(cnt_masked) {
                         Some(0) => {}
@@ -7601,7 +8097,10 @@ fn lift_vm_entry_cfg_inner(
                             0,
                             res,
                         ) {
-                            break IrTerm::Bailout("rc_write".into());
+                            break exit_to_vm_or_bailout(
+                                cfg, &state, &mut arena, view, cur_ip,
+                                "rc_write".into(),
+                            );
                         }
                         state.set_carry_override(arena.const_u64(u64::from(cf_out)), Some(None));
                     } else if let (Some(cv), Some(cf_in)) = (
@@ -7651,7 +8150,10 @@ fn lift_vm_entry_cfg_inner(
                             0,
                             res,
                         ) {
-                            break IrTerm::Bailout("rc_write".into());
+                            break exit_to_vm_or_bailout(
+                                cfg, &state, &mut arena, view, cur_ip,
+                                "rc_write".into(),
+                            );
                         }
                         state.set_carry_override(cf_out, Some(None));
                     } else {
@@ -7666,7 +8168,10 @@ fn lift_vm_entry_cfg_inner(
                             0,
                             opq,
                         ) {
-                            break IrTerm::Bailout("rc_write".into());
+                            break exit_to_vm_or_bailout(
+                                cfg, &state, &mut arena, view, cur_ip,
+                                "rc_write".into(),
+                            );
                         }
                         state.set_flags(FlagState::Unknown);
                     }
@@ -7753,7 +8258,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         new_val,
                     ) {
-                        break IrTerm::Bailout("bt_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "bt_write".into(),
+                        );
                     }
                     let shifted = if let Some(b) = arena.as_const(idx_expr) {
                         arena.shr_const(lhs_m, b)
@@ -7824,7 +8332,10 @@ fn lift_vm_entry_cfg_inner(
                             0,
                             res,
                         ) {
-                            break IrTerm::Bailout("shld_write".into());
+                            break exit_to_vm_or_bailout(
+                                cfg, &state, &mut arena, view, cur_ip,
+                                "shld_write".into(),
+                            );
                         }
                         state.set_flags(FlagState::Unknown);
                         continue;
@@ -7847,7 +8358,10 @@ fn lift_vm_entry_cfg_inner(
                             0,
                             opq,
                         ) {
-                            break IrTerm::Bailout("shld_write".into());
+                            break exit_to_vm_or_bailout(
+                                cfg, &state, &mut arena, view, cur_ip,
+                                "shld_write".into(),
+                            );
                         }
                         state.set_flags(FlagState::Unknown);
                         continue;
@@ -7885,7 +8399,10 @@ fn lift_vm_entry_cfg_inner(
                         0,
                         res,
                     ) {
-                        break IrTerm::Bailout("shld_write".into());
+                        break exit_to_vm_or_bailout(
+                            cfg, &state, &mut arena, view, cur_ip,
+                            "shld_write".into(),
+                        );
                     }
                     state.set_flags(FlagState::TestBitwise { val: res, width: w });
                 }
@@ -7976,6 +8493,64 @@ fn lift_vm_entry_cfg_inner(
                         rcx,
                         mem_ver_after: state.mem_ver,
                     });
+                    // Model the copy slot-wise: for a known constant count
+                    // between two aligned frames, every destination qword in
+                    // the copied range receives the source qword's value (or
+                    // unknown run-time data when the source was never
+                    // written). Any other shape: all aligned slots become
+                    // unknown (the copy rewrote an unknown range).
+                    let dst_space = arena.as_stack_offset(rdi_v);
+                    let src_space = arena.as_stack_offset(rsi_v);
+                    let cnt_c = arena.as_const(rcx);
+                    match (dst_space, src_space, cnt_c) {
+                        (
+                            Some((StackSpace::AlignedScratch(did), doff)),
+                            Some((StackSpace::AlignedScratch(sid), soff)),
+                            Some(cnt),
+                        ) if did != sid && cnt % 8 == 0 && cnt / 8 <= 4096 => {
+                            let dspace = StackSpace::AlignedScratch(did);
+                            let sspace = StackSpace::AlignedScratch(sid);
+                            let (dbase, sbase) = if doff % 8 == 0 && soff % 8 == 0 {
+                                (doff, soff)
+                            } else {
+                                // Byte-unaligned: give up on precision.
+                                let opq = arena.opaque();
+                                for (space, val) in state.stack.slots.iter_mut() {
+                                    if matches!(space.0, StackSpace::AlignedScratch(_)) {
+                                        *val = opq;
+                                    }
+                                }
+                                (i64::MAX, 0) // sentinel: skip the transfer below
+                            };
+                            if dbase != i64::MAX {
+                                for i in 0..(cnt / 8) as i64 {
+                                    let src_v = state.stack.read_scalar(
+                                        &mut arena,
+                                        sspace,
+                                        sbase + i * 8,
+                                        8,
+                                        state.mem_ver,
+                                    );
+                                    state.stack.write_scalar(
+                                        &mut arena,
+                                        dspace,
+                                        dbase + i * 8,
+                                        8,
+                                        src_v,
+                                        state.mem_ver,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            let opq = arena.opaque();
+                            for (space, val) in state.stack.slots.iter_mut() {
+                                if matches!(space.0, StackSpace::AlignedScratch(_)) {
+                                    *val = opq;
+                                }
+                            }
+                        }
+                    }
                     let moved_rsi = arena.add(rsi_v, rcx);
                     state.regs[ArchReg::Rsi.idx()] = moved_rsi;
                     let moved_rdi = arena.add(rdi_v, rcx);
@@ -8835,8 +9410,41 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
     for b in &func.blocks {
         let has_ab = |e: ExprId| expr_contains_aligned_base(&func.arena, e);
         for eff in &b.effects {
-            if effect_exprs(eff).into_iter().any(has_ab) {
-                return Err("aligned_frame_escapes".into());
+            // `RepMovsb` keeps its addresses in the real RSI/RDI/RCX registers:
+            // the codegen materializes them (aligned frames re-materialize
+            // exactly) and the native `rep movsb` does the copy.
+            let eff_ab = match eff {
+                IrEffect::RepMovsb { .. } => false,
+                _ => effect_exprs(eff).into_iter().any(has_ab),
+            };
+            if eff_ab {
+                let detail = match eff {
+                    IrEffect::Store { addr, value, .. } => format!(
+                        "store addr={} val={}",
+                        expr_brief(&func.arena, *addr, 2),
+                        expr_brief(&func.arena, *value, 2)
+                    ),
+                    IrEffect::AtomicRmw { addr, src, .. } => format!(
+                        "rmw addr={} src={}",
+                        expr_brief(&func.arena, *addr, 2),
+                        expr_brief(&func.arena, *src, 2)
+                    ),
+                    IrEffect::AtomicCmpXchg { addr, .. } => format!(
+                        "cmpxchg addr={}",
+                        expr_brief(&func.arena, *addr, 2)
+                    ),
+                    IrEffect::RepMovsb { rsi, rdi, rcx, .. } => format!(
+                        "repmovsb rsi={} rdi={} rcx={}",
+                        expr_brief(&func.arena, *rsi, 2),
+                        expr_brief(&func.arena, *rdi, 2),
+                        expr_brief(&func.arena, *rcx, 2)
+                    ),
+                    _ => "other".into(),
+                };
+                return Err(format!(
+                    "aligned_frame_escapes blk={} {}",
+                    b.id, detail
+                ));
             }
         }
         let allowed = matches!(b.term, IrTerm::CondBranch { .. } | IrTerm::ExitToVm { .. });
@@ -8845,10 +9453,14 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                 continue;
             }
             if !allowed {
-                return Err("aligned_frame_escapes".into());
+                return Err(format!(
+                    "aligned_frame_escapes blk={} term={:?}",
+                    b.id,
+                    std::mem::discriminant(&b.term)
+                ));
             }
             if expr_loads_through_aligned_base(&func.arena, r) {
-                return Err("aligned_frame_load".into());
+                return Err(format!("aligned_frame_load blk={}", b.id));
             }
         }
     }
@@ -11329,11 +11941,13 @@ fn emit_block_effects(
                 use iced_x86::code_asm::registers::cr::cr8;
                 a.mov(cr8, to_asm64(w0)).map_err(|e| e.to_string())?;
             }
-            IrEffect::RepMovsb { .. } => {
-                // RSI/RDI/RCX still hold their values (no scratch was used);
-                // the real `rep movsb` does the copy and the register updates
-                // are materialized from the lifter's final register values
-                // (RSI/RCX += RCX, RCX = 0, DF = 0 per the ABIs).
+            IrEffect::RepMovsb { rsi, rdi, rcx, .. } => {
+                // The block's codegen does not keep the register file live:
+                // materialize the three pointers into their real registers
+                // first (scratch picks avoid them - they are read inputs).
+                ctx.eval_expr_into(a, *rsi, ArchReg::Rsi, w2)?;
+                ctx.eval_expr_into(a, *rdi, ArchReg::Rdi, w2)?;
+                ctx.eval_expr_into(a, *rcx, ArchReg::Rcx, w2)?;
                 a.rep().movsb().map_err(|e| e.to_string())?;
             }
             IrEffect::CallNative { .. } => return Err("call_native_in_block".into()),
@@ -11508,17 +12122,75 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
             }
         }
     }
+/// Overwrites CF and/or OF in the live RFLAGS with the 0/1 values of stack
+/// slots (used by `CarryOverride` and `StatusFromRes` replays). Clobbers
+/// RAX/RCX/RDX, which the trampoline reloads afterwards anyway.
+fn inject_cf_of(
+    a: &mut CodeAssembler,
+    stack_reg: iced_x86::code_asm::AsmRegister64,
+    cf: Option<i32>,
+    of: Option<i32>,
+) -> Result<(), String> {
+    if cf.is_none() && of.is_none() {
+        return Ok(());
+    }
+    let mut mask = 0u64;
+    if cf.is_some() {
+        mask |= 1; // CF
+    }
+    if of.is_some() {
+        mask |= 0x800; // OF
+    }
+    a.pushfq().map_err(|e| e.to_string())?;
+    a.pop(gpr64::rcx).map_err(|e| e.to_string())?;
+    a.and(gpr64::rcx, !(mask as i64) as i32).map_err(|e| e.to_string())?;
+    if let Some(c) = cf {
+        a.mov(gpr64::rdx, qword_ptr(stack_reg + c)).map_err(|e| e.to_string())?;
+        a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
+        a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+    }
+    if let Some(o) = of {
+        a.mov(gpr64::rdx, qword_ptr(stack_reg + o)).map_err(|e| e.to_string())?;
+        a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
+        a.shl(gpr64::rdx, 11).map_err(|e| e.to_string())?;
+        a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+    }
+    a.push(gpr64::rcx).map_err(|e| e.to_string())?;
+    a.popfq().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
     // Replay the last flag-setting operation. Only mov / lea / pop / jmp follow.
     if let Some(FlagsReplay::Popf { a: t }) = exit.flags {
         a.push(qword_ptr(rsp + temp(t)?)).map_err(err)?;
         a.popfq().map_err(err)?;
+    } else if let Some(FlagsReplay::StatusFromRes { res, width, cf, of }) = exit.flags {
+        a.mov(rax, qword_ptr(rsp + temp(res)?)).map_err(err)?;
+        match width {
+            8 => a.test(rax, rax),
+            4 => a.test(gpr32::eax, gpr32::eax),
+            2 => a.test(gpr16::ax, gpr16::ax),
+            _ => a.test(gpr8::al, gpr8::al),
+        }
+        .map_err(err)?;
+        let cf_off = match cf {
+            Some(c) => Some(temp(c)?),
+            None => None,
+        };
+        let of_off = match of {
+            Some(o) => Some(temp(o)?),
+            None => None,
+        };
+        inject_cf_of(a, rsp, cf_off, of_off)?;
     } else if let Some(f) = exit.flags {
         let (a_off, b_off, width) = match f {
-            FlagsReplay::Cmp { a, b, width } | FlagsReplay::Add { a, b, width } => {
+            FlagsReplay::Cmp { a, b, width, .. } | FlagsReplay::Add { a, b, width, .. } => {
                 (a, Some(b), width)
             }
-            FlagsReplay::Test { a, width } => (a, None, width),
-            FlagsReplay::Popf { .. } => unreachable!("handled above"),
+            FlagsReplay::Test { a, width, .. } => (a, None, width),
+            FlagsReplay::Popf { .. } | FlagsReplay::StatusFromRes { .. } => {
+                unreachable!("handled above")
+            }
         };
         a.mov(rax, qword_ptr(rsp + temp(a_off)?)).map_err(err)?;
         if let Some(b) = b_off {
@@ -11537,9 +12209,22 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
             (FlagsReplay::Test { .. }, 4) => a.test(gpr32::eax, gpr32::eax),
             (FlagsReplay::Test { .. }, 2) => a.test(gpr16::ax, gpr16::ax),
             (FlagsReplay::Test { .. }, _) => a.test(gpr8::al, gpr8::al),
-            (FlagsReplay::Popf { .. }, _) => unreachable!("handled above"),
+            (FlagsReplay::Popf { .. }, _) | (FlagsReplay::StatusFromRes { .. }, _) => {
+                unreachable!("handled above")
+            }
         }
         .map_err(err)?;
+        if let Some((cf, of)) = f.inject() {
+            let cf_off = match cf {
+            Some(c) => Some(temp(c)?),
+            None => None,
+        };
+        let of_off = match of {
+            Some(o) => Some(temp(o)?),
+            None => None,
+        };
+        inject_cf_of(a, rsp, cf_off, of_off)?;
+        }
     }
     // RSP = final value; the final RAX rides on the new stack top.
     match exit.final_base {
