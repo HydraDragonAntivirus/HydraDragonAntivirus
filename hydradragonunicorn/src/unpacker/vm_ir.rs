@@ -345,11 +345,20 @@ pub enum ExprNode {
     /// code re-issues the segment-relative load, the address itself is never a
     /// value. `GsAbs` in an effect address is rejected at validation.
     GsAbs(u32),
-    /// The previous content of a partly-written aligned-frame slot qword
+    /// The x64 GS segment base (TEB). Appears only inside a `Load.addr` linear
+    /// sum: the recompiled code materializes the OTHER terms into a register
+    /// and re-issues the load as `gs:[reg]`. Never a value.
+    GsBase,
+    /// The previous content of a partly-written slot qword
     /// (`SymStack::read_qword` placeholder): under an `And` mask it marks the
     /// slot's untouched bytes, which a partial store may leave as they are.
-    /// Anywhere else it is rejected like `Opaque`.
-    SlotPad(u32),
+    /// As data it reads back the slot's REAL memory (the recompiled code
+    /// re-issues the load, before the block's stores). Anywhere else it is
+    /// rejected like `Opaque`.
+    SlotPad {
+        space: StackSpace,
+        off: i64,
+    },
     Opaque(u32),
 }
 
@@ -358,7 +367,6 @@ pub struct ExprArena {
     nodes: Vec<ExprNode>,
     intern: HashMap<ExprNode, ExprId>,
     next_opaque: u32,
-    next_pad: u32,
     next_effect_out: u32,
     max_nodes: usize,
     select_dist_depth: u8,
@@ -395,7 +403,6 @@ impl ExprArena {
             nodes: Vec::with_capacity(256),
             intern: HashMap::with_capacity(256),
             next_opaque: 0,
-            next_pad: 0,
             next_effect_out: 0,
             max_nodes: max_nodes.max(256),
             select_dist_depth: 0,
@@ -430,7 +437,8 @@ impl ExprArena {
                 | ExprNode::RegIn(_)
                 | ExprNode::XmmIn(_, _)
                 | ExprNode::GsAbs(_)
-                | ExprNode::SlotPad(_)
+                | ExprNode::GsBase
+                | ExprNode::SlotPad { .. }
                 | ExprNode::StackBase
                 | ExprNode::EntryRflags
                 | ExprNode::AlignedBase(_)
@@ -496,14 +504,16 @@ impl ExprArena {
 
     /// Segment-absolute address `gs:[disp]` (x64 TEB access). Only ever a
     /// `Load.addr`: the recompiled code re-issues the segment-relative load.
-    pub fn slot_pad(&mut self) -> ExprId {
-        let pid = self.next_pad;
-        self.next_pad += 1;
-        self.intern_node(ExprNode::SlotPad(pid))
+    pub fn slot_pad(&mut self, space: StackSpace, off: i64) -> ExprId {
+        self.intern_node(ExprNode::SlotPad { space, off })
     }
 
     pub fn gs_abs(&mut self, disp: u32) -> ExprId {
         self.intern_node(ExprNode::GsAbs(disp))
+    }
+
+    pub fn gs_base(&mut self) -> ExprId {
+        self.intern_node(ExprNode::GsBase)
     }
 
     pub fn cr8_read(&mut self, ver: u32) -> ExprId {
@@ -2000,6 +2010,68 @@ impl ExprArena {
         }
     }
 
+    /// `Opaque` only: `SlotPad` placeholders do NOT count (they read back the
+    /// slot's real memory in recompiled code).
+    pub fn contains_real_opaque(&self, root: ExprId) -> bool {
+        let mut seen = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.get(id) {
+                ExprNode::Opaque(_) => return true,
+                ExprNode::Const(_)
+                | ExprNode::RegIn(_)
+                | ExprNode::XmmIn(_, _)
+                | ExprNode::StackBase
+                | ExprNode::EntryRflags
+                | ExprNode::AlignedBase(_)
+                | ExprNode::GsAbs(_)
+                | ExprNode::GsBase
+                | ExprNode::SlotPad { .. }
+                | ExprNode::CallRet { .. }
+                | ExprNode::EffectOut { .. }
+                | ExprNode::EntryFlag(_)
+                | ExprNode::Cr8Read(_) => {}
+                ExprNode::Load { addr, .. }
+                | ExprNode::Not(addr)
+                | ExprNode::Neg(addr)
+                | ExprNode::SExt { val: addr, .. }
+                | ExprNode::AlignedDyn(_, addr) => {
+                    stack.push(*addr);
+                }
+                ExprNode::Add(a, b)
+                | ExprNode::Sub(a, b)
+                | ExprNode::Mul(a, b)
+                | ExprNode::And(a, b)
+                | ExprNode::Or(a, b)
+                | ExprNode::Xor(a, b)
+                | ExprNode::Shl(a, b)
+                | ExprNode::Shr(a, b)
+                | ExprNode::Sar(a, b)
+                | ExprNode::Rol(a, b)
+                | ExprNode::Ror(a, b)
+                | ExprNode::MulHiU(a, b)
+                | ExprNode::MulHiS(a, b)
+                | ExprNode::Cmp { lhs: a, rhs: b, .. } => {
+                    stack.push(*a);
+                    stack.push(*b);
+                }
+                ExprNode::Select {
+                    cond,
+                    if_true,
+                    if_false,
+                } => {
+                    stack.push(*cond);
+                    stack.push(*if_true);
+                    stack.push(*if_false);
+                }
+            }
+        }
+        false
+    }
+
     pub fn contains_opaque(&self, root: ExprId) -> bool {
         let mut seen = HashSet::new();
         let mut stack = vec![root];
@@ -2011,7 +2083,7 @@ impl ExprArena {
                 ExprNode::Opaque(_)
                 // A pad is only legal inside a split partial store's untouched
                 // bytes; everywhere else treat it like run-time opaque data.
-                | ExprNode::SlotPad(_) => return true,
+                | ExprNode::SlotPad { .. } => return true,
                 ExprNode::Const(_)
                 | ExprNode::RegIn(_)
                 | ExprNode::XmmIn(_, _)
@@ -2019,6 +2091,7 @@ impl ExprArena {
                 | ExprNode::EntryRflags
                 | ExprNode::AlignedBase(_)
                 | ExprNode::GsAbs(_)
+                | ExprNode::GsBase
                 | ExprNode::CallRet { .. }
                 | ExprNode::EffectOut { .. }
                 | ExprNode::EntryFlag(_)
@@ -2095,7 +2168,8 @@ impl ExprArena {
             | ExprNode::EntryRflags
             | ExprNode::AlignedBase(_)
             | ExprNode::GsAbs(_)
-            | ExprNode::SlotPad(_)
+            | ExprNode::GsBase
+            | ExprNode::SlotPad { .. }
             | ExprNode::CallRet { .. }
             | ExprNode::EffectOut { .. }
             | ExprNode::EntryFlag(_)
@@ -2323,7 +2397,7 @@ impl SymStack {
                 let v = if below_entry {
                     arena.const_u64(0)
                 } else {
-                    arena.slot_pad()
+                    arena.slot_pad(space, slot_off)
                 };
                 self.slots.insert((space, slot_off), v);
                 v
