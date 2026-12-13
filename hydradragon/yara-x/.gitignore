@@ -1,0 +1,2 @@
+# We are not including the removed commercial rules (except Xcitium) in the repository, so we ignore them here
+removed_commercial_rules/
