@@ -345,6 +345,11 @@ pub enum ExprNode {
     /// code re-issues the segment-relative load, the address itself is never a
     /// value. `GsAbs` in an effect address is rejected at validation.
     GsAbs(u32),
+    /// The previous content of a partly-written aligned-frame slot qword
+    /// (`SymStack::read_qword` placeholder): under an `And` mask it marks the
+    /// slot's untouched bytes, which a partial store may leave as they are.
+    /// Anywhere else it is rejected like `Opaque`.
+    SlotPad(u32),
     Opaque(u32),
 }
 
@@ -353,6 +358,7 @@ pub struct ExprArena {
     nodes: Vec<ExprNode>,
     intern: HashMap<ExprNode, ExprId>,
     next_opaque: u32,
+    next_pad: u32,
     next_effect_out: u32,
     max_nodes: usize,
     select_dist_depth: u8,
@@ -389,6 +395,7 @@ impl ExprArena {
             nodes: Vec::with_capacity(256),
             intern: HashMap::with_capacity(256),
             next_opaque: 0,
+            next_pad: 0,
             next_effect_out: 0,
             max_nodes: max_nodes.max(256),
             select_dist_depth: 0,
@@ -423,6 +430,7 @@ impl ExprArena {
                 | ExprNode::RegIn(_)
                 | ExprNode::XmmIn(_, _)
                 | ExprNode::GsAbs(_)
+                | ExprNode::SlotPad(_)
                 | ExprNode::StackBase
                 | ExprNode::EntryRflags
                 | ExprNode::AlignedBase(_)
@@ -486,6 +494,18 @@ impl ExprArena {
         self.intern_node(ExprNode::EntryFlag(cc))
     }
 
+    /// Segment-absolute address `gs:[disp]` (x64 TEB access). Only ever a
+    /// `Load.addr`: the recompiled code re-issues the segment-relative load.
+    pub fn slot_pad(&mut self) -> ExprId {
+        let pid = self.next_pad;
+        self.next_pad += 1;
+        self.intern_node(ExprNode::SlotPad(pid))
+    }
+
+    pub fn gs_abs(&mut self, disp: u32) -> ExprId {
+        self.intern_node(ExprNode::GsAbs(disp))
+    }
+
     pub fn cr8_read(&mut self, ver: u32) -> ExprId {
         self.intern_node(ExprNode::Cr8Read(ver))
     }
@@ -497,6 +517,10 @@ impl ExprArena {
     pub fn opaque(&mut self) -> ExprId {
         let oid = self.next_opaque;
         self.next_opaque += 1;
+        if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
+            eprintln!("[opaque] #{oid} created at:
+{}", std::backtrace::Backtrace::force_capture());
+        }
         let node = ExprNode::Opaque(oid);
         let id = ExprId(self.nodes.len() as u32);
         self.intern.insert(node.clone(), id);
@@ -1984,7 +2008,10 @@ impl ExprArena {
                 continue;
             }
             match self.get(id) {
-                ExprNode::Opaque(_) => return true,
+                ExprNode::Opaque(_)
+                // A pad is only legal inside a split partial store's untouched
+                // bytes; everywhere else treat it like run-time opaque data.
+                | ExprNode::SlotPad(_) => return true,
                 ExprNode::Const(_)
                 | ExprNode::RegIn(_)
                 | ExprNode::XmmIn(_, _)
@@ -2067,6 +2094,8 @@ impl ExprArena {
             | ExprNode::StackBase
             | ExprNode::EntryRflags
             | ExprNode::AlignedBase(_)
+            | ExprNode::GsAbs(_)
+            | ExprNode::SlotPad(_)
             | ExprNode::CallRet { .. }
             | ExprNode::EffectOut { .. }
             | ExprNode::EntryFlag(_)
@@ -2294,7 +2323,7 @@ impl SymStack {
                 let v = if below_entry {
                     arena.const_u64(0)
                 } else {
-                    arena.opaque()
+                    arena.slot_pad()
                 };
                 self.slots.insert((space, slot_off), v);
                 v

@@ -1657,6 +1657,8 @@ fn expr_brief(arena: &ExprArena, id: ExprId, depth: u8) -> String {
                 out.push_str(&format!("xmm{idx}_{}", if *hi { "hi" } else { "lo" }))
             }
             ExprNode::StackBase => out.push_str("StackBase"),
+            ExprNode::GsAbs(d) => out.push_str(&format!("gs:[{d:#x}]")),
+            ExprNode::SlotPad(i) => out.push_str(&format!("SlotPad{i}")),
             ExprNode::EntryRflags => out.push_str("EntryRflags"),
             ExprNode::AlignedBase(n) => out.push_str(&format!("AlignedBase({n})")),
             ExprNode::EffectOut { id, what } => out.push_str(&format!("EffectOut({id},{what})")),
@@ -1820,6 +1822,8 @@ fn expr_flags_tag(arena: &ExprArena, id: ExprId) -> String {
         ExprNode::RegIn(_) => "RegIn",
         ExprNode::XmmIn(..) => "XmmIn",
         ExprNode::StackBase => "StackBase",
+        ExprNode::GsAbs(_) => "GsAbs",
+        ExprNode::SlotPad(_) => "SlotPad",
         ExprNode::EntryRflags => "EntryRflags",
         ExprNode::AlignedBase(_) => "AlignedBase",
         ExprNode::AlignedDyn(..) => "AlignedDyn",
@@ -3011,6 +3015,18 @@ fn eval_mem_ea(
     next_ip: u64,
 ) -> ExprId {
     if matches!(ins.memory_segment(), Register::FS | Register::GS) {
+        // x64 TEB access via `gs:[disp32]` (absolute, no base/index): a
+        // first-class address the codegen re-issues with a `gs` override.
+        if ins.memory_segment() == Register::GS
+            && bitness == 64
+            && ins.memory_base() == Register::None
+            && ins.memory_index() == Register::None
+        {
+            return arena.gs_abs(ins.memory_displacement32());
+        }
+        if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
+            eprintln!("[opaque-ea] seg insn @{:#x}: {}", ins.ip(), ins);
+        }
         return arena.opaque();
     }
     if ins.is_ip_rel_memory_operand() {
@@ -3028,7 +3044,12 @@ fn eval_mem_ea(
         Register::EIP => arena.const_u64(next_ip & 0xFFFF_FFFF),
         r => match ArchReg::from_iced(r) {
             Some((ar, sl)) => state.read_reg(arena, bitness, ar, sl),
-            None => return arena.opaque(),
+            None => {
+                if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
+                    eprintln!("[opaque-ea] base insn @{:#x}: {}", ins.ip(), ins);
+                }
+                return arena.opaque();
+            }
         },
     };
     if ins.memory_index() != Register::None {
@@ -9225,114 +9246,283 @@ fn byte_mask_u64(n_bytes: usize) -> u64 {
 /// whenever the shape does not fit: such values keep the old
 /// `opaque_in_caller_store` rejection.
 fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<PartialStorePart>> {
-    let mut terms: Vec<ExprId> = vec![val];
-    let mut leaves: Vec<ExprId> = Vec::new();
-    while let Some(id) = terms.pop() {
-        match arena.get(id) {
-            ExprNode::Or(l, r) => {
-                terms.push(*l);
-                terms.push(*r);
-            }
-            _ => leaves.push(id),
+    // Per-byte semantics of the stored qword. The lifter merges partial slot
+    // writes as `Or(written_bytes, And(SlotPad, untouched_mask))` where
+    // `SlotPad` is the slot's previous content; a byte passed through by a
+    // `0xff` mask byte keeps the slot's memory (untouched) and a `0x00` mask
+    // byte is statically zero. Every other transform of a pad byte is real
+    // run-time data and fails the split (the part would carry the pad).
+    #[derive(Clone, Copy)]
+    enum ByteInfo {
+        Untouched,
+        Zero,
+        /// Byte value = `(eval(term) >> 8*src) & 0xff`.
+        Byte(ExprId, u32),
+    }
+
+    fn known_byte(arena: &ExprArena, e: ExprId, byte: u8) -> u32 {
+        let (z, o) = arena.known_bits(e);
+        let sh = 8 * byte as u64;
+        if (z >> sh) & 0xff == 0xff {
+            0 // all zero
+        } else if (o >> sh) & 0xff == 0xff {
+            0xff // all ones
+        } else {
+            0x100 // unknown
         }
     }
-    if leaves.len() == 1 && !matches!(arena.get(val), ExprNode::Or(_, _)) {
-        // A single leaf that is not an And merge carries no untouched-byte
-        // range: it is either fully clean (no need to split) or unshapely.
-        if !matches!(arena.get(val), ExprNode::And(_, _)) {
+
+    fn eval_byte(
+        arena: &ExprArena,
+        id: ExprId,
+        byte: u8,
+        depth: u8,
+        memo: &mut HashMap<(ExprId, u8), Option<ByteInfo>>,
+    ) -> Option<ByteInfo> {
+        // Deep MBA chains are common here; the memo keeps the DAG walk linear.
+        if depth > 96 {
+            if std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok() {
+                eprintln!("[split] DEPTH FAIL id={id:?} byte={byte} node={:?}", arena.get(id));
+            }
             return None;
         }
+        if let Some(v) = memo.get(&(id, byte)) {
+            return *v;
+        }
+        // Compute then memoize (the arena is a DAG: no cycles).
+        let dbg = std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok();
+        let info: Option<ByteInfo> = match arena.get(id) {
+            ExprNode::And(l, r) => {
+                // Direct pad-mask marker: this node itself is
+                // `And(mask_const, SlotPad)` (either operand order).
+                let direct_mask = if matches!(arena.get(*l), ExprNode::SlotPad(_)) {
+                    arena.as_const(*r)
+                } else if matches!(arena.get(*r), ExprNode::SlotPad(_)) {
+                    arena.as_const(*l)
+                } else {
+                    None
+                };
+                if let Some(m) = direct_mask {
+                    let mb = (m >> (8 * byte as u64)) & 0xff;
+                    if dbg {
+                        eprintln!("[split] and-pad id={id:?} byte={byte} mb={mb:#x}");
+                    }
+                    if mb == 0xff {
+                        Some(ByteInfo::Untouched)
+                    } else if mb == 0 {
+                        Some(ByteInfo::Zero)
+                    } else {
+                        None
+                    }
+                } else {
+                    let a = eval_byte(arena, *l, byte, depth + 1, memo)?;
+                    let b = eval_byte(arena, *r, byte, depth + 1, memo)?;
+                    // And-combine.
+                    let (b1, b2) = (a, b);
+                    match (a, b) {
+                        (ByteInfo::Zero, _) | (_, ByteInfo::Zero) => Some(ByteInfo::Zero),
+                        (ByteInfo::Untouched, ByteInfo::Untouched) => Some(ByteInfo::Untouched),
+                        (ByteInfo::Untouched, ByteInfo::Byte(e, _)) => {
+                            match known_byte(arena, e, byte) {
+                                0xff => Some(ByteInfo::Untouched),
+                                0 => Some(ByteInfo::Zero),
+                                _ => None,
+                            }
+                        }
+                        (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
+                            match known_byte(arena, e, byte) {
+                                0xff => Some(ByteInfo::Untouched),
+                                0 => Some(ByteInfo::Zero),
+                                _ => None,
+                            }
+                        }
+                        (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
+                            // Prune masked-out sides: `And(x, ones) = x`,
+                            // `And(x, zero) = 0`.
+                            match (known_byte(arena, e1, byte), known_byte(arena, e2, byte)) {
+                                (0xff, _) => Some(b2),
+                                (_, 0xff) => Some(b1),
+                                (0, _) | (_, 0) => Some(ByteInfo::Zero),
+                                _ => Some(ByteInfo::Byte(id, byte as u32)),
+                            }
+                        }
+                    }
+                }
+            }
+            ExprNode::Or(l, r) => {
+                let a = eval_byte(arena, *l, byte, depth + 1, memo)?;
+                let b = eval_byte(arena, *r, byte, depth + 1, memo)?;
+                let (b1, b2) = (a, b);
+                match (a, b) {
+                    (ByteInfo::Zero, x) => Some(x),
+                    (x, ByteInfo::Zero) => Some(x),
+                    (ByteInfo::Untouched, ByteInfo::Untouched) => Some(ByteInfo::Untouched),
+                    (ByteInfo::Untouched, ByteInfo::Byte(e, _)) => {
+                        if known_byte(arena, e, byte) == 0 {
+                            Some(ByteInfo::Untouched)
+                        } else {
+                            None
+                        }
+                    }
+                    (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
+                        if known_byte(arena, e, byte) == 0 {
+                            Some(ByteInfo::Untouched)
+                        } else {
+                            None
+                        }
+                    }
+                    (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
+                        // Prune known-zero sides: `Or(x, zero) = x`.
+                        match (known_byte(arena, e1, byte), known_byte(arena, e2, byte)) {
+                            (0, _) => Some(b2),
+                            (_, 0) => Some(b1),
+                            _ => Some(ByteInfo::Byte(id, byte as u32)),
+                        }
+                    }
+                }
+            }
+            ExprNode::Not(x) => {
+                // `Not` of an untouched byte is transformed data, not a
+                // pass-through: refuse. A statically zero child gives a real
+                // computed byte (`0xff`), covered by the whole-node fallback.
+                match eval_byte(arena, *x, byte, depth + 1, memo)? {
+                    ByteInfo::Untouched => None,
+                    _ => Some(ByteInfo::Byte(id, byte as u32)),
+                }
+            }
+            ExprNode::Shl(x, s)
+            | ExprNode::Shr(x, s)
+            | ExprNode::Sar(x, s)
+            | ExprNode::Rol(x, s)
+            | ExprNode::Ror(x, s) => {
+                // Variable count: no byte is isolated; use the whole node's
+                // byte (correct, just less decomposable).
+                let Some(sc) = arena.as_const(*s) else {
+                    return Some(ByteInfo::Byte(id, byte as u32));
+                };
+                let is_shl = matches!(arena.get(id), ExprNode::Shl(..));
+                let is_shr = matches!(arena.get(id), ExprNode::Shr(..));
+                let is_sar = matches!(arena.get(id), ExprNode::Sar(..));
+                if sc % 8 != 0 {
+                    // Bits straddle byte boundaries: use the whole node.
+                    return Some(ByteInfo::Byte(id, byte as u32));
+                }
+                let k = (sc / 8) as u8;
+                if is_shl {
+                    if byte < k {
+                        Some(ByteInfo::Zero)
+                    } else {
+                        match eval_byte(arena, *x, byte - k, depth + 1, memo)? {
+                            ByteInfo::Untouched => None,
+                            ByteInfo::Zero => Some(ByteInfo::Zero),
+                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
+                        }
+                    }
+                } else if is_shr {
+                    if 8 * byte as u64 + sc >= 64 {
+                        Some(ByteInfo::Zero)
+                    } else {
+                        match eval_byte(arena, *x, byte + k, depth + 1, memo)? {
+                            ByteInfo::Untouched => None,
+                            ByteInfo::Zero => Some(ByteInfo::Zero),
+                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
+                        }
+                    }
+                } else if is_sar {
+                    if 8 * byte as u64 + sc >= 64 {
+                        // Sign fill: the top byte of the operand.
+                        match eval_byte(arena, *x, 7, depth + 1, memo)? {
+                            ByteInfo::Untouched => None,
+                            ByteInfo::Zero => Some(ByteInfo::Zero),
+                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(*x, 7)),
+                        }
+                    } else {
+                        match eval_byte(arena, *x, byte + k, depth + 1, memo)? {
+                            ByteInfo::Untouched => None,
+                            ByteInfo::Zero => Some(ByteInfo::Zero),
+                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
+                        }
+                    }
+                } else {
+                    // Rol/Ror: source byte wraps around.
+                    let src = if matches!(arena.get(id), ExprNode::Rol(..)) {
+                        (byte as u64 + k as u64) % 8
+                    } else {
+                        (byte as u64 + 8 - k as u64) % 8
+                    } as u8;
+                    match eval_byte(arena, *x, src, depth + 1, memo)? {
+                        ByteInfo::Untouched => None,
+                        ByteInfo::Zero => Some(ByteInfo::Zero),
+                        ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
+                    }
+                }
+            }
+            ExprNode::SExt { val, from_bits } => {
+                let fb = (*from_bits as u64) / 8;
+                if from_bits % 8 != 0 || fb == 0 || fb > 8 {
+                    return Some(ByteInfo::Byte(id, byte as u32));
+                }
+                if (byte as u64) < fb {
+                    match eval_byte(arena, *val, byte, depth + 1, memo)? {
+                        ByteInfo::Untouched => None,
+                        ByteInfo::Zero => Some(ByteInfo::Zero),
+                        ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
+                    }
+                } else {
+                    // Sign fill replicates the top source byte.
+                    match eval_byte(arena, *val, (fb - 1) as u8, depth + 1, memo)? {
+                        ByteInfo::Untouched => None,
+                        ByteInfo::Zero => Some(ByteInfo::Zero),
+                        ByteInfo::Byte(..) => Some(ByteInfo::Byte(*val, (fb - 1) as u32)),
+                    }
+                }
+            }
+            // Every other node (Const, RegIn, Load, Add, Mul, raw SlotPad, ...):
+            // the byte is the node's own byte. A raw `SlotPad` byte stays a
+            // `Byte` and is rejected below (it would materialize as a value).
+            _ => Some(ByteInfo::Byte(id, byte as u32)),
+        };
+        if dbg && info.is_none() {
+            eprintln!("[split] FAIL id={id:?} node={:?} byte={byte}", arena.get(id));
+        }
+        memo.insert((id, byte), info);
+        info
     }
 
-    enum Leaf {
-        Untouched { mask: u64 },
-        Known { id: ExprId, zeros: u64, ones: u64 },
+    // A pure-pad value stores the slot's own previous content back: a no-op
+    // store (every byte keeps its memory).
+    if matches!(arena.get(val), ExprNode::SlotPad(_)) {
+        return Some(Vec::new());
     }
-    let mut parsed: Vec<Leaf> = Vec::new();
-    for leaf in leaves {
-        if let ExprNode::And(l, r) = arena.get(leaf) {
-            let (cm, op) = match (arena.as_const(*l), arena.as_const(*r)) {
-                (Some(m), _) => (m, *r),
-                (_, Some(m)) => (m, *l),
-                _ => {
-                    let (z, o) = known_bits(arena, leaf);
-                    if arena.contains_opaque(leaf) {
-                        return None;
-                    }
-                    parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
-                    continue;
+    let mut memo: HashMap<(ExprId, u8), Option<ByteInfo>> = HashMap::new();
+    let mut byte_val: [Option<PartialVal>; 8] = Default::default();
+    let split_dbg = std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok();
+    for i in 0..8usize {
+        match eval_byte(arena, val, i as u8, 0, &mut memo) {
+            None => {
+                if split_dbg {
+                    eprintln!("[split] val={val:?} byte={i} => eval fail");
                 }
-            };
-            if matches!(arena.get(op), ExprNode::Opaque(_)) {
-                parsed.push(Leaf::Untouched { mask: cm });
-            } else {
-                if arena.contains_opaque(leaf) {
+                return None;
+            }
+            Some(ByteInfo::Untouched) => {}
+            Some(ByteInfo::Zero) => byte_val[i] = Some(PartialVal::Const(0)),
+            Some(ByteInfo::Byte(e, j)) => {
+                if arena.contains_opaque(e) {
+                    // A pad (or other run-time opaque) inside a computed byte:
+                    // not storable natively; the whole value stays rejected.
+                    if split_dbg {
+                        eprintln!("[split] val={val:?} byte={i} => opaque term {} ({e:?})", expr_brief(arena, e, 2));
+                    }
                     return None;
                 }
-                let (z, o) = known_bits(arena, leaf);
-                parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
+                byte_val[i] = Some(PartialVal::Expr { term: e, shift: 8 * j });
             }
-        } else {
-            if arena.contains_opaque(leaf) {
-                return None;
-            }
-            let (z, o) = known_bits(arena, leaf);
-            parsed.push(Leaf::Known { id: leaf, zeros: z, ones: o });
-        }
-    }
-
-    // Untouched bytes: byte-aligned opaque masks only.
-    let mut untouched: u64 = 0;
-    for leaf in &parsed {
-        if let Leaf::Untouched { mask } = leaf {
-            let tz = mask.trailing_zeros();
-            let ones = mask.count_ones();
-            if ones % 8 != 0 || tz % 8 != 0 || ones == 64 {
-                return None;
-            }
-            untouched |= mask;
         }
     }
 
     // Per byte: constant (all bits known), single contributing expression, or
-    // untouched. Two expression bytes overlapping in one byte are rejected
-    // (the arena is shared, so no Or node can be synthesized here).
-    let mut byte_val: [Option<PartialVal>; 8] = Default::default();
-    for i in 0..8usize {
-        if untouched >> (8 * i) & 1 == 1 {
-            continue; // untouched byte: keeps its memory
-        }
-        let byte_bits = 0xffu64 << (8 * i);
-        let mut zeros = !0u64;
-        let mut ones = 0u64;
-        let mut contribs: Vec<ExprId> = Vec::new();
-        for leaf in &parsed {
-            match leaf {
-                Leaf::Untouched { mask } => {
-                    if mask & byte_bits != 0 {
-                        return None; // byte must not straddle an opaque mask
-                    }
-                }
-                Leaf::Known { id, zeros: z, ones: o } => {
-                    zeros &= z | !byte_bits;
-                    ones |= o & byte_bits;
-                    if z & byte_bits & !o != byte_bits {
-                        // This leaf may set bits in the byte: a contributor.
-                        contribs.push(*id);
-                    }
-                }
-            }
-        }
-        if zeros & byte_bits == byte_bits {
-            byte_val[i] = Some(PartialVal::Const(ones & byte_bits));
-        } else if contribs.len() == 1 {
-            // All other leaves have the byte statically zero (`zeros` covers
-            // it), so the byte is exactly the one contributor's byte.
-            byte_val[i] = Some(PartialVal::Expr { term: contribs[0], shift: 8 * i as u32 });
-        } else {
-            return None;
-        }
-    }
+    // (The per-byte evaluation above already produced `byte_val`.)
 
     // Group consecutive constant bytes into the widths the codegen stores;
     // expression bytes become single-byte stores.
@@ -9410,6 +9600,14 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
     for b in &func.blocks {
         let has_ab = |e: ExprId| expr_contains_aligned_base(&func.arena, e);
         for eff in &b.effects {
+            // A `gs`-relative address may only feed loads, never a store
+            // address or a register value (user mode cannot materialize it).
+            if !effect_exprs(eff)
+                .into_iter()
+                .all(|e| expr_gs_positions_ok(&func.arena, e))
+            {
+                return Err(format!("gs_addr_escape blk={}", b.id));
+            }
             // `RepMovsb` keeps its addresses in the real RSI/RDI/RCX registers:
             // the codegen materializes them (aligned frames re-materialize
             // exactly) and the native `rep movsb` does the copy.
@@ -9449,6 +9647,9 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
         }
         let allowed = matches!(b.term, IrTerm::CondBranch { .. } | IrTerm::ExitToVm { .. });
         for r in block_root_exprs(b) {
+            if !expr_gs_positions_ok(&func.arena, r) {
+                return Err(format!("gs_addr_escape blk={} root", b.id));
+            }
             if !has_ab(r) {
                 continue;
             }
@@ -9722,15 +9923,24 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     match split_partial_stack_store(&func.arena, val) {
                         Some(parts) => parts.iter().all(|p| match p.val {
                             PartialVal::Const(_) => true,
-                            PartialVal::Expr { term, shift: _ } => check_expr_clean(
-                                term,
-                                "caller_store_part",
-                                stores,
-                                all_aliasing,
-                                max_ver,
-                                max_cr8_ver,
-                            )
-                            .is_ok(),
+                            PartialVal::Expr { term, shift: _ } => {
+                                match check_expr_clean(
+                                    term,
+                                    "caller_store_part",
+                                    stores,
+                                    all_aliasing,
+                                    max_ver,
+                                    max_cr8_ver,
+                                ) {
+                                    Ok(()) => true,
+                                    Err(pe) => {
+                                        if std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok() {
+                                            eprintln!("[split] part rejected: {pe} term={} ({term:?})", expr_brief(&func.arena, term, 3));
+                                        }
+                                        false
+                                    }
+                                }
+                            }
                         }),
                         None => false,
                     }
@@ -9747,7 +9957,8 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                         max_cr8_ver,
                     ) {
                         eprintln!(
-                            "opaque_in_caller_store caller_off={off:#x} val={} | err={e} | contains_opaque={} | cond=reject if contains_opaque(val); caller-store off>=final_rsp_delta",
+                            "opaque_in_caller_store entry_va={:#x} caller_off={off:#x} val={} | err={e} | contains_opaque={} | cond=reject if contains_opaque(val); caller-store off>=final_rsp_delta",
+                            view.image_base + (func.entry.patch_rva as u64),
                             expr_full(&func.arena, val),
                             func.arena.contains_opaque(val)
                         );
@@ -10115,6 +10326,48 @@ fn expr_loads_through_aligned_base(arena: &ExprArena, root: ExprId) -> bool {
     false
 }
 
+/// `GsAbs(d)` may only appear as the DIRECT address of a `Load` node (the
+/// recompiled code re-issues `gs:[d]` loads); anywhere else it would have to
+/// materialize as a value, which user mode cannot do.
+fn expr_gs_positions_ok(arena: &ExprArena, root: ExprId) -> bool {
+    let mut seen = HashSet::new();
+    let mut st = vec![root];
+    while let Some(id) = st.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match arena.get(id) {
+            ExprNode::GsAbs(_) => return false,
+            ExprNode::Load { addr, .. } => {
+                // The load's address must be exactly `GsAbs` or contain no
+                // `GsAbs` at all; the loaded VALUE may contain gs loads.
+                if !matches!(arena.get(*addr), ExprNode::GsAbs(_))
+                    && expr_contains_gs_raw(arena, *addr)
+                {
+                    return false;
+                }
+            }
+            node => push_expr_children(node, &mut st),
+        }
+    }
+    true
+}
+
+fn expr_contains_gs_raw(arena: &ExprArena, root: ExprId) -> bool {
+    let mut seen = HashSet::new();
+    let mut st = vec![root];
+    while let Some(id) = st.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        match arena.get(id) {
+            ExprNode::GsAbs(_) => return true,
+            node => push_expr_children(node, &mut st),
+        }
+    }
+    false
+}
+
 fn expr_contains_entry_flag(arena: &ExprArena, root: ExprId) -> bool {
     let mut seen = HashSet::new();
     let mut st = vec![root];
@@ -10472,6 +10725,20 @@ impl<'a> CodegenCtx<'a> {
         match self.arena.get(expr).clone() {
             ExprNode::Const(v) => self.emit_mov_imm(a, dst, v),
             ExprNode::RegIn(r) => self.read_reg_in(a, dst, r),
+            // A segment-absolute address is only a `Load.addr`, never a value.
+            ExprNode::GsAbs(_) => return Err("gs_addr_as_value".into()),
+            // A slot-pad placeholder is only an `And`-mask marker inside a
+            // partial store, never a materialized value.
+            ExprNode::SlotPad(_) => {
+                if std::env::var("HYDRADRAGON_DEBUG_PAD").is_ok() {
+                    eprintln!(
+                        "[pad] slot_pad evaluated as value (expr) at:
+{}",
+                        std::backtrace::Backtrace::force_capture()
+                    );
+                }
+                return Err("slot_pad_as_value".into());
+            }
             ExprNode::StackBase => self.emit_stack_base_addr(a, dst, 0, Some(spill_reg)),
             // Saved by the function prologue at `StackBase - 8` (see `compile_function_into_asm`).
             ExprNode::EntryRflags => {
@@ -10521,6 +10788,18 @@ impl<'a> CodegenCtx<'a> {
                 }
             }
             ExprNode::Load { addr, width, .. } => {
+                // `gs:[disp32]` (TEB access): re-issue the segment-relative
+                // load; the address itself is never materialized.
+                if let ExprNode::GsAbs(disp) = self.arena.get(addr) {
+                    let base_op = ptr(0u64).gs() + *disp as i64;
+                    let m = match width {
+                        1 => byte_ptr(base_op),
+                        2 => word_ptr(base_op),
+                        4 => dword_ptr(base_op),
+                        _ => qword_ptr(base_op),
+                    };
+                    return self.emit_load_from_mem(a, dst, m, width);
+                }
                 let near = match self.arena.as_stack_offset(addr) {
                     Some((StackSpace::CallerStack, off)) => {
                         i32::try_from(self.rsp_depth + off).ok()
