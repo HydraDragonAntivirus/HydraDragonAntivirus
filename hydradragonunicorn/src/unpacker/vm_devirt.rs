@@ -543,10 +543,105 @@ fn pe_rva_to_raw(sections: &[PeSection], rva: u32, file_len: usize) -> Option<us
 // Static Discovery of VM Entry Sites & Trampolines
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StubClassify {
     Trampoline,
     VmEnter,
     Unknown,
+}
+
+fn is_impossible_vm_prologue_insn(bitness: u32, ins: &Instruction) -> bool {
+    if matches!(
+        ins.mnemonic(),
+        Mnemonic::In
+            | Mnemonic::Out
+            | Mnemonic::Insb
+            | Mnemonic::Insw
+            | Mnemonic::Insd
+            | Mnemonic::Outsb
+            | Mnemonic::Outsw
+            | Mnemonic::Outsd
+            | Mnemonic::Hlt
+            | Mnemonic::Cli
+            | Mnemonic::Sti
+            | Mnemonic::Iret
+            | Mnemonic::Iretd
+            | Mnemonic::Iretq
+            | Mnemonic::Int
+            | Mnemonic::Int1
+            | Mnemonic::Into
+            | Mnemonic::Ud2
+            | Mnemonic::Arpl
+            | Mnemonic::Bound
+            | Mnemonic::Sldt
+            | Mnemonic::Lldt
+            | Mnemonic::Str
+            | Mnemonic::Ltr
+            | Mnemonic::Lgdt
+            | Mnemonic::Lidt
+            | Mnemonic::Sgdt
+            | Mnemonic::Sidt
+            | Mnemonic::Lmsw
+            | Mnemonic::Smsw
+            | Mnemonic::Invd
+            | Mnemonic::Wbinvd
+            | Mnemonic::Enter
+            | Mnemonic::Retf
+            | Mnemonic::Fcomp
+            | Mnemonic::Fcom
+            | Mnemonic::Fld
+            | Mnemonic::Fst
+            | Mnemonic::Fstp
+            | Mnemonic::Fldenv
+            | Mnemonic::Fnstenv
+            | Mnemonic::Fsave
+            | Mnemonic::Frstor
+            | Mnemonic::Fisub
+            | Mnemonic::Fisubr
+            | Mnemonic::Fiadd
+            | Mnemonic::Fimul
+            | Mnemonic::Fidiv
+            | Mnemonic::Fdiv
+            | Mnemonic::Fdivr
+            | Mnemonic::Fadd
+            | Mnemonic::Fsub
+            | Mnemonic::Fmul
+            | Mnemonic::Cmpsb
+            | Mnemonic::Cmpsw
+            | Mnemonic::Cmpsd
+            | Mnemonic::Cmpsq
+            | Mnemonic::Scasb
+            | Mnemonic::Scasw
+            | Mnemonic::Scasd
+            | Mnemonic::Scasq
+            | Mnemonic::Lodsb
+            | Mnemonic::Lodsw
+            | Mnemonic::Lodsd
+            | Mnemonic::Lodsq
+            | Mnemonic::Stosb
+            | Mnemonic::Stosw
+            | Mnemonic::Stosd
+            | Mnemonic::Stosq
+            | Mnemonic::Aaa
+            | Mnemonic::Aas
+            | Mnemonic::Aam
+            | Mnemonic::Aad
+            | Mnemonic::Daa
+            | Mnemonic::Das
+            | Mnemonic::Xlatb
+            | Mnemonic::Lahf
+            | Mnemonic::Sahf
+            | Mnemonic::Loop
+            | Mnemonic::Loope
+            | Mnemonic::Loopne
+    ) {
+        return true;
+    }
+    bitness == 64
+        && ins.mnemonic() == Mnemonic::Mov
+        && ins.op0_kind() == OpKind::Register
+        && ins.op0_register() == Register::ESP
+        && ins.op1_kind().is_imm()
 }
 
 fn classify_vm_target(view: &PeImageView, target_va: u64) -> StubClassify {
@@ -559,8 +654,11 @@ fn classify_vm_target(view: &PeImageView, target_va: u64) -> StubClassify {
             break;
         }
         let Some(ins) = view.decode_insn(va) else {
-            break;
+            return StubClassify::Unknown;
         };
+        if is_impossible_vm_prologue_insn(view.bitness, &ins) {
+            return StubClassify::Unknown;
+        }
         let flow = ins.flow_control();
         let next_va = va + ins.len() as u64;
         insns.push(ins);
@@ -595,6 +693,24 @@ fn classify_vm_target(view: &PeImageView, target_va: u64) -> StubClassify {
                 return StubClassify::VmEnter;
             }
             FlowControl::Return if insns.len() <= 8 => {
+                if ins.mnemonic() == Mnemonic::Retf {
+                    return StubClassify::Unknown;
+                }
+                let word_bytes = if view.bitness == 64 { 8u64 } else { 4u64 };
+                let ret_imm = if ins.op_count() > 0 && ins.op0_kind().is_imm() {
+                    ins.immediate16() as u64
+                } else {
+                    0
+                };
+                if ret_imm > 0x20 || ret_imm % word_bytes != 0 {
+                    return StubClassify::Unknown;
+                }
+                if in_vm_calls == 0 && insns.len() < 2 {
+                    return StubClassify::Unknown;
+                }
+                if in_vm_calls == 0 && ret_imm > 0 && !looks_like_vmenter_prologue(&insns, 0) {
+                    return StubClassify::Unknown;
+                }
                 if in_vm_calls == 0 && insns.iter().any(|i| i.mnemonic() == Mnemonic::Push) {
                     return StubClassify::Trampoline;
                 }
@@ -21271,5 +21387,84 @@ mod tests {
                 other => panic!("unexpected of expr: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn classify_vm_target_rejects_bytecode_and_garbage_false_positives() {
+        use gpr32::*;
+        use gpr64::*;
+        use gpr8::*;
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| a.ret());
+
+        let mut vmp = vec![0xCCu8; 0x600];
+        let blobs: &[(usize, Vec<u8>)] = &[
+            // 1. 0x6e21d shape: `and al, 1; ret 0x6cde`
+            (
+                0x000,
+                assemble_at(64, base + 0x2000, |a| {
+                    a.and(al, 1)?;
+                    a.ret_1(0x6cde)
+                }),
+            ),
+            // 2. 0x40d97 shape: bare `ret 0x48`
+            (0x080, assemble_at(64, base + 0x2080, |a| a.ret_1(0x48))),
+            // 3. 0x67261 shape: `cmpsd; leave`
+            (0x100, vec![0xA7, 0xC9, 0xC3]),
+            // 4. 0xd58d shape: `sub [rdx], cl; push 0x5f8b2a3f; mov esp, 0xef2bec54`
+            (
+                0x180,
+                assemble_at(64, base + 0x2180, |a| {
+                    a.sub(byte_ptr(rdx), cl)?;
+                    a.push(0x5f8b2a3fi32)?;
+                    a.mov(esp, 0xef2bec54u32)
+                }),
+            ),
+            // 5. 0x7a54d shape: `lahf; nop; push rdi; push rbx; <invalid>`
+            (0x200, vec![0x9F, 0x90, 0x57, 0x53, 0x0F, 0x0B]),
+            // 6. Genuine stub: `mov eax, 1; ret`
+            (
+                0x280,
+                assemble_at(64, base + 0x2280, |a| {
+                    a.mov(eax, 1)?;
+                    a.ret()
+                }),
+            ),
+            // 7. Genuine stub: `lea rsp, [rsp + 0x18]; ret`
+            (
+                0x300,
+                assemble_at(64, base + 0x2300, |a| {
+                    a.lea(rsp, ptr(rsp + 0x18))?;
+                    a.ret()
+                }),
+            ),
+        ];
+        for (off, code) in blobs {
+            vmp[*off..*off + code.len()].copy_from_slice(code);
+        }
+
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let view = PeImageView::from_pe_bytes(&pe).unwrap();
+        for &(off, nm) in &[
+            (0x000usize, "and_ret_6cde"),
+            (0x080, "bare_ret_48"),
+            (0x100, "cmpsd_leave"),
+            (0x180, "mov_esp_imm"),
+            (0x200, "lahf_invalid"),
+        ] {
+            assert_eq!(
+                classify_vm_target(&view, base + 0x2000 + off as u64),
+                StubClassify::Unknown,
+                "false-positive `{nm}` should be rejected as Unknown"
+            );
+        }
+        assert_eq!(
+            classify_vm_target(&view, base + 0x2280),
+            StubClassify::VmEnter
+        );
+        assert_eq!(
+            classify_vm_target(&view, base + 0x2300),
+            StubClassify::VmEnter
+        );
     }
 }
