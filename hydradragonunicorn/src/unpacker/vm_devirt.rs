@@ -2898,7 +2898,25 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
     } else {
         return None;
     };
-    match &state.flags {
+    composed_rflags_inner(&state.flags, state, arena, sys_base)
+}
+
+fn composed_rflags_inner(
+    flags: &FlagState,
+    state: &SymState,
+    arena: &mut ExprArena,
+    sys_base: ExprId,
+) -> Option<ExprId> {
+    match flags {
+        FlagState::PoppedRflags(v) => {
+            if let Some(c) = arena.as_const(*v) {
+                if (c & !0x0024_4DD5u64) != 0x202u64 {
+                    return None;
+                }
+            }
+            Some(*v)
+        }
+        FlagState::Rflags(v) => (!state.system_flags_changed).then_some(*v),
         FlagState::Entry => {
             if !state.system_flags_changed {
                 Some(arena.entry_rflags())
@@ -2908,8 +2926,8 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
         }
         FlagState::TestBitwise { val, width } => {
             let res = arena.zext_mask(*val, *width);
-            let zf = state.eval_cond_code(arena, ConditionCode::e)?;
-            let sf = state.eval_cond_code(arena, ConditionCode::s)?;
+            let zf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::e)?;
+            let sf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::s)?;
             let pf = parity_flag(arena, res);
             // CF = OF = 0; AF = 0 (see above).
             Some(rflags_from_status(
@@ -2919,7 +2937,7 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
             ))
         }
         FlagState::SubCmp { .. } | FlagState::Add { .. } => {
-            let (l, r, res) = match &state.flags {
+            let (l, r, res) = match flags {
                 FlagState::SubCmp { lhs, rhs, width } => {
                     let la = arena.zext_mask(*lhs, *width);
                     let rb = arena.zext_mask(*rhs, *width);
@@ -2940,11 +2958,11 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
                 }
                 _ => unreachable!(),
             };
-            let cf = state.eval_cond_code(arena, ConditionCode::b)?;
+            let cf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::b)?;
             let pf = parity_flag(arena, res);
-            let zf = state.eval_cond_code(arena, ConditionCode::e)?;
-            let sf = state.eval_cond_code(arena, ConditionCode::s)?;
-            let of = state.eval_cond_code(arena, ConditionCode::o)?;
+            let zf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::e)?;
+            let sf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::s)?;
+            let of = state.eval_cond_code_for_flags(flags, arena, ConditionCode::o)?;
             // AF: the carry out of bit 3 = bit 4 of lhs ^ rhs ^ result.
             let x1 = arena.xor(l, r);
             let x2 = arena.xor(x1, res);
@@ -2956,7 +2974,82 @@ fn composed_rflags(state: &SymState, arena: &mut ExprArena) -> Option<ExprId> {
                 [Some(cf), Some(pf), Some(af), Some(zf), Some(sf), Some(of)],
             ))
         }
-        _ => None,
+        FlagState::Shift { res, width, cf, of } => {
+            let res_m = arena.zext_mask(*res, *width);
+            let zf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::e)?;
+            let sf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::s)?;
+            let pf = parity_flag(arena, res_m);
+            Some(rflags_from_status(
+                arena,
+                sys_base,
+                [*cf, Some(pf), None, Some(zf), Some(sf), *of],
+            ))
+        }
+        FlagState::IncDec {
+            res,
+            is_inc,
+            cf,
+            width,
+        } => {
+            let Some(cfv) = *cf else {
+                return None;
+            };
+            let res_m = arena.zext_mask(*res, *width);
+            let zf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::e)?;
+            let sf = state.eval_cond_code_for_flags(flags, arena, ConditionCode::s)?;
+            let pf = parity_flag(arena, res_m);
+            let of = state.eval_cond_code_for_flags(flags, arena, ConditionCode::o)?;
+            let lo4 = arena.and_const(res_m, 0xF);
+            let af_target = arena.const_u64(if *is_inc { 0 } else { 0xF });
+            let af = arena.cmp(CondPred::Eq, lo4, af_target);
+            Some(rflags_from_status(
+                arena,
+                sys_base,
+                [Some(cfv), Some(pf), Some(af), Some(zf), Some(sf), Some(of)],
+            ))
+        }
+        FlagState::ShiftSel { zf, sf } => Some(rflags_from_status(
+            arena,
+            sys_base,
+            [None, None, None, Some(*zf), Some(*sf), None],
+        )),
+        FlagState::CarryOfExpr(bit) => Some(rflags_from_status(
+            arena,
+            sys_base,
+            [Some(*bit), None, None, None, None, Some(*bit)],
+        )),
+        FlagState::CarryExpr(bit) => Some(rflags_from_status(
+            arena,
+            sys_base,
+            [Some(*bit), None, None, None, None, None],
+        )),
+        FlagState::CarryOverride { .. } => {
+            let mut cf_final: Option<ExprId> = None;
+            let mut of_final: Option<Option<ExprId>> = None;
+            let mut cur: &FlagState = flags;
+            while let FlagState::CarryOverride { base, cf, of } = cur {
+                if cf_final.is_none() {
+                    cf_final = Some(*cf);
+                }
+                if of_final.is_none() {
+                    of_final = *of;
+                }
+                cur = base;
+            }
+            let cf_v = cf_final?;
+            let mut rf = composed_rflags_inner(cur, state, arena, sys_base)?;
+            rf = arena.and_const(rf, !1u64);
+            let cf1 = arena.and_const(cf_v, 1);
+            rf = arena.or(rf, cf1);
+            if let Some(Some(ofv)) = of_final {
+                rf = arena.and_const(rf, !(1u64 << 11));
+                let of1 = arena.and_const(ofv, 1);
+                let of_sh = arena.shl_const(of1, 11);
+                rf = arena.or(rf, of_sh);
+            }
+            Some(rf)
+        }
+        FlagState::Unknown => None,
     }
 }
 
@@ -5774,7 +5867,7 @@ fn expr_is_pure_arith(arena: &ExprArena, expr: ExprId) -> bool {
             continue;
         }
         match arena.get(id) {
-            ExprNode::Const(_) | ExprNode::RegIn(_) => {}
+            ExprNode::Const(_) | ExprNode::RegIn(_) | ExprNode::StackBase => {}
             ExprNode::Not(x) | ExprNode::Neg(x) | ExprNode::SExt { val: x, .. } => st.push(*x),
             ExprNode::Select {
                 cond,
@@ -9635,14 +9728,14 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                             match known_byte(arena, e, byte) {
                                 0xff => Some(ByteInfo::Untouched),
                                 0 => Some(ByteInfo::Zero),
-                                _ => None,
+                                _ => Some(ByteInfo::Byte(id, byte as u32)),
                             }
                         }
                         (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
                             match known_byte(arena, e, byte) {
                                 0xff => Some(ByteInfo::Untouched),
                                 0 => Some(ByteInfo::Zero),
-                                _ => None,
+                                _ => Some(ByteInfo::Byte(id, byte as u32)),
                             }
                         }
                         (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
@@ -9670,14 +9763,14 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                         if known_byte(arena, e, byte) == 0 {
                             Some(ByteInfo::Untouched)
                         } else {
-                            None
+                            Some(ByteInfo::Byte(id, byte as u32))
                         }
                     }
                     (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
                         if known_byte(arena, e, byte) == 0 {
                             Some(ByteInfo::Untouched)
                         } else {
-                            None
+                            Some(ByteInfo::Byte(id, byte as u32))
                         }
                     }
                     (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
@@ -10630,7 +10723,7 @@ fn expr_loads_through_aligned_base(arena: &ExprArena, root: ExprId) -> bool {
     false
 }
 
-/// Does `root` contain a `GsBase` leaf anywhere?
+/// Does `root` contain a `GsBase` leaf outside of nested `Load` addresses?
 fn expr_contains_gs_base(arena: &ExprArena, root: ExprId) -> bool {
     let mut seen = HashSet::new();
     let mut st = vec![root];
@@ -10638,46 +10731,61 @@ fn expr_contains_gs_base(arena: &ExprArena, root: ExprId) -> bool {
         if !seen.insert(id) {
             continue;
         }
-        if matches!(arena.get(id), ExprNode::GsBase) {
-            return true;
+        match arena.get(id) {
+            ExprNode::GsBase => return true,
+            ExprNode::Load { .. } => {}
+            node => push_expr_children(node, &mut st),
         }
-        push_expr_children(arena.get(id), &mut st);
     }
     false
 }
 
 /// Splits a `Load.addr` linear sum into the non-gs remainder: returns
-/// `(Some(sum_expr_without_gs_terms), true)` when every gs term is a bare
-/// `GsBase` leaf and the rest sums cleanly; `(None, true)` for a pure gs
-/// base; `(.., false)` when the shape cannot be re-issued as `gs:[reg]`.
-fn split_gs_base_terms(arena: &ExprArena, root: ExprId) -> (Option<Vec<ExprId>>, bool) {
-    let mut seen = HashSet::new();
-    let mut terms: Vec<ExprId> = Vec::new();
-    let mut st = vec![(root, false)];
-    while let Some((id, neg)) = st.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
+/// `(Some(terms_with_sign), true)` when there is a single positive `GsBase` leaf
+/// and the rest sums cleanly; `(None, false)` when the shape cannot be re-issued
+/// as `gs:[reg]`.
+fn split_gs_base_terms(arena: &ExprArena, root: ExprId) -> (Option<Vec<(ExprId, bool)>>, bool) {
+    const MAX_DEPTH: usize = 64;
+    let mut terms: Vec<(ExprId, bool)> = Vec::new();
+    let mut gs_count = 0usize;
+    let mut st = vec![(root, false, 0usize)];
+    while let Some((id, neg, depth)) = st.pop() {
         match arena.get(id) {
             ExprNode::GsBase => {
                 if neg {
                     return (None, false); // a subtracted gs base makes no sense
                 }
+                gs_count += 1;
             }
             ExprNode::Add(a, b) => {
-                st.push((*a, neg));
-                st.push((*b, neg));
+                if depth >= MAX_DEPTH {
+                    return (None, false);
+                }
+                st.push((*b, neg, depth + 1));
+                st.push((*a, neg, depth + 1));
             }
-            _ if neg => return (None, false), // negated non-gs term: unsupported
-            other => {
-                // Leaf or non-add node: keep as a term (rebuild the sum below).
-                terms.push(id);
-                let _ = other;
+            ExprNode::Sub(a, b) => {
+                if depth >= MAX_DEPTH {
+                    return (None, false);
+                }
+                st.push((*b, !neg, depth + 1));
+                st.push((*a, neg, depth + 1));
+            }
+            ExprNode::Neg(x) => {
+                if depth >= MAX_DEPTH {
+                    return (None, false);
+                }
+                st.push((*x, !neg, depth + 1));
+            }
+            _ => {
+                if expr_contains_gs_base(arena, id) {
+                    return (None, false);
+                }
+                terms.push((id, neg));
             }
         }
     }
-    if seen.iter().any(|&id| matches!(arena.get(id), ExprNode::GsBase)) {
-        // At least one gs term present; the caller sums the rest.
+    if gs_count == 1 {
         return (Some(terms), true);
     }
     (None, false)
@@ -10698,12 +10806,23 @@ fn expr_gs_positions_ok(arena: &ExprArena, root: ExprId) -> bool {
             ExprNode::GsAbs(_) | ExprNode::GsBase => return false,
             ExprNode::Load { addr, .. } => {
                 // The load's address may be a `gs` form (re-issued as a
-                // segment-relative load); otherwise it must contain no gs
-                // terms at all. The loaded VALUE may contain gs loads.
-                let addr_is_gs_form = matches!(arena.get(*addr), ExprNode::GsAbs(_))
-                    || expr_contains_gs_base(arena, *addr);
-                if !addr_is_gs_form && expr_contains_gs_raw(arena, *addr) {
-                    return false;
+                // segment-relative load); otherwise validate `*addr` normally.
+                if matches!(arena.get(*addr), ExprNode::GsAbs(_)) {
+                    continue;
+                }
+                if expr_contains_gs_base(arena, *addr) {
+                    let (terms, ok) = split_gs_base_terms(arena, *addr);
+                    let Some(ts) = terms else {
+                        return false;
+                    };
+                    if !ok || ts.is_empty() {
+                        return false;
+                    }
+                    for (t, _) in ts {
+                        st.push(t);
+                    }
+                } else {
+                    st.push(*addr);
                 }
             }
             node => push_expr_children(node, &mut st),
@@ -10712,20 +10831,6 @@ fn expr_gs_positions_ok(arena: &ExprArena, root: ExprId) -> bool {
     true
 }
 
-fn expr_contains_gs_raw(arena: &ExprArena, root: ExprId) -> bool {
-    let mut seen = HashSet::new();
-    let mut st = vec![root];
-    while let Some(id) = st.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        match arena.get(id) {
-            ExprNode::GsAbs(_) | ExprNode::GsBase => return true,
-            node => push_expr_children(node, &mut st),
-        }
-    }
-    false
-}
 
 fn expr_contains_entry_flag(arena: &ExprArena, root: ExprId) -> bool {
     let mut seen = HashSet::new();
@@ -11097,9 +11202,11 @@ impl<'a> CodegenCtx<'a> {
                 }
                 StackSpace::AlignedScratch(id) => {
                     // Frame base = aligned from (entry_rsp + off) with mask:
-                    // re-materialized by `emit_stack_base_addr`'s aligned
-                    // planner; the pad's slot sits at `off` from it.
-                    self.emit_stack_base_addr(a, dst, off, Some(spill_reg))?;
+                    // re-materialized by `emit_aligned_base`; the pad's slot sits at `off` from it.
+                    self.emit_aligned_base(a, id, None, dst, spill_reg, 0)?;
+                    if off != 0 {
+                        self.emit_alu_imm(a, AluOp::Add, dst, off as u64, Some(spill_reg))?;
+                    }
                     let m = mem_disp(self.bitness, dst, 0, 8);
                     self.emit_load_from_mem(a, dst, m, 8)
                 }
@@ -11174,18 +11281,28 @@ impl<'a> CodegenCtx<'a> {
                     }
                     match terms {
                         Some(ts) if !ts.is_empty() => {
-                            let [t0, rest @ ..] = ts.as_slice() else {
+                            let [(t0, neg0), rest @ ..] = ts.as_slice() else {
                                 return Err("gs_base_addr_shape".into());
                             };
                             self.eval_expr_into(a, *t0, dst, spill_reg)?;
-                            for t in rest {
-                                self.eval_expr_into(a, *t, spill_reg, dst)?;
+                            if *neg0 {
                                 if self.bitness == 64 {
-                                    a.add(to_asm64(dst), to_asm64(spill_reg))
-                                        .map_err(|e| e.to_string())?;
+                                    a.neg(to_asm64(dst)).map_err(|e| e.to_string())?;
                                 } else {
-                                    a.add(to_asm32(dst), to_asm32(spill_reg))
-                                        .map_err(|e| e.to_string())?;
+                                    a.neg(to_asm32(dst)).map_err(|e| e.to_string())?;
+                                }
+                            }
+                            for &(t, neg) in rest {
+                                let op = if neg { AluOp::Sub } else { AluOp::Add };
+                                if let Some(imm) = self.arena.as_const(t) {
+                                    self.emit_alu_imm(a, op, dst, imm, Some(spill_reg))?;
+                                } else if self.is_leaf(t) {
+                                    self.emit_alu_leaf(a, op, dst, t, spill_reg)?;
+                                } else {
+                                    self.emit_push(a, dst)?;
+                                    self.eval_expr_into(a, t, spill_reg, dst)?;
+                                    self.emit_pop(a, dst)?;
+                                    self.emit_alu_reg(a, op, dst, spill_reg)?;
                                 }
                             }
                         }
@@ -20100,5 +20217,108 @@ mod tests {
         assert_eq!(run_with_slot(&pe, runtime_slot_val), 0x8888);
         assert_eq!(run_with_slot(&devirt_pe, runtime_slot_val), 0x8888);
     }
-}
 
+    #[test]
+    fn gs_base_sub_nested_load_and_duplicate_terms() {
+        let mut arena = ExprArena::new(4096);
+        let gsb = arena.gs_base();
+        let rax = arena.reg_in(ArchReg::Rax);
+
+        // `Sub(GsBase, RegIn(Rax))` splits cleanly with a negated term.
+        let sub_addr = arena.sub(gsb, rax);
+        assert!(expr_contains_gs_base(&arena, sub_addr));
+        let (terms, ok) = split_gs_base_terms(&arena, sub_addr);
+        assert!(ok);
+        assert_eq!(terms, Some(vec![(rax, true)]));
+        let sub_load = arena.load(sub_addr, 8, 0);
+        assert!(expr_gs_positions_ok(&arena, sub_load));
+
+        // Nested `Load` consumes its own `GsBase`: outer address does NOT contain GsBase.
+        let inner_addr = arena.add_const(gsb, 0x60);
+        let inner_load = arena.load(inner_addr, 8, 0);
+        let outer_addr = arena.add_const(inner_load, 0x18);
+        assert!(!expr_contains_gs_base(&arena, outer_addr));
+        let outer_load = arena.load(outer_addr, 8, 0);
+        assert!(expr_gs_positions_ok(&arena, outer_load));
+
+        // Multi-term linear combination `Sub(Add(GsBase, RegIn(Rbx)), RegIn(Rax))` preserves signs.
+        let rbx = arena.reg_in(ArchReg::Rbx);
+        let step1 = arena.add(gsb, rbx);
+        let multi_addr = arena.sub(step1, rax);
+        let (multi_terms, multi_ok) = split_gs_base_terms(&arena, multi_addr);
+        assert!(multi_ok);
+        let terms_vec = multi_terms.unwrap();
+        assert_eq!(terms_vec.len(), 2);
+        assert!(terms_vec.contains(&(rbx, false)));
+        assert!(terms_vec.contains(&(rax, true)));
+    }
+
+    #[test]
+    fn expr_is_pure_arith_accepts_stack_base() {
+        let mut arena = ExprArena::new(4096);
+        let sb = arena.stack_base();
+        let rcx = arena.reg_in(ArchReg::Rcx);
+        let neg_rcx = arena.neg(rcx);
+        let masked = arena.and_const(neg_rcx, 0xffff_ffff);
+        let rsp_expr = arena.add(sb, masked);
+        assert!(expr_is_pure_arith(&arena, rsp_expr));
+    }
+
+    #[test]
+    fn split_partial_stack_store_accepts_pad_mba_and_rejects_opaque() {
+        let mut arena = ExprArena::new(4096);
+        let pad = arena.slot_pad(StackSpace::AlignedScratch(0), 96);
+        let pad_lo = arena.and_const(pad, 0xff);
+        let pad_plus_2 = arena.add_const(pad_lo, 2);
+        let pad_plus_2_lo = arena.and_const(pad_plus_2, 0xff);
+        let mba_lo = arena.and(pad_lo, pad_plus_2_lo);
+        let untouched_hi = arena.and_const(pad, 0xffff_ffff_ffff_ff00);
+        let combined = arena.or(mba_lo, untouched_hi);
+        let parts = split_partial_stack_store(&arena, combined);
+        assert!(parts.is_some(), "expected SlotPad MBA expression to split cleanly");
+
+        let opq = arena.opaque();
+        let bad = arena.or(opq, untouched_hi);
+        assert!(split_partial_stack_store(&arena, bad).is_none());
+    }
+
+    #[test]
+    fn composed_rflags_supports_extended_flag_states() {
+        let mut arena = ExprArena::new(4096);
+        let mut state = SymState::new(&mut arena, 0x140001000, false, 0);
+        let rax = arena.reg_in(ArchReg::Rax);
+        let rbx = arena.reg_in(ArchReg::Rbx);
+        let cf = arena.and_const(rax, 1);
+        let of = arena.and_const(rbx, 1);
+
+        state.set_flags(FlagState::Shift {
+            res: rax,
+            width: 4,
+            cf: Some(cf),
+            of: Some(of),
+        });
+        assert!(composed_rflags(&state, &mut arena).is_some());
+
+        state.set_flags(FlagState::IncDec {
+            res: rax,
+            is_inc: true,
+            cf: Some(cf),
+            width: 8,
+        });
+        assert!(composed_rflags(&state, &mut arena).is_some());
+
+        state.set_flags(FlagState::SubCmp {
+            lhs: rax,
+            rhs: rbx,
+            width: 8,
+        });
+        state.set_carry_override(cf, Some(Some(of)));
+        assert!(composed_rflags(&state, &mut arena).is_some());
+
+        state.set_flags(FlagState::ShiftSel { zf: cf, sf: of });
+        assert!(composed_rflags(&state, &mut arena).is_some());
+
+        state.set_flags(FlagState::CarryOfExpr(cf));
+        assert!(composed_rflags(&state, &mut arena).is_some());
+    }
+}
