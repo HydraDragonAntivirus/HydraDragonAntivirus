@@ -6261,6 +6261,70 @@ fn expr_is_pure_arith(arena: &ExprArena, expr: ExprId) -> bool {
     true
 }
 
+/// Reject `ExitComputedJmp` targets that dereference a mutable/encrypted VM section
+/// address or statically resolve to a non-canonical / null address.
+fn computed_jmp_target_is_plausible(
+    arena: &ExprArena,
+    view: &PeImageView,
+    target: ExprId,
+) -> bool {
+    let (inner, disp, is_sub) = match arena.get(target) {
+        ExprNode::Add(a, b) => {
+            if let Some(c) = arena.as_const(*b) {
+                (*a, c, false)
+            } else if let Some(c) = arena.as_const(*a) {
+                (*b, c, false)
+            } else {
+                (target, 0, false)
+            }
+        }
+        ExprNode::Sub(a, b) => {
+            if let Some(c) = arena.as_const(*b) {
+                (*a, c, true)
+            } else {
+                (target, 0, false)
+            }
+        }
+        _ => (target, 0, false),
+    };
+
+    if let ExprNode::Load { addr, width, .. } = arena.get(inner) {
+        if let Some(mem_va) = arena.as_const(*addr) {
+            if view.is_in_vm_section(mem_va) {
+                return false;
+            }
+            if let Some(rva) = view.va_to_rva(mem_va) {
+                let w = *width as usize;
+                if (w == 4 || w == 8) && rva.saturating_add(w) <= view.image_mem.len() {
+                    let raw = if w == 8 {
+                        u64::from_le_bytes(
+                            view.image_mem[rva..rva + 8].try_into().unwrap_or([0; 8]),
+                        )
+                    } else {
+                        u32::from_le_bytes(
+                            view.image_mem[rva..rva + 4].try_into().unwrap_or([0; 4]),
+                        ) as u64
+                    };
+                    let resolved = if is_sub {
+                        raw.wrapping_sub(disp)
+                    } else {
+                        raw.wrapping_add(disp)
+                    };
+                    if view.bitness == 64 {
+                        let canonical = ((resolved as i64) << 16 >> 16) as u64 == resolved;
+                        if !canonical || resolved < 0x10000 {
+                            return false;
+                        }
+                    } else if resolved < 0x10000 {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 fn check_pure_rsp_delta(arena: &ExprArena, rsp: ExprId) -> Option<i64> {
     match arena.as_stack_offset(rsp) {
         Some((StackSpace::CallerStack, delta)) => Some(delta),
@@ -7190,7 +7254,9 @@ fn lift_vm_entry_cfg_inner(
                             }
                         }
                     }
-                    if !arena.contains_opaque(ret_val) {
+                    if !arena.contains_opaque(ret_val)
+                        && computed_jmp_target_is_plausible(&arena, view, ret_val)
+                    {
                         if let Some(rsp_delta) = check_pure_rsp_delta(&arena, new_rsp) {
                             let pending = state.collect_pending_caller_stores(rsp_delta);
                             break IrTerm::ExitComputedJmp {
@@ -21466,5 +21532,29 @@ mod tests {
             classify_vm_target(&view, base + 0x2300),
             StubClassify::VmEnter
         );
+    }
+
+    #[test]
+    fn computed_jmp_rejects_vm_section_and_noncanonical_loads() {
+        let base = 0x1_4000_0000u64;
+        let text = vec![0x90u8; 0x200];
+        let mut vmp = vec![0x90u8; 0x200];
+        // Non-canonical 64-bit value in VM section (like encrypted VMP IAT slot).
+        vmp[0..8].copy_from_slice(&0xfb1a_5332_031b_fcb0u64.to_le_bytes());
+
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let view = PeImageView::from_pe_bytes(&pe).unwrap();
+
+        let mut arena = ExprArena::new();
+        let vm_slot = arena.const_val(base + 0x2000);
+        let load_vm = arena.load(vm_slot, 8, 0);
+        let disp = arena.const_val(0x11ae_e629);
+        let vm_target = arena.add(load_vm, disp);
+        assert!(!computed_jmp_target_is_plausible(&arena, &view, vm_target));
+
+        // Legitimate host-section indirect target should remain plausible.
+        let host_slot = arena.const_val(base + 0x1000);
+        let load_host = arena.load(host_slot, 8, 0);
+        assert!(computed_jmp_target_is_plausible(&arena, &view, load_host));
     }
 }
