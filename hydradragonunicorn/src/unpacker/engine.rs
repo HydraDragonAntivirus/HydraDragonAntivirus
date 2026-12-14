@@ -448,6 +448,9 @@ struct HookState {
     block_insns: HashMap<(u64, u32), (u32, bool)>,
     blocks_seen: u32,
     total_blocks: u64,
+    /// Last 64 basic-block starts, dumped on a fatal fault when
+    /// `HYDRADRAGON_DEBUG_EXIT` is set.
+    rip_ring: std::collections::VecDeque<u64>,
     vm_indirect_blocks: u64,
     sample_sections: Vec<Section>,
     unpacker: UnpackerConfig,
@@ -1762,6 +1765,7 @@ impl UnpackerEngine {
                 block_insns: HashMap::new(),
                 blocks_seen: 0,
                 total_blocks: 0,
+                rip_ring: std::collections::VecDeque::new(),
                 vm_indirect_blocks: 0,
                 sample_sections: sections,
                 unpacker,
@@ -2620,6 +2624,9 @@ impl UnpackerEngine {
                                     });
                                     log::info!("API [trace]: {} called -> terminating emulation cleanly", api_name);
                                     st.api_end = Some(EmuEnd::Exited);
+                                    if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                                        eprintln!("[engine-exit] {api_name} caller={ret_addr:#x}");
+                                    }
                                     true
                                 } else if !can_continue
                                     || ret_addr == 0
@@ -2819,6 +2826,12 @@ impl UnpackerEngine {
                     let end = addr + (size as u64).max(1);
                     st.blocks_seen = st.blocks_seen.wrapping_add(1);
                     st.total_blocks = st.total_blocks.wrapping_add(1);
+                    if std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some() {
+                        if st.rip_ring.len() >= 64 {
+                            st.rip_ring.pop_front();
+                        }
+                        st.rip_ring.push_back(addr);
+                    }
                     let out_of_time = st.blocks_seen & 255 == 0
                         && st.deadline.is_some_and(|d| Instant::now() >= d);
                     let (n, indirect) = match st.block_insns.get(&(addr, size)) {
@@ -3036,6 +3049,23 @@ impl UnpackerEngine {
                         eip,
                         esp
                     );
+                    if std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some()
+                        && matches!(mem_type, MemType::FETCH_UNMAPPED | MemType::FETCH_PROT)
+                    {
+                        eprintln!("[fetch-fault] ip={eip:#x} target={addr:#x} rsp={esp:#x}");
+                        let ring: Vec<u64> =
+                            hook_state3.borrow().rip_ring.iter().rev().take(24).rev().copied().collect();
+                        for (i, r) in ring.iter().enumerate() {
+                            eprintln!("  rip[-{}] = {:#x}", ring.len() - i, r);
+                        }
+                        for k in 0..8u64 {
+                            let mut buf = [0u8; 8];
+                            match uc.mem_read(esp + k * 8, &mut buf) {
+                                Ok(()) => eprintln!("  [rsp+{:#x}] = {:#x}", k * 8, u64::from_le_bytes(buf)),
+                                Err(_) => eprintln!("  [rsp+{:#x}] = <unreadable>", k * 8),
+                            }
+                        }
+                    }
                     false
                 },
             )

@@ -1582,6 +1582,9 @@ struct CaptureState {
     hit_r8: u64,
     aborted: bool,
     abort_reason: Option<String>,
+    /// Return address of the first `ExitProcess` / `TerminateProcess` call
+    /// ([RSP] at the API stub), so a run can point at the code that ended it.
+    exit_caller: Option<u64>,
     lzma_entry_va: Option<u64>,
     lzma_hooked_vas: HashSet<u64>,
     lzma_abort_for_retry: bool,
@@ -1783,10 +1786,29 @@ fn handle_loader_api(
         }
         "GetProcAddress" => resolve_loader_export(&mut s, uc, sys32, rcx, rdx),
         "IsDebuggerPresent" => 0,
-        "ExitProcess" => {
+        "ExitProcess" | "TerminateProcess" => {
             s.aborted = true;
+            if s.exit_caller.is_none() {
+                s.exit_caller = uc.reg_read(RegisterX86::RSP as i32).ok().and_then(|rsp| {
+                    let mut b = [0u8; 8];
+                    uc.mem_read(rsp, &mut b).ok()?;
+                    Some(u64::from_le_bytes(b))
+                });
+            }
             if s.abort_reason.is_none() {
-                s.abort_reason = Some(format!("ExitProcess({rcx:#x}) called by packed loader"));
+                let caller = s
+                    .exit_caller
+                    .map(|c| format!(" from {c:#x}"))
+                    .unwrap_or_default();
+                s.abort_reason =
+                    Some(format!("{fn_name}({rcx:#x}) called by packed loader{caller}"));
+            }
+            if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                let rip = uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0);
+                eprintln!(
+                    "[selfprotect] {fn_name} rip={rip:#x} caller={:?}",
+                    s.exit_caller
+                );
             }
             let _ = uc.emu_stop();
             0
@@ -2270,6 +2292,7 @@ fn run_packed_loader_capture(
         hit_r8: 0,
         aborted: false,
         abort_reason: None,
+        exit_caller: None,
         lzma_entry_va: None,
         lzma_hooked_vas: HashSet::new(),
         lzma_abort_for_retry: false,
@@ -2921,6 +2944,18 @@ fn run_packed_loader_capture(
         env_val,
         lzma_entry_va: lzma_found,
     })
+}
+
+/// Debug helper: run a rebuilt PE's own bootstrap through the loader-capture
+/// emulator. The point is the env-gated `[selfprotect]` stderr line - which
+/// `ExitProcess` / `TerminateProcess` fired and from where.
+pub fn debug_capture_run(packed_pe: &[u8], warnings: &mut Vec<String>) {
+    let Ok((_dos, _pe, opt, _secs)) = parse_pe_bytes(packed_pe) else {
+        warnings.push("debug_capture_run: not a PE".into());
+        return;
+    };
+    let ep = opt.address_of_entry_point;
+    let _ = capture_loader_data_via_packed_loader(packed_pe, &[], ep, None, warnings);
 }
 
 /// Generically captures a complete `LoaderDataPlan` across VMP 3.x / 3.12+ by executing

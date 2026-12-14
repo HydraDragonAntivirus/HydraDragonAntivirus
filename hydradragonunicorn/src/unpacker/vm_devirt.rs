@@ -67,6 +67,13 @@ pub struct BinaryDevirtConfig {
     /// Reconstruct a directly runnable PE after devirtualization (`.import`, CRT OEP,
     /// `VMProtectRuntime` + `LoaderData` init, `.vmpinit` bootstrap, ASLR disabled).
     pub rebuild_runnable_pe: bool,
+    /// Skip repointing entry call sites outside the VM sections (e.g. the
+    /// unpacked program's `.text` calls into VM entries). The packer's own
+    /// `vm_enter` performs bookkeeping that its later checks verify; skipping
+    /// it (by repointing straight to a `.devirt` stub) makes the sample exit
+    /// silently at run time. With this on, only patch sites inside the
+    /// VM-classified sections are rewritten.
+    pub patch_vm_sections_only: bool,
     /// Optional explicit OEP RVA override when rebuilding a runnable PE.
     pub oep_rva: Option<u32>,
 }
@@ -87,6 +94,7 @@ impl Default for BinaryDevirtConfig {
             max_code_growth_percent: 400,
             collect_diagnostics: false,
             rebuild_runnable_pe: true,
+            patch_vm_sections_only: false,
             oep_rva: None,
         }
     }
@@ -130,6 +138,9 @@ pub struct BinaryDevirtReport {
     pub devirtualized_total: usize,
     pub devirtualized_vmenters: usize,
     pub devirtualized_trampolines: usize,
+    /// Entry call sites outside the VM sections left unpatched
+    /// (`patch_vm_sections_only`); they keep calling the real `vm_enter`.
+    pub entry_repoints_kept: usize,
     pub partially_lifted: usize,
     /// Of the devirtualized functions: those that hand control back to the original
     /// code somewhere (`IrTerm::ExitToVm`); the rest are fully native.
@@ -14303,6 +14314,7 @@ pub fn devirtualize_pe_bytes(
     let mut devirt_section_rva = None;
     let mut devirt_section_size = 0usize;
     let mut patched_sites = Vec::new();
+    let mut entry_repoints_kept = 0usize;
     let mut devirtualized_vmenters = 0usize;
     let mut hybrid_vm_exits = 0usize;
     let mut devirtualized_trampolines = 0usize;
@@ -14360,6 +14372,16 @@ pub fn devirtualize_pe_bytes(
                 .map_err(|e| UnpackerError::General(format!("label_ip: {e}")))?;
             let stub_rva = (stub_va - view.image_base) as u32;
             let e = &lifted.entry;
+
+            // `patch_vm_sections_only`: keep entry call sites outside the VM
+            // sections (e.g. `.text` calls into vm_enter) pointing at the real
+            // VM — the packer's enter code does bookkeeping its own checks
+            // verify, and the run-time verification of the devirt output
+            // depends on it. Only VM-section-internal patch sites are rewritten.
+            if cfg.patch_vm_sections_only && !view.is_in_vm_section(view.image_base + e.patch_rva as u64) {
+                entry_repoints_kept += 1;
+                continue;
+            }
 
             if e.patch_size >= 5 {
                 // Do NOT silently skip an unmapped/overlong patch site: the stub was
@@ -14513,6 +14535,9 @@ pub fn devirtualize_pe_bytes(
             devirtualized_total,
             devirtualized_vmenters,
             devirtualized_trampolines,
+            /// Entry call sites left pointing at the real VM because of
+            /// `patch_vm_sections_only` (`.text` → vm_enter repoints skipped).
+            entry_repoints_kept,
             partially_lifted,
             hybrid_vm_exits,
             fully_native: devirtualized_total.saturating_sub(hybrid_vm_exits),

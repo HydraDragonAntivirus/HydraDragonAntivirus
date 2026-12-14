@@ -110,7 +110,7 @@ fn dump_asm(pe: &[u8], out_path: &str) -> Result<(), String> {
 
 fn print_usage(prog: &str) {
     eprintln!(
-        "Usage: {prog} <pe_path> [start_rva_hex] [max_insns] [--dump <out_path>] [--devirt-pe <out_path>] [--max-entries <N>] [--max-blocks <N>] [--max-entry-insns <N>] [--max-code-growth <N>] [--min-vm-insns <N>] [--no-rebuild] [--no-vm-exits] [--oep <hex>] [--diagnose-bailouts]"
+        "Usage: {prog} <pe_path> [start_rva_hex] [max_insns] [--dump <out_path>] [--devirt-pe <out_path>] [--max-entries <N>] [--max-blocks <N>] [--max-entry-insns <N>] [--max-code-growth <N>] [--min-vm-insns <N>] [--no-rebuild] [--no-vm-exits] [--vm-sections-only] [--oep <hex>] [--diagnose-bailouts]"
     );
 }
 
@@ -127,6 +127,7 @@ fn run_binary_devirt(
     min_vm_insns: Option<usize>,
     rebuild_runnable_pe: bool,
     allow_vm_exits: bool,
+    patch_vm_sections_only: bool,
     oep_rva: Option<u32>,
     asm_dir: Option<&str>,
 ) {
@@ -142,6 +143,7 @@ fn run_binary_devirt(
         min_vm_insns_replaced: min_vm_insns.unwrap_or(defaults.min_vm_insns_replaced),
         rebuild_runnable_pe,
         allow_vm_exits,
+        patch_vm_sections_only,
         oep_rva,
         ..defaults
     };
@@ -231,14 +233,15 @@ fn run_binary_devirt(
         rep.discovered_standalone
     );
     println!(
-        "Devirtualized & patched: {} (vmenter={}, trampoline={}) ({:.2}%) | of which exit back to the VM: {} | Partial: {} | Failed: {}",
+        "Devirtualized & patched: {} (vmenter={}, trampoline={}) ({:.2}%) | of which exit back to the VM: {} | Partial: {} | Failed: {} | entry repoints kept (vm_sections_only): {}",
         rep.devirtualized_total,
         rep.devirtualized_vmenters,
         rep.devirtualized_trampolines,
         rep.entry_devirt_pct,
         rep.hybrid_vm_exits,
         rep.partially_lifted,
-        rep.failed
+        rep.failed,
+        rep.entry_repoints_kept
     );
     println!(
         "Eliminated raw VM insns: {} -> Native .devirt insns: {} (reduction: {:.1}%) | Opaque branches folded: {}",
@@ -438,6 +441,7 @@ fn main() {
     let mut min_vm_insns: Option<usize> = None;
     let mut rebuild_runnable_pe = true;
     let mut allow_vm_exits = true;
+    let mut patch_vm_sections_only = false;
     let mut oep_rva: Option<u32> = None;
     let mut asm_dir: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
@@ -491,6 +495,9 @@ fn main() {
             }
             "--no-vm-exits" => {
                 allow_vm_exits = false;
+            }
+            "--vm-sections-only" => {
+                patch_vm_sections_only = true;
             }
             "--oep" => {
                 i += 1;
@@ -742,6 +749,7 @@ fn main() {
             min_vm_insns,
             rebuild_runnable_pe,
             allow_vm_exits,
+            patch_vm_sections_only,
             oep_rva,
             asm_dir.as_deref(),
         );
