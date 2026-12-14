@@ -21545,15 +21545,15 @@ mod tests {
         let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
         let view = PeImageView::from_pe_bytes(&pe).unwrap();
 
-        let mut arena = ExprArena::new();
-        let vm_slot = arena.const_val(base + 0x2000);
+        let mut arena = ExprArena::new(64);
+        let vm_slot = arena.const_u64(base + 0x2000);
         let load_vm = arena.load(vm_slot, 8, 0);
-        let disp = arena.const_val(0x11ae_e629);
+        let disp = arena.const_u64(0x11ae_e629);
         let vm_target = arena.add(load_vm, disp);
         assert!(!computed_jmp_target_is_plausible(&arena, &view, vm_target));
 
         // Legitimate host-section indirect target should remain plausible.
-        let host_slot = arena.const_val(base + 0x1000);
+        let host_slot = arena.const_u64(base + 0x1000);
         let load_host = arena.load(host_slot, 8, 0);
         assert!(computed_jmp_target_is_plausible(&arena, &view, load_host));
     }
