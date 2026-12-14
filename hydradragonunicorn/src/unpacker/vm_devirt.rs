@@ -2853,6 +2853,13 @@ impl SymState {
         arena.as_const(id).map(|v| v != 0)
     }
 
+    fn has_dirty_caller_stack(&self) -> bool {
+        self.stack.slots.iter().any(|(&(space, off), &val)| {
+            space == StackSpace::CallerStack
+                && self.entry_caller_slot_versions.get(&off) != Some(&val)
+        })
+    }
+
     fn collect_pending_caller_stores(&self, final_rsp_delta: i64) -> Vec<(i64, ExprId)> {
         let mut out = Vec::new();
         for (&(space, off), &val) in &self.stack.slots {
@@ -3474,20 +3481,128 @@ fn adopt_rsp_alignment(state: &mut SymState, arena: &mut ExprArena) -> bool {
     true
 }
 
+fn flush_dirty_caller_stack(
+    state: &mut SymState,
+    arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
+) -> bool {
+    let live_floor = check_pure_rsp_delta(arena, state.reg_full(ArchReg::Rsp)).unwrap_or(i64::MIN);
+    let mut dirty: Vec<(i64, ExprId)> = state
+        .stack
+        .slots
+        .iter()
+        .filter_map(|(&(space, off), &val)| {
+            (space == StackSpace::CallerStack
+                && state.entry_caller_slot_versions.get(&off) != Some(&val))
+            .then_some((off, val))
+        })
+        .collect();
+    dirty.sort_by_key(|&(off, _)| off);
+    let sb = arena.stack_base();
+    let mut staged: Vec<IrEffect> = Vec::with_capacity(dirty.len());
+    let mut next_ver = state.mem_ver;
+    for (off, val) in dirty {
+        let is_clean_val = |v: ExprId| {
+            !arena.contains_opaque(v)
+                && !expr_contains_aligned_base(arena, v)
+                && expr_gs_positions_ok(arena, v)
+        };
+        if is_clean_val(val) {
+            next_ver += 1;
+            let addr = arena.add_signed(sb, off);
+            staged.push(IrEffect::Store {
+                addr,
+                width: 8,
+                value: val,
+                mem_ver_after: next_ver,
+            });
+        } else if let Some(parts) =
+            split_partial_stack_store_for_slot(arena, val, Some((StackSpace::CallerStack, off)))
+        {
+            let parts_clean = parts.iter().all(|p| match p.val {
+                PartialVal::Const(_) => true,
+                PartialVal::Expr { term, .. } => is_clean_val(term),
+            });
+            if !parts_clean {
+                if off < live_floor {
+                    continue;
+                }
+                return false;
+            }
+            for p in parts {
+                next_ver += 1;
+                let addr = arena.add_signed(sb, off + p.byte_off as i64);
+                let part_val = match p.val {
+                    PartialVal::Const(c) => arena.const_u64(c),
+                    PartialVal::Expr { term, shift } => {
+                        if shift == 0 {
+                            term
+                        } else {
+                            arena.shr_const(term, shift as u64)
+                        }
+                    }
+                };
+                staged.push(IrEffect::Store {
+                    addr,
+                    width: p.n_bytes,
+                    value: part_val,
+                    mem_ver_after: next_ver,
+                });
+            }
+        } else if off < live_floor {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    effects.extend(staged);
+    state
+        .stack
+        .slots
+        .retain(|&(space, _), _| space != StackSpace::CallerStack);
+    state.entry_caller_slot_versions.clear();
+    state.mem_ver = next_ver + 1;
+    state
+        .mem_cache
+        .retain(|&k, _| arena.as_const(k).is_some());
+    true
+}
+
+fn flush_caller_stack_on_aliasing_effect(
+    state: &mut SymState,
+    arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
+    addr: ExprId,
+) -> bool {
+    if arena.as_const(addr).is_none() && !expr_contains_gs_base(arena, addr) {
+        if state.has_dirty_caller_stack() && !flush_dirty_caller_stack(state, arena, effects) {
+            return false;
+        }
+        state
+            .stack
+            .slots
+            .retain(|&(space, _), _| space != StackSpace::CallerStack);
+        state.entry_caller_slot_versions.clear();
+    }
+    true
+}
+
 fn read_memory_expr(
     view: &PeImageView,
     state: &mut SymState,
     arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
     addr: ExprId,
     width: u8,
 ) -> ExprId {
-    read_memory_expr_depth(view, state, arena, addr, width, 0)
+    read_memory_expr_depth(view, state, arena, effects, addr, width, 0)
 }
 
 fn read_memory_expr_depth(
     view: &PeImageView,
     state: &mut SymState,
     arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
     addr: ExprId,
     width: u8,
     depth: u8,
@@ -3518,8 +3633,8 @@ fn read_memory_expr_depth(
             if is_pure_nonfaulting_read_addr(arena, view, ea1, width)
                 && is_pure_nonfaulting_read_addr(arena, view, ea0, width)
             {
-                let v1 = read_memory_expr_depth(view, state, arena, ea1, width, depth + 1);
-                let v0 = read_memory_expr_depth(view, state, arena, ea0, width, depth + 1);
+                let v1 = read_memory_expr_depth(view, state, arena, effects, ea1, width, depth + 1);
+                let v0 = read_memory_expr_depth(view, state, arena, effects, ea0, width, depth + 1);
                 return arena.select(cond, v1, v0);
             }
         }
@@ -3528,6 +3643,13 @@ fn read_memory_expr_depth(
     // address must not leak into an expression: the value is unknown run-time
     // data.
     if expr_contains_aligned_base(arena, addr) {
+        return arena.opaque();
+    }
+    // Materialize dirty caller-stack writes before an indexed/dynamic StackBase load.
+    if expr_contains_node(arena, addr, &ExprNode::StackBase)
+        && state.has_dirty_caller_stack()
+        && !flush_dirty_caller_stack(state, arena, effects)
+    {
         return arena.opaque();
     }
     arena.load(addr, width, state.mem_ver)
@@ -3546,6 +3668,11 @@ fn write_memory_expr(
 ) -> bool {
     let masked = arena.zext_mask(val, width);
     if let Some((space, off)) = stack_slot_addr(arena, addr) {
+        if space == StackSpace::CallerStack {
+            state
+                .mem_cache
+                .retain(|&k, _| !expr_contains_node(arena, k, &ExprNode::StackBase));
+        }
         if space == StackSpace::CallerStack && off >= 0 {
             // Visible caller frame write -> update SymStack AND invalidate non-stack alias cache?
             // Keeping it in SymStack AND flushing if it exits prevents redundant stores if later popped/overwritten,
@@ -3603,6 +3730,9 @@ fn write_memory_expr(
         }
     }
 
+    if !flush_caller_stack_on_aliasing_effect(state, arena, effects, addr) {
+        return false;
+    }
     note_stack_mask_access(state, arena, addr);
     state.mem_ver += 1;
     // Conservatively invalidate cached non-const mem loads on write to unknown/alias addresses
@@ -3647,6 +3777,7 @@ fn read_operand(
     view: &PeImageView,
     state: &mut SymState,
     arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
     ins: &Instruction,
     next_ip: u64,
     op_idx: u32,
@@ -3662,7 +3793,7 @@ fn read_operand(
                 return None;
             }
             let ea = eval_mem_ea(state, arena, view.bitness, ins, next_ip);
-            Some(read_memory_expr(view, state, arena, ea, w))
+            Some(read_memory_expr(view, state, arena, effects, ea, w))
         }
         k if k.is_imm() => Some(arena.const_u64(ins.immediate(op_idx))),
         _ => None,
@@ -3673,6 +3804,7 @@ fn read_xmm_pair(
     view: &PeImageView,
     state: &mut SymState,
     arena: &mut ExprArena,
+    effects: &mut Vec<IrEffect>,
     ins: &Instruction,
     next_ip: u64,
     op_idx: u32,
@@ -3686,9 +3818,9 @@ fn read_xmm_pair(
             if let Some((space, off)) = stack_slot_addr(arena, ea) {
                 Some(state.stack.read_xmm(arena, space, off, state.mem_ver))
             } else {
-                let lo = read_memory_expr(view, state, arena, ea, 8);
+                let lo = read_memory_expr(view, state, arena, effects, ea, 8);
                 let ea8 = arena.add_const(ea, 8);
-                let hi = read_memory_expr(view, state, arena, ea8, 8);
+                let hi = read_memory_expr(view, state, arena, effects, ea8, 8);
                 Some((lo, hi))
             }
         }
@@ -4185,12 +4317,44 @@ fn plan_vm_exit(
             }
             StackSpace::AlignedScratch(k) => {
                 // Read but never written: the memory already holds it.
-                if matches!(arena.get(val), ExprNode::Opaque(_)) {
+                if matches!(arena.get(val), ExprNode::Opaque(_))
+                    || matches!(
+                        arena.get(val),
+                        ExprNode::SlotPad { space: s, off: o }
+                            if (*s, *o) == (StackSpace::AlignedScratch(k), off)
+                    )
+                {
                     continue;
                 }
                 // Partly written: store only the written bytes (a value that still
                 // depends on unknown memory stays as it is and fails the soundness check).
-                let (v, keep) = split_partly_written_slot(arena, val).unwrap_or((val, 0));
+                let (v, keep) = if let Some((v, keep)) = split_partly_written_slot(arena, val) {
+                    (v, keep)
+                } else if arena.contains_opaque(val) {
+                    if let Some(parts) = split_partial_stack_store_for_slot(
+                        arena,
+                        val,
+                        Some((StackSpace::AlignedScratch(k), off)),
+                    ) {
+                        let mut written_mask = 0u8;
+                        for p in &parts {
+                            for b in p.byte_off..p.byte_off.saturating_add(p.n_bytes.into()) {
+                                if b < 8 {
+                                    written_mask |= 1u8 << b;
+                                }
+                            }
+                        }
+                        let keep = !written_mask;
+                        if keep == 0xFF {
+                            continue;
+                        }
+                        (val, keep)
+                    } else {
+                        (val, 0)
+                    }
+                } else {
+                    (val, 0)
+                };
                 aligned.push((k, off, v, keep));
             }
         }
@@ -5663,6 +5827,88 @@ fn try_resolve_select_mem_pair(
             return Some((c, ea1, ea0));
         }
     }
+    // Single-unknown-bit subexpression splitting: catches branchless stack/RO muxes
+    // such as `StackBase - 8 + ((rflags >> 8) & 8)` or `StackBase + (~(x | !8) + 0x18)`.
+    fn collect_single_bit_cands(
+        arena: &ExprArena,
+        id: ExprId,
+        depth: u8,
+        out: &mut Vec<(ExprId, u32, u64, u64)>,
+    ) {
+        if depth > 6 || out.len() >= 8 {
+            return;
+        }
+        match arena.get(id) {
+            ExprNode::Const(_)
+            | ExprNode::StackBase
+            | ExprNode::AlignedBase(_)
+            | ExprNode::AlignedDyn(..)
+            | ExprNode::GsBase
+            | ExprNode::RegIn(_)
+            | ExprNode::EntryRflags
+            | ExprNode::Opaque(_)
+            | ExprNode::SlotPad { .. }
+            | ExprNode::Select { .. } => return,
+            _ => {}
+        }
+        if depth > 0 {
+            let (k0, k1) = arena.known_bits(id);
+            let unk = !(k0 | k1);
+            if unk.count_ones() == 1 {
+                let entry = (id, unk.trailing_zeros(), k1, k1 | unk);
+                if !out.iter().any(|&(e, _, _, _)| e == id) {
+                    out.push(entry);
+                }
+                return;
+            }
+        }
+        match arena.get(id) {
+            ExprNode::Add(a, b)
+            | ExprNode::Sub(a, b)
+            | ExprNode::And(a, b)
+            | ExprNode::Or(a, b)
+            | ExprNode::Xor(a, b)
+            | ExprNode::Mul(a, b)
+            | ExprNode::Shl(a, b)
+            | ExprNode::Shr(a, b) => {
+                collect_single_bit_cands(arena, *a, depth + 1, out);
+                collect_single_bit_cands(arena, *b, depth + 1, out);
+            }
+            ExprNode::Not(x) | ExprNode::Neg(x) => {
+                collect_single_bit_cands(arena, *x, depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+    let mut single_cands = Vec::new();
+    collect_single_bit_cands(arena, ea, 0, &mut single_cands);
+    for (s, bit, v0, v1) in single_cands {
+        let c0 = arena.const_u64(v0);
+        let c1 = arena.const_u64(v1);
+        let ea0 = arena.substitute(ea, s, c0);
+        let ea1 = arena.substitute(ea, s, c1);
+        if ea1 != ea0
+            && ea1 != ea
+            && ea0 != ea
+            && (arena.as_stack_offset(ea0).is_some()
+                || arena.as_stack_offset(ea1).is_some()
+                || (arena.as_const(ea0).is_some() && arena.as_const(ea1).is_some()))
+        {
+            let cond = if bit == 0 && v0 == 0 {
+                s
+            } else {
+                let sh = if bit == 0 {
+                    s
+                } else {
+                    let sh_c = arena.const_u64(bit as u64);
+                    arena.shr(s, sh_c)
+                };
+                let one = arena.const_u64(1);
+                arena.and(sh, one)
+            };
+            return Some((cond, ea1, ea0));
+        }
+    }
     None
 }
 
@@ -6118,10 +6364,20 @@ fn lift_vm_entry_cfg_inner(
                     );
                 }
                 let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
+                if !flush_caller_stack_on_aliasing_effect(&mut state, &mut arena, &mut effects, ea) {
+                    break exit_to_vm_or_bailout(
+                        cfg,
+                        &state,
+                        &mut arena,
+                        view,
+                        cur_ip,
+                        "lock_flush_failed".into(),
+                    );
+                }
                 match m {
                     Mnemonic::Cmpxchg => {
                         let Some(src) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break IrTerm::Bailout("lock_cmpxchg_src".into());
                         };
@@ -6197,7 +6453,7 @@ fn lift_vm_entry_cfg_inner(
                     | Mnemonic::Or
                     | Mnemonic::Xor => {
                         let Some(src) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break IrTerm::Bailout(format!("lock_{m:?}_src"));
                         };
@@ -6247,7 +6503,9 @@ fn lift_vm_entry_cfg_inner(
                     if t == 0 {
                         break IrTerm::Bailout("zero_jmp_target".into());
                     }
-                    if view.is_in_vm_section(t) {
+                    if view.is_in_vm_section(t)
+                        || (view.is_executable_va(t) && !flags_dead_at(view, t))
+                    {
                         state.ip = t;
                         continue;
                     }
@@ -6357,7 +6615,10 @@ fn lift_vm_entry_cfg_inner(
                         |mut b_state: SymState, bva: u64, in_vm: bool, is_taken: bool| -> usize {
                             b_state.ip = bva;
                             specialize_sym_state(&mut arena, &mut b_state, cond, is_taken);
-                            if in_vm || (rsp_delta_opt.is_none() && view.is_executable_va(bva)) {
+                            if in_vm
+                                || (view.is_executable_va(bva)
+                                    && (rsp_delta_opt.is_none() || !flags_dead_at(view, bva)))
+                            {
                                 enqueue_vm_block(
                                     b_state,
                                     &mut blocks,
@@ -6395,13 +6656,15 @@ fn lift_vm_entry_cfg_inner(
                 }
                 FlowControl::IndirectBranch => {
                     let Some(mut target_expr) =
-                        read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                        read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("indirect_jmp_operand".into());
                     };
                     let rsp_delta_opt = check_pure_rsp_delta(&arena, state.reg_full(ArchReg::Rsp));
                     if let Some(va) = arena.as_const(target_expr) {
-                        if view.is_in_vm_section(va) {
+                        if view.is_in_vm_section(va)
+                            || (view.is_executable_va(va) && !flags_dead_at(view, va))
+                        {
                             state.ip = va;
                             continue;
                         }
@@ -6448,7 +6711,9 @@ fn lift_vm_entry_cfg_inner(
                         }
                     }
                     if let Some(va) = arena.as_const(target_expr) {
-                        if view.is_in_vm_section(va) {
+                        if view.is_in_vm_section(va)
+                            || (view.is_executable_va(va) && !flags_dead_at(view, va))
+                        {
                             state.ip = va;
                             continue;
                         }
@@ -6587,7 +6852,7 @@ fn lift_vm_entry_cfg_inner(
                     let target_expr = if flow == FlowControl::Call {
                         arena.const_u64(ins.near_branch_target())
                     } else {
-                        match read_operand(view, &mut state, &mut arena, &ins, next_ip, 0) {
+                        match read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0) {
                             Some(e) => e,
                             None => break IrTerm::Bailout("indirect_call_operand".into()),
                         }
@@ -6596,7 +6861,8 @@ fn lift_vm_entry_cfg_inner(
 
                     if let Some(target_va) = arena.as_const(target_expr) {
                         if view.is_in_vm_section(target_va)
-                            || (rsp_delta_opt.is_none() && view.is_executable_va(target_va))
+                            || (view.is_executable_va(target_va)
+                                && (rsp_delta_opt.is_none() || !flags_dead_at(view, target_va)))
                         {
                             if state.inline_depth >= cfg.max_inline_depth {
                                 break IrTerm::Bailout("max_inline_depth".into());
@@ -6715,7 +6981,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 FlowControl::Return => {
                     let rsp = state.reg_full(ArchReg::Rsp);
-                    let ret_val = read_memory_expr(view, &mut state, &mut arena, rsp, word_bytes);
+                    let ret_val = read_memory_expr(view, &mut state, &mut arena, &mut effects, rsp, word_bytes);
                     let imm_pop = if ins.op_count() > 0 && ins.op0_kind().is_imm() {
                         ins.immediate(0)
                     } else {
@@ -6742,7 +7008,9 @@ fn lift_vm_entry_cfg_inner(
                                 pending_caller_stores: pending,
                             };
                         }
-                        if view.is_in_vm_section(ret_va) {
+                        if view.is_in_vm_section(ret_va)
+                            || (view.is_executable_va(ret_va) && !flags_dead_at(view, ret_va))
+                        {
                             state.ip = ret_va;
                             continue;
                         }
@@ -7007,7 +7275,7 @@ fn lift_vm_entry_cfg_inner(
                         && ins.op0_register() == Register::CR8
                     {
                         let Some(val) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break IrTerm::Bailout("mov_cr8_src".into());
                         };
@@ -7020,7 +7288,7 @@ fn lift_vm_entry_cfg_inner(
                         // An operand it does not model (a control or debug register, ...):
                         // nothing is changed yet, so the original runs this instruction.
                         let Some(val) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break exit_to_vm_or_bailout(
                                 cfg,
@@ -7054,7 +7322,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Movzx => {
                     let src_w = op_width_bytes(&ins, view.bitness, 1);
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break exit_to_vm_or_bailout(
                             cfg,
@@ -7089,7 +7357,7 @@ fn lift_vm_entry_cfg_inner(
                 Mnemonic::Movsx | Mnemonic::Movsxd => {
                     let src_w = op_width_bytes(&ins, view.bitness, 1);
                     let dst_w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break exit_to_vm_or_bailout(
                             cfg,
@@ -7198,11 +7466,11 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Xchg => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(v0) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("xchg_op0".into());
                     };
-                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(v1) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("xchg_op1".into());
                     };
@@ -7232,11 +7500,11 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Xadd => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(v0) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(v0) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("xadd_op0".into());
                     };
-                    let Some(v1) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(v1) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("xadd_op1".into());
                     };
@@ -7298,7 +7566,7 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         word_bytes
                     };
-                    let Some(val) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(val) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("push_op".into());
                     };
@@ -7311,7 +7579,7 @@ fn lift_vm_entry_cfg_inner(
                 Mnemonic::Pop => {
                     let w = op_width_bytes(&ins, view.bitness, 0).max(word_bytes);
                     let old_rsp = state.reg_full(ArchReg::Rsp);
-                    let val = read_memory_expr(view, &mut state, &mut arena, old_rsp, w);
+                    let val = read_memory_expr(view, &mut state, &mut arena, &mut effects, old_rsp, w);
                     let new_rsp = arena.add_const(old_rsp, w as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
                     if !write_operand(
@@ -7376,7 +7644,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Popfq | Mnemonic::Popfd => {
                     let old_rsp = state.reg_full(ArchReg::Rsp);
-                    let val = read_memory_expr(view, &mut state, &mut arena, old_rsp, word_bytes);
+                    let val = read_memory_expr(view, &mut state, &mut arena, &mut effects, old_rsp, word_bytes);
                     let new_rsp = arena.add_const(old_rsp, word_bytes as u64);
                     state.write_reg(&mut arena, ArchReg::Rsp, RegSlice::Full64, new_rsp);
                     let restored = state
@@ -7452,11 +7720,11 @@ fn lift_vm_entry_cfg_inner(
                 | Mnemonic::Cmovp
                 | Mnemonic::Cmovnp => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("cmov_dst_read".into());
                     };
-                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("cmov_src_read".into());
                     };
@@ -7525,11 +7793,11 @@ fn lift_vm_entry_cfg_inner(
                 // Comparisons
                 Mnemonic::Cmp => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("cmp_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("cmp_rhs".into());
                     };
@@ -7546,11 +7814,11 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Test => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("test_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("test_rhs".into());
                     };
@@ -7563,96 +7831,71 @@ fn lift_vm_entry_cfg_inner(
                 // ALU binary / unary
                 Mnemonic::Add | Mnemonic::Adc => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("add_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("add_rhs".into());
                     };
-                    let mut sum_rhs = rhs;
                     if m == Mnemonic::Adc {
-                        match state.known_cf(&mut arena) {
-                            Some(false) => {}
-                            Some(true) => sum_rhs = arena.add_const(rhs, 1),
-                            None => {
-                                // Carry known only as an expression (`cmp` / `add` operands,
-                                // the saved entry RFLAGS): lhs + rhs + CF, and the carry out
-                                // exactly - not the `Add` flags, whose CF would be wrong
-                                // for a carry-in of 1 and r == lhs.
-                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
-                                else {
-                                    // Carry unknown: the result would be an
-                                    // opaque, and a memory destination must
-                                    // store a materializable value. Exit to
-                                    // the VM so it runs the `adc` natively.
+                        let cf_in_opt = match state.known_cf(&mut arena) {
+                            Some(false) => None,
+                            Some(true) => Some(arena.const_u64(1)),
+                            None => match state.cond_value(&mut arena, ConditionCode::b) {
+                                Some(cf) => Some(cf),
+                                None => {
+                                    // Carry unknown: exit to VM so it runs the `adc` natively.
                                     break exit_to_vm_or_bailout(
                                         cfg, &state, &mut arena, view, cur_ip,
                                         "adc_cf_unknown".into(),
                                     );
-                                };
-                                let zl = arena.zext_mask(lhs, w);
-                                let zrh = arena.zext_mask(rhs, w);
-                                let s1 = arena.add(zl, zrh);
-                                let s2 = arena.add(s1, cf_in);
-                                let res = arena.zext_mask(s2, w);
-                                if !write_operand(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    view.bitness,
-                                    &ins,
-                                    next_ip,
-                                    0,
-                                    res,
-                                ) {
-                                    break exit_to_vm_or_bailout(
-                                        cfg, &state, &mut arena, view, cur_ip,
-                                        "adc_write".into(),
-                                    );
                                 }
-                                // CF' = r < lhs  |  (CF & r == lhs)
-                                let lt = arena.cmp(CondPred::Ult, res, zl);
-                                let eq = arena.cmp(CondPred::Eq, res, zl);
-                                let ceq = arena.and(cf_in, eq);
-                                let cf_out = arena.or(lt, ceq);
-                                // ZF/SF/PF come from the result (`Add` base);
-                                // CF is overridden exactly. OF: exact via a
-                                // one-bit-wider sum for widths that fit; for
-                                // 64-bit operands keep CF-only (any jcc on
-                                // the lost bits bails, which stays sound).
-                                let flags_state = if w <= 4 {
-                                    let sa = arena.sext(lhs, w * 8);
-                                    let sb = arena.sext(rhs, w * 8);
-                                    let t = arena.add(sa, sb);
-                                    let t1 = arena.add(t, cf_in);
-                                    let max =
-                                        arena.const_u64(((1i64 << (w * 8 - 1)) - 1) as u64);
-                                    let min =
-                                        arena.const_u64((-1i64 << (w * 8 - 1)) as u64);
-                                    let gt = arena.cmp(CondPred::Sgt, t1, max);
-                                    let lt = arena.cmp(CondPred::Slt, t1, min);
-                                    let ov = arena.or(gt, lt);
-                                    FlagState::CarryOverride {
-                                        base: Box::new(FlagState::Add {
-                                            lhs,
-                                            rhs,
-                                            res,
-                                            width: w,
-                                        }),
-                                        cf: cf_out,
-                                        of: Some(Some(ov)),
-                                    }
-                                } else {
-                                    FlagState::CarryExpr(cf_out)
-                                };
-                                state.set_flags(flags_state);
-                                continue;
+                            },
+                        };
+                        if let Some(cf_in) = cf_in_opt {
+                            let zl = arena.zext_mask(lhs, w);
+                            let zrh = arena.zext_mask(rhs, w);
+                            let s1 = arena.add(zl, zrh);
+                            let s2 = arena.add(s1, cf_in);
+                            let res = arena.zext_mask(s2, w);
+                            if !write_operand(
+                                &mut state,
+                                &mut arena,
+                                &mut effects,
+                                view.bitness,
+                                &ins,
+                                next_ip,
+                                0,
+                                res,
+                            ) {
+                                break exit_to_vm_or_bailout(
+                                    cfg, &state, &mut arena, view, cur_ip,
+                                    "adc_write".into(),
+                                );
                             }
+                            // CF' = r <u lhs | (CF & r == lhs); OF' = ((lhs ^ !rhs) & (lhs ^ r)) >> (bits - 1)
+                            let lt = arena.cmp(CondPred::Ult, res, zl);
+                            let eq = arena.cmp(CondPred::Eq, res, zl);
+                            let ceq = arena.and(cf_in, eq);
+                            let cf_out = arena.or(lt, ceq);
+                            let bits = u64::from(w) * 8;
+                            let xor_lr = arena.xor(zl, zrh);
+                            let same_sign = arena.not(xor_lr);
+                            let xor_lres = arena.xor(zl, res);
+                            let ov_raw = arena.and(same_sign, xor_lres);
+                            let ov_sh = arena.shr_const(ov_raw, bits - 1);
+                            let of_out = arena.and_const(ov_sh, 1);
+                            state.set_flags(FlagState::CarryOverride {
+                                base: Box::new(FlagState::TestBitwise { val: res, width: w }),
+                                cf: cf_out,
+                                of: Some(Some(of_out)),
+                            });
+                            continue;
                         }
                     }
-                    let sum = arena.add(lhs, sum_rhs);
+                    let sum = arena.add(lhs, rhs);
                     let res = arena.zext_mask(sum, w);
                     if !write_operand(
                         &mut state,
@@ -7671,36 +7914,43 @@ fn lift_vm_entry_cfg_inner(
                     }
                     state.set_flags(FlagState::Add {
                         lhs,
-                        rhs: sum_rhs,
+                        rhs,
                         res,
                         width: w,
                     });
                 }
                 Mnemonic::Sub | Mnemonic::Sbb => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("sub_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("sub_rhs".into());
                     };
-                    let mut sub_rhs = rhs;
                     if m == Mnemonic::Sbb {
-                        match state.known_cf(&mut arena) {
-                            Some(false) => {}
-                            Some(true) => sub_rhs = arena.add_const(rhs, 1),
-                            None => {
-                                if let Some(cf_expr) =
-                                    state.cond_value(&mut arena, ConditionCode::b)
-                                {
-                                    if ins.op0_kind() == OpKind::Register
-                                        && ins.op1_kind() == OpKind::Register
-                                        && ins.op0_register() == ins.op1_register()
-                                    {
-                                // sbb reg, reg -> -CF
-                                let neg_cf = arena.neg(cf_expr);
+                        let cf_in_opt = match state.known_cf(&mut arena) {
+                            Some(false) => None,
+                            Some(true) => Some(arena.const_u64(1)),
+                            None => match state.cond_value(&mut arena, ConditionCode::b) {
+                                Some(cf) => Some(cf),
+                                None => {
+                                    // Borrow unknown: exit so the VM runs the `sbb` natively.
+                                    break exit_to_vm_or_bailout(
+                                        cfg, &state, &mut arena, view, cur_ip,
+                                        "sbb_cf_unknown".into(),
+                                    );
+                                }
+                            },
+                        };
+                        if let Some(cf_in) = cf_in_opt {
+                            if ins.op0_kind() == OpKind::Register
+                                && ins.op1_kind() == OpKind::Register
+                                && ins.op0_register() == ins.op1_register()
+                            {
+                                // sbb reg, reg -> -CF; CF' = CF, OF' = 0, ZF/SF/PF from res
+                                let neg_cf = arena.neg(cf_in);
                                 let res = arena.zext_mask(neg_cf, w);
                                 if !write_operand(
                                     &mut state,
@@ -7714,78 +7964,54 @@ fn lift_vm_entry_cfg_inner(
                                 ) {
                                     break IrTerm::Bailout("write_operand_failed".into());
                                 }
-                                state.set_flags(FlagState::Unknown);
-                                        continue;
-                                    }
-                                }
-                                // Borrow known only as an expression: lhs - rhs - CF, and the
-                                // borrow out exactly.
-                                let Some(cf_in) = state.cond_value(&mut arena, ConditionCode::b)
-                                else {
-                                    // Borrow unknown: exit instead of writing
-                                    // an unmaterializable opaque (see `adc`).
-                                    break exit_to_vm_or_bailout(
-                                        cfg, &state, &mut arena, view, cur_ip,
-                                        "sbb_cf_unknown".into(),
-                                    );
-                                };
-                                let zl = arena.zext_mask(lhs, w);
-                                let zrh = arena.zext_mask(rhs, w);
-                                let d1 = arena.sub(zl, zrh);
-                                let d2 = arena.sub(d1, cf_in);
-                                let res = arena.zext_mask(d2, w);
-                                if !write_operand(
-                                    &mut state,
-                                    &mut arena,
-                                    &mut effects,
-                                    view.bitness,
-                                    &ins,
-                                    next_ip,
-                                    0,
-                                    res,
-                                ) {
-                                    break exit_to_vm_or_bailout(
-                                        cfg, &state, &mut arena, view, cur_ip,
-                                        "sbb_write".into(),
-                                    );
-                                }
-                                // CF' = lhs < rhs  |  (CF & lhs == rhs)
-                                let lt = arena.cmp(CondPred::Ult, zl, zrh);
-                                let eq = arena.cmp(CondPred::Eq, zl, zrh);
-                                let ceq = arena.and(cf_in, eq);
-                                let cf_out = arena.or(lt, ceq);
-                                // Same flag-shape reasoning as the `adc` site:
-                                // exact ZF/SF/PF/CF; exact OF for w <= 4.
-                                let flags_state = if w <= 4 {
-                                    let sa = arena.sext(lhs, w * 8);
-                                    let sb = arena.sext(rhs, w * 8);
-                                    let t = arena.sub(sa, sb);
-                                    let t1 = arena.sub(t, cf_in);
-                                    let max =
-                                        arena.const_u64(((1i64 << (w * 8 - 1)) - 1) as u64);
-                                    let min =
-                                        arena.const_u64((-1i64 << (w * 8 - 1)) as u64);
-                                    let gt = arena.cmp(CondPred::Sgt, t1, max);
-                                    let lt = arena.cmp(CondPred::Slt, t1, min);
-                                    let ov = arena.or(gt, lt);
-                                    FlagState::CarryOverride {
-                                        base: Box::new(FlagState::SubCmp {
-                                            lhs,
-                                            rhs,
-                                            width: w,
-                                        }),
-                                        cf: cf_out,
-                                        of: Some(Some(ov)),
-                                    }
-                                } else {
-                                    FlagState::CarryExpr(cf_out)
-                                };
-                                state.set_flags(flags_state);
+                                let zero = arena.const_u64(0);
+                                state.set_flags(FlagState::CarryOverride {
+                                    base: Box::new(FlagState::TestBitwise { val: res, width: w }),
+                                    cf: cf_in,
+                                    of: Some(Some(zero)),
+                                });
                                 continue;
                             }
+                            let zl = arena.zext_mask(lhs, w);
+                            let zrh = arena.zext_mask(rhs, w);
+                            let d1 = arena.sub(zl, zrh);
+                            let d2 = arena.sub(d1, cf_in);
+                            let res = arena.zext_mask(d2, w);
+                            if !write_operand(
+                                &mut state,
+                                &mut arena,
+                                &mut effects,
+                                view.bitness,
+                                &ins,
+                                next_ip,
+                                0,
+                                res,
+                            ) {
+                                break exit_to_vm_or_bailout(
+                                    cfg, &state, &mut arena, view, cur_ip,
+                                    "sbb_write".into(),
+                                );
+                            }
+                            // CF' = lhs <u rhs | (CF & lhs == rhs); OF' = ((lhs ^ rhs) & (lhs ^ r)) >> (bits - 1)
+                            let lt = arena.cmp(CondPred::Ult, zl, zrh);
+                            let eq = arena.cmp(CondPred::Eq, zl, zrh);
+                            let ceq = arena.and(cf_in, eq);
+                            let cf_out = arena.or(lt, ceq);
+                            let bits = u64::from(w) * 8;
+                            let xor_lr = arena.xor(zl, zrh);
+                            let xor_lres = arena.xor(zl, res);
+                            let ov_raw = arena.and(xor_lr, xor_lres);
+                            let ov_sh = arena.shr_const(ov_raw, bits - 1);
+                            let of_out = arena.and_const(ov_sh, 1);
+                            state.set_flags(FlagState::CarryOverride {
+                                base: Box::new(FlagState::TestBitwise { val: res, width: w }),
+                                cf: cf_out,
+                                of: Some(Some(of_out)),
+                            });
+                            continue;
                         }
                     }
-                    let diff = arena.sub(lhs, sub_rhs);
+                    let diff = arena.sub(lhs, rhs);
                     let res = arena.zext_mask(diff, w);
                     if !write_operand(
                         &mut state,
@@ -7804,13 +8030,13 @@ fn lift_vm_entry_cfg_inner(
                     }
                     state.set_flags(FlagState::SubCmp {
                         lhs,
-                        rhs: sub_rhs,
+                        rhs,
                         width: w,
                     });
                 }
                 Mnemonic::Inc | Mnemonic::Dec => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("incdec_op".into());
                     };
@@ -7845,7 +8071,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Neg => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("neg_op".into());
                     };
@@ -7875,7 +8101,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Not => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("not_op".into());
                     };
@@ -7899,11 +8125,11 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::And => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("and_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("and_rhs".into());
                     };
@@ -7991,11 +8217,11 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Or => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("or_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("or_rhs".into());
                     };
@@ -8027,12 +8253,12 @@ fn lift_vm_entry_cfg_inner(
                         arena.const_u64(0)
                     } else {
                         let Some(lhs) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                         else {
                             break IrTerm::Bailout("xor_lhs".into());
                         };
                         let Some(rhs) =
-                            read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                            read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break IrTerm::Bailout("xor_rhs".into());
                         };
@@ -8062,7 +8288,7 @@ fn lift_vm_entry_cfg_inner(
                     match ins.op_count() {
                         1 => {
                             let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                             else {
                                 break IrTerm::Bailout("imul1_op".into());
                             };
@@ -8112,12 +8338,12 @@ fn lift_vm_entry_cfg_inner(
                         }
                         2 => {
                             let Some(lhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                             else {
                                 break IrTerm::Bailout("imul2_lhs".into());
                             };
                             let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                             else {
                                 break IrTerm::Bailout("imul2_rhs".into());
                             };
@@ -8146,12 +8372,12 @@ fn lift_vm_entry_cfg_inner(
                         }
                         3 => {
                             let Some(lhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                             else {
                                 break IrTerm::Bailout("imul3_lhs".into());
                             };
                             let Some(rhs) =
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 2)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 2)
                             else {
                                 break IrTerm::Bailout("imul3_rhs".into());
                             };
@@ -8186,7 +8412,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Mul => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("mul_op".into());
                     };
@@ -8228,14 +8454,14 @@ fn lift_vm_entry_cfg_inner(
                     let w = op_width_bytes(&ins, view.bitness, 0);
                     let bits = (w as u32) * 8;
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("shift_lhs".into());
                     };
                     let cnt_raw = if ins.op_count() == 1 {
                         arena.const_u64(1)
                     } else {
-                        match read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) {
+                        match read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1) {
                             Some(c) => c,
                             None => break IrTerm::Bailout("shift_cnt".into()),
                         }
@@ -8471,14 +8697,14 @@ fn lift_vm_entry_cfg_inner(
                 Mnemonic::Rcl | Mnemonic::Rcr => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("rc_lhs".into());
                     };
                     let cnt_raw = if ins.op_count() == 1 {
                         arena.const_u64(1)
                     } else {
-                        match read_operand(view, &mut state, &mut arena, &ins, next_ip, 1) {
+                        match read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1) {
                             Some(c) => c,
                             None => break IrTerm::Bailout("rc_cnt".into()),
                         }
@@ -8588,11 +8814,11 @@ fn lift_vm_entry_cfg_inner(
                 // Bit test/scan & modify
                 Mnemonic::Bt => {
                     let w = op_width_bytes(&ins, view.bitness, 0);
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("bt_lhs".into());
                     };
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("bt_rhs".into());
                     };
@@ -8612,7 +8838,7 @@ fn lift_vm_entry_cfg_inner(
                         break IrTerm::Bailout("bt_width".into());
                     }
                     let bits = (w as u64) * 8;
-                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(rhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("bt_rhs".into());
                     };
@@ -8630,7 +8856,7 @@ fn lift_vm_entry_cfg_inner(
                     } else {
                         arena.and_const(rhs, bits - 1)
                     };
-                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(lhs) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("bt_lhs".into());
                     };
@@ -8687,7 +8913,7 @@ fn lift_vm_entry_cfg_inner(
                     let bits = (w as u64) * 8;
                     let mask_cnt = if w == 8 { 63u64 } else { 31u64 };
                     let Some(cnt_raw) =
-                        read_operand(view, &mut state, &mut arena, &ins, next_ip, 2)
+                        read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 2)
                     else {
                         break IrTerm::Bailout("shld_cnt".into());
                     };
@@ -8699,11 +8925,11 @@ fn lift_vm_entry_cfg_inner(
                         // `dm` — the unchanged destination. The flags become
                         // unknown: the lifter cannot prove `cnt != 0`.
                         let cnt = arena.and_const(cnt_raw, mask_cnt);
-                        let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                        let Some(dst_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                         else {
                             break IrTerm::Bailout("shld_dst".into());
                         };
-                        let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                        let Some(src_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                         else {
                             break IrTerm::Bailout("shld_src".into());
                         };
@@ -8714,19 +8940,21 @@ fn lift_vm_entry_cfg_inner(
                         } else {
                             (1u64 << bits) - 1
                         };
-                        let shifted = arena.shl(dm, cnt);
-                        let hi = arena.and_const(shifted, mask_w);
+                        let zero = arena.const_u64(0);
+                        let cnt0 = arena.cmp(CondPred::Eq, cnt, zero);
                         let bits_c = arena.const_u64(bits);
                         let inv = arena.sub(bits_c, cnt);
-                        let one_c = arena.const_u64(1);
-                        let shl_one = arena.shl(one_c, cnt);
-                        let one2 = arena.const_u64(1);
-                        let cnt_mask = arena.sub(shl_one, one2);
-                        let shr_v = arena.shr(sm, inv);
-                        let lo = arena.and(shr_v, cnt_mask);
                         let comb = if m == Mnemonic::Shld {
+                            let shifted = arena.shl(dm, cnt);
+                            let hi = arena.and_const(shifted, mask_w);
+                            let shr_v = arena.shr(sm, inv);
+                            let lo = arena.select(cnt0, zero, shr_v);
                             arena.or(hi, lo)
                         } else {
+                            let lo = arena.shr(dm, cnt);
+                            let shl_v = arena.shl(sm, inv);
+                            let hi_raw = arena.and_const(shl_v, mask_w);
+                            let hi = arena.select(cnt0, zero, hi_raw);
                             arena.or(lo, hi)
                         };
                         let res = arena.zext_mask(comb, w);
@@ -8747,8 +8975,6 @@ fn lift_vm_entry_cfg_inner(
                         }
                         // Variable count: exact ZF/SF as a select on
                         // `cnt == 0` (see the shift handler above).
-                        let zero = arena.const_u64(0);
-                        let cnt0 = arena.cmp(CondPred::Eq, cnt, zero);
                         let pz = state.eval_cond_code(&mut arena, ConditionCode::e);
                         let ps = state.eval_cond_code(&mut arena, ConditionCode::s);
                         if let (Some(pz), Some(ps)) = (pz, ps) {
@@ -8789,11 +9015,11 @@ fn lift_vm_entry_cfg_inner(
                         state.set_flags(FlagState::Unknown);
                         continue;
                     }
-                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 0)
+                    let Some(dst_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 0)
                     else {
                         break IrTerm::Bailout("shld_dst".into());
                     };
-                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(src_v) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("shld_src".into());
                     };
@@ -8831,7 +9057,7 @@ fn lift_vm_entry_cfg_inner(
                 }
                 Mnemonic::Bsf | Mnemonic::Bsr => {
                     let w = op_width_bytes(&ins, view.bitness, 1);
-                    let Some(src) = read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                    let Some(src) = read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                     else {
                         break IrTerm::Bailout("bitscan_src".into());
                     };
@@ -8908,6 +9134,36 @@ fn lift_vm_entry_cfg_inner(
                     };
                     let rsi_v = state.reg_full(ArchReg::Rsi);
                     let rdi_v = state.reg_full(ArchReg::Rdi);
+                    let rsi_needs_flush = arena.as_const(rsi_v).is_none()
+                        && !matches!(
+                            arena.as_stack_offset(rsi_v),
+                            Some((StackSpace::AlignedScratch(_), _))
+                        );
+                    let rdi_needs_flush = arena.as_const(rdi_v).is_none()
+                        && !matches!(
+                            arena.as_stack_offset(rdi_v),
+                            Some((StackSpace::AlignedScratch(_), _))
+                        );
+                    if (rsi_needs_flush || rdi_needs_flush)
+                        && state.has_dirty_caller_stack()
+                        && !flush_dirty_caller_stack(&mut state, &mut arena, &mut effects)
+                    {
+                        break exit_to_vm_or_bailout(
+                            cfg,
+                            &state,
+                            &mut arena,
+                            view,
+                            cur_ip,
+                            "repmovsb_flush_failed".into(),
+                        );
+                    }
+                    if rdi_needs_flush {
+                        state
+                            .stack
+                            .slots
+                            .retain(|&(space, _), _| space != StackSpace::CallerStack);
+                        state.entry_caller_slot_versions.clear();
+                    }
                     state.mem_ver += 1;
                     state.mem_cache.clear();
                     effects.push(IrEffect::RepMovsb {
@@ -8991,7 +9247,7 @@ fn lift_vm_entry_cfg_inner(
                                 break IrTerm::Bailout("xmm_load_dst".into());
                             };
                             let Some(pair) =
-                                read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1)
+                                read_xmm_pair(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                             else {
                                 break IrTerm::Bailout("xmm_load_src".into());
                             };
@@ -9038,7 +9294,7 @@ fn lift_vm_entry_cfg_inner(
                         (ins.op0_kind() == OpKind::Register)
                             .then(|| ArchReg::xmm_index(ins.op0_register()))
                             .flatten(),
-                        read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1),
+                        read_xmm_pair(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1),
                     ) else {
                         break exit_to_vm_or_bailout(
                             cfg,
@@ -9061,7 +9317,7 @@ fn lift_vm_entry_cfg_inner(
                         (ins.op0_kind() == OpKind::Register)
                             .then(|| ArchReg::xmm_index(ins.op0_register()))
                             .flatten(),
-                        read_xmm_pair(view, &mut state, &mut arena, &ins, next_ip, 1),
+                        read_xmm_pair(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1),
                     ) else {
                         break IrTerm::Bailout("unsupported_Pshufd".into());
                     };
@@ -9105,7 +9361,7 @@ fn lift_vm_entry_cfg_inner(
                                 break IrTerm::Bailout("unsupported_Movsd".into());
                             };
                             let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                            let v = read_memory_expr(view, &mut state, &mut arena, ea, 8);
+                            let v = read_memory_expr(view, &mut state, &mut arena, &mut effects, ea, 8);
                             let z = arena.const_u64(0);
                             state.xmms[d as usize] = (v, z);
                         }
@@ -9137,7 +9393,7 @@ fn lift_vm_entry_cfg_inner(
                             break IrTerm::Bailout("unsupported_Movss".into());
                         };
                         let ea = eval_mem_ea(&state, &mut arena, view.bitness, &ins, next_ip);
-                        let v = read_memory_expr(view, &mut state, &mut arena, ea, 4);
+                        let v = read_memory_expr(view, &mut state, &mut arena, &mut effects, ea, 4);
                         let z = arena.const_u64(0);
                         state.xmms[d as usize] = (arena.zext_mask(v, 4), z);
                     }
@@ -9208,10 +9464,10 @@ fn lift_vm_entry_cfg_inner(
                                 if let Some(s) = ArchReg::xmm_index(ins.op1_register()) {
                                     Some(state.xmms[s as usize].0)
                                 } else {
-                                    read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                                    read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                                 }
                             } else {
-                                read_operand(view, &mut state, &mut arena, &ins, next_ip, 1)
+                                read_operand(view, &mut state, &mut arena, &mut effects, &ins, next_ip, 1)
                             };
                             let Some(v) = v_opt else {
                                 break IrTerm::Bailout("movq_src".into());
@@ -9588,6 +9844,26 @@ fn function_uses_entry_rflags(func: &LiftedFunction) -> bool {
         .any(|r| expr_contains_node(&func.arena, r, &ExprNode::EntryRflags))
 }
 
+fn min_negative_caller_effect_offset(func: &LiftedFunction) -> i64 {
+    let mut min_off = 0i64;
+    for b in &func.blocks {
+        for eff in &b.effects {
+            let addr = match eff {
+                IrEffect::Store { addr, .. }
+                | IrEffect::AtomicCmpXchg { addr, .. }
+                | IrEffect::AtomicRmw { addr, .. } => *addr,
+                _ => continue,
+            };
+            if let Some((StackSpace::CallerStack, off)) = func.arena.as_stack_offset(addr) {
+                if off < min_off {
+                    min_off = off;
+                }
+            }
+        }
+    }
+    min_off
+}
+
 /// One byte range of a caller-stack slot that the lifted code's exit stores.
 /// The slot's remaining bytes are either fully known (constants) or untouched
 /// memory (`And(Opaque, mask)` merges): at run time untouched bytes still hold
@@ -9648,6 +9924,14 @@ fn byte_mask_u64(n_bytes: usize) -> u64 {
 /// whenever the shape does not fit: such values keep the old
 /// `opaque_in_caller_store` rejection.
 fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<PartialStorePart>> {
+    split_partial_stack_store_for_slot(arena, val, None)
+}
+
+fn split_partial_stack_store_for_slot(
+    arena: &ExprArena,
+    val: ExprId,
+    target_slot: Option<(StackSpace, i64)>,
+) -> Option<Vec<PartialStorePart>> {
     // Per-byte semantics of the stored qword. The lifter merges partial slot
     // writes as `Or(written_bytes, And(SlotPad, untouched_mask))` where
     // `SlotPad` is the slot's previous content; a byte passed through by a
@@ -9660,6 +9944,18 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
         Zero,
         /// Byte value = `(eval(term) >> 8*src) & 0xff`.
         Byte(ExprId, u32),
+    }
+
+    fn is_target_pad(
+        arena: &ExprArena,
+        id: ExprId,
+        target_slot: Option<(StackSpace, i64)>,
+    ) -> bool {
+        matches!(
+            arena.get(id),
+            ExprNode::SlotPad { space, off }
+                if target_slot.is_none_or(|t| t == (*space, *off))
+        )
     }
 
     fn known_byte(arena: &ExprArena, e: ExprId, byte: u8) -> u32 {
@@ -9679,6 +9975,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
         id: ExprId,
         byte: u8,
         depth: u8,
+        target_slot: Option<(StackSpace, i64)>,
         memo: &mut HashMap<(ExprId, u8), Option<ByteInfo>>,
     ) -> Option<ByteInfo> {
         // Deep MBA chains are common here; the memo keeps the DAG walk linear.
@@ -9696,10 +9993,10 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
         let info: Option<ByteInfo> = match arena.get(id) {
             ExprNode::And(l, r) => {
                 // Direct pad-mask marker: this node itself is
-                // `And(mask_const, SlotPad)` (either operand order).
-                let direct_mask = if matches!(arena.get(*l), ExprNode::SlotPad { .. }) {
+                // `And(mask_const, SlotPad)` (either operand order) for the target slot.
+                let direct_mask = if is_target_pad(arena, *l, target_slot) {
                     arena.as_const(*r)
-                } else if matches!(arena.get(*r), ExprNode::SlotPad { .. }) {
+                } else if is_target_pad(arena, *r, target_slot) {
                     arena.as_const(*l)
                 } else {
                     None
@@ -9717,8 +10014,8 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                         None
                     }
                 } else {
-                    let a = eval_byte(arena, *l, byte, depth + 1, memo)?;
-                    let b = eval_byte(arena, *r, byte, depth + 1, memo)?;
+                    let a = eval_byte(arena, *l, byte, depth + 1, target_slot, memo)?;
+                    let b = eval_byte(arena, *r, byte, depth + 1, target_slot, memo)?;
                     // And-combine.
                     let (b1, b2) = (a, b);
                     match (a, b) {
@@ -9752,8 +10049,8 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                 }
             }
             ExprNode::Or(l, r) => {
-                let a = eval_byte(arena, *l, byte, depth + 1, memo)?;
-                let b = eval_byte(arena, *r, byte, depth + 1, memo)?;
+                let a = eval_byte(arena, *l, byte, depth + 1, target_slot, memo)?;
+                let b = eval_byte(arena, *r, byte, depth + 1, target_slot, memo)?;
                 let (b1, b2) = (a, b);
                 match (a, b) {
                     (ByteInfo::Zero, x) => Some(x),
@@ -9787,7 +10084,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                 // `Not` of an untouched byte is transformed data, not a
                 // pass-through: refuse. A statically zero child gives a real
                 // computed byte (`0xff`), covered by the whole-node fallback.
-                match eval_byte(arena, *x, byte, depth + 1, memo)? {
+                match eval_byte(arena, *x, byte, depth + 1, target_slot, memo)? {
                     // A transform of an untouched byte is still computable:
                     // the pad reads back the slot's real memory, so the whole
                     // node's byte is exact (part terms evaluate pre-store).
@@ -9817,7 +10114,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                     if byte < k {
                         Some(ByteInfo::Zero)
                     } else {
-                        match eval_byte(arena, *x, byte - k, depth + 1, memo)? {
+                        match eval_byte(arena, *x, byte - k, depth + 1, target_slot, memo)? {
                             ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
                             ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
@@ -9827,7 +10124,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                     if 8 * byte as u64 + sc >= 64 {
                         Some(ByteInfo::Zero)
                     } else {
-                        match eval_byte(arena, *x, byte + k, depth + 1, memo)? {
+                        match eval_byte(arena, *x, byte + k, depth + 1, target_slot, memo)? {
                             ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
                             ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
@@ -9836,13 +10133,13 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                 } else if is_sar {
                     if 8 * byte as u64 + sc >= 64 {
                         // Sign fill: the top byte of the operand.
-                        match eval_byte(arena, *x, 7, depth + 1, memo)? {
+                        match eval_byte(arena, *x, 7, depth + 1, target_slot, memo)? {
                             ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
                             ByteInfo::Byte(..) => Some(ByteInfo::Byte(*x, 7)),
                         }
                     } else {
-                        match eval_byte(arena, *x, byte + k, depth + 1, memo)? {
+                        match eval_byte(arena, *x, byte + k, depth + 1, target_slot, memo)? {
                             ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
                             ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
@@ -9855,7 +10152,7 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                     } else {
                         (byte as u64 + 8 - k as u64) % 8
                     } as u8;
-                    match eval_byte(arena, *x, src, depth + 1, memo)? {
+                    match eval_byte(arena, *x, src, depth + 1, target_slot, memo)? {
                         ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                         ByteInfo::Zero => Some(ByteInfo::Zero),
                         ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
@@ -9868,14 +10165,14 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
                     return Some(ByteInfo::Byte(id, byte as u32));
                 }
                 if (byte as u64) < fb {
-                    match eval_byte(arena, *val, byte, depth + 1, memo)? {
+                    match eval_byte(arena, *val, byte, depth + 1, target_slot, memo)? {
                         ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                         ByteInfo::Zero => Some(ByteInfo::Zero),
                         ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
                     }
                 } else {
                     // Sign fill replicates the top source byte.
-                    match eval_byte(arena, *val, (fb - 1) as u8, depth + 1, memo)? {
+                    match eval_byte(arena, *val, (fb - 1) as u8, depth + 1, target_slot, memo)? {
                         ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                         ByteInfo::Zero => Some(ByteInfo::Zero),
                         ByteInfo::Byte(..) => Some(ByteInfo::Byte(*val, (fb - 1) as u32)),
@@ -9894,16 +10191,16 @@ fn split_partial_stack_store(arena: &ExprArena, val: ExprId) -> Option<Vec<Parti
         info
     }
 
-    // A pure-pad value stores the slot's own previous content back: a no-op
-    // store (every byte keeps its memory).
-    if matches!(arena.get(val), ExprNode::SlotPad { .. }) {
+    // A pure-pad value for the target slot stores its own previous content back:
+    // a no-op store (every byte keeps its memory).
+    if is_target_pad(arena, val, target_slot) {
         return Some(Vec::new());
     }
     let mut memo: HashMap<(ExprId, u8), Option<ByteInfo>> = HashMap::new();
     let mut byte_val: [Option<PartialVal>; 8] = Default::default();
     let split_dbg = std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok();
     for i in 0..8usize {
-        match eval_byte(arena, val, i as u8, 0, &mut memo) {
+        match eval_byte(arena, val, i as u8, 0, target_slot, &mut memo) {
             None => {
                 if split_dbg {
                     eprintln!("[split] val={val:?} byte={i} => eval fail");
@@ -10318,15 +10615,19 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                                 stores: &[StoreRecord],
                                 all_aliasing: bool,
                                 max_ver: u32,
-                                max_cr8_ver: u32|
+                                max_cr8_ver: u32,
+                                temp_targets: Option<&HashMap<i64, (StackSpace, i64)>>|
          -> Result<(), String> {
             check_xmms(final_xmms, stores, all_aliasing, max_ver, max_cr8_ver)?;
             for &(off, val) in pending {
+                let target = temp_targets
+                    .and_then(|m| m.get(&off).copied())
+                    .unwrap_or((StackSpace::CallerStack, off));
                 let accepted = if func.arena.contains_real_opaque(val) || func.arena.contains_opaque(val) {
                     // A byte-wise partial write keeps the slot's untouched bytes
-                    // as memory has them (`And(Opaque, mask)`); storing only the
+                    // as memory has them (`And(SlotPad, mask)`); storing only the
                     // written byte ranges is exact. Anything else stays rejected.
-                    match split_partial_stack_store(&func.arena, val) {
+                    match split_partial_stack_store_for_slot(&func.arena, val, Some(target)) {
                         Some(parts) => parts.iter().all(|p| match p.val {
                             PartialVal::Const(_) => true,
                             PartialVal::Expr { term, shift: _ } => {
@@ -10448,6 +10749,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    None,
                 )?;
             }
             IrTerm::ExitComputedJmp {
@@ -10473,6 +10775,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    None,
                 )?;
             }
             IrTerm::ExitJmp {
@@ -10500,6 +10803,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    None,
                 )?;
             }
             IrTerm::ExitAddJmp {
@@ -10515,6 +10819,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    None,
                 )?;
             }
             IrTerm::ExitToVm {
@@ -10529,6 +10834,11 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                 if !view.is_executable_va(*va) {
                     return Err("exit_target_not_executable".into());
                 }
+                let temp_targets: HashMap<i64, (StackSpace, i64)> = exit
+                    .temp_stores
+                    .iter()
+                    .map(|&(t, k, o, _)| (t, (StackSpace::AlignedScratch(k), o)))
+                    .collect();
                 check_exit_state(
                     final_xmms,
                     &exit.pending,
@@ -10537,6 +10847,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    Some(&temp_targets),
                 )?;
                 // Values reading slots the pending stores overwrite are read before
                 // them (`emit_block_outputs_and_jump`).
@@ -10562,6 +10873,7 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
                     cur_all_aliasing,
                     cur_max_ver,
                     cur_cr8_ver,
+                    None,
                 )?;
                 if visited_ver.insert(*cont_block) {
                     work.push_back(*cont_block);
@@ -10855,6 +11167,8 @@ struct CodegenCtx<'a> {
     arena: &'a ExprArena,
     /// Stack byte depth pushed relative to initial entry `StackBase` (`rsp = StackBase - rsp_depth`).
     rsp_depth: i64,
+    /// Depth below `StackBase` where saved entry RFLAGS live (`StackBase - rflags_depth`).
+    rflags_depth: i64,
     /// `rsp_depth` value where each pushed `RegIn(r)` lives on stack (`slot_va = StackBase - saved_depth`).
     saved_regs: HashMap<ArchReg, i64>,
     scratch: [ArchReg; 3],
@@ -11212,12 +11526,12 @@ impl<'a> CodegenCtx<'a> {
                 }
             },
             ExprNode::StackBase => self.emit_stack_base_addr(a, dst, 0, Some(spill_reg)),
-            // Saved by the function prologue at `StackBase - 8` (see `compile_function_into_asm`).
+            // Saved by the function prologue at `StackBase - rflags_depth` (see `compile_function_into_asm`).
             ExprNode::EntryRflags => {
                 if self.bitness != 64 {
                     return Err("entry_rflags_32bit".into());
                 }
-                let rel = i32::try_from(self.rsp_depth - 8)
+                let rel = i32::try_from(self.rsp_depth - self.rflags_depth)
                     .map_err(|_| "entry_rflags_disp".to_string())?;
                 a.mov(to_asm64(dst), qword_ptr(gpr64::rsp + rel))
                     .map_err(|e| e.to_string())
@@ -11857,8 +12171,9 @@ fn effect_store_ver(e: &IrEffect) -> Option<u32> {
 struct BlockFrame<'p> {
     /// RSP at the block's start is `StackBase - base_depth`.
     base_depth: i64,
-    /// The frame's entry RFLAGS are at `StackBase - 8`.
+    /// The frame's entry RFLAGS are at `StackBase - rflags_depth`.
     rflags_saved: bool,
+    rflags_depth: i64,
     /// Pinned slots of the function (`plan_pinned_loads`), by load.
     pin_slots: &'p HashMap<ExprId, i64>,
     /// `mem_ver` after the last memory-writing effect before the block, on its paths.
@@ -12535,8 +12850,20 @@ fn emit_block_effects(
             _ => effect_store_ver(eff).map(|v| (false, v)),
         };
         if let Some((cr8, ver)) = writes {
+            let spill_rflags = !cr8
+                && frame.rflags_saved
+                && match eff {
+                    IrEffect::Store { addr, .. }
+                    | IrEffect::AtomicRmw { addr, .. }
+                    | IrEffect::AtomicCmpXchg { addr, .. } => {
+                        ctx.arena.as_stack_offset(*addr).is_none()
+                    }
+                    IrEffect::RepMovsb { .. } => true,
+                    _ => false,
+                };
             let stale = |node: &ExprNode| match (cr8, node) {
                 (false, ExprNode::Load { mem_ver, .. }) => *mem_ver < ver,
+                (false, ExprNode::EntryRflags) => spill_rflags,
                 (true, ExprNode::Cr8Read(v)) => *v < ver,
                 _ => false,
             };
@@ -12637,7 +12964,8 @@ fn emit_block_effects(
                 ctx.emit_push(a, w1)?;
                 ctx.eval_expr_into(a, *desired, w0, w2)?;
                 ctx.emit_push(a, w0)?;
-                ctx.eval_expr_into(a, *expected_rax, ArchReg::Rax, w2)?;
+                ctx.eval_expr_into(a, *expected_rax, w0, w2)?;
+                ctx.emit_mov_reg(a, ArchReg::Rax, w0)?;
                 ctx.emit_pop(a, w0)?;
                 ctx.emit_pop(a, w1)?;
                 let m = mem_disp(ctx.bitness, w1, 0, *width);
@@ -12740,13 +13068,47 @@ fn emit_block_effects(
                 a.mov(cr8, to_asm64(w0)).map_err(|e| e.to_string())?;
             }
             IrEffect::RepMovsb { rsi, rdi, rcx, .. } => {
-                // The block's codegen does not keep the register file live:
-                // materialize the three pointers into their real registers
-                // first (scratch picks avoid them - they are read inputs).
-                ctx.eval_expr_into(a, *rsi, ArchReg::Rsi, w2)?;
-                ctx.eval_expr_into(a, *rdi, ArchReg::Rdi, w2)?;
-                ctx.eval_expr_into(a, *rcx, ArchReg::Rcx, w2)?;
+                ctx.eval_expr_into(a, *rsi, w0, w2)?;
+                ctx.emit_push(a, w0)?;
+                ctx.eval_expr_into(a, *rdi, w0, w2)?;
+                ctx.emit_push(a, w0)?;
+                ctx.eval_expr_into(a, *rcx, w0, w2)?;
+                ctx.emit_push(a, w0)?;
+                ctx.emit_push(a, ArchReg::Rsi)?;
+                ctx.emit_push(a, ArchReg::Rdi)?;
+                ctx.emit_push(a, ArchReg::Rcx)?;
+                let wb = ctx.word_bytes;
+                ctx.emit_load_from_mem(
+                    a,
+                    ArchReg::Rcx,
+                    mem_disp(ctx.bitness, ArchReg::Rsp, 3 * wb, wb as u8),
+                    wb as u8,
+                )?;
+                ctx.emit_load_from_mem(
+                    a,
+                    ArchReg::Rdi,
+                    mem_disp(ctx.bitness, ArchReg::Rsp, 4 * wb, wb as u8),
+                    wb as u8,
+                )?;
+                ctx.emit_load_from_mem(
+                    a,
+                    ArchReg::Rsi,
+                    mem_disp(ctx.bitness, ArchReg::Rsp, 5 * wb, wb as u8),
+                    wb as u8,
+                )?;
                 a.rep().movsb().map_err(|e| e.to_string())?;
+                ctx.emit_pop(a, ArchReg::Rcx)?;
+                ctx.emit_pop(a, ArchReg::Rdi)?;
+                ctx.emit_pop(a, ArchReg::Rsi)?;
+                let drop3 = (3 * wb) as i32;
+                if ctx.bitness == 64 {
+                    a.lea(gpr64::rsp, ptr(gpr64::rsp) + drop3)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    a.lea(gpr32::esp, ptr(gpr32::esp) + drop3)
+                        .map_err(|e| e.to_string())?;
+                }
+                ctx.rsp_depth -= 3 * wb;
             }
             IrEffect::CallNative { .. } => return Err("call_native_in_block".into()),
         }
@@ -12922,7 +13284,7 @@ fn emit_vm_exit(a: &mut CodeAssembler, exit: &VmExit, target: u64) -> Result<(),
     }
 /// Overwrites CF and/or OF in the live RFLAGS with the 0/1 values of stack
 /// slots (used by `CarryOverride` and `StatusFromRes` replays). Clobbers
-/// RAX/RCX/RDX, which the trampoline reloads afterwards anyway.
+/// RAX/RCX, which the trampoline reloads afterwards anyway.
 fn inject_cf_of(
     a: &mut CodeAssembler,
     stack_reg: iced_x86::code_asm::AsmRegister64,
@@ -12943,15 +13305,15 @@ fn inject_cf_of(
     a.pop(gpr64::rcx).map_err(|e| e.to_string())?;
     a.and(gpr64::rcx, !(mask as i64) as i32).map_err(|e| e.to_string())?;
     if let Some(c) = cf {
-        a.mov(gpr64::rdx, qword_ptr(stack_reg + c)).map_err(|e| e.to_string())?;
-        a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
-        a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+        a.mov(gpr64::rax, qword_ptr(stack_reg + c)).map_err(|e| e.to_string())?;
+        a.and(gpr64::rax, 1).map_err(|e| e.to_string())?;
+        a.or(gpr64::rcx, gpr64::rax).map_err(|e| e.to_string())?;
     }
     if let Some(o) = of {
-        a.mov(gpr64::rdx, qword_ptr(stack_reg + o)).map_err(|e| e.to_string())?;
-        a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
-        a.shl(gpr64::rdx, 11).map_err(|e| e.to_string())?;
-        a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+        a.mov(gpr64::rax, qword_ptr(stack_reg + o)).map_err(|e| e.to_string())?;
+        a.and(gpr64::rax, 1).map_err(|e| e.to_string())?;
+        a.shl(gpr64::rax, 11).map_err(|e| e.to_string())?;
+        a.or(gpr64::rcx, gpr64::rax).map_err(|e| e.to_string())?;
     }
     a.push(gpr64::rcx).map_err(|e| e.to_string())?;
     a.popfq().map_err(|e| e.to_string())?;
@@ -12993,12 +13355,12 @@ fn inject_cf_of(
         a.pop(gpr64::rcx).map_err(|e| e.to_string())?;
         a.and(gpr64::rcx, !mask).map_err(|e| e.to_string())?;
         for (bit, off) in pairs {
-            a.mov(gpr64::rdx, qword_ptr(rsp + temp(off)?)).map_err(|e| e.to_string())?;
-            a.and(gpr64::rdx, 1).map_err(|e| e.to_string())?;
+            a.mov(gpr64::rax, qword_ptr(rsp + temp(off)?)).map_err(|e| e.to_string())?;
+            a.and(gpr64::rax, 1).map_err(|e| e.to_string())?;
             if bit > 0 {
-                a.shl(gpr64::rdx, bit as u32).map_err(|e| e.to_string())?;
+                a.shl(gpr64::rax, bit as u32).map_err(|e| e.to_string())?;
             }
-            a.or(gpr64::rcx, gpr64::rdx).map_err(|e| e.to_string())?;
+            a.or(gpr64::rcx, gpr64::rax).map_err(|e| e.to_string())?;
         }
         a.push(gpr64::rcx).map_err(|e| e.to_string())?;
         a.popfq().map_err(|e| e.to_string())?;
@@ -13082,6 +13444,38 @@ fn emit_block_outputs_and_jump(
     arena: &ExprArena,
     effects: &[IrEffect],
     pending_caller_stores: &[(i64, ExprId)],
+    final_regs: &[ExprId; 16],
+    final_xmms: &[(ExprId, ExprId); 16],
+    rsp_delta_target: i64,
+    pre_ret_pop: bool,
+    extra_reg_read: Option<ArchReg>,
+    emit_term_fn: impl FnOnce(&mut CodeAssembler, &CodegenCtx<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    emit_block_outputs_and_jump_with_targets(
+        a,
+        bitness,
+        frame,
+        arena,
+        effects,
+        pending_caller_stores,
+        None,
+        final_regs,
+        final_xmms,
+        rsp_delta_target,
+        pre_ret_pop,
+        extra_reg_read,
+        emit_term_fn,
+    )
+}
+
+fn emit_block_outputs_and_jump_with_targets(
+    a: &mut CodeAssembler,
+    bitness: u32,
+    frame: &BlockFrame<'_>,
+    arena: &ExprArena,
+    effects: &[IrEffect],
+    pending_caller_stores: &[(i64, ExprId)],
+    temp_slot_targets: Option<&HashMap<i64, (StackSpace, i64)>>,
     final_regs: &[ExprId; 16],
     final_xmms: &[(ExprId, ExprId); 16],
     rsp_delta_target: i64,
@@ -13245,6 +13639,7 @@ fn emit_block_outputs_and_jump(
         word_bytes,
         arena,
         rsp_depth: base_depth,
+        rflags_depth: frame.rflags_depth,
         saved_regs: HashMap::new(),
         scratch,
         eval_steps: 0,
@@ -13283,14 +13678,17 @@ fn emit_block_outputs_and_jump(
         }
     }
 
-    // Byte-split partial caller-frame writes (`And(Opaque, mask)` = untouched
+    // Byte-split partial stack writes (`And(SlotPad, mask)` = untouched
     // bytes that keep their memory). Part terms become the precompute roots so
     // their loads read memory BEFORE any store overwrites it.
-    let mut splits: HashMap<ExprId, Vec<PartialStorePart>> = HashMap::new();
-    for &(_, v) in pending_caller_stores {
+    let mut splits: HashMap<i64, Vec<PartialStorePart>> = HashMap::new();
+    for &(off, v) in pending_caller_stores {
         if ctx.arena.contains_opaque(v) {
-            if let Some(parts) = split_partial_stack_store(ctx.arena, v) {
-                splits.insert(v, parts);
+            let target = temp_slot_targets
+                .and_then(|m| m.get(&off).copied())
+                .unwrap_or((StackSpace::CallerStack, off));
+            if let Some(parts) = split_partial_stack_store_for_slot(ctx.arena, v, Some(target)) {
+                splits.insert(off, parts);
             }
         }
     }
@@ -13300,7 +13698,7 @@ fn emit_block_outputs_and_jump(
     // hold the final values (an effect writing the same slot comes before them).
     let mut later: Vec<ExprId> = pending_caller_stores
         .iter()
-        .flat_map(|&(_, v)| match splits.get(&v) {
+        .flat_map(|&(off, v)| match splits.get(&off) {
             Some(parts) => parts
                 .iter()
                 .filter_map(|p| match p.val {
@@ -13338,12 +13736,12 @@ fn emit_block_outputs_and_jump(
         ctx.pinned.remove(&l);
         ctx.spills.insert(l, ctx.rsp_depth);
     }
-    // The frame's saved entry RFLAGS (`StackBase - 8`) under a pending store: read
+    // The frame's saved entry RFLAGS (`StackBase - rflags_depth`) under a pending store: read
     // them now for every value still to be computed.
     if frame.rflags_saved
-        && pending_caller_stores
-            .iter()
-            .any(|&(o, _)| o > -16 - word_bytes && o < 0)
+        && pending_caller_stores.iter().any(|&(o, _)| {
+            o > -(frame.rflags_depth + 8) - word_bytes && o < -(frame.rflags_depth - 8)
+        })
     {
         let mut st: Vec<ExprId> = later.clone();
         let mut seen = HashSet::new();
@@ -13412,9 +13810,13 @@ fn emit_block_outputs_and_jump(
     }
 
     // Emit caller-frame stack stores (`off >= rsp_delta_target`). With the entry
-    // RFLAGS saved at `StackBase - 8`, the stores over `[-16, 0)` go last, after every
-    // other value (that may read the saved RFLAGS) has been computed.
-    let over_saved = |off: i64| frame.rflags_saved && off > -16 - word_bytes && off < 0;
+    // RFLAGS saved at `StackBase - rflags_depth`, the stores overlapping its 16-byte pair go last,
+    // after every other value (that may read the saved RFLAGS) has been computed.
+    let over_saved = |off: i64| {
+        frame.rflags_saved
+            && off > -(frame.rflags_depth + 8) - word_bytes
+            && off < -(frame.rflags_depth - 8)
+    };
     let ordered: Vec<(i64, ExprId)> = pending_caller_stores
         .iter()
         .copied()
@@ -13435,7 +13837,7 @@ fn emit_block_outputs_and_jump(
         // wrote; untouched bytes keep their memory (`VmExit::temp_stores`'s
         // kept-bytes policy, for caller-frame slots). The part terms were
         // precomputed (spilled) above, so their loads see pre-store memory.
-        if let Some(parts) = splits.get(&val) {
+        if let Some(parts) = splits.get(&off) {
             for p in parts {
                 match &p.val {
                     PartialVal::Const(c) => {
@@ -13577,21 +13979,37 @@ fn compile_function_into_asm(
     a.set_label(entry_lbl).map_err(|e| e.to_string())?;
     a.zero_bytes().map_err(|e| e.to_string())?;
 
+    // Reserve a deadzone above saved RFLAGS / pinned slots / entry pushes so
+    // negative-offset CallerStack IrEffect writes cannot clobber frame slots.
+    let min_eff_off = min_negative_caller_effect_offset(func);
+    let extra_bytes: i64 = if min_eff_off < 0 {
+        (-min_eff_off + 15) & !15
+    } else {
+        0
+    };
+    let extra_d = i32::try_from(extra_bytes).map_err(|_| "extra_frame_disp".to_string())?;
+    if extra_bytes > 0 {
+        if bitness == 64 {
+            a.lea(gpr64::rsp, ptr(gpr64::rsp) - extra_d)
+                .map_err(|e| e.to_string())?;
+        } else {
+            a.lea(gpr32::esp, ptr(gpr32::esp) - extra_d)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
     // Keep the entry RFLAGS for the whole function when anything reads them
-    // (`ExprNode::EntryRflags`): `pushfq` leaves them at `StackBase - 8`, and RSP
-    // stays 16 below the entry RSP between blocks (every block starts at that depth).
-    // Neither instruction changes the flags, so block 0 still sees the entry flags.
-    // Every frame (the function entry and each native call's return, where
-    // `SymState::new` starts over) saves its RFLAGS the same way, so in every block
-    // RSP is 16 below the frame's `StackBase` and `EntryRflags` is at `StackBase - 8`.
+    // (`ExprNode::EntryRflags`): `pushfq` leaves them at `StackBase - rflags_depth`, and RSP
+    // stays 16 below `extra_bytes` between blocks (every block starts at that depth).
     let saves_rflags = bitness == 64 && function_uses_entry_rflags(func);
+    let rflags_depth = extra_bytes + 8;
     if saves_rflags {
         a.pushfq().map_err(|e| e.to_string())?;
         a.lea(gpr64::rsp, ptr(gpr64::rsp) - 8)
             .map_err(|e| e.to_string())?;
     }
     // Below them, each frame keeps the pinned loads (`plan_pinned_loads`).
-    let base0: i64 = if saves_rflags { 16 } else { 0 };
+    let base0: i64 = extra_bytes + if saves_rflags { 16 } else { 0 };
     let plan = plan_pinned_loads(func, view, base0)?;
     if !plan.slots.is_empty() && bitness != 64 {
         return Err("pinned_32bit".into());
@@ -13615,6 +14033,7 @@ fn compile_function_into_asm(
         let frame = BlockFrame {
             base_depth,
             rflags_saved: saves_rflags,
+            rflags_depth,
             pin_slots: &plan.slots,
             start_ver: plan.start_ver[bi],
             start_cr8_ver: plan.start_cr8_ver[bi],
@@ -13698,6 +14117,7 @@ fn compile_function_into_asm(
                     word_bytes: if bitness == 64 { 8 } else { 4 },
                     arena: &func.arena,
                     rsp_depth: base_depth,
+                    rflags_depth: frame.rflags_depth,
                     saved_regs: HashMap::new(),
                     scratch,
                     eval_steps: 0,
@@ -13915,13 +14335,19 @@ fn compile_function_into_asm(
                 }
                 let target = *va;
                 let exit = exit.as_ref().clone();
-                emit_block_outputs_and_jump(
+                let temp_targets: HashMap<i64, (StackSpace, i64)> = exit
+                    .temp_stores
+                    .iter()
+                    .map(|&(t, k, o, _)| (t, (StackSpace::AlignedScratch(k), o)))
+                    .collect();
+                emit_block_outputs_and_jump_with_targets(
                     a,
                     bitness,
                     &frame,
                     &func.arena,
                     &block.effects,
                     &exit.pending,
+                    Some(&temp_targets),
                     final_regs,
                     final_xmms,
                     exit.rsp_delta,
@@ -14042,6 +14468,15 @@ fn compile_function_into_asm(
                             }
                         }
                         .map_err(|e| e.to_string())?;
+                        if extra_bytes > 0 {
+                            if bitness == 64 {
+                                asm.lea(gpr64::rsp, ptr(gpr64::rsp) - extra_d)
+                                    .map_err(|e| e.to_string())?;
+                            } else {
+                                asm.lea(gpr32::esp, ptr(gpr32::esp) - extra_d)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                        }
                         if saves_rflags {
                             // The continuation is a new frame: save its entry RFLAGS.
                             asm.pushfq().map_err(|e| e.to_string())?;
@@ -20320,5 +20755,350 @@ mod tests {
 
         state.set_flags(FlagState::CarryOfExpr(cf));
         assert!(composed_rflags(&state, &mut arena).is_some());
+    }
+
+    #[test]
+    fn exit_to_vm_flags_replay_preserves_rdx() {
+        use gpr16::*;
+        use gpr64::*;
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
+        let vmp = assemble_at(64, base + 0x2000, |a| {
+            a.sub(rsp, 0x28)?;
+            a.add(rdx, 0x1234)?;
+            a.mov(ax, 0xffff)?;
+            a.stc()?;
+            a.adc(ax, 1)?;
+            a.lfence()?;
+            a.pushfq()?;
+            a.pop(r8)?;
+            a.add(rsp, 0x28)?;
+            a.and(r8, 0x8c5)?;
+            a.mov(rax, rdx)?;
+            a.xor(rax, r8)?;
+            a.ret()
+        });
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let dcfg = BinaryDevirtConfig {
+            min_vm_insns_replaced: 1,
+            max_code_growth_percent: 100_000,
+            rebuild_runnable_pe: false,
+            ..BinaryDevirtConfig::default()
+        };
+        let (devirt_pe, report) = devirtualize_pe_bytes(&pe, dcfg).unwrap();
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts={:?}",
+            report.bailout_reasons
+        );
+        let run = |bytes: &[u8], edx_in: u64| -> (u64, u64) {
+            let s = Sample::from_bytes(bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            let rax_out = eng
+                .call_function(base + 0x1000, &[0, edx_in], 50_000, 1_000)
+                .unwrap();
+            let rdx_out = eng.unicorn().unwrap().reg_read(RegisterX86::RDX).unwrap();
+            (rax_out, rdx_out)
+        };
+        let rdx_seed = 0xDEAD_BEEF_CAFE_BABEu64;
+        assert_eq!(run(&devirt_pe, rdx_seed), run(&pe, rdx_seed));
+    }
+
+    #[test]
+    fn aligned_scratch_partial_slot_pad_preserves_untouched_bytes() {
+        use gpr64::*;
+        // Direct slot mismatch guard for split_partial_stack_store_for_slot.
+        let mut arena = ExprArena::new(4096);
+        let pad0 = arena.slot_pad(StackSpace::AlignedScratch(0), 0);
+        let hi_kept = arena.and_const(pad0, 0xffff_ffff_ffff_ff00);
+        let lo_val = arena.const_u64(0xAB);
+        let combined = arena.or(hi_kept, lo_val);
+        let p0 = split_partial_stack_store_for_slot(
+            &arena,
+            combined,
+            Some((StackSpace::AlignedScratch(0), 0)),
+        )
+        .unwrap();
+        assert_eq!(p0.len(), 1);
+        assert_eq!((p0[0].byte_off, p0[0].n_bytes), (0, 1));
+        let p8 = split_partial_stack_store_for_slot(
+            &arena,
+            combined,
+            Some((StackSpace::AlignedScratch(0), 8)),
+        )
+        .unwrap();
+        assert_eq!(p8.iter().map(|p| p.n_bytes as usize).sum::<usize>(), 8);
+
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| {
+            a.sub(rsp, 0x28)?;
+            a.mov(rax, 0x1122_3344_5566_7788u64)?;
+            a.mov(qword_ptr(rsp + 0x10), rax)?;
+            a.mov(qword_ptr(rsp + 0x18), rax)?;
+            a.mov(qword_ptr(rsp + 0x20), rax)?;
+            a.call(base + 0x2000)?;
+            a.add(rsp, 0x28)?;
+            a.ret()
+        });
+        let vmp = assemble_at(64, base + 0x2000, |a| {
+            a.mov(r9, rsp)?;
+            a.and(rsp, -16)?;
+            a.mov(byte_ptr(rsp + 0x20), 0xAB)?;
+            a.lfence()?;
+            a.mov(rax, qword_ptr(rsp + 0x20))?;
+            a.mov(rsp, r9)?;
+            a.ret()
+        });
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let dcfg = BinaryDevirtConfig {
+            min_vm_insns_replaced: 1,
+            max_code_growth_percent: 100_000,
+            rebuild_runnable_pe: false,
+            ..BinaryDevirtConfig::default()
+        };
+        let (devirt_pe, report) = devirtualize_pe_bytes(&pe, dcfg).unwrap();
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts={:?}",
+            report.bailout_reasons
+        );
+        let run = |bytes: &[u8]| -> u64 {
+            let s = Sample::from_bytes(bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            eng.call_function(base + 0x1000, &[], 50_000, 1_000).unwrap()
+        };
+        assert_eq!(run(&devirt_pe), run(&pe));
+    }
+
+    #[test]
+    fn variable_count_shrd_and_shld_e2e() {
+        use gpr8::*;
+        use gpr64::*;
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
+        let vmp = assemble_at(64, base + 0x2000, |a| {
+            a.mov(rax, rdx)?;
+            a.mov(r9, r8)?;
+            a.shrd(rax, r8, cl)?;
+            a.shld(r9, rdx, cl)?;
+            a.xor(rax, r9)?;
+            a.ret()
+        });
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let dcfg = BinaryDevirtConfig {
+            min_vm_insns_replaced: 1,
+            max_code_growth_percent: 100_000,
+            rebuild_runnable_pe: false,
+            ..BinaryDevirtConfig::default()
+        };
+        let (devirt_pe, report) = devirtualize_pe_bytes(&pe, dcfg).unwrap();
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts={:?}",
+            report.bailout_reasons
+        );
+        let run = |bytes: &[u8], cnt: u64| -> u64 {
+            let s = Sample::from_bytes(bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            eng.call_function(
+                base + 0x1000,
+                &[cnt, 0x0123_4567_89AB_CDEF, 0xFEDC_BA98_7654_3210],
+                50_000,
+                1_000,
+            )
+            .unwrap()
+        };
+        for cnt in [0u64, 1, 7, 13, 63] {
+            assert_eq!(run(&devirt_pe, cnt), run(&pe, cnt), "cnt={cnt}");
+        }
+    }
+
+    #[test]
+    fn adc_sbb_known_cf_true_max_rhs_flags() {
+        use gpr16::*;
+        use gpr32::*;
+        use gpr64::*;
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
+        let vmp = assemble_at(64, base + 0x2000, |a| {
+            a.xor(eax, eax)?;
+            a.stc()?;
+            a.adc(ax, 0xffffu32)?;
+            a.pushfq()?;
+            a.pop(r10)?;
+            a.mov(bx, cx)?;
+            a.stc()?;
+            a.sbb(bx, 0xffffu32)?;
+            a.pushfq()?;
+            a.pop(r11)?;
+            a.stc()?;
+            a.sbb(r8, r8)?;
+            a.pushfq()?;
+            a.pop(rsi)?;
+            a.stc()?;
+            a.adc(rdx, r9)?;
+            a.pushfq()?;
+            a.pop(rdi)?;
+            a.and(r10, 0x8c5)?;
+            a.and(r11, 0x8c5)?;
+            a.and(rsi, 0x8c5)?;
+            a.and(rdi, 0x8c5)?;
+            a.xor(rax, rbx)?;
+            a.xor(rax, r8)?;
+            a.xor(rax, rdx)?;
+            a.shl(r10, 12)?;
+            a.xor(rax, r10)?;
+            a.shl(r11, 24)?;
+            a.xor(rax, r11)?;
+            a.shl(rsi, 36)?;
+            a.xor(rax, rsi)?;
+            a.shl(rdi, 48)?;
+            a.xor(rax, rdi)?;
+            a.ret()
+        });
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let dcfg = BinaryDevirtConfig {
+            min_vm_insns_replaced: 1,
+            max_code_growth_percent: 100_000,
+            rebuild_runnable_pe: false,
+            ..BinaryDevirtConfig::default()
+        };
+        let (devirt_pe, report) = devirtualize_pe_bytes(&pe, dcfg).unwrap();
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts={:?}",
+            report.bailout_reasons
+        );
+        let run = |bytes: &[u8], rcx_in: u64, rdx_in: u64, r9_in: u64| -> u64 {
+            let s = Sample::from_bytes(bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            eng.call_function(base + 0x1000, &[rcx_in, rdx_in, 0x1234, r9_in], 50_000, 1_000)
+                .unwrap()
+        };
+        for &(c, d, r9v) in &[
+            (0u64, 0u64, u64::MAX),
+            (0xffff, 0x7fff_ffff_ffff_ffff, 0),
+            (0x8000, u64::MAX, 1),
+        ] {
+            assert_eq!(run(&devirt_pe, c, d, r9v), run(&pe, c, d, r9v));
+        }
+    }
+
+    #[test]
+    fn single_unknown_bit_stack_mux_and_effect_store_flush() {
+        use gpr64::*;
+        // Unit check for Bug #3 single-unknown-bit stack muxes.
+        let mut arena = ExprArena::new(4096);
+        let sb = arena.stack_base();
+        let rf = arena.entry_rflags();
+        let sh = arena.shr_const(rf, 8);
+        let bit8 = arena.and_const(sh, 8);
+        let sb_m8 = arena.add_signed(sb, -8);
+        let ea1 = arena.add(sb_m8, bit8);
+        let res1 = try_resolve_select_mem_pair(&mut arena, ea1);
+        assert!(res1.is_some());
+        let (_, t1, f1) = res1.unwrap();
+        assert_eq!(arena.as_stack_offset(t1), Some((StackSpace::CallerStack, 0)));
+        assert_eq!(arena.as_stack_offset(f1), Some((StackSpace::CallerStack, -8)));
+
+        let rax_in = arena.reg_in(ArchReg::Rax);
+        let masked_hi = arena.or_const(rax_in, !8u64);
+        let inv = arena.not(masked_hi);
+        let off = arena.add_const(inv, 0x18);
+        let ea2 = arena.add(sb, off);
+        let res2 = try_resolve_select_mem_pair(&mut arena, ea2);
+        assert!(res2.is_some());
+        let (_, t2, f2) = res2.unwrap();
+        assert_eq!(arena.as_stack_offset(t2), Some((StackSpace::CallerStack, 0x20)));
+        assert_eq!(arena.as_stack_offset(f2), Some((StackSpace::CallerStack, 0x18)));
+
+        // E2E Unicorn check for Bug #7: CallerStack store -> dynamic StackBase write -> read + EntryRflags live.
+        let base = 0x1_4000_0000u64;
+        let text = assemble_at(64, base + 0x1000, |a| {
+            a.cmp(rcx, 0)?;
+            a.jmp(base + 0x2000)
+        });
+        let vmp = assemble_at(64, base + 0x2000, |a| {
+            a.pushfq()?;
+            a.pop(r10)?;
+            a.sub(rsp, 0x28)?;
+            a.mov(rax, 0x1111_2222_3333_4444u64)?;
+            a.mov(qword_ptr(rsp + 8), rax)?;
+            a.and(rcx, 1)?;
+            a.shl(rcx, 3)?;
+            a.lea(r11, ptr(rsp + rcx))?;
+            a.mov(rax, 0x5555_6666_7777_8888u64)?;
+            a.mov(qword_ptr(r11), rax)?;
+            a.mov(rax, qword_ptr(rsp + 8))?;
+            a.add(rsp, 0x28)?;
+            a.and(r10, 0x8d5)?;
+            a.xor(rax, r10)?;
+            a.ret()
+        });
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let dcfg = BinaryDevirtConfig {
+            min_vm_insns_replaced: 1,
+            max_code_growth_percent: 100_000,
+            rebuild_runnable_pe: false,
+            ..BinaryDevirtConfig::default()
+        };
+        let (devirt_pe, report) = devirtualize_pe_bytes(&pe, dcfg).unwrap();
+        assert_eq!(
+            report.devirtualized_total, 1,
+            "bailouts={:?}",
+            report.bailout_reasons
+        );
+        let run = |bytes: &[u8], sel: u64| -> u64 {
+            let s = Sample::from_bytes(bytes).unwrap();
+            let mut eng = UnpackerEngine::new(s, "mem");
+            eng.init_uc().unwrap();
+            eng.call_function(base + 0x1000, &[sel], 50_000, 1_000).unwrap()
+        };
+        assert_eq!(run(&devirt_pe, 0), run(&pe, 0));
+        assert_eq!(run(&devirt_pe, 1), run(&pe, 1));
+
+        // Ensure negative CallerStack slots written before `and rsp, -16` (AlignedScratch)
+        // are flushed cleanly when a dynamic pointer write aliases memory, and preserved on exit.
+        let text_neg = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
+        let vmp_neg = assemble_at(64, base + 0x2000, |a| {
+            a.push(rbx)?;
+            a.push(rbp)?;
+            a.sub(rsp, 0x30)?;
+            a.mov(qword_ptr(rsp + 0x18), rcx)?;
+            a.lea(r11, ptr(rsp + 0x10))?;
+            a.and(rcx, 8)?;
+            a.add(r11, rcx)?;
+            a.mov(rax, 0xCAFE_BABE_1234_5678u64)?;
+            a.mov(qword_ptr(r11), rax)?;
+            a.mov(rax, qword_ptr(rsp + 0x18))?;
+            a.mov(r9, rsp)?;
+            a.and(rsp, -16)?;
+            a.lfence()?;
+            a.mov(rbx, qword_ptr(r9 + 0x18))?;
+            a.xor(rax, rbx)?;
+            a.mov(rsp, r9)?;
+            a.add(rsp, 0x30)?;
+            a.pop(rbp)?;
+            a.pop(rbx)?;
+            a.ret()
+        });
+        let pe_neg = build_two_exec_pe64(&text_neg, &vmp_neg, 0x1000);
+        let (devirt_neg, rep_neg) = devirtualize_pe_bytes(
+            &pe_neg,
+            BinaryDevirtConfig {
+                min_vm_insns_replaced: 1,
+                max_code_growth_percent: 100_000,
+                rebuild_runnable_pe: false,
+                ..BinaryDevirtConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rep_neg.devirtualized_total, 1);
+        assert_eq!(run(&devirt_neg, 0), run(&pe_neg, 0));
+        assert_eq!(run(&devirt_neg, 8), run(&pe_neg, 8));
     }
 }
