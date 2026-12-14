@@ -4410,12 +4410,13 @@ fn plan_vm_exit(
         let of_of_res = |arena: &mut ExprArena, res: ExprId, is_inc: bool, width: u8| -> ExprId {
             let bits = u64::from(width) * 8;
             let limit = if is_inc {
-                (1u64 << (bits - 1)) - 1
-            } else {
                 1u64 << (bits - 1)
+            } else {
+                (1u64 << (bits - 1)) - 1
             };
+            let masked = arena.zext_mask(res, width);
             let lim = arena.const_u64(limit);
-            arena.cmp(CondPred::Eq, res, lim)
+            arena.cmp(CondPred::Eq, masked, lim)
         };
         match &state.flags {
             FlagState::SubCmp { lhs, rhs, width } => {
@@ -10021,24 +10022,24 @@ fn split_partial_stack_store_for_slot(
                     match (a, b) {
                         (ByteInfo::Zero, _) | (_, ByteInfo::Zero) => Some(ByteInfo::Zero),
                         (ByteInfo::Untouched, ByteInfo::Untouched) => Some(ByteInfo::Untouched),
-                        (ByteInfo::Untouched, ByteInfo::Byte(e, _)) => {
-                            match known_byte(arena, e, byte) {
+                        (ByteInfo::Untouched, ByteInfo::Byte(e, j)) => {
+                            match known_byte(arena, e, j as u8) {
                                 0xff => Some(ByteInfo::Untouched),
                                 0 => Some(ByteInfo::Zero),
                                 _ => Some(ByteInfo::Byte(id, byte as u32)),
                             }
                         }
-                        (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
-                            match known_byte(arena, e, byte) {
+                        (ByteInfo::Byte(e, j), ByteInfo::Untouched) => {
+                            match known_byte(arena, e, j as u8) {
                                 0xff => Some(ByteInfo::Untouched),
                                 0 => Some(ByteInfo::Zero),
                                 _ => Some(ByteInfo::Byte(id, byte as u32)),
                             }
                         }
-                        (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
+                        (ByteInfo::Byte(e1, j1), ByteInfo::Byte(e2, j2)) => {
                             // Prune masked-out sides: `And(x, ones) = x`,
                             // `And(x, zero) = 0`.
-                            match (known_byte(arena, e1, byte), known_byte(arena, e2, byte)) {
+                            match (known_byte(arena, e1, j1 as u8), known_byte(arena, e2, j2 as u8)) {
                                 (0xff, _) => Some(b2),
                                 (_, 0xff) => Some(b1),
                                 (0, _) | (_, 0) => Some(ByteInfo::Zero),
@@ -10056,23 +10057,23 @@ fn split_partial_stack_store_for_slot(
                     (ByteInfo::Zero, x) => Some(x),
                     (x, ByteInfo::Zero) => Some(x),
                     (ByteInfo::Untouched, ByteInfo::Untouched) => Some(ByteInfo::Untouched),
-                    (ByteInfo::Untouched, ByteInfo::Byte(e, _)) => {
-                        if known_byte(arena, e, byte) == 0 {
+                    (ByteInfo::Untouched, ByteInfo::Byte(e, j)) => {
+                        if known_byte(arena, e, j as u8) == 0 {
                             Some(ByteInfo::Untouched)
                         } else {
                             Some(ByteInfo::Byte(id, byte as u32))
                         }
                     }
-                    (ByteInfo::Byte(e, _), ByteInfo::Untouched) => {
-                        if known_byte(arena, e, byte) == 0 {
+                    (ByteInfo::Byte(e, j), ByteInfo::Untouched) => {
+                        if known_byte(arena, e, j as u8) == 0 {
                             Some(ByteInfo::Untouched)
                         } else {
                             Some(ByteInfo::Byte(id, byte as u32))
                         }
                     }
-                    (ByteInfo::Byte(e1, _), ByteInfo::Byte(e2, _)) => {
+                    (ByteInfo::Byte(e1, j1), ByteInfo::Byte(e2, j2)) => {
                         // Prune known-zero sides: `Or(x, zero) = x`.
-                        match (known_byte(arena, e1, byte), known_byte(arena, e2, byte)) {
+                        match (known_byte(arena, e1, j1 as u8), known_byte(arena, e2, j2 as u8)) {
                             (0, _) => Some(b2),
                             (_, 0) => Some(b1),
                             _ => Some(ByteInfo::Byte(id, byte as u32)),
@@ -10081,16 +10082,11 @@ fn split_partial_stack_store_for_slot(
                 }
             }
             ExprNode::Not(x) => {
-                // `Not` of an untouched byte is transformed data, not a
-                // pass-through: refuse. A statically zero child gives a real
-                // computed byte (`0xff`), covered by the whole-node fallback.
-                match eval_byte(arena, *x, byte, depth + 1, target_slot, memo)? {
-                    // A transform of an untouched byte is still computable:
-                    // the pad reads back the slot's real memory, so the whole
-                    // node's byte is exact (part terms evaluate pre-store).
-                    ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
-                    other => Some(other),
-                }
+                // `Not` transforms the byte (e.g., `Not(0) = 0xff`,
+                // `Not(Untouched)` reads pre-store memory), so never pass
+                // through `x`'s byte un-inverted.
+                let _ = eval_byte(arena, *x, byte, depth + 1, target_slot, memo)?;
+                Some(ByteInfo::Byte(id, byte as u32))
             }
             ExprNode::Shl(x, s)
             | ExprNode::Shr(x, s)
@@ -10136,7 +10132,7 @@ fn split_partial_stack_store_for_slot(
                         match eval_byte(arena, *x, 7, depth + 1, target_slot, memo)? {
                             ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                             ByteInfo::Zero => Some(ByteInfo::Zero),
-                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(*x, 7)),
+                            ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
                         }
                     } else {
                         match eval_byte(arena, *x, byte + k, depth + 1, target_slot, memo)? {
@@ -10147,10 +10143,11 @@ fn split_partial_stack_store_for_slot(
                     }
                 } else {
                     // Rol/Ror: source byte wraps around.
+                    let k8 = (k as u64) % 8;
                     let src = if matches!(arena.get(id), ExprNode::Rol(..)) {
-                        (byte as u64 + k as u64) % 8
+                        (byte as u64 + 8 - k8) % 8
                     } else {
-                        (byte as u64 + 8 - k as u64) % 8
+                        (byte as u64 + k8) % 8
                     } as u8;
                     match eval_byte(arena, *x, src, depth + 1, target_slot, memo)? {
                         ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
@@ -10175,7 +10172,7 @@ fn split_partial_stack_store_for_slot(
                     match eval_byte(arena, *val, (fb - 1) as u8, depth + 1, target_slot, memo)? {
                         ByteInfo::Untouched => Some(ByteInfo::Byte(id, byte as u32)),
                         ByteInfo::Zero => Some(ByteInfo::Zero),
-                        ByteInfo::Byte(..) => Some(ByteInfo::Byte(*val, (fb - 1) as u32)),
+                        ByteInfo::Byte(..) => Some(ByteInfo::Byte(id, byte as u32)),
                     }
                 }
             }
@@ -14984,18 +14981,6 @@ pub fn devirtualize_pe_bytes(
         imagedump::fix_checksum(&mut out_pe)?;
     }
 
-    let crc_repair = if !patched_sites.is_empty() {
-        let rep = crate::unpacker::vmp_rebuild::repair_vmp_crc_tables(&mut out_pe, working_pe)?;
-        if rep.table1_found > 0 || rep.table2_found > 0 {
-            imagedump::fix_checksum(&mut out_pe)?;
-            Some(rep)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
     let vmp_rebuild = if cfg.rebuild_runnable_pe
         && (unpacked_owned.is_some() || cfg.oep_rva.is_some())
     {
@@ -15062,17 +15047,19 @@ pub fn devirtualize_pe_bytes(
         crate::unpacker::imagedump::fix_checksum(&mut out_pe)?;
     }
 
-    // ROOT-CAUSE FIX: `repair_vmp_crc_tables` ran BEFORE `rebuild_vmp_pe`, but
-    // `rebuild_vmp_pe` then mutates PE header + section table (adds `.import` /
-    // `.vmpinit`, changes AddressOfEntryPoint/OEP, DllCharacteristics/ASLR,
-    // marks sections writable) which can invalidate VMProtect's own CRC
-    // (it hashes header/OEP/section info + sections). Re-run CRC repair AFTER
-    // rebuild, then re-fix the PE checksum. (CRC scope re: header is not
-    // separately verified here.) Runs whenever `.devirt` was added.
-    if devirt_section_rva.is_some() {
-        let _ = crate::unpacker::vmp_rebuild::repair_vmp_crc_tables(&mut out_pe, working_pe)?;
-        crate::unpacker::imagedump::fix_checksum(&mut out_pe)?;
-    }
+    // Repair VMP CRC tables ONCE after `rebuild_vmp_pe` and `disable_aslr_and_strip_relocs`
+    // so header/section mutations and `outer_crc_slot` updates are handled in one clean pass.
+    let crc_repair = if !patched_sites.is_empty() || devirt_section_rva.is_some() {
+        let rep = crate::unpacker::vmp_rebuild::repair_vmp_crc_tables(&mut out_pe, working_pe)?;
+        if rep.table1_found > 0 || rep.table2_found > 0 {
+            crate::unpacker::imagedump::fix_checksum(&mut out_pe)?;
+            Some(rep)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let vm_ref_validation = validate_no_vm_refs(&out_pe);
 
@@ -21100,5 +21087,189 @@ mod tests {
         assert_eq!(rep_neg.devirtualized_total, 1);
         assert_eq!(run(&devirt_neg, 0), run(&pe_neg, 0));
         assert_eq!(run(&devirt_neg, 8), run(&pe_neg, 8));
+    }
+
+    #[test]
+    fn split_partial_stack_store_preserves_not_shift_and_signfill() {
+        let mut arena = ExprArena::new(4096);
+        let pad = arena.slot_pad(StackSpace::AlignedScratch(0), 0x60);
+        let untouched_hi = arena.and_const(pad, 0xffff_ffff_ffff_ff00);
+        let rax = arena.reg_in(ArchReg::Rax);
+
+        // `Or(And(Not(RegIn(Rax)), 0xFF), And(SlotPad, 0xFFFF_FFFF_FFFF_FF00))`
+        // must keep `Not` on byte 0 (never pass `RegIn(Rax)` through un-inverted).
+        let not_rax = arena.not(rax);
+        let not_rax_lo = arena.and_const(not_rax, 0xff);
+        let merged_not = arena.or(not_rax_lo, untouched_hi);
+        let parts = split_partial_stack_store_for_slot(
+            &arena,
+            merged_not,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("partial Not(RegIn) store should split");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].byte_off, 0);
+        assert_eq!(parts[0].n_bytes, 1);
+        match parts[0].val {
+            PartialVal::Expr { term, shift } => {
+                assert_eq!(shift, 0);
+                assert_ne!(term, rax, "Not(...) must not be stripped to RegIn(Rax)");
+                let mut st = vec![term];
+                let mut has_not = false;
+                while let Some(id) = st.pop() {
+                    if matches!(arena.get(id), ExprNode::Not(inner) if *inner == rax) {
+                        has_not = true;
+                        break;
+                    }
+                    push_expr_children(arena.get(id), &mut st);
+                }
+                assert!(has_not, "expected Not(Rax) inside split term");
+            }
+            PartialVal::Const(_) => panic!("expected runtime Expr part"),
+        }
+
+        // `Not(known-zero-byte)` in byte 0 must yield `0xff` (not `ByteInfo::Zero`).
+        let zero_b0 = arena.and_const(rax, 0xffff_ffff_ffff_ff00);
+        let not_zero = arena.not(zero_b0);
+        let not_zero_lo = arena.and_const(not_zero, 0xff);
+        let merged_zero = arena.or(not_zero_lo, untouched_hi);
+        let parts_z = split_partial_stack_store_for_slot(
+            &arena,
+            merged_zero,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("partial Not(0-byte) store should split");
+        assert_eq!(parts_z.len(), 1);
+        assert_eq!(parts_z[0].byte_off, 0);
+        assert_eq!(parts_z[0].n_bytes, 1);
+        match parts_z[0].val {
+            PartialVal::Expr { term, shift } => {
+                assert_eq!(shift, 0);
+                assert_ne!(term, zero_b0, "Not(0-byte) must not collapse to zero_b0");
+                assert_ne!(known_bits(&arena, term).0 & 0xff, 0xff);
+            }
+            PartialVal::Const(v) => assert_eq!(v & 0xff, 0xff),
+        }
+
+        // `Rol(x, 8)` pulls byte 0 from byte 7; `Ror(x, 8)` pulls byte 0 from byte 1.
+        // Putting `Const(0)` on the rotated source byte lets us verify direction.
+        let rbx = arena.reg_in(ArchReg::Rbx);
+        let zero_b7 = arena.and_const(rbx, 0x00ff_ffff_ffff_ffff);
+        let c8 = arena.const_u64(8);
+        let rol8 = arena.rol(zero_b7, c8);
+        let rol_lo = arena.and_const(rol8, 0xff);
+        let rol_merged = arena.or(rol_lo, untouched_hi);
+        let parts_rol = split_partial_stack_store_for_slot(
+            &arena,
+            rol_merged,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("Rol(8) split");
+        assert_eq!(parts_rol.len(), 1);
+        assert!(matches!(parts_rol[0].val, PartialVal::Const(0)));
+
+        let zero_b1 = arena.and_const(rbx, 0xffff_ffff_ffff_00ff);
+        let ror8 = arena.ror(zero_b1, c8);
+        let ror_lo = arena.and_const(ror8, 0xff);
+        let ror_merged = arena.or(ror_lo, untouched_hi);
+        let parts_ror = split_partial_stack_store_for_slot(
+            &arena,
+            ror_merged,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("Ror(8) split");
+        assert_eq!(parts_ror.len(), 1);
+        assert!(matches!(parts_ror[0].val, PartialVal::Const(0)));
+
+        // `Sar` and `SExt` sign-fill on upper byte must return the shift/sext node, not raw child byte.
+        let c56 = arena.const_u64(56);
+        let sar56 = arena.sar(rax, c56);
+        let sar_b7 = arena.and_const(sar56, 0xff00_0000_0000_0000);
+        let pad_lo7 = arena.and_const(pad, 0x00ff_ffff_ffff_ffff);
+        let sar_merged = arena.or(sar_b7, pad_lo7);
+        let parts_sar = split_partial_stack_store_for_slot(
+            &arena,
+            sar_merged,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("Sar sign-fill split");
+        assert_eq!(parts_sar.len(), 1);
+        assert_eq!(parts_sar[0].byte_off, 7);
+        match parts_sar[0].val {
+            PartialVal::Expr { term, .. } => assert_ne!(term, rax),
+            PartialVal::Const(_) => panic!("expected Expr"),
+        }
+
+        let sext8 = arena.sext(rax, 8);
+        let sext_b7 = arena.and_const(sext8, 0xff00_0000_0000_0000);
+        let sext_merged = arena.or(sext_b7, pad_lo7);
+        let parts_sext = split_partial_stack_store_for_slot(
+            &arena,
+            sext_merged,
+            Some((StackSpace::AlignedScratch(0), 0x60)),
+        )
+        .expect("SExt sign-fill split");
+        assert_eq!(parts_sext.len(), 1);
+        assert_eq!(parts_sext[0].byte_off, 7);
+        match parts_sext[0].val {
+            PartialVal::Expr { term, .. } => assert_ne!(term, rax),
+            PartialVal::Const(_) => panic!("expected Expr"),
+        }
+    }
+
+    #[test]
+    fn plan_vm_exit_incdec_overflow_polarity_and_narrow_mask() {
+        let base = 0x1_4000_0000u64;
+        // Target instruction reads OF (`jo`), so `plan_vm_exit` replays `IncDec` flags.
+        let text = assemble_at(64, base + 0x1000, |a| {
+            a.jo(base + 0x1008)?;
+            a.ret()
+        });
+        let vmp = assemble_at(64, base + 0x2000, |a| a.ret());
+        let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
+        let view = PeImageView::from_pe_bytes(&pe).unwrap();
+
+        for (is_inc, expected_limit) in [(true, 0x80u64), (false, 0x7fu64)] {
+            let mut arena = ExprArena::new(4096);
+            let mut state = SymState::new(&mut arena, base + 0x2000, false, 0);
+            let rax_in = arena.reg_in(ArchReg::Rax);
+            let cf = arena.const_u64(0);
+            state.set_flags(FlagState::IncDec {
+                res: rax_in,
+                is_inc,
+                cf: Some(cf),
+                width: 1,
+            });
+            let exit = plan_vm_exit(&state, &mut arena, &view, base + 0x1000)
+                .expect("plan_vm_exit should build StatusFromRes");
+            let of_off = match exit.flags {
+                Some(FlagsReplay::StatusFromRes {
+                    of: Some(o),
+                    width: 1,
+                    ..
+                }) => o,
+                other => panic!("unexpected flag replay: {other:?}"),
+            };
+            let of_expr = exit
+                .pending
+                .iter()
+                .find(|&&(off, _)| off == of_off)
+                .expect("of temp slot present")
+                .1;
+            match arena.get(of_expr).clone() {
+                ExprNode::Cmp {
+                    pred: CondPred::Eq,
+                    lhs,
+                    rhs,
+                } => {
+                    assert_eq!(arena.as_const(rhs), Some(expected_limit));
+                    // 1-byte width must mask `rax` to 0xff (not compare raw 64-bit `rax`).
+                    assert_ne!(lhs, rax_in);
+                    let expected_masked = arena.and_const(rax_in, 0xff);
+                    assert_eq!(lhs, expected_masked);
+                }
+                other => panic!("unexpected of expr: {other:?}"),
+            }
+        }
     }
 }
