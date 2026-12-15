@@ -17,7 +17,7 @@
 //! bootstrap section, clears ASLR + relocations, and updates `AddressOfEntryPoint`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -55,6 +55,7 @@ pub struct VmpRebuildReport {
     pub runtime_entry_rva: Option<u32>,
     pub loader_data_ptr_rva: Option<u32>,
     pub loader_data_mode: Option<String>,
+    pub loader_image_patches: usize,
     pub warnings: Vec<String>,
 }
 
@@ -1525,6 +1526,45 @@ fn lookup_seh_target(
     None
 }
 
+#[derive(Debug, Clone)]
+pub struct VmpLoaderPreCapture {
+    runtime_entry_rva: Option<u32>,
+    ld_plan: LoaderDataPlan,
+    loader_patches: Vec<LoaderImagePatch>,
+    warnings: Vec<String>,
+}
+
+impl VmpLoaderPreCapture {
+    /// Returns `(rva, len)` ranges written by the packed loader (invariant image patches +
+    /// `g_loader_data_rva`) so `vm_devirt` registers them as mutable before lifting.
+    pub fn mutable_rva_ranges(&self) -> Vec<(u32, u32)> {
+        let mut out: Vec<(u32, u32)> = self
+            .loader_patches
+            .iter()
+            .filter_map(|p| u32::try_from(p.bytes.len()).ok().map(|len| (p.rva, len)))
+            .collect();
+        if let Some(g_rva) = self.ld_plan.g_loader_data_rva {
+            out.push((g_rva, 8));
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LoaderImagePatch {
+    rva: u32,
+    baseline: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CaptureAddrBiases {
+    dll_base_bias: u64,
+    sys_bias: u64,
+    stack_bias: u64,
+    map_bias: u64,
+}
+
 struct LoaderCaptureRun {
     hit_rva: u32,
     pass_in_r8: bool,
@@ -1533,6 +1573,7 @@ struct LoaderCaptureRun {
     ld_bytes: Vec<u8>,
     env_val: u32,
     lzma_entry_va: Option<u64>,
+    image_diffs: Vec<LoaderImagePatch>,
 }
 
 fn probe_live_cpuid_env(ld_ptr: u64, os_build: u16) -> u32 {
@@ -1573,6 +1614,8 @@ struct CaptureState {
     hook_addrs: HashMap<u64, String>,
     synth_stubs: HashMap<u64, String>,
     next_synth: u64,
+    synth_stub_base: u64,
+    dll_base_bias: u64,
     next_dll_slot: u64,
     heap_cur: u64,
     heap_allocs: Vec<(u64, usize)>,
@@ -1610,7 +1653,7 @@ fn load_loader_dll_by_name(
     if let Some(d) = st.loaded_dlls.get(&mapped) {
         return d.base;
     }
-    let slot_base = 0x7FF6_0000_0000u64 - st.next_dll_slot * 0x0200_0000;
+    let slot_base = 0x7FF6_0000_0000u64 - st.next_dll_slot * 0x0200_0000 + st.dll_base_bias;
     st.next_dll_slot += 1;
     if let Some((ld, _)) = parse_and_map_system_dll(uc, &sys32.join(&mapped), slot_base) {
         let b = ld.base;
@@ -1667,7 +1710,7 @@ fn resolve_loader_export(
                             map_api_set_to_dll(&format!("{}.dll", f_dll.to_ascii_lowercase()))
                                 .to_string();
                         if !st.loaded_dlls.contains_key(&target_dll) {
-                            let slot_base = 0x7FF6_0000_0000u64 - st.next_dll_slot * 0x0200_0000;
+                            let slot_base = 0x7FF6_0000_0000u64 - st.next_dll_slot * 0x0200_0000 + st.dll_base_bias;
                             st.next_dll_slot += 1;
                             if let Some((ld, _)) =
                                 parse_and_map_system_dll(uc, &sys32.join(&target_dll), slot_base)
@@ -1716,11 +1759,11 @@ fn resolve_loader_export(
     }
     let addr = st.next_synth;
     st.next_synth += 8;
-    if st.next_synth < CAPTURE_SYNTH_STUB_BASE + CAPTURE_SYNTH_STUB_SIZE {
+    if st.next_synth < st.synth_stub_base + CAPTURE_SYNTH_STUB_SIZE {
         st.synth_stubs.insert(addr, sym_name);
         return addr;
     }
-    CAPTURE_SYNTH_STUB_BASE
+    st.synth_stub_base
 }
 
 fn handle_loader_api(
@@ -2043,6 +2086,7 @@ fn run_packed_loader_capture(
     os_build: u16,
     lzma_hints: &[u64],
     lzma_hints_verified: bool,
+    biases: CaptureAddrBiases,
 ) -> Result<LoaderCaptureRun, CaptureErr> {
     let img_base = packed_opt.image_base;
     let map_size = ((packed_opt.size_of_image as u64 + 0xFFF) & !0xFFF).max(0x2000);
@@ -2076,26 +2120,36 @@ fn run_packed_loader_capture(
     uc.mem_write(img_base, &init_img)
         .map_err(|e| CaptureErr::Fatal(format!("mem_write(img) failed: {e:?}")))?;
 
+    // Overlay statically unpacked LZMA streams so `init_img` matches the static unpacked baseline
+    // for diffing runtime loader image writes later.
+    for s in streams {
+        let dst = s.dst_rva as usize;
+        if dst < init_img.len() {
+            let cp = s.bytes.len().min(init_img.len() - dst);
+            init_img[dst..dst + cp].copy_from_slice(&s.bytes[..cp]);
+        }
+    }
+
     // Choose low fixed addresses when ImageBase allows it, otherwise place above image.
     let low_free = img_base >= 0x4000_0000;
-    let sys_base = if low_free { 0x0002_0000u64 } else { img_end };
+    let sys_base = if low_free { 0x0002_0000u64 } else { img_end } + biases.sys_bias;
     let stack_base = if low_free {
         0x0010_0000u64
     } else {
         img_end + 0x0010_0000
-    };
+    } + biases.stack_bias;
     let stack_size = 0x0020_0000u64;
     let heap_size = 0x0800_0000u64;
     let file_map_base = if low_free {
         0x2000_0000u64
     } else {
         img_end + 0x1000_0000
-    };
+    } + biases.map_bias;
     let ntdll_map_base = if low_free {
         0x2800_0000u64
     } else {
         img_end + 0x2000_0000
-    };
+    } + biases.map_bias;
 
     uc.mem_map(sys_base, 0x3_0000, Prot::ALL)
         .map_err(|e| format!("mem_map(sys_base) failed: {e:?}"))?;
@@ -2118,12 +2172,16 @@ fn run_packed_loader_capture(
     const NTDLL_BASE: u64 = 0x7FF9_0000_0000;
     const K32_BASE: u64 = 0x7FF8_0000_0000;
     const KBASE_BASE: u64 = 0x7FF7_0000_0000;
+    let ntdll_base = NTDLL_BASE + biases.dll_base_bias;
+    let k32_base = K32_BASE + biases.dll_base_bias;
+    let kbase_base = KBASE_BASE + biases.dll_base_bias;
+    let synth_stub_base = CAPTURE_SYNTH_STUB_BASE + biases.dll_base_bias;
 
-    let (nt_dll, nt_ssns) = parse_and_map_system_dll(&mut uc, &sys32.join("ntdll.dll"), NTDLL_BASE)
+    let (nt_dll, nt_ssns) = parse_and_map_system_dll(&mut uc, &sys32.join("ntdll.dll"), ntdll_base)
         .ok_or_else(|| "failed to load System32 ntdll.dll".to_string())?;
-    let (k32_dll, _) = parse_and_map_system_dll(&mut uc, &sys32.join("kernel32.dll"), K32_BASE)
+    let (k32_dll, _) = parse_and_map_system_dll(&mut uc, &sys32.join("kernel32.dll"), k32_base)
         .ok_or_else(|| "failed to load System32 kernel32.dll".to_string())?;
-    let (kb_dll, _) = parse_and_map_system_dll(&mut uc, &sys32.join("kernelbase.dll"), KBASE_BASE)
+    let (kb_dll, _) = parse_and_map_system_dll(&mut uc, &sys32.join("kernelbase.dll"), kbase_base)
         .ok_or_else(|| "failed to load System32 kernelbase.dll".to_string())?;
 
     let mut loaded_dlls: HashMap<String, LoadedDll> = HashMap::new();
@@ -2169,21 +2227,21 @@ fn run_packed_loader_capture(
         ),
         (
             sys_base + 0x1_3200,
-            NTDLL_BASE,
+            ntdll_base,
             nt_size as u32,
             "C:\\Windows\\System32\\ntdll.dll",
             "ntdll.dll",
         ),
         (
             sys_base + 0x1_3400,
-            K32_BASE,
+            k32_base,
             k32_size as u32,
             "C:\\Windows\\System32\\KERNEL32.DLL",
             "KERNEL32.DLL",
         ),
         (
             sys_base + 0x1_3600,
-            KBASE_BASE,
+            kbase_base,
             kb_size as u32,
             "C:\\Windows\\System32\\KERNELBASE.dll",
             "KERNELBASE.dll",
@@ -2244,9 +2302,9 @@ fn run_packed_loader_capture(
     }
 
     // Synthetic stub area for forwarded/non-resident exports
-    let _ = uc.mem_map(CAPTURE_SYNTH_STUB_BASE, CAPTURE_SYNTH_STUB_SIZE, Prot::ALL);
+    let _ = uc.mem_map(synth_stub_base, CAPTURE_SYNTH_STUB_SIZE, Prot::ALL);
     let synth_mem = vec![0xC3u8; CAPTURE_SYNTH_STUB_SIZE as usize];
-    let _ = uc.mem_write(CAPTURE_SYNTH_STUB_BASE, &synth_mem);
+    let _ = uc.mem_write(synth_stub_base, &synth_mem);
 
     const HOOKED_EXPORTS: &[&str] = &[
         "RtlAllocateHeap",
@@ -2282,7 +2340,9 @@ fn run_packed_loader_capture(
         loaded_dlls,
         hook_addrs: hook_addrs.clone(),
         synth_stubs: HashMap::new(),
-        next_synth: CAPTURE_SYNTH_STUB_BASE,
+        next_synth: synth_stub_base,
+        synth_stub_base,
+        dll_base_bias: biases.dll_base_bias,
         next_dll_slot: 0,
         heap_cur: heap_base + 0x1_0000,
         heap_allocs: Vec::new(),
@@ -2507,8 +2567,8 @@ fn run_packed_loader_capture(
     }
     let st_synth = Rc::clone(&state);
     let _ = uc.add_code_hook(
-        CAPTURE_SYNTH_STUB_BASE,
-        CAPTURE_SYNTH_STUB_BASE + CAPTURE_SYNTH_STUB_SIZE - 1,
+        synth_stub_base,
+        synth_stub_base + CAPTURE_SYNTH_STUB_SIZE - 1,
         move |uc, a, _sz| {
             let fn_name = st_synth.borrow().synth_stubs.get(&a).cloned();
             if let Some(nm) = fn_name {
@@ -2935,6 +2995,66 @@ fn run_packed_loader_capture(
         .map_err(|e| format!("failed reading LoaderData @ {ld_ptr:#x}: {e:?}"))?;
     let env_val = probe_live_cpuid_env(ld_ptr, os_build);
 
+    // Diff all non-loader sections against the post-LZMA baseline image to recover
+    // packed-loader writes (e.g. internal hook/wrapper slots and static relocations).
+    let mut image_diffs = Vec::new();
+    for sec in packed_secs {
+        if Some(sec.virtual_address) == loader_sec_va {
+            continue;
+        }
+        let va_start = sec.virtual_address as usize;
+        let va_len = (sec.virtual_size.max(sec.size_of_raw_data) as usize)
+            .min(init_img.len().saturating_sub(va_start));
+        if va_len == 0 {
+            continue;
+        }
+        let mut chunk = vec![0u8; 0x10_0000usize.min(va_len)];
+        let mut off = 0usize;
+        let mut cur_rva: Option<u32> = None;
+        let mut cur_base: Vec<u8> = Vec::new();
+        let mut cur_bytes: Vec<u8> = Vec::new();
+        while off < va_len {
+            let to_read = (va_len - off).min(chunk.len());
+            if uc
+                .mem_read(img_base + (va_start + off) as u64, &mut chunk[..to_read])
+                .is_ok()
+            {
+                let base_slice = &init_img[va_start + off..va_start + off + to_read];
+                let live_slice = &chunk[..to_read];
+                if live_slice != base_slice {
+                    for i in 0..to_read {
+                        if live_slice[i] != base_slice[i] {
+                            let rva = (va_start + off + i) as u32;
+                            if let Some(start) = cur_rva {
+                                if start as usize + cur_bytes.len() == rva as usize {
+                                    cur_base.push(base_slice[i]);
+                                    cur_bytes.push(live_slice[i]);
+                                    continue;
+                                }
+                                image_diffs.push(LoaderImagePatch {
+                                    rva: start,
+                                    baseline: std::mem::take(&mut cur_base),
+                                    bytes: std::mem::take(&mut cur_bytes),
+                                });
+                            }
+                            cur_rva = Some(rva);
+                            cur_base.push(base_slice[i]);
+                            cur_bytes.push(live_slice[i]);
+                        }
+                    }
+                }
+            }
+            off += to_read;
+        }
+        if let Some(start) = cur_rva {
+            image_diffs.push(LoaderImagePatch {
+                rva: start,
+                baseline: cur_base,
+                bytes: cur_bytes,
+            });
+        }
+    }
+
     Ok(LoaderCaptureRun {
         hit_rva,
         pass_in_r8,
@@ -2943,7 +3063,140 @@ fn run_packed_loader_capture(
         ld_bytes,
         env_val,
         lzma_entry_va: lzma_found,
+        image_diffs,
     })
+}
+
+fn compute_invariant_loader_patches(
+    run1_diffs: &[LoaderImagePatch],
+    run2_diffs: &[LoaderImagePatch],
+    excluded_ranges: &[(u32, u32)],
+    dll_base_bias: u64,
+    warnings: &mut Vec<String>,
+) -> Vec<LoaderImagePatch> {
+    let is_excluded = |rva: u32| -> bool {
+        excluded_ranges
+            .iter()
+            .any(|&(s, e)| rva >= s && rva < e)
+    };
+
+    // Map changed RVA -> (baseline_byte, run1_byte, run2_byte).
+    let mut map: BTreeMap<u32, (u8, u8, u8)> = BTreeMap::new();
+    for p in run1_diffs {
+        for (i, (&b, &v1)) in p.baseline.iter().zip(p.bytes.iter()).enumerate() {
+            let rva = p.rva.wrapping_add(i as u32);
+            if !is_excluded(rva) {
+                map.insert(rva, (b, v1, b));
+            }
+        }
+    }
+    for p in run2_diffs {
+        for (i, (&b, &v2)) in p.baseline.iter().zip(p.bytes.iter()).enumerate() {
+            let rva = p.rva.wrapping_add(i as u32);
+            if !is_excluded(rva) {
+                map.entry(rva)
+                    .and_modify(|e| e.2 = v2)
+                    .or_insert((b, b, v2));
+            }
+        }
+    }
+
+    if map.is_empty() {
+        return Vec::new();
+    }
+
+    // Group changed RVAs with gap < 8 into one block so a shifted 64-bit pointer
+    // never leaks unchanged bytes as fake invariant patches.
+    let entries: Vec<(u32, u8, u8, u8)> = map
+        .into_iter()
+        .map(|(rva, (b, v1, v2))| (rva, b, v1, v2))
+        .collect();
+    let mut out = Vec::new();
+    let mut dll_biased_count = 0usize;
+    let mut first_dll_biased_rva: Option<u32> = None;
+    let mut other_variant_count = 0usize;
+    let mut first_other_variant_rva: Option<u32> = None;
+
+    let mut idx = 0usize;
+    while idx < entries.len() {
+        let mut end = idx + 1;
+        while end < entries.len() && (entries[end].0 - entries[end - 1].0) < 8 {
+            end += 1;
+        }
+        let block = &entries[idx..end];
+        if block.iter().all(|&(_, _, v1, v2)| v1 == v2) {
+            let mut cur_rva = block[0].0;
+            let mut cur_base = vec![block[0].1];
+            let mut cur_bytes = vec![block[0].2];
+            for &(rva, b, v1, _) in &block[1..] {
+                if rva == cur_rva + cur_bytes.len() as u32 {
+                    cur_base.push(b);
+                    cur_bytes.push(v1);
+                } else {
+                    out.push(LoaderImagePatch {
+                        rva: cur_rva,
+                        baseline: std::mem::take(&mut cur_base),
+                        bytes: std::mem::take(&mut cur_bytes),
+                    });
+                    cur_rva = rva;
+                    cur_base.push(b);
+                    cur_bytes.push(v1);
+                }
+            }
+            out.push(LoaderImagePatch {
+                rva: cur_rva,
+                baseline: cur_base,
+                bytes: cur_bytes,
+            });
+        } else {
+            let first_rva = block[0].0;
+            let span = (block[block.len() - 1].0 - first_rva + 1) as usize;
+            let is_dll_biased = if span <= 8 && dll_base_bias != 0 {
+                let mut q1_bytes = [0u8; 8];
+                let mut q2_bytes = [0u8; 8];
+                for &(rva, _b, v1, v2) in block {
+                    let off = (rva - first_rva) as usize;
+                    q1_bytes[off] = v1;
+                    q2_bytes[off] = v2;
+                }
+                let diff =
+                    u64::from_le_bytes(q2_bytes).wrapping_sub(u64::from_le_bytes(q1_bytes));
+                let max_shift = 8 - span;
+                (0..=max_shift).any(|s| diff.checked_shl((s * 8) as u32) == Some(dll_base_bias))
+            } else {
+                false
+            };
+            if is_dll_biased {
+                dll_biased_count += 1;
+                if first_dll_biased_rva.is_none() {
+                    first_dll_biased_rva = Some(first_rva);
+                }
+            } else {
+                other_variant_count += 1;
+                if first_other_variant_rva.is_none() {
+                    first_other_variant_rva = Some(first_rva);
+                }
+            }
+        }
+        idx = end;
+    }
+
+    if dll_biased_count > 0 {
+        warnings.push(format!(
+            "packed-loader diff skipped {} DLL-biased pointer write(s) (first @ {:#x})",
+            dll_biased_count,
+            first_dll_biased_rva.unwrap_or(0)
+        ));
+    }
+    if other_variant_count > 0 {
+        warnings.push(format!(
+            "packed-loader diff skipped {} run-variant write(s) (first @ {:#x})",
+            other_variant_count,
+            first_other_variant_rva.unwrap_or(0)
+        ));
+    }
+
+    out
 }
 
 /// Debug helper: run a rebuilt PE's own bootstrap through the loader-capture
@@ -2955,19 +3208,21 @@ pub fn debug_capture_run(packed_pe: &[u8], warnings: &mut Vec<String>) {
         return;
     };
     let ep = opt.address_of_entry_point;
-    let _ = capture_loader_data_via_packed_loader(packed_pe, &[], ep, None, warnings);
+    let _ = capture_loader_data_via_packed_loader(packed_pe, &[], ep, None, &[], warnings);
 }
 
-/// Generically captures a complete `LoaderDataPlan` across VMP 3.x / 3.12+ by executing
-/// the original packed loader twice inside Unicorn under different heap addresses and
-/// `OSBuildNumber` values, then diffing environment-bound fields.
+/// Generically captures a complete `LoaderDataPlan` and invariant packed-loader image
+/// patches across VMP 3.x / 3.12+ by executing the original packed loader twice inside
+/// Unicorn under different heap, DLL, sys, stack, and mapping addresses and `OSBuildNumber`
+/// values, then diffing environment-bound fields.
 fn capture_loader_data_via_packed_loader(
     packed_pe: &[u8],
     rt_cands: &[u32],
     oep_rva: u32,
     loader_sec_va: Option<u32>,
+    excluded_dst_rvas: &[u32],
     warnings: &mut Vec<String>,
-) -> Option<(Option<u32>, LoaderDataPlan)> {
+) -> Option<(Option<u32>, LoaderDataPlan, Vec<LoaderImagePatch>)> {
     let (_dos, pe_hdr, packed_opt, packed_secs) = parse_pe_bytes(packed_pe).ok()?;
     if pe_hdr.machine != 0x8664 && packed_opt.magic != 0x20B {
         return None;
@@ -3016,6 +3271,7 @@ fn capture_loader_data_via_packed_loader(
         26100,
         &static_lzma_hints,
         false,
+        CaptureAddrBiases::default(),
     ) {
         Ok(r) => r,
         Err(CaptureErr::AbortRetryLzma(cands)) => match run_packed_loader_capture(
@@ -3031,6 +3287,7 @@ fn capture_loader_data_via_packed_loader(
             26100,
             &cands,
             true,
+            CaptureAddrBiases::default(),
         ) {
             Ok(r) => r,
             Err(CaptureErr::AbortRetryLzma(_)) => {
@@ -3052,6 +3309,12 @@ fn capture_loader_data_via_packed_loader(
         Some(va) => (vec![va], true),
         None => (static_lzma_hints, false),
     };
+    const RUN2_BIASES: CaptureAddrBiases = CaptureAddrBiases {
+        dll_base_bias: 0x0010_0000,
+        sys_bias: 0x0004_0000,
+        stack_bias: 0x0030_0000,
+        map_bias: 0x0010_0000,
+    };
     let run2 = run_packed_loader_capture(
         packed_pe,
         &packed_opt,
@@ -3065,6 +3328,7 @@ fn capture_loader_data_via_packed_loader(
         19045,
         &hints2,
         verified2,
+        RUN2_BIASES,
     )
     .ok();
 
@@ -3107,6 +3371,29 @@ fn capture_loader_data_via_packed_loader(
         }
     }
 
+    let loader_patches = if let Some(ref r2) = run2 {
+        let mut excluded_ranges: Vec<(u32, u32)> = excluded_dst_rvas
+            .iter()
+            .map(|&rva| (rva, rva.saturating_add(8)))
+            .collect();
+        if let Some(g) = run1.g_loader_data_rva {
+            excluded_ranges.push((g, g.saturating_add(8)));
+        }
+        if let Some(g) = r2.g_loader_data_rva {
+            excluded_ranges.push((g, g.saturating_add(8)));
+        }
+        compute_invariant_loader_patches(
+            &run1.image_diffs,
+            &r2.image_diffs,
+            &excluded_ranges,
+            RUN2_BIASES.dll_base_bias,
+            warnings,
+        )
+    } else {
+        warnings.push("packed-loader capture run 2 failed; skipping loader image patches".into());
+        Vec::new()
+    };
+
     let runtime_entry_rva = (run1.hit_rva != oep_rva).then_some(run1.hit_rva);
     Some((
         runtime_entry_rva,
@@ -3120,6 +3407,7 @@ fn capture_loader_data_via_packed_loader(
             ld_rel_qwords,
             image_rel_qwords: Vec::new(),
         },
+        loader_patches,
     ))
 }
 
@@ -3622,12 +3910,62 @@ fn emit_vmpinit_section(
     Ok(actual_rva)
 }
 
+/// Runs the packed-loader Unicorn capture once before `vm_devirt` lifting so
+/// `vm_devirt` can mark loader-written internal slots and `g_loader_data` mutable
+/// instead of constant-folding stale pre-loader disk bytes.
+pub fn pre_capture_vmp_loader_state(
+    unpacked_pe: &[u8],
+    packed_pe: &[u8],
+    oep_override: Option<u32>,
+    excluded_dst_rvas: &[u32],
+) -> Option<VmpLoaderPreCapture> {
+    let (_dos, pe_hdr, opt, sections) = parse_pe_bytes(unpacked_pe).ok()?;
+    let is_pe64 = pe_hdr.machine == 0x8664 || opt.magic == 0x20B;
+    if !is_pe64 {
+        return None;
+    }
+    let (_pdos, _pph, packed_opt, packed_secs) = parse_pe_bytes(packed_pe)
+        .unwrap_or_else(|_| (_dos, pe_hdr.clone(), opt.clone(), sections.clone()));
+    let loader_sec = find_loader_section(&sections, packed_opt.address_of_entry_point)
+        .or_else(|| find_loader_section(&packed_secs, packed_opt.address_of_entry_point));
+    let loader_sec_va = loader_sec.as_ref().map(|s| s.virtual_address);
+
+    let oep_rva = oep_override.or_else(|| find_oep_rva(unpacked_pe))?;
+    let rt_cands = find_vmp_runtime_candidates(unpacked_pe, &opt, &sections, loader_sec_va);
+    let mut warnings = Vec::new();
+    let (runtime_entry_rva, ld_plan, loader_patches) = capture_loader_data_via_packed_loader(
+        packed_pe,
+        &rt_cands,
+        oep_rva,
+        loader_sec_va,
+        excluded_dst_rvas,
+        &mut warnings,
+    )?;
+    Some(VmpLoaderPreCapture {
+        runtime_entry_rva,
+        ld_plan,
+        loader_patches,
+        warnings,
+    })
+}
+
 /// Reconstructs a runnable Windows PE from an unpacked (and optionally devirtualized)
 /// VMProtect x64 image + its original packed PE header metadata.
 pub fn rebuild_vmp_pe(
     pe_bytes: &mut Vec<u8>,
     packed_pe_bytes: &[u8],
     oep_override: Option<u32>,
+) -> UnpackerResult<VmpRebuildReport> {
+    rebuild_vmp_pe_with_capture(pe_bytes, packed_pe_bytes, oep_override, None)
+}
+
+/// Reconstructs a runnable Windows PE using an optional pre-captured packed-loader
+/// state (avoids repeating the packed-loader emulation pass when called after `vm_devirt`).
+pub fn rebuild_vmp_pe_with_capture(
+    pe_bytes: &mut Vec<u8>,
+    packed_pe_bytes: &[u8],
+    oep_override: Option<u32>,
+    pre_capture: Option<VmpLoaderPreCapture>,
 ) -> UnpackerResult<VmpRebuildReport> {
     let (_dos, pe_hdr, opt, sections) = parse_pe_bytes(pe_bytes)?;
     let is_pe64 = pe_hdr.machine == 0x8664 || opt.magic == 0x20B;
@@ -3644,6 +3982,7 @@ pub fn rebuild_vmp_pe(
             runtime_entry_rva: None,
             loader_data_ptr_rva: None,
             loader_data_mode: None,
+            loader_image_patches: 0,
             warnings: vec!["VMP runnable PE rebuild currently supports x64 (PE32+) only".into()],
         });
     }
@@ -3673,6 +4012,7 @@ pub fn rebuild_vmp_pe(
             runtime_entry_rva: None,
             loader_data_ptr_rva: None,
             loader_data_mode: None,
+            loader_image_patches: 0,
             warnings,
         });
     };
@@ -3754,16 +4094,49 @@ pub fn rebuild_vmp_pe(
     // 4. Discover VMProtectRuntime & capture/probe LoaderData recipe.
     let (_d2, _p2, opt2, secs2) = parse_pe_bytes(pe_bytes)?;
     let rt_cands = find_vmp_runtime_candidates(pe_bytes, &opt2, &secs2, loader_sec_va);
-    let (runtime_entry_rva, ld_plan) = capture_loader_data_via_packed_loader(
-        packed_pe_bytes,
-        &rt_cands,
-        oep_rva,
-        loader_sec_va,
-        &mut warnings,
-    )
-    .map(|(rt, plan)| (rt, Some(plan)))
-    .or_else(|| probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva)))
-    .unwrap_or((rt_cands.first().copied(), None));
+    let (runtime_entry_rva, ld_plan, loader_patches) = if let Some(pre) = pre_capture {
+        warnings.extend(pre.warnings);
+        (pre.runtime_entry_rva, Some(pre.ld_plan), pre.loader_patches)
+    } else {
+        let fixup_dst_rvas: Vec<u32> = fixups.iter().map(|fx| fx.dst_slot_rva).collect();
+        capture_loader_data_via_packed_loader(
+            packed_pe_bytes,
+            &rt_cands,
+            oep_rva,
+            loader_sec_va,
+            &fixup_dst_rvas,
+            &mut warnings,
+        )
+        .map(|(rt, plan, patches)| (rt, Some(plan), patches))
+        .or_else(|| {
+            probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva))
+                .map(|(rt, plan)| (rt, plan, Vec::new()))
+        })
+        .unwrap_or((rt_cands.first().copied(), None, Vec::new()))
+    };
+
+    let mut loader_image_patches = 0usize;
+    let mut skipped_loader_patches = 0usize;
+    for patch in &loader_patches {
+        let Some(raw) = rva_to_raw(&secs2, opt2.size_of_headers, patch.rva, pe_bytes.len())
+            .filter(|&r| r + patch.bytes.len() <= pe_bytes.len())
+        else {
+            skipped_loader_patches += 1;
+            continue;
+        };
+        if pe_bytes[raw..raw + patch.bytes.len()] != patch.baseline[..] {
+            skipped_loader_patches += 1;
+            continue;
+        }
+        if write_rva_slice(pe_bytes, &opt2, &secs2, patch.rva, &patch.bytes) {
+            loader_image_patches += 1;
+        }
+    }
+    if skipped_loader_patches > 0 {
+        warnings.push(format!(
+            "skipped {skipped_loader_patches} loader image patch(es) due to unmapped RVA or baseline mismatch"
+        ));
+    }
 
     let g_ld_rva = ld_plan.as_ref().and_then(|p| p.g_loader_data_rva);
     if let Some(g_rva) = g_ld_rva {
@@ -3801,6 +4174,7 @@ pub fn rebuild_vmp_pe(
         runtime_entry_rva,
         loader_data_ptr_rva: g_ld_rva,
         loader_data_mode: ld_plan.as_ref().map(|p| p.mode.clone()),
+        loader_image_patches,
         warnings,
     })
 }
@@ -5047,6 +5421,76 @@ mod tests {
         assert_eq!(
             rd_u32(&patched, outer_slot).unwrap(),
             vmp_crc32(&patched[t2_start..t2_end])
+        );
+    }
+
+    #[test]
+    fn compute_invariant_loader_patches_keeps_invariant_and_rejects_biased_pointers() {
+        let dll_bias = 0x0010_0000u64;
+
+        // 1. Unaligned 8-byte internal slot where byte +3 accidentally equals its baseline value,
+        //    followed immediately by an adjacent excluded IAT fixup slot.
+        let base_inv = vec![0xAAu8, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22];
+        let val_inv = [0x10u8, 0x20, 0x30, 0xDD, 0x40, 0x50, 0x60, 0x70];
+        let run1_inv_part1 = LoaderImagePatch {
+            rva: 0x327_EDA5,
+            baseline: base_inv[..3].to_vec(),
+            bytes: val_inv[..3].to_vec(),
+        };
+        let run1_inv_part2 = LoaderImagePatch {
+            rva: 0x327_EDA9,
+            baseline: base_inv[4..8].to_vec(),
+            bytes: val_inv[4..8].to_vec(),
+        };
+
+        // 2. Adjacent excluded fixup slot right next to `0x327_EDA5..0x327_EDAD`.
+        let run1_excl = LoaderImagePatch {
+            rva: 0x327_EDAE,
+            baseline: vec![0x99; 8],
+            bytes: vec![0x55; 8],
+        };
+
+        // 3. 8-byte shifted external DLL pointer where 7 of 8 bytes stay identical across runs
+        //    and only byte +2 differs by `dll_bias` (`0x0010_0000`).
+        let base_dll = vec![0x01u8; 8];
+        let mut ptr1 = 0x7FF8_1234_5678u64.to_le_bytes().to_vec();
+        let mut ptr2 = (0x7FF8_1234_5678u64 + dll_bias).to_le_bytes().to_vec();
+        let run1_dll = LoaderImagePatch {
+            rva: 0x328_0000,
+            baseline: base_dll.clone(),
+            bytes: ptr1.split_off(0),
+        };
+        let run2_dll = LoaderImagePatch {
+            rva: 0x328_0000,
+            baseline: base_dll,
+            bytes: ptr2.split_off(0),
+        };
+
+        let run1_diffs = vec![run1_inv_part1.clone(), run1_inv_part2.clone(), run1_excl.clone(), run1_dll];
+        let run2_diffs = vec![run1_inv_part1, run1_inv_part2, run1_excl, run2_dll];
+        let excluded = vec![(0x327_EDAE, 0x327_EDAE + 8)];
+        let mut warnings = Vec::new();
+
+        let patches = compute_invariant_loader_patches(
+            &run1_diffs,
+            &run2_diffs,
+            &excluded,
+            dll_bias,
+            &mut warnings,
+        );
+
+        // Only the invariant internal slot pieces should survive; none of the 7 identical bytes
+        // of the biased DLL pointer may leak, and the excluded range must be filtered out.
+        assert_eq!(patches.len(), 2, "patches={patches:?}");
+        assert_eq!(patches[0].rva, 0x327_EDA5);
+        assert_eq!(patches[0].bytes, vec![0x10, 0x20, 0x30]);
+        assert_eq!(patches[1].rva, 0x327_EDA9);
+        assert_eq!(patches[1].bytes, vec![0x40, 0x50, 0x60, 0x70]);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("DLL-biased pointer") && w.contains("0x3280000")),
+            "warnings={warnings:?}"
         );
     }
 }

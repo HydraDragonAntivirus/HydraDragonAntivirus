@@ -484,6 +484,27 @@ impl PeImageView {
         true
     }
 
+    #[inline]
+    pub fn is_mutable_ro_va(&self, va: u64) -> bool {
+        let Some(rva) = self.va_to_rva(va).and_then(|r| u32::try_from(r).ok()) else {
+            return false;
+        };
+        self.mutable_ro_ranges
+            .iter()
+            .any(|&(lo, hi)| rva >= lo && rva < hi)
+    }
+
+    #[inline]
+    pub fn is_mutable_ro_range(&self, va: u64, len: u32) -> bool {
+        let Some(rva) = self.va_to_rva(va).and_then(|r| u32::try_from(r).ok()) else {
+            return false;
+        };
+        let end = rva.saturating_add(len.max(1));
+        self.mutable_ro_ranges
+            .iter()
+            .any(|&(lo, hi)| rva < hi && end > lo)
+    }
+
     pub fn read_exec_slice(&self, va: u64, max_len: usize) -> Option<&[u8]> {
         let sec = self.section_at_va(va)?;
         if !sec.is_exec {
@@ -6261,65 +6282,118 @@ fn expr_is_pure_arith(arena: &ExprArena, expr: ExprId) -> bool {
     true
 }
 
-/// Reject `ExitComputedJmp` targets that dereference a mutable/encrypted VM section
-/// address or statically resolve to a non-canonical / null address.
+/// Recursively evaluate a constant/image-load expression against `view.image_mem`.
+/// Returns `Ok(None)` if it depends on a registered mutable slot (`mutable_ro_ranges`),
+/// an unregistered VM slot when `mutable_ro_ranges` is empty (synthetic tests), or
+/// any runtime register/opaque/stack value.
+fn eval_static_target_expr(
+    arena: &ExprArena,
+    view: &PeImageView,
+    id: ExprId,
+    depth: usize,
+) -> Option<u64> {
+    if depth > 32 {
+        return None;
+    }
+    match arena.get(id) {
+        ExprNode::Const(v) => Some(*v),
+        ExprNode::Add(a, b) => {
+            Some(eval_static_target_expr(arena, view, *a, depth + 1)?
+                .wrapping_add(eval_static_target_expr(arena, view, *b, depth + 1)?))
+        }
+        ExprNode::Sub(a, b) => {
+            Some(eval_static_target_expr(arena, view, *a, depth + 1)?
+                .wrapping_sub(eval_static_target_expr(arena, view, *b, depth + 1)?))
+        }
+        ExprNode::Xor(a, b) => {
+            Some(eval_static_target_expr(arena, view, *a, depth + 1)?
+                ^ eval_static_target_expr(arena, view, *b, depth + 1)?)
+        }
+        ExprNode::And(a, b) => {
+            Some(eval_static_target_expr(arena, view, *a, depth + 1)?
+                & eval_static_target_expr(arena, view, *b, depth + 1)?)
+        }
+        ExprNode::Or(a, b) => {
+            Some(eval_static_target_expr(arena, view, *a, depth + 1)?
+                | eval_static_target_expr(arena, view, *b, depth + 1)?)
+        }
+        ExprNode::Neg(a) => Some(eval_static_target_expr(arena, view, *a, depth + 1)?.wrapping_neg()),
+        ExprNode::Not(a) => Some(!eval_static_target_expr(arena, view, *a, depth + 1)?),
+        ExprNode::Mul(a, b) => Some(
+            eval_static_target_expr(arena, view, *a, depth + 1)?
+                .wrapping_mul(eval_static_target_expr(arena, view, *b, depth + 1)?),
+        ),
+        ExprNode::Shl(a, b) => {
+            let v = eval_static_target_expr(arena, view, *a, depth + 1)?;
+            let s = (eval_static_target_expr(arena, view, *b, depth + 1)? & 63) as u32;
+            Some(v.wrapping_shl(s))
+        }
+        ExprNode::Shr(a, b) => {
+            let v = eval_static_target_expr(arena, view, *a, depth + 1)?;
+            let s = (eval_static_target_expr(arena, view, *b, depth + 1)? & 63) as u32;
+            Some(v.wrapping_shr(s))
+        }
+        ExprNode::Sar(a, b) => {
+            let v = eval_static_target_expr(arena, view, *a, depth + 1)? as i64;
+            let s = (eval_static_target_expr(arena, view, *b, depth + 1)? & 63) as u32;
+            Some(v.wrapping_shr(s) as u64)
+        }
+        ExprNode::Rol(a, b) => {
+            let v = eval_static_target_expr(arena, view, *a, depth + 1)?;
+            let s = (eval_static_target_expr(arena, view, *b, depth + 1)? & 63) as u32;
+            Some(v.rotate_left(s))
+        }
+        ExprNode::Ror(a, b) => {
+            let v = eval_static_target_expr(arena, view, *a, depth + 1)?;
+            let s = (eval_static_target_expr(arena, view, *b, depth + 1)? & 63) as u32;
+            Some(v.rotate_right(s))
+        }
+        ExprNode::SExt { val, from_bits } => {
+            let v = eval_static_target_expr(arena, view, *val, depth + 1)?;
+            let shift = 64u32.saturating_sub(*from_bits as u32);
+            Some((((v as i64) << shift) >> shift) as u64)
+        }
+        ExprNode::Load { addr, width, .. } => {
+            let mem_va = eval_static_target_expr(arena, view, *addr, depth + 1)?;
+            if view.is_mutable_ro_range(mem_va, *width as u32) {
+                return None;
+            }
+            if view.is_in_vm_section(mem_va) && view.mutable_ro_ranges.is_empty() {
+                return None;
+            }
+            let rva = view.va_to_rva(mem_va)?;
+            let w = *width as usize;
+            if (w == 4 || w == 8) && rva.saturating_add(w) <= view.image_mem.len() {
+                let raw = if w == 8 {
+                    u64::from_le_bytes(view.image_mem[rva..rva + 8].try_into().unwrap_or([0; 8]))
+                } else {
+                    u32::from_le_bytes(view.image_mem[rva..rva + 4].try_into().unwrap_or([0; 4]))
+                        as u64
+                };
+                Some(raw)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Reject `ExitComputedJmp` targets that statically evaluate (through image loads)
+/// to a non-canonical or `< 0x10000` address.
 fn computed_jmp_target_is_plausible(
     arena: &ExprArena,
     view: &PeImageView,
     target: ExprId,
 ) -> bool {
-    let (inner, disp, is_sub) = match arena.get(target) {
-        ExprNode::Add(a, b) => {
-            if let Some(c) = arena.as_const(*b) {
-                (*a, c, false)
-            } else if let Some(c) = arena.as_const(*a) {
-                (*b, c, false)
-            } else {
-                (target, 0, false)
-            }
-        }
-        ExprNode::Sub(a, b) => {
-            if let Some(c) = arena.as_const(*b) {
-                (*a, c, true)
-            } else {
-                (target, 0, false)
-            }
-        }
-        _ => (target, 0, false),
-    };
-
-    if let ExprNode::Load { addr, width, .. } = arena.get(inner) {
-        if let Some(mem_va) = arena.as_const(*addr) {
-            if view.is_in_vm_section(mem_va) {
+    if let Some(resolved) = eval_static_target_expr(arena, view, target, 0) {
+        if view.bitness == 64 {
+            let canonical = ((resolved as i64) << 16 >> 16) as u64 == resolved;
+            if !canonical || resolved < 0x10000 {
                 return false;
             }
-            if let Some(rva) = view.va_to_rva(mem_va) {
-                let w = *width as usize;
-                if (w == 4 || w == 8) && rva.saturating_add(w) <= view.image_mem.len() {
-                    let raw = if w == 8 {
-                        u64::from_le_bytes(
-                            view.image_mem[rva..rva + 8].try_into().unwrap_or([0; 8]),
-                        )
-                    } else {
-                        u32::from_le_bytes(
-                            view.image_mem[rva..rva + 4].try_into().unwrap_or([0; 4]),
-                        ) as u64
-                    };
-                    let resolved = if is_sub {
-                        raw.wrapping_sub(disp)
-                    } else {
-                        raw.wrapping_add(disp)
-                    };
-                    if view.bitness == 64 {
-                        let canonical = ((resolved as i64) << 16 >> 16) as u64 == resolved;
-                        if !canonical || resolved < 0x10000 {
-                            return false;
-                        }
-                    } else if resolved < 0x10000 {
-                        return false;
-                    }
-                }
-            }
+        } else if resolved < 0x10000 {
+            return false;
         }
     }
     true
@@ -14861,11 +14935,38 @@ pub fn devirtualize_pe_bytes(
     // Pre-register IAT & VMProtect IMPORT_INFO slots as mutable so lifting never
     // constant-folds uninitialized/obfuscated on-disk slot bytes into `.devirt` stubs.
     let slot_width = if view.bitness == 64 { 8u32 } else { 4u32 };
-    for slot_rva in
-        crate::unpacker::vmp_rebuild::collect_vmp_mutable_slot_rvas(working_pe, pe_bytes)
-    {
+    let vmp_mutable_slots =
+        crate::unpacker::vmp_rebuild::collect_vmp_mutable_slot_rvas(working_pe, pe_bytes);
+    for &slot_rva in &vmp_mutable_slots {
         view.add_mutable_ro_va(view.image_base + slot_rva as u64, slot_width);
     }
+    // Pre-capture runtime-written loader patches & `g_loader_data` once before lifting so
+    // any internal/resource hook slots written by the packed loader are also marked mutable.
+    let pre_capture = if cfg.rebuild_runnable_pe
+        && (unpacked_owned.is_some() || cfg.oep_rva.is_some())
+    {
+        crate::unpacker::vmp_rebuild::pre_capture_vmp_loader_state(
+            working_pe,
+            pe_bytes,
+            cfg.oep_rva,
+            &vmp_mutable_slots,
+        )
+    } else {
+        None
+    };
+    if let Some(ref pre) = pre_capture {
+        for (rva, len) in pre.mutable_rva_ranges() {
+            view.add_mutable_ro_va(view.image_base + rva as u64, len);
+        }
+    }
+    let has_known_vmp_slots = vmp_mutable_slots
+        .iter()
+        .any(|&rva| view.is_in_vm_section(view.image_base + rva as u64))
+        || pre_capture.as_ref().is_some_and(|pre| {
+            pre.mutable_rva_ranges()
+                .iter()
+                .any(|&(rva, _)| view.is_in_vm_section(view.image_base + rva as u64))
+        });
     let discovered = discover_vm_entries(&view, &cfg);
 
     let discovered_total = discovered.len();
@@ -14958,12 +15059,17 @@ pub fn devirtualize_pe_bytes(
         visited.extend(&lifted.visited_byte_addrs);
         let mut sound = validate_function_soundness(&lifted, view);
         for _ in 0..8 {
-            if !matches!(
-                sound.as_ref().err().map(String::as_str),
-                Some(
-                    "exit_target_not_executable" | "ret_exit_dirty_rsp" | "indirect_exit_dirty_rsp"
+            let err_str = sound.as_ref().err().map(String::as_str);
+            if (has_known_vmp_slots && err_str == Some("exit_target_not_executable"))
+                || !matches!(
+                    err_str,
+                    Some(
+                        "exit_target_not_executable"
+                            | "ret_exit_dirty_rsp"
+                            | "indirect_exit_dirty_rsp"
+                    )
                 )
-            ) || lifted.folded_vm_qword_addrs.is_empty()
+                || lifted.folded_vm_qword_addrs.is_empty()
             {
                 break;
             }
@@ -15166,7 +15272,12 @@ pub fn devirtualize_pe_bytes(
     let vmp_rebuild = if cfg.rebuild_runnable_pe
         && (unpacked_owned.is_some() || cfg.oep_rva.is_some())
     {
-        let rep = crate::unpacker::vmp_rebuild::rebuild_vmp_pe(&mut out_pe, pe_bytes, cfg.oep_rva)?;
+        let rep = crate::unpacker::vmp_rebuild::rebuild_vmp_pe_with_capture(
+            &mut out_pe,
+            pe_bytes,
+            cfg.oep_rva,
+            pre_capture,
+        )?;
         imagedump::fix_checksum(&mut out_pe)?;
         Some(rep)
     } else {
@@ -21537,13 +21648,15 @@ mod tests {
     #[test]
     fn computed_jmp_rejects_vm_section_and_noncanonical_loads() {
         let base = 0x1_4000_0000u64;
-        let text = vec![0x90u8; 0x200];
+        let mut text = vec![0x90u8; 0x200];
+        text[0..8].copy_from_slice(&(base + 0x1000).to_le_bytes());
         let mut vmp = vec![0x90u8; 0x200];
         // Non-canonical 64-bit value in VM section (like encrypted VMP IAT slot).
         vmp[0..8].copy_from_slice(&0xfb1a_5332_031b_fcb0u64.to_le_bytes());
 
         let pe = build_two_exec_pe64(&text, &vmp, 0x1000);
-        let view = PeImageView::from_pe_bytes(&pe).unwrap();
+        let mut view = PeImageView::from_pe_bytes(&pe).unwrap();
+        assert!(view.add_mutable_ro_va(base + 0x2008, 8));
 
         let mut arena = ExprArena::new(64);
         let vm_slot = arena.const_u64(base + 0x2000);
@@ -21551,6 +21664,10 @@ mod tests {
         let disp = arena.const_u64(0x11ae_e629);
         let vm_target = arena.add(load_vm, disp);
         assert!(!computed_jmp_target_is_plausible(&arena, &view, vm_target));
+
+        let known_vm_slot = arena.const_u64(base + 0x2008);
+        let load_known_vm = arena.load(known_vm_slot, 8, 0);
+        assert!(computed_jmp_target_is_plausible(&arena, &view, load_known_vm));
 
         // Legitimate host-section indirect target should remain plausible.
         let host_slot = arena.const_u64(base + 0x1000);

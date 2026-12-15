@@ -270,7 +270,7 @@ fn run_binary_devirt(
     );
     if let Some(ref vr) = rep.vmp_rebuild {
         println!(
-            "VMP runnable PE rebuild: rebuilt={} OEP={:?} .vmpinit={:?} .import={:?} key32={:?} (DLLs={}, entries={}, fixups={}) | runtime={:?} loader_data={:?} mode={:?}",
+            "VMP runnable PE rebuild: rebuilt={} OEP={:?} .vmpinit={:?} .import={:?} key32={:?} (DLLs={}, entries={}, fixups={}) | runtime={:?} loader_data={:?} mode={:?} loader_patches={}",
             vr.rebuilt,
             vr.oep_rva.map(|r| format!("{r:#x}")),
             vr.init_stub_rva.map(|r| format!("{r:#x}")),
@@ -282,6 +282,7 @@ fn run_binary_devirt(
             vr.runtime_entry_rva.map(|r| format!("{r:#x}")),
             vr.loader_data_ptr_rva.map(|r| format!("{r:#x}")),
             vr.loader_data_mode,
+            vr.loader_image_patches,
         );
         for w in &vr.warnings {
             println!("  [vmp_rebuild warning] {w}");
