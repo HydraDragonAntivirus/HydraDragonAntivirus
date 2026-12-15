@@ -10537,6 +10537,28 @@ fn split_partial_stack_store_for_slot(
     Some(parts)
 }
 
+fn expr_has_invalid_const_load(arena: &ExprArena, root: ExprId, bitness: u32) -> bool {
+    let mut seen = HashSet::new();
+    let mut st = vec![root];
+    while let Some(id) = st.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let node = arena.get(id);
+        if let ExprNode::Load { addr, .. } = node {
+            if let Some(va) = arena.as_const(*addr) {
+                let noncanonical_64 =
+                    bitness == 64 && (((va as i64) << 16 >> 16) as u64 != va);
+                if va < 0x10000 || noncanonical_64 {
+                    return true;
+                }
+            }
+        }
+        push_expr_children(node, &mut st);
+    }
+    false
+}
+
 fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Result<(), String> {
     let bitness = view.bitness;
     if let Some(ref b) = func.first_bailout {
@@ -10633,6 +10655,9 @@ fn validate_function_soundness(func: &LiftedFunction, view: &PeImageView) -> Res
      -> Result<(), String> {
         if func.arena.contains_opaque(e) {
             return Err(format!("opaque_in_{ctx}"));
+        }
+        if expr_has_invalid_const_load(&func.arena, e, bitness) {
+            return Err("invalid_const_load_addr".into());
         }
         if expr_contains_entry_flag(&func.arena, e) {
             return Err("entry_flag_beyond_block0".into());
@@ -15065,6 +15090,7 @@ pub fn devirtualize_pe_bytes(
                     err_str,
                     Some(
                         "exit_target_not_executable"
+                            | "invalid_const_load_addr"
                             | "ret_exit_dirty_rsp"
                             | "indirect_exit_dirty_rsp"
                     )
@@ -21673,5 +21699,23 @@ mod tests {
         let host_slot = arena.const_u64(base + 0x1000);
         let load_host = arena.load(host_slot, 8, 0);
         assert!(computed_jmp_target_is_plausible(&arena, &view, load_host));
+    }
+
+    #[test]
+    fn invalid_const_load_addr_rejects_null_and_allows_valid_globals() {
+        let mut arena = ExprArena::new(64);
+        let null_ptr = arena.const_u64(0);
+        let null_load = arena.load(null_ptr, 8, 0);
+        let noncanon_ptr = arena.const_u64(0x1234_5678_9ABC_DEF0);
+        let noncanon_load = arena.load(noncanon_ptr, 8, 0);
+        let teb_addr = arena.gs_abs(0x30);
+        let teb_load = arena.load(teb_addr, 8, 0);
+        let global_ptr = arena.const_u64(0x1_400F_3908);
+        let global_load = arena.load(global_ptr, 8, 0);
+
+        assert!(expr_has_invalid_const_load(&arena, null_load, 64));
+        assert!(expr_has_invalid_const_load(&arena, noncanon_load, 64));
+        assert!(!expr_has_invalid_const_load(&arena, teb_load, 64));
+        assert!(!expr_has_invalid_const_load(&arena, global_load, 64));
     }
 }

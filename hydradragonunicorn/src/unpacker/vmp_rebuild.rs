@@ -56,6 +56,7 @@ pub struct VmpRebuildReport {
     pub loader_data_ptr_rva: Option<u32>,
     pub loader_data_mode: Option<String>,
     pub loader_image_patches: usize,
+    pub runtime_data_pages: usize,
     pub warnings: Vec<String>,
 }
 
@@ -907,6 +908,231 @@ fn find_vmp_runtime_candidates(
     tier3
 }
 
+fn is_mem_write_mnemonic(m: Mnemonic) -> bool {
+    matches!(
+        m,
+        Mnemonic::Mov
+            | Mnemonic::Movups
+            | Mnemonic::Movaps
+            | Mnemonic::Movdqu
+            | Mnemonic::Movdqa
+            | Mnemonic::Movsd
+            | Mnemonic::Movss
+            | Mnemonic::Movq
+            | Mnemonic::Add
+            | Mnemonic::Sub
+            | Mnemonic::Adc
+            | Mnemonic::Sbb
+            | Mnemonic::And
+            | Mnemonic::Or
+            | Mnemonic::Xor
+            | Mnemonic::Inc
+            | Mnemonic::Dec
+            | Mnemonic::Neg
+            | Mnemonic::Not
+            | Mnemonic::Xchg
+            | Mnemonic::Cmpxchg
+            | Mnemonic::Xadd
+            | Mnemonic::Bts
+            | Mnemonic::Btr
+            | Mnemonic::Btc
+            | Mnemonic::Shl
+            | Mnemonic::Shr
+            | Mnemonic::Sar
+            | Mnemonic::Rol
+            | Mnemonic::Ror
+            | Mnemonic::Stosb
+            | Mnemonic::Stosw
+            | Mnemonic::Stosd
+            | Mnemonic::Stosq
+            | Mnemonic::Sete
+            | Mnemonic::Setne
+            | Mnemonic::Setl
+            | Mnemonic::Setle
+            | Mnemonic::Setg
+            | Mnemonic::Setge
+            | Mnemonic::Setb
+            | Mnemonic::Setbe
+            | Mnemonic::Seta
+            | Mnemonic::Setae
+            | Mnemonic::Sets
+            | Mnemonic::Setns
+            | Mnemonic::Seto
+            | Mnemonic::Setno
+            | Mnemonic::Setp
+            | Mnemonic::Setnp
+    )
+}
+
+/// Generically locates page-aligned `(start_rva, end_rva)` writable `.data`/`.bss` ranges
+/// embedded inside `VMProtectRuntime`'s executable section by decoding its contiguous
+/// `RUNTIME_FUNCTION` cluster around `runtime_entry_rva` for RIP-relative writes outside RFs.
+fn find_vmp_runtime_data_ranges(
+    pe: &[u8],
+    opt: &OptionalHeader,
+    sections: &[Section],
+    runtime_entry_rva: Option<u32>,
+    g_loader_data_rva: Option<u32>,
+) -> Vec<(u32, u32)> {
+    let find_exec_sec_for = |rva: u32| -> Option<&Section> {
+        sections.iter().find(|s| {
+            let span = s.virtual_size.max(s.size_of_raw_data);
+            (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
+                && rva >= s.virtual_address
+                && rva < s.virtual_address.saturating_add(span)
+        })
+    };
+    let rt_sec = runtime_entry_rva
+        .and_then(find_exec_sec_for)
+        .or_else(|| g_loader_data_rva.and_then(find_exec_sec_for));
+    let Some(rt_sec) = rt_sec else {
+        return Vec::new();
+    };
+    let rt_sec_start = rt_sec.virtual_address;
+    let rt_sec_end =
+        rt_sec_start.saturating_add(rt_sec.virtual_size.max(rt_sec.size_of_raw_data));
+
+    let sec_rfs: Vec<(u32, u32)> = parse_runtime_functions(pe, opt, sections)
+        .into_iter()
+        .filter(|&(b, e, _)| b >= rt_sec_start && b < rt_sec_end && e > b)
+        .map(|(b, e, _)| (b, e))
+        .collect();
+    let overlaps_any_rf = |lo: u32, hi: u32| sec_rfs.iter().any(|&(b, e)| lo < e && hi > b);
+
+    let mut store_rvas = Vec::new();
+    if let Some(rt_rva) = runtime_entry_rva {
+        let seed_idx = sec_rfs
+            .iter()
+            .position(|&(b, e)| rt_rva >= b && rt_rva < e)
+            .or_else(|| {
+                sec_rfs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &(b, e))| {
+                        let dist = if rt_rva < b {
+                            b - rt_rva
+                        } else {
+                            rt_rva.saturating_sub(e)
+                        };
+                        (dist <= 0x1000).then_some((dist, idx))
+                    })
+                    .min_by_key(|&(d, _)| d)
+                    .map(|(_, idx)| idx)
+            });
+
+        if let Some(seed) = seed_idx {
+            let mut lo_idx = seed;
+            while lo_idx > 0
+                && sec_rfs[lo_idx].0.saturating_sub(sec_rfs[lo_idx - 1].1) <= 0x2000
+                && (sec_rfs[lo_idx - 1].1 - sec_rfs[lo_idx - 1].0) <= 0x8000
+            {
+                lo_idx -= 1;
+            }
+            let mut hi_idx = seed;
+            while hi_idx + 1 < sec_rfs.len()
+                && sec_rfs[hi_idx + 1].0.saturating_sub(sec_rfs[hi_idx].1) <= 0x2000
+                && (sec_rfs[hi_idx + 1].1 - sec_rfs[hi_idx + 1].0) <= 0x8000
+            {
+                hi_idx += 1;
+            }
+
+            let min_va = opt.image_base + rt_sec_start as u64;
+            let max_va = opt.image_base + rt_sec_end as u64;
+            for &(b, e) in &sec_rfs[lo_idx..=hi_idx] {
+                let Some(raw) = rva_to_raw(sections, opt.size_of_headers, b, pe.len()) else {
+                    continue;
+                };
+                let len = ((e - b) as usize).min(pe.len().saturating_sub(raw));
+                if len == 0 {
+                    continue;
+                }
+                let mut dec = Decoder::with_ip(
+                    64,
+                    &pe[raw..raw + len],
+                    opt.image_base + b as u64,
+                    DecoderOptions::NONE,
+                );
+                while dec.can_decode() {
+                    let ins = dec.decode();
+                    if ins.is_invalid() || !ins.is_ip_rel_memory_operand() {
+                        continue;
+                    }
+                    let is_write = (ins.op0_kind() == OpKind::Memory
+                        && is_mem_write_mnemonic(ins.mnemonic()))
+                        || (ins.op1_kind() == OpKind::Memory && ins.mnemonic() == Mnemonic::Xchg);
+                    if !is_write {
+                        continue;
+                    }
+                    let va = ins.ip_rel_memory_address();
+                    if va >= min_va && va < max_va {
+                        let rva = (va - opt.image_base) as u32;
+                        if !overlaps_any_rf(rva, rva.saturating_add(1)) {
+                            store_rvas.push(rva);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(g_rva) = g_loader_data_rva {
+        if g_rva >= rt_sec_start
+            && g_rva < rt_sec_end
+            && !overlaps_any_rf(g_rva, g_rva.saturating_add(8))
+        {
+            store_rvas.push(g_rva);
+        }
+    }
+
+    if store_rvas.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pages: Vec<u32> = store_rvas.into_iter().map(|r| r & !0xFFF).collect();
+    pages.sort_unstable();
+    pages.dedup();
+
+    // Bridge small `.bss` gaps (<= 16 KiB) between store pages, then keep only pages
+    // overlapping zero `RUNTIME_FUNCTION`s.
+    let mut merged = Vec::new();
+    let mut span_lo = pages[0].max(rt_sec_start & !0xFFF);
+    let mut span_hi = pages[0].saturating_add(0x1000).min(rt_sec_end);
+    for p in pages.into_iter().skip(1) {
+        if p.saturating_sub(span_hi) <= 0x4000 {
+            span_hi = p.saturating_add(0x1000).min(rt_sec_end);
+        } else {
+            if span_hi > span_lo {
+                merged.push((span_lo, span_hi));
+            }
+            span_lo = p.max(rt_sec_start & !0xFFF);
+            span_hi = p.saturating_add(0x1000).min(rt_sec_end);
+        }
+    }
+    if span_hi > span_lo {
+        merged.push((span_lo, span_hi));
+    }
+
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for (lo, hi) in merged {
+        let mut pg = lo;
+        while pg.saturating_add(0x1000) <= hi {
+            let pg_end = pg + 0x1000;
+            if !overlaps_any_rf(pg, pg_end) {
+                if let Some(last) = out.last_mut() {
+                    if last.1 == pg {
+                        last.1 = pg_end;
+                        pg = pg_end;
+                        continue;
+                    }
+                }
+                out.push((pg, pg_end));
+            }
+            pg = pg_end;
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Crc32Loop {
     loop_head_va: u64,
@@ -1531,12 +1757,14 @@ pub struct VmpLoaderPreCapture {
     runtime_entry_rva: Option<u32>,
     ld_plan: LoaderDataPlan,
     loader_patches: Vec<LoaderImagePatch>,
+    runtime_data_ranges: Vec<(u32, u32)>,
     warnings: Vec<String>,
 }
 
 impl VmpLoaderPreCapture {
-    /// Returns `(rva, len)` ranges written by the packed loader (invariant image patches +
-    /// `g_loader_data_rva`) so `vm_devirt` registers them as mutable before lifting.
+    /// Returns `(rva, len)` ranges written by the packed loader (invariant image patches,
+    /// `g_loader_data_rva`, and `VMProtectRuntime` `.data`/`.bss` pages) so `vm_devirt`
+    /// registers them as mutable before lifting.
     pub fn mutable_rva_ranges(&self) -> Vec<(u32, u32)> {
         let mut out: Vec<(u32, u32)> = self
             .loader_patches
@@ -1545,6 +1773,11 @@ impl VmpLoaderPreCapture {
             .collect();
         if let Some(g_rva) = self.ld_plan.g_loader_data_rva {
             out.push((g_rva, 8));
+        }
+        for &(lo, hi) in &self.runtime_data_ranges {
+            if hi > lo {
+                out.push((lo, hi - lo));
+            }
         }
         out
     }
@@ -3603,8 +3836,10 @@ fn probe_vmp35_single(
 /// Appends a writable `.vmpdata` section (LoaderData template + a VirtualProtect scratch
 /// DWORD), assembles `.vmpinit` and appends it as an RX (`0x6000_0020`) section, disables
 /// ASLR, sets `AddressOfEntryPoint` to `.vmpinit`, and recomputes the PE checksum. The stub
-/// relocks executable+writable code sections to PAGE_EXECUTE_READ before OEP so the sample's
-/// own memory-patch scan finds no executable+writable page.
+/// relocks executable+writable code sections to PAGE_EXECUTE_READ before OEP (and embedded
+/// `VMProtectRuntime` `.data`/`.bss` pages to PAGE_READWRITE) so the sample's own
+/// memory-patch scan finds no executable+writable page while globals remain writable.
+#[allow(clippy::too_many_arguments)]
 fn emit_vmpinit_section(
     pe: &mut Vec<u8>,
     image_base: u64,
@@ -3614,25 +3849,47 @@ fn emit_vmpinit_section(
     oep_rva: u32,
     detect_overrides: &[(u32, i32, bool)],
     vp_slot_rva: Option<u32>,
+    runtime_data_ranges: &[(u32, u32)],
 ) -> UnpackerResult<u32> {
     // Code sections currently left executable+writable (so the fixup loop and the VMProtect
-    // runtime can write to them). After the runtime returns, `.vmpinit` relocks these to
-    // PAGE_EXECUTE_READ so the sample's own anti-tamper (which VirtualQuery-scans its image
-    // for executable+writable pages and reports "Code 75") finds none.
-    let relock_spans: Vec<(u32, u32)> = {
+    // runtime can write to them). After the runtime returns, `.vmpinit` relocks code spans
+    // to PAGE_EXECUTE_READ and embedded runtime `.data`/`.bss` spans to PAGE_READWRITE so
+    // the sample's own anti-tamper (which VirtualQuery-scans its image for executable+writable
+    // pages and reports "Code 75") finds none while runtime globals stay writable.
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const PAGE_READWRITE: u32 = 0x04;
+    let mut sorted_rt_data = runtime_data_ranges.to_vec();
+    sorted_rt_data.sort_unstable();
+
+    let relock_spans: Vec<(u32, u32, u32)> = {
         let (_d, _p, _o, secs) = parse_pe_bytes(pe)?;
-        secs.iter()
-            .filter(|s| {
-                (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
-                    && (s.characteristics & IMAGE_SCN_MEM_WRITE) != 0
-            })
-            .map(|s| {
-                (
-                    s.virtual_address,
-                    s.virtual_size.max(s.size_of_raw_data).max(1),
-                )
-            })
-            .collect()
+        let mut out = Vec::new();
+        for s in secs.iter().filter(|s| {
+            (s.characteristics & IMAGE_SCN_MEM_EXECUTE) != 0
+                && (s.characteristics & IMAGE_SCN_MEM_WRITE) != 0
+        }) {
+            let sec_va = s.virtual_address;
+            let sec_end = sec_va.saturating_add(s.virtual_size.max(s.size_of_raw_data).max(1));
+            let mut cursor = sec_va;
+            for &(d_lo, d_hi) in &sorted_rt_data {
+                if d_hi <= cursor || d_lo >= sec_end {
+                    continue;
+                }
+                let lo = d_lo.max(cursor);
+                let hi = d_hi.min(sec_end);
+                if lo > cursor {
+                    out.push((cursor, lo - cursor, PAGE_EXECUTE_READ));
+                }
+                if hi > lo {
+                    out.push((lo, hi - lo, PAGE_READWRITE));
+                }
+                cursor = hi;
+            }
+            if cursor < sec_end {
+                out.push((cursor, sec_end - cursor, PAGE_EXECUTE_READ));
+            }
+        }
+        out
     };
 
     // Move the LoaderData template into its own writable, non-executable `.vmpdata` section,
@@ -3830,15 +4087,14 @@ fn emit_vmpinit_section(
         // needs to write a protected region later it re-VirtualProtects it itself, matching
         // the original's posture. lpflOldProtect is the scratch DWORD in `.vmpdata`.
         if let Some(vp) = vp_slot_rva {
-            const PAGE_EXECUTE_READ: u32 = 0x20;
-            for (va, size) in &relock_spans {
+            for (va, size, prot) in &relock_spans {
                 a.mov(r11, image_base)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(rcx, image_base + *va as u64)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.mov(rdx, *size as u64)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
-                a.mov(r8d, PAGE_EXECUTE_READ)
+                a.mov(r8d, *prot)
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
                 a.lea(r9, qword_ptr(r11 + scratch_rva as i64))
                     .map_err(|e| UnpackerError::General(e.to_string()))?;
@@ -3941,10 +4197,18 @@ pub fn pre_capture_vmp_loader_state(
         excluded_dst_rvas,
         &mut warnings,
     )?;
+    let runtime_data_ranges = find_vmp_runtime_data_ranges(
+        unpacked_pe,
+        &opt,
+        &sections,
+        runtime_entry_rva,
+        ld_plan.g_loader_data_rva,
+    );
     Some(VmpLoaderPreCapture {
         runtime_entry_rva,
         ld_plan,
         loader_patches,
+        runtime_data_ranges,
         warnings,
     })
 }
@@ -3983,6 +4247,7 @@ pub fn rebuild_vmp_pe_with_capture(
             loader_data_ptr_rva: None,
             loader_data_mode: None,
             loader_image_patches: 0,
+            runtime_data_pages: 0,
             warnings: vec!["VMP runnable PE rebuild currently supports x64 (PE32+) only".into()],
         });
     }
@@ -4013,6 +4278,7 @@ pub fn rebuild_vmp_pe_with_capture(
             loader_data_ptr_rva: None,
             loader_data_mode: None,
             loader_image_patches: 0,
+            runtime_data_pages: 0,
             warnings,
         });
     };
@@ -4094,26 +4360,32 @@ pub fn rebuild_vmp_pe_with_capture(
     // 4. Discover VMProtectRuntime & capture/probe LoaderData recipe.
     let (_d2, _p2, opt2, secs2) = parse_pe_bytes(pe_bytes)?;
     let rt_cands = find_vmp_runtime_candidates(pe_bytes, &opt2, &secs2, loader_sec_va);
-    let (runtime_entry_rva, ld_plan, loader_patches) = if let Some(pre) = pre_capture {
-        warnings.extend(pre.warnings);
-        (pre.runtime_entry_rva, Some(pre.ld_plan), pre.loader_patches)
-    } else {
-        let fixup_dst_rvas: Vec<u32> = fixups.iter().map(|fx| fx.dst_slot_rva).collect();
-        capture_loader_data_via_packed_loader(
-            packed_pe_bytes,
-            &rt_cands,
-            oep_rva,
-            loader_sec_va,
-            &fixup_dst_rvas,
-            &mut warnings,
-        )
-        .map(|(rt, plan, patches)| (rt, Some(plan), patches))
-        .or_else(|| {
-            probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva))
-                .map(|(rt, plan)| (rt, plan, Vec::new()))
-        })
-        .unwrap_or((rt_cands.first().copied(), None, Vec::new()))
-    };
+    let (runtime_entry_rva, ld_plan, loader_patches, pre_rt_data_ranges) =
+        if let Some(pre) = pre_capture {
+            warnings.extend(pre.warnings);
+            (
+                pre.runtime_entry_rva,
+                Some(pre.ld_plan),
+                pre.loader_patches,
+                Some(pre.runtime_data_ranges),
+            )
+        } else {
+            let fixup_dst_rvas: Vec<u32> = fixups.iter().map(|fx| fx.dst_slot_rva).collect();
+            capture_loader_data_via_packed_loader(
+                packed_pe_bytes,
+                &rt_cands,
+                oep_rva,
+                loader_sec_va,
+                &fixup_dst_rvas,
+                &mut warnings,
+            )
+            .map(|(rt, plan, patches)| (rt, Some(plan), patches, None))
+            .or_else(|| {
+                probe_loader_data(pe_bytes, &opt2, &secs2, &fixups, &rt_cands, Some(oep_rva))
+                    .map(|(rt, plan)| (rt, plan, Vec::new(), None))
+            })
+            .unwrap_or((rt_cands.first().copied(), None, Vec::new(), None))
+        };
 
     let mut loader_image_patches = 0usize;
     let mut skipped_loader_patches = 0usize;
@@ -4139,9 +4411,20 @@ pub fn rebuild_vmp_pe_with_capture(
     }
 
     let g_ld_rva = ld_plan.as_ref().and_then(|p| p.g_loader_data_rva);
+    let runtime_data_ranges = pre_rt_data_ranges.unwrap_or_else(|| {
+        find_vmp_runtime_data_ranges(pe_bytes, &opt2, &secs2, runtime_entry_rva, g_ld_rva)
+    });
+    let mut writable_rvas: Vec<u32> = runtime_data_ranges.iter().map(|&(lo, _)| lo).collect();
     if let Some(g_rva) = g_ld_rva {
-        imagedump::mark_sections_writable_for_rvas(pe_bytes, &[g_rva])?;
+        writable_rvas.push(g_rva);
     }
+    if !writable_rvas.is_empty() {
+        imagedump::mark_sections_writable_for_rvas(pe_bytes, &writable_rvas)?;
+    }
+    let runtime_data_pages: usize = runtime_data_ranges
+        .iter()
+        .map(|&(lo, hi)| ((hi - lo) / 0x1000) as usize)
+        .sum();
 
     // 5. Emit `.vmpinit` bootstrap and update EP + ASLR + checksum.
     // Detection APIs whose protected slots are repointed at no-op stubs so the sample's
@@ -4160,6 +4443,7 @@ pub fn rebuild_vmp_pe_with_capture(
         oep_rva,
         &detect_overrides,
         vp_slot_rva,
+        &runtime_data_ranges,
     )?;
 
     Ok(VmpRebuildReport {
@@ -4175,6 +4459,7 @@ pub fn rebuild_vmp_pe_with_capture(
         loader_data_ptr_rva: g_ld_rva,
         loader_data_mode: ld_plan.as_ref().map(|p| p.mode.clone()),
         loader_image_patches,
+        runtime_data_pages,
         warnings,
     })
 }
@@ -5118,6 +5403,7 @@ mod tests {
             0x1000,
             &[],
             None,
+            &[],
         )
         .unwrap();
         // `.vmpdata` (LoaderData) lands at 0x3000, pushing `.vmpinit` to 0x4000.
@@ -5492,5 +5778,88 @@ mod tests {
                 .any(|w| w.contains("DLL-biased pointer") && w.contains("0x3280000")),
             "warnings={warnings:?}"
         );
+    }
+
+    #[test]
+    fn find_vmp_runtime_data_ranges_detects_data_bss_and_skips_code_rfs() {
+        // Minimal x64 PE with:
+        // [0] .text VA=0x1000..0x2000
+        // [1] .vmp0 VA=0x2000..0x9000 (code RF @ 0x2000..0x2080 storing via RIP-rel into 0x4100 and 0x6200,
+        //                              later code RF @ 0x8000..0x8100; 0x3000 = .pdata Exception Dir)
+        let mut pe = vec![0u8; 0x9000];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let coff = 0x84;
+        pe[coff..coff + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+        pe[coff + 2..coff + 4].copy_from_slice(&3u16.to_le_bytes());
+        pe[coff + 16..coff + 18].copy_from_slice(&240u16.to_le_bytes());
+        pe[coff + 18..coff + 20].copy_from_slice(&0x22u16.to_le_bytes());
+
+        let opt_off = coff + 20;
+        let image_base = 0x1_4000_0000u64;
+        pe[opt_off..opt_off + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
+        pe[opt_off + 16..opt_off + 20].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[opt_off + 24..opt_off + 32].copy_from_slice(&image_base.to_le_bytes());
+        pe[opt_off + 32..opt_off + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[opt_off + 36..opt_off + 40].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[opt_off + 56..opt_off + 60].copy_from_slice(&0xA000u32.to_le_bytes());
+        pe[opt_off + 60..opt_off + 64].copy_from_slice(&0x400u32.to_le_bytes());
+        pe[opt_off + 68..opt_off + 70].copy_from_slice(&3u16.to_le_bytes());
+        pe[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes());
+        // Directory[3] = EXCEPTION (.pdata at 0x9000 in wait -- let's place .pdata at VA=0x9000?
+        // Actually use [1] .pdata VA=0x2000..0x3000, [2] .vmp0 VA=0x3000..0x9000? Let's keep 3 sections:
+        // [0] .text  VA=0x1000..0x2000
+        // [1] .pdata VA=0x2000..0x3000 (Directory[3] VA=0x2000, size=24 -> 2 RFs)
+        // [2] .vmp0  VA=0x3000..0x9000 (size=0x6000)
+        pe[opt_off + 112 + 3 * 8..opt_off + 112 + 3 * 8 + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[opt_off + 112 + 3 * 8 + 4..opt_off + 112 + 3 * 8 + 8]
+            .copy_from_slice(&24u32.to_le_bytes());
+
+        let secs = [
+            (b".text\0\0\0", 0x1000u32, 0x1000u32, 0x1000u32, 0x6000_0020u32),
+            (b".pdata\0\0", 0x1000u32, 0x2000u32, 0x2000u32, 0x4000_0040u32),
+            (b".vmp0\0\0\0", 0x6000u32, 0x3000u32, 0x3000u32, 0x6000_0020u32),
+        ];
+        for (i, (nm, vsz, va, raw, chars)) in secs.iter().enumerate() {
+            let o = opt_off + 240 + i * 40;
+            pe[o..o + 8].copy_from_slice(*nm);
+            pe[o + 8..o + 12].copy_from_slice(&vsz.to_le_bytes());
+            pe[o + 12..o + 16].copy_from_slice(&va.to_le_bytes());
+            pe[o + 16..o + 20].copy_from_slice(&vsz.to_le_bytes());
+            pe[o + 20..o + 24].copy_from_slice(&raw.to_le_bytes());
+            pe[o + 36..o + 40].copy_from_slice(&chars.to_le_bytes());
+        }
+
+        // RF 0: .vmp0 code [0x3000..0x3040], RF 1: later code [0x8000..0x8100].
+        let rfs: &[(u32, u32, u32)] = &[(0x3000, 0x3040, 0), (0x8000, 0x8100, 0)];
+        for (idx, &(b, e, u)) in rfs.iter().enumerate() {
+            let o = 0x2000 + idx * 12;
+            pe[o..o + 4].copy_from_slice(&b.to_le_bytes());
+            pe[o + 4..o + 8].copy_from_slice(&e.to_le_bytes());
+            pe[o + 8..o + 12].copy_from_slice(&u.to_le_bytes());
+        }
+
+        // Encode RIP-relative stores at 0x3000:
+        //   0x3000 (7B): mov qword ptr [rip + (0x4100 - 0x3007)], rax
+        //   0x3007 (7B): add dword ptr [rip + (0x6200 - 0x300e)], 1
+        //   0x300e (1B): ret
+        // Page 0x5000 sits between them (<= 0x4000 gap) so 0x4000..0x7000 should merge as .data+.bss!
+        let mut code = Vec::new();
+        code.extend_from_slice(&[0x48, 0x89, 0x05]);
+        code.extend_from_slice(&(0x4100i32 - 0x3007i32).to_le_bytes());
+        code.extend_from_slice(&[0x83, 0x05]);
+        code.extend_from_slice(&(0x6200i32 - 0x300Ei32).to_le_bytes());
+        code.push(0x01);
+        code.push(0xC3);
+        assert!(code.len() <= 0x40);
+        pe[0x3000..0x3000 + code.len()].copy_from_slice(&code);
+
+        let (_d, _p, opt, parsed_secs) = parse_pe_bytes(&pe).unwrap();
+        let ranges = find_vmp_runtime_data_ranges(&pe, &opt, &parsed_secs, Some(0x3000), Some(0x4108));
+        assert_eq!(ranges, vec![(0x4000, 0x7000)], "ranges={ranges:?}");
+        // Verify code RF pages (0x3000 and 0x8000) are untouched.
+        assert!(!ranges.iter().any(|&(lo, hi)| 0x3000 < hi && 0x3040 > lo));
+        assert!(!ranges.iter().any(|&(lo, hi)| 0x8000 < hi && 0x8100 > lo));
     }
 }
