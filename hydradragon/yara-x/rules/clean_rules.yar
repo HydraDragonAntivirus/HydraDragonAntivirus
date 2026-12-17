@@ -45,30 +45,27 @@ rule Luckyware_VCXPROJ_VBScript_Injection
         reference = "New variant using VBS+cscript+base64 in PreBuildEvent"
 
     strings:
+        $msb = "schemas.microsoft.com/developer/msbuild/2003"
         $prebuild = "<PreBuildEvent>" nocase
-        $vbs1 = "CreateObject" nocase
-        $vbs2 = ".vbs" nocase
-        $vbs3 = "cscript" nocase
-        $vbs4 = "MSXml2.DOMDocument" nocase
-        $vbs5 = "bin.base64" nocase
-        $vbs6 = "ADODB.Recordset" nocase
-        $vbs7 = "WScript.Shell" nocase
-        $ps1 = "powershell.exe" nocase
-        $ps2 = "-ExecutionPolicy Bypass" nocase
-        $ps3 = ".ps1" nocase
-        $temp = "%TEMP%" nocase
+        $create = "CreateObject" nocase
+        $vbs = ".vbs" nocase
+        $cscript = "cscript" nocase
+        $dom = "MSXml2.DOMDocument" nocase
+        $b64 = "bin.base64" nocase
+        $ado = "ADODB.Recordset" nocase
 
     condition:
-        $prebuild and (
-            ($vbs1 and $vbs2) or
-            ($vbs3 and $vbs2) or
-            $vbs4 or $vbs5 or $vbs6 or
-            ($vbs7 and $ps1) or
-            ($ps2 and $ps3) or
-            ($temp and $vbs2)
+        $msb and for any i in (1..#prebuild) : (
+            $dom in (@prebuild[i]..@prebuild[i]+16384) or
+            $b64 in (@prebuild[i]..@prebuild[i]+16384) or
+            $ado in (@prebuild[i]..@prebuild[i]+16384) or
+            (
+                $create in (@prebuild[i]..@prebuild[i]+16384) and
+                $vbs in (@prebuild[i]..@prebuild[i]+16384) and
+                $cscript in (@prebuild[i]..@prebuild[i]+16384)
+            )
         )
 }
-
 
 rule Luckyware_ImGui_Infection
 {
@@ -81,16 +78,17 @@ rule Luckyware_ImGui_Infection
         actor_type = "LUCKYWARE"
 
     strings:
+        $imgui = "ImGui"
         $hex_blob = /std::string F[a-zA-Z0-9]{5,}\s*=\s*"(\\x[0-9a-fA-F]{2}){20,}"/
 
     condition:
-        $hex_blob
+        $imgui and $hex_blob
 }
 
 rule Luckyware_PE_Infection
 {
     meta:
-        description = "Detects Luckyware PE infection via appended executable in resource section"
+        description = "Detects the Luckyware XOR key inside PE files"
         reference = "https://github.com/ziyy1337/F8d2zu9b2GAnSBCySStE/tree/3013d3653af564edbb7422679b30a295a343674b/LuckywareCode/LuckywareStub/ExInfector/mainito.h#L356"
         author = "Kamerzystanasyt"
         category = "RAT"
@@ -98,21 +96,11 @@ rule Luckyware_PE_Infection
         actor_type = "LUCKYWARE"
 
     strings:
-        $mz = { 4D 5A }
-        $rsrc = { 2E 72 (73 72 63 | 63 64 61) }
         $xor_key = "NtExploreProcess" ascii
-        $pe_header = { 50 45 00 00 }
-        
-    condition:
-        $mz at 0 and 
-        (
-            $rsrc or 
-            $xor_key or
-            (#mz > 1) or
-            ($pe_header and @pe_header > 0x1000)
-        )
-}
 
+    condition:
+        pe.is_pe and $xor_key
+}
 
 rule Luckyware_SUO_Replacement
 {
@@ -126,11 +114,11 @@ rule Luckyware_SUO_Replacement
         reference = "https://github.com/ziyy1337/F8d2zu9b2GAnSBCySStE/tree/3013d3653af564edbb7422679b30a295a343674b/LuckywareCode/LuckywareStub/Infector.h#L418"
 
     strings:
-        $magic_header = { D0 CF 11 E0 }
+        $magic_header = { D0 CF 11 E0 A1 B1 1A E1 }
         $xor_key = "NtExploreProcess"
 
     condition:
-        $magic_header and $xor_key
+        $magic_header at 0 and $xor_key
 }
 
 rule Luckyware_VCXPROJ_Infection
@@ -145,21 +133,19 @@ rule Luckyware_VCXPROJ_Infection
         reference = "https://github.com/ziyy1337/F8d2zu9b2GAnSBCySStE/tree/3013d3653af564edbb7422679b30a295a343674b/LuckywareCode/LuckywareStub/Infector.h#L163"
 
     strings:
+        $msb = "schemas.microsoft.com/developer/msbuild/2003"
+        $prebuild = "<PreBuildEvent>" nocase
         $ps_hidden = "powershell -WindowStyle Hidden" nocase
         $iwr = "iwr -Uri" nocase
-
-        // Those are useless because it will detect it anyways
-        // even when the file name changes because normal person does not use ps in vxproj.
-        // $rat_file1 = "Berok.exe" nocase
-        // $rat_file2 = "Zetolac.exe" nocase
-        // $rat_file3 = "HPSR.exe" nocase
-
         $cmd_shell = "cmd.exe /b /c" nocase
 
     condition:
-        $ps_hidden or $iwr or $cmd_shell
+        $msb and for any i in (1..#prebuild) : (
+            $ps_hidden in (@prebuild[i]..@prebuild[i]+16384) or
+            $iwr in (@prebuild[i]..@prebuild[i]+16384) or
+            $cmd_shell in (@prebuild[i]..@prebuild[i]+16384)
+        )
 }
-
 
 rule Luckyware_C2_Indicators
 {
@@ -172,65 +158,58 @@ rule Luckyware_C2_Indicators
         reference = "https://github.com/ziyy1337/F8d2zu9b2GAnSBCySStE/tree/3013d3653af564edbb7422679b30a295a343674b/LuckywareCode/LoaderPRE/Loader.cpp#L231"
 
     strings:
-        $d1 = "devruntime.cy" nocase
-        $d2 = "zetolacs-cloud.top" nocase
-        $d3 = "frozi.cc" nocase
-        $d4 = "exo-api.tf" nocase
-        $d5 = "nuzzyservices.com" nocase
-        $d6 = "darkside.cy" nocase
-        $d7 = "balista.lol" nocase
-        $d8 = "phobos.top" nocase
-        $d9 = "phobosransom.com" nocase
-        $d10 = "pee-files.nl" nocase
-        $d11 = "vcc-library.uk" nocase
-        $d12 = "luckyware.co" nocase
-        $d13 = "luckyware.cc" nocase
-        $d14 = "91.92.243.218" nocase
-        $d15 = "dhszo.darkside.cy" nocase
-        $d16 = "188.114.96.11" nocase
-        $d17 = "risesmp.net" nocase
-        $d18 = "i-like.boats" nocase
-        $d19 = "luckystrike.pw" nocase
-        $d20 = "krispykreme.top" nocase
-        $d21 = "vcc-redistrbutable.help" nocase
-        $d22 = "i-slept-with-ur.mom" nocase
+        $d1 = "devruntime.cy" nocase fullword
+        $d2 = "zetolacs-cloud.top" nocase fullword
+        $d3 = "frozi.cc" nocase fullword
+        $d4 = "exo-api.tf" nocase fullword
+        $d5 = "nuzzyservices.com" nocase fullword
+        $d6 = "darkside.cy" nocase fullword
+        $d7 = "balista.lol" nocase fullword
+        $d8 = "phobos.top" nocase fullword
+        $d9 = "phobosransom.com" nocase fullword
+        $d10 = "pee-files.nl" nocase fullword
+        $d11 = "vcc-library.uk" nocase fullword
+        $d12 = "luckyware.co" nocase fullword
+        $d13 = "luckyware.cc" nocase fullword
+        $d14 = "91.92.243.218" fullword
+        $d17 = "risesmp.net" nocase fullword
+        $d18 = "i-like.boats" nocase fullword
+        $d19 = "luckystrike.pw" nocase fullword
+        $d20 = "krispykreme.top" nocase fullword
+        $d21 = "vcc-redistrbutable.help" nocase fullword
+        $d22 = "i-slept-with-ur.mom" nocase fullword
 
-        /* From what i understand those are used for downloading. */
-        $path1 = "/Stb/Retev.php" nocase // configuration downloader
-        $path2 = "/Stb/PokerFace/" nocase // main api endpoint
-        $param = "bl=" nocase // build id
+        // Download paths and parameters
+        $path1 = "/Stb/Retev.php" nocase
+        $path2 = "/Stb/PokerFace/" nocase
+        $param1 = "bl=" nocase
+        $param2 = "id=" nocase
 
-        /* Exactly this one, it uses id for the download */
-        /* @Father is the main payload that is an dll */
-        /* @Popocum is the data stealer and file infector */
-        $path3 = "/Stb/PokerFace/init.php" nocase
-        $param2 = "id=" nocase // software id
+        $msb = "schemas.microsoft.com/developer/msbuild/2003"
 
     condition:
-        any of ($d*) or 
-        (
-            any of ($path*) and 
-            any of ($param*)
-        )
+        (any of ($d*) and (pe.is_pe or $msb)) or
+        (any of ($path*) and any of ($param*))
 }
-
 
 rule Luckyware_Registry_Persistence
 {
     meta:
-        description = "Detects registry edits by Luckyware, for example notepad.exe or possibly WinRar"
+        description = "Detects the Luckyware hidden PowerShell download command used for persistence"
         author = "Kamerzystanasyt"
         category = "RAT"
         severity = "Critical"
         actor_type = "LUCKYWARE"
         reference = "Found it myself with bitdefender."
+
     strings:
         $s1 = "cmd.exe /b /c" nocase
         $s2 = "powershell -WindowStyle Hidden" nocase
         $s3 = "iwr -Uri" nocase
         $s4 = "-OutFile $env:APPDATA\\" nocase
+
     condition:
-        all of ($s*)
+        all of them
 }
 
 rule Luckyware_SDK_Namespace
@@ -244,22 +223,21 @@ rule Luckyware_SDK_Namespace
         reference = "https://github.com/ziyy1337/F8d2zu9b2GAnSBCySStE/tree/3013d3653af564edbb7422679b30a295a343674b/LuckywareCode/LuckywareStub/Infector.h#L552"
 
     strings:
-        $ns1 = "namespace VccLibaries" nocase
-        $ns2 = "namespace SDKInfector" nocase
-
-        $func1 = "Bombakla" nocase
-        $func2 = "Rundollay" nocase
-        $func3 = "InfectSDK" nocase
-        $func4 = "InfectINIT" nocase
+        $ns1 = "namespace VccLibaries"
+        $ns2 = "namespace SDKInfector"
+        $func1 = "Bombakla" fullword
+        $func2 = "Rundollay" fullword
+        $func3 = "InfectSDK" fullword
+        $func4 = "InfectINIT" fullword
 
     condition:
-        any of ($ns*) or any of ($func*)
+        any of them
 }
 
 rule Luckyware_Dropped_Temp_VBS
 {
     meta:
-        description = "Detects Luckyware's dropped VBS/PS1 script in Temp via MSXml2 and ADODB"
+        description = "Detects Luckyware's dropped VBS script in Temp via MSXml2 and ADODB"
         author = "victus"
         severity = "Critical"
         actor_type = "LUCKYWARE"
@@ -267,17 +245,12 @@ rule Luckyware_Dropped_Temp_VBS
     strings:
         $vbs_dom1 = "MSXml2.DOMDocument" nocase
         $vbs_dom2 = "createElement(\"base64\")" nocase
-        $vbs_ado  = "ADODB.Recordset" nocase
-        $vbs_run  = "WScript.Shell" nocase
+        $vbs_ado = "ADODB.Recordset" nocase
+        $vbs_run = "WScript.Shell" nocase
         $vbs_exec = "-ExecutionPolicy Bypass" nocase
-        
-        $ps_b64   = "FromBase64String" nocase
-        $ps_enc   = "System.Text.Encoding" nocase
-        $ps_xor   = "-bxor" nocase
 
     condition:
-        ($vbs_dom1 and $vbs_dom2 and $vbs_ado and $vbs_run and $vbs_exec) or
-        ($ps_b64 and $ps_enc and $ps_xor)
+        filesize < 2MB and all of them
 }
 
 private rule JCAlg1: Jeremy Collake {
