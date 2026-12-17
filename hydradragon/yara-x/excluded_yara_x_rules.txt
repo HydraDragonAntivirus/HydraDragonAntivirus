@@ -447,3 +447,5 @@ CarbonOrchestrator_v3_79_
 CarbonOrchestrator_v3_71_
 backdoor_win_andardoor
 win_danabot_cdf38827
+Luckyware_TempFile_Detection
+Luckyware_Generic_Behavior

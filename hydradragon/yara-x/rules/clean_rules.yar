@@ -33,31 +33,6 @@ import "time"
 //        $temp_naming
 //}
 
-
-rule Luckyware_Generic_Behavior
-{
-    meta:
-        description = "Generic behavioral detection"
-        reference = "Luckyware_C2_Indicators, Luckyware_VCXPROJ_Infection"
-        severity = "Critical"
-
-    strings:
-        $s1 = "powershell" nocase
-        $s2 = "-WindowStyle Hidden" nocase
-        $s3 = "iwr -Uri" nocase
-        $s4 = "cmd.exe /b /c" nocase
-        $s5 = "cmd.exe /c /b" nocase
-        // Yeni VBScript varyantı
-        $s6 = "cscript //nologo" nocase
-        $s7 = "-ExecutionPolicy Bypass" nocase
-        $s8 = "WScript.Shell" nocase
-
-    condition:
-        ($s1 and $s2) or $s3 or $s4 or $s5 or
-        ($s6 and ($s7 or $s8)) or
-        ($s1 and $s7)
-}
-
 rule Luckyware_VCXPROJ_VBScript_Injection
 {
     meta:
