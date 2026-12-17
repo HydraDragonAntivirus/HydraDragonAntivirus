@@ -938,10 +938,7 @@ impl Default for FirewallSettings {
         // would whitelist any unrelated binary of the same name).
         for name in ["edrsvc.exe", "edrgui.exe", "edrcon.exe"] {
             app_decisions.insert(
-                format!(
-                    "c:\\program files\\hydradragonantivirus\\openedr\\{}",
-                    name
-                ),
+                format!("c:\\program files\\hydradragonantivirus\\openedr\\{}", name),
                 "Allow".to_string(),
             );
             app_decisions.insert(name.to_string(), "Allow".to_string());
@@ -952,10 +949,7 @@ impl Default for FirewallSettings {
             "sanctum\\appdata\\sanctum_ppl_runner.exe",
         ] {
             app_decisions.insert(
-                format!(
-                    "c:\\program files\\hydradragonantivirus\\openedr\\{}",
-                    rel
-                ),
+                format!("c:\\program files\\hydradragonantivirus\\openedr\\{}", rel),
                 "Allow".to_string(),
             );
         }
@@ -972,12 +966,10 @@ impl Default for FirewallSettings {
                             continue;
                         }
                         if let Some(path) = entry.path().to_str() {
-                            app_decisions
-                                .insert(path.to_lowercase(), "Allow".to_string());
+                            app_decisions.insert(path.to_lowercase(), "Allow".to_string());
                         }
                         if let Some(name) = entry.file_name().to_str() {
-                            app_decisions
-                                .insert(name.to_lowercase(), "Allow".to_string());
+                            app_decisions.insert(name.to_lowercase(), "Allow".to_string());
                         }
                     }
                 }
@@ -1786,9 +1778,7 @@ impl AppManager {
             "Block" | "block" | "quarantine" => Some(AppDecision::Block),
             _ => None,
         };
-        let hex_ok = |h: &str| {
-            h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-        };
+        let hex_ok = |h: &str| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit());
         (dec, hash.filter(|h| hex_ok(h)).map(|h| h.to_lowercase()))
     }
 
@@ -1803,8 +1793,7 @@ impl AppManager {
         let mut try_load_file = |path: &PathBuf| {
             if let Ok(content) = fs::read_to_string(path) {
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(decisions_obj) =
-                        v.get("app_decisions").and_then(|d| d.as_object())
+                    if let Some(decisions_obj) = v.get("app_decisions").and_then(|d| d.as_object())
                     {
                         for (app_key, dec_val) in decisions_obj {
                             if let Some(act) = dec_val.as_str() {
@@ -1874,7 +1863,6 @@ impl AppManager {
 #[derive(Clone)]
 pub struct TransparentNatTable {
     inner: Arc<std::sync::RwLock<HashMap<u16, (IpAddr, u16, IpAddr)>>>,
-
 }
 
 impl TransparentNatTable {
