@@ -715,7 +715,11 @@ pub struct DevirtBody {
 /// one symbolically, recompiles the verified ones into a `.devirt` section and patches
 /// their call sites. The rebuilt PE opens as a new document; the lifter's report
 /// (coverage, bailout reasons, patched sites) comes back with it as `devirt`.
-pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<DevirtBody>) -> Response {  // budget controls
+pub async fn handle_devirt(
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<DevirtBody>,
+) -> Response {
+    // budget controls
     let Some((name, data)) = doc(&b.token) else {
         return err(
             StatusCode::NOT_FOUND,
@@ -753,8 +757,8 @@ pub async fn handle_devirt(State(app): State<Arc<AppState>>, Json(b): Json<Devir
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> DevirtOut {
                 use hydradragonunicorn::unpacker::vm_devirt::devirtualize_pe_bytes;
-                let (rebuilt, report) =
-                    devirtualize_pe_bytes(&data, cfg).map_err(|e| format!("devirtualization failed: {e}"))?;
+                let (rebuilt, report) = devirtualize_pe_bytes(&data, cfg)
+                    .map_err(|e| format!("devirtualization failed: {e}"))?;
                 let mut report = serde_json::to_value(&report).map_err(|e| e.to_string())?;
                 if let serde_json::Value::Object(map) = &mut report {
                     map.insert("budget".into(), serde_json::json!(budget_in_thread));

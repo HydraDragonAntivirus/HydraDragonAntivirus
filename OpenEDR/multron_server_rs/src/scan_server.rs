@@ -3106,7 +3106,10 @@ pub fn apply_fake_ms_unsigned(
     let Some(company) = pe.version_info.get("companyname") else {
         return;
     };
-    if !company.to_ascii_lowercase().contains("microsoft corporation") {
+    if !company
+        .to_ascii_lowercase()
+        .contains("microsoft corporation")
+    {
         return;
     }
     if trace.step("server:ti_review_check", |_| {
@@ -5606,7 +5609,12 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn sample_pe_report(is_dll: bool, import_count: usize, has_signature: bool, company: Option<&str>) -> crate::analyzer::FileReport {
+    fn sample_pe_report(
+        is_dll: bool,
+        import_count: usize,
+        has_signature: bool,
+        company: Option<&str>,
+    ) -> crate::analyzer::FileReport {
         let mut version_info = BTreeMap::new();
         if let Some(c) = company {
             version_info.insert("companyname".to_string(), c.to_string());
@@ -5712,7 +5720,11 @@ mod tests {
         let rep = sample_pe_report(false, 12, false, Some("Microsoft Corporation"));
 
         let mut pc = sample_result("unknown");
-        crate::engine_adapter::mark_possible_clean(&mut pc, "Smart whitelist".into(), "smart_whitelist/tlsh");
+        crate::engine_adapter::mark_possible_clean(
+            &mut pc,
+            "Smart whitelist".into(),
+            "smart_whitelist/tlsh",
+        );
         apply_fake_ms_unsigned(&ti, Some(&rep), &trace, &mut pc);
         assert_eq!(pc.verdict, "possible_clean");
         assert_eq!(pc.threat, None);
