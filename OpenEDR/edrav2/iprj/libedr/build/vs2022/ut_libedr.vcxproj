@@ -37,6 +37,7 @@
     <ClCompile Include="..\..\test\test_outputfilter.cpp" />
     <ClCompile Include="..\..\test\test_policy_v1.cpp" />
     <ClCompile Include="..\..\test\test_policy_v2.cpp" />
+    <ClCompile Include="..\..\test\test_ransomware_engine.cpp" />
     <ClCompile Include="..\..\test\test_signctx.cpp" />
   </ItemGroup>
   <ItemGroup>

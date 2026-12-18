@@ -985,6 +985,22 @@ Variant FileDataProvider::getFileInfo(Variant vParams)
 		}, true));
 	}
 
+	// Header magic bytes (first 32 bytes, lowercase hex) - lazy, mirrors Elastic file.Ext.header_bytes.
+	{
+		auto pThis = getPtrFromThis(this);
+		vFile.put("headerBytes", variant::createLambdaProxy([pThis, vParams]()->Variant
+		{
+			return pThis->getFileHeaderHex(vParams, 32);
+		}, true));
+	}
+
+	// ADS-stripped lowercase extension and Office lock-file marker.
+	{
+		std::wstring wsPath = vFile.get("uniquePath", L"");
+		vFile.put("cleanExtension", extractCleanExtension(wsPath));
+		vFile.put("isOfficeLockFile", isOfficeLockPath(wsPath));
+	}
+
 	// Volume information can dynamically change
 	Variant vVolume = vParams.has("volume") ? 
 		enrichVolumeInfo(vParams["volume"]) : 
@@ -1252,6 +1268,73 @@ Variant FileDataProvider::enrichAsciiTextInfo(Variant vFile)
 	}
 	return vFile;
 	TRACE_END("Fail to enrich ascii text info")
+}
+
+std::string FileDataProvider::getFileHeaderHex(Variant vParams, size_t nMaxBytes)
+{
+	TRACE_BEGIN
+	if (nMaxBytes == 0)
+		return {};
+	auto vFileInfo = getFileInfoByParams(vParams);
+	auto vFile = vFileInfo["data"];
+	if (vFile.has("deleted"))
+		return {};
+
+	auto vCtx = vParams.get("@ctx", vFileInfo["ctx"]);
+	if (vCtx.has("headerBytes"))
+		return std::string(vCtx["headerBytes"]);
+
+	auto pStream = getFileStream(vParams);
+	if (pStream == nullptr)
+		return {};
+
+	std::vector<uint8_t> buf(nMaxBytes);
+	const size_t nRead = pStream->read(buf.data(), buf.size());
+	if (nRead == 0)
+		return {};
+
+	static constexpr char c_sHex[] = "0123456789abcdef";
+	std::string sHex;
+	sHex.reserve(nRead * 2);
+	for (size_t i = 0; i < nRead; ++i)
+	{
+		sHex.push_back(c_sHex[(buf[i] >> 4) & 0x0F]);
+		sHex.push_back(c_sHex[buf[i] & 0x0F]);
+	}
+	vCtx.put("headerBytes", sHex);
+	return sHex;
+	TRACE_END("Fail to read file header bytes")
+}
+
+std::string FileDataProvider::extractCleanExtension(const std::wstring& sPath)
+{
+	if (sPath.empty())
+		return {};
+	size_t nStart = 0;
+	if (sPath.size() >= 2 && iswalpha(sPath[0]) && sPath[1] == L':')
+		nStart = 2;
+	const size_t nColon = sPath.find(L':', nStart);
+	std::wstring sClean = (nColon == std::wstring::npos) ? sPath : sPath.substr(0, nColon);
+	const size_t nSlash = sClean.find_last_of(L"\\/");
+	std::wstring sBase = (nSlash == std::wstring::npos) ? sClean : sClean.substr(nSlash + 1);
+	const size_t nDot = sBase.find_last_of(L'.');
+	if (nDot == std::wstring::npos || nDot + 1 >= sBase.size())
+		return {};
+	std::string sExt;
+	sExt.reserve(sBase.size() - nDot - 1);
+	for (size_t i = nDot + 1; i < sBase.size(); ++i)
+		sExt.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(sBase[i] & 0xFF))));
+	return sExt;
+}
+
+bool FileDataProvider::isOfficeLockPath(const std::wstring& sPath)
+{
+	if (sPath.empty())
+		return false;
+	const size_t nSlash = sPath.find_last_of(L"\\/");
+	std::wstring sBase = (nSlash == std::wstring::npos) ? sPath : sPath.substr(nSlash + 1);
+	return (sBase.size() >= 2 && sBase[0] == L'~' && sBase[1] == L'$') ||
+		(sBase.size() >= 7 && _wcsnicmp(sBase.c_str(), L".~lock.", 7) == 0);
 }
 
 //

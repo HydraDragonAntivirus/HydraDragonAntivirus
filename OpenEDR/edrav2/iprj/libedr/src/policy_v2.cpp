@@ -30,6 +30,7 @@ constexpr char c_sCreateEvent[] = "createEvent";
 constexpr char c_sDiscard[] = "discard";
 constexpr char c_sDebug[] = "debug";
 constexpr char c_sDistinctCounter[] = "distinctCounter";
+constexpr char c_sSequence[] = "sequence";
 
 constexpr char c_sOperationMarker[] = "$operation";
 
@@ -48,6 +49,7 @@ const char* getDirectiveString(Directive directive)
 		case Directive::Discard: return c_sDiscard;
 		case Directive::Debug: return c_sDebug;
 		case Directive::DistinctCounter: return c_sDistinctCounter;
+		case Directive::Sequence: return c_sSequence;
 	}
 	error::InvalidArgument(SL, FMT("Directive <" << +(std::uint8_t)directive <<
 		"> has no text string")).throwException();
@@ -66,6 +68,7 @@ Directive getDirectiveFromString(std::string_view sDirective)
 	if (sDirective == c_sDiscard) return Directive::Discard;
 	if (sDirective == c_sDebug) return Directive::Debug;
 	if (sDirective == c_sDistinctCounter) return Directive::DistinctCounter;
+	if (sDirective == c_sSequence) return Directive::Sequence;
 	error::InvalidArgument(SL, FMT("Unknown directive <" << sDirective << ">")).throwException();
 }
 
@@ -496,6 +499,97 @@ public:
 		});
 		return Sequence({ vCodeLine });
 		TRACE_END("Failed to compile <distinctCounter> directive");
+	}
+};
+
+//
+// Ordered multi-step sequence directive (EQL sequence / maxspan / until).
+//
+class SequenceDirective : public IDirective
+{
+private:
+	std::string m_sBasketName;
+	Variant m_vKey;
+	Size m_nStep = 0;
+	Size m_nSteps = 2;
+	Size m_nMaxSpan = 0;
+	bool m_fUntil = false;
+	std::string m_sFlagDst;
+
+	static Variant wrapSeq(const Variant& v)
+	{
+		if (v.isSequenceLike())
+			return Dictionary({
+				{"$$proxy", "cachedObj"},
+				{"clsid", CLSID_MakeSequenceCtxCmd},
+				{"data", v}
+				});
+		return v;
+	}
+
+public:
+	SequenceDirective() {}
+	virtual ~SequenceDirective() {}
+
+	static DirectivePtr create()
+	{
+		return std::make_shared<SequenceDirective>();
+	}
+
+	void parse(const Variant& vData, Context& ctx) override
+	{
+		TRACE_BEGIN;
+		if (!vData.has("basket"))
+			error::CompileError(SL, ctx.location, "Missing <basket> field").throwException();
+		m_sBasketName = ctx.resolveValue(vData["basket"]);
+
+		if (!vData.has("key"))
+			error::CompileError(SL, ctx.location, "Missing <key> field").throwException();
+		m_vKey = ctx.resolveValue(vData["key"]);
+
+		m_nStep = vData.get("step", 0);
+		m_nSteps = vData.get("steps", 2);
+		m_nMaxSpan = vData.get("maxspan", 0);
+		m_fUntil = bool(vData.get("until", false));
+		m_sFlagDst = ctx.resolveValue(vData.get("flag", "@event.sequenceMatched"),
+			false /* fRuntime */);
+		TRACE_END("Failed to parse <sequence> directive");
+	}
+
+	Variant compile([[maybe_unused]] Context& ctx) const override
+	{
+		TRACE_BEGIN;
+		std::string sDst = m_sFlagDst;
+		if (sDst.rfind("@event.", 0) == 0)
+			sDst = "event." + sDst.substr(std::string("@event.").size());
+
+		Variant vCodeLine = Dictionary({
+			{"clsid", CLSID_CallCtxCmd},
+			{"command", Dictionary({
+				{"$$proxy", "cachedObj"},
+				{"clsid", CLSID_Command},
+				{"processor", "objects.contextService"},
+				{"command", "sequenceTrack"}
+				})},
+			{"ctxParams", Dictionary({
+				{"id", Dictionary({
+					{"$val", Dictionary({
+						{"$$proxy", "cachedCmd"},
+						{"processor", "objects.contextService"},
+						{"command", "getBasketId"},
+						{"params", Dictionary({ {"name", m_sBasketName} })}
+						})}
+					})},
+				{"key", wrapSeq(m_vKey)},
+				{"step", m_nStep},
+				{"steps", m_nSteps},
+				{"maxspan", m_nMaxSpan},
+				{"until", m_fUntil}
+				})},
+			{"$dst", sDst}
+			});
+		return Sequence({ vCodeLine });
+		TRACE_END("Failed to compile <sequence> directive");
 	}
 };
 
@@ -1040,6 +1134,7 @@ DirectivePtr createDirective(Directive directive)
 		case Directive::CreateEvent: return CreateEventDirective::create();
 		case Directive::Discard: return DiscardDirective::create();
 		case Directive::DistinctCounter: return DistinctCounterDirective::create();
+		case Directive::Sequence: return SequenceDirective::create();
 	}
 	error::OperationNotSupported(SL, FMT("Directive <" << getDirectiveString(directive) <<
 		"> is not supported")).throwException();
@@ -1063,7 +1158,8 @@ const std::vector<Directive> c_directiveList{
 	Directive::SaveContext,
 	Directive::CreateEvent,
 	Directive::Discard,
-	Directive::DistinctCounter
+	Directive::DistinctCounter,
+	Directive::Sequence
 };
 
 //
@@ -1125,6 +1221,13 @@ Variant RuleImpl::compile(Context& ctx)
 	if (pDistinctCounter != directives.end())
 	{
 		for (const auto& vCodeLine : Sequence(pDistinctCounter->second->compile(ctx)))
+			vResultCode.push_back(vCodeLine);
+	}
+
+	auto pSequence = directives.find(Directive::Sequence);
+	if (pSequence != directives.end())
+	{
+		for (const auto& vCodeLine : Sequence(pSequence->second->compile(ctx)))
 			vResultCode.push_back(vCodeLine);
 	}
 

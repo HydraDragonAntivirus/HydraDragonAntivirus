@@ -38,6 +38,10 @@ enum class Operation : std::uint8_t
 	Has = 15,			///< variant value has the specified path
 	NotHas = 16,		///< variant value has not the specified path
 	MakeDescriptor = 17,	///< making of an object descriptor
+	Regex = 18,			///< case-insensitive ECMAScript regex search
+	NotRegex = 19,		///< negated case-insensitive ECMAScript regex search
+	HeaderMatch = 20,	///< hex prefix match against file header magic bytes
+	NotHeaderMatch = 21,	///< negated hex prefix match against file header magic bytes
 	Unknown = UINT8_MAX
 };
 

@@ -10,6 +10,7 @@
 #include "eventenricher.h"
 #include "detectionnotifier.h"
 #include "openedr_static_runtime.h"
+#include "ransomware_engine.h"
 #include <libcore/inc/zerotrust.hpp>
 #include <fstream>
 #include <sstream>
@@ -7635,13 +7636,127 @@ void EventEnricher::put(const Variant& vEventRef)
 				}
 			} catch (...) {}
 		}
+		const bool fIsCanaryTarget = !sRawFilePathUtf8.empty() &&
+			edr::RansomwareEngine::instance().isCanaryPath(sRawFilePathUtf8);
 		auto tStc_stShadow = std::chrono::steady_clock::now();
-		recordShadowBackupImpl(nShieldPid, eEventType, vEvent,
-			&wsRawFilePath, &wsRawRenameTarget, &wsRawBackupPath,
-			nRawCreationStatus, fHasRawFileSnapshot);
+		if (!fIsCanaryTarget)
+		{
+			recordShadowBackupImpl(nShieldPid, eEventType, vEvent,
+				&wsRawFilePath, &wsRawRenameTarget, &wsRawBackupPath,
+				nRawCreationStatus, fHasRawFileSnapshot);
+		}
 		lagScope.mark(c_stShadow, tStc_stShadow);
 
+		// Native ransomware scoring, canary, header/entropy mismatch, path history,
+		// ransom-note, trend, and parent-child score propagation engine.
+		auto& ransomEngine = edr::RansomwareEngine::instance();
+		if (eEventType == Event::LLE_PROCESS_CREATE)
+		{
+			const int64_t nChildPid = getByPath(vEvent, "childProcess.pid", int64_t(0));
+			if (nShieldPid > 0 && nChildPid > 0)
+				ransomEngine.registerParentChild(nShieldPid, nChildPid);
+		}
+		else if (eEventType == Event::LLE_PROCESS_DELETE)
+		{
+			if (nShieldPid > 0)
+				ransomEngine.removeProcessData(nShieldPid);
+		}
+		else
+		{
+			edr::FileOp eRansomOp = edr::FileOp::Unknown;
+			switch (eEventType)
+			{
+				case Event::LLE_FILE_CREATE: eRansomOp = edr::FileOp::Create; break;
+				case Event::LLE_FILE_DATA_WRITE_FULL:
+				case Event::LLE_FILE_MAP_WRITE: eRansomOp = edr::FileOp::Overwrite; break;
+				case Event::LLE_FILE_DATA_CHANGE: eRansomOp = edr::FileOp::Modify; break;
+				case Event::LLE_FILE_RENAME: eRansomOp = edr::FileOp::Rename; break;
+				case Event::LLE_FILE_DELETE: eRansomOp = edr::FileOp::Delete; break;
+				case Event::LLE_FILE_DATA_READ_FULL:
+				case Event::LLE_FILE_MAP_READ: eRansomOp = edr::FileOp::Open; break;
+				default: break;
+			}
+
+			if (eRansomOp != edr::FileOp::Unknown && nShieldPid > 0 && !sRawFilePathUtf8.empty())
+			{
+				edr::RansomwareFileEvent rfEv;
+				rfEv.pid = nShieldPid;
+				rfEv.parentPid = getByPath(vProcess, "parent.pid", int64_t(0));
+				rfEv.timestampMs = static_cast<uint64_t>(vEvent.get("tickTime", int64_t(0)));
+				rfEv.op = eRansomOp;
+				rfEv.filePath = (eRansomOp == edr::FileOp::Rename && !wsRawRenameTarget.empty())
+					? Narrow(wsRawRenameTarget) : sRawFilePathUtf8;
+				if (eRansomOp == edr::FileOp::Rename)
+					rfEv.previousPath = sRawFilePathUtf8;
+				rfEv.isSmbPath = edr::isSmbOrUncPath(rfEv.filePath);
+
+				if (vEvent.has("owlyEntropy"))
+				{
+					double dEnt = double(vEvent.get("owlyEntropy", 0.0));
+					if (dEnt > 8.0)
+						dEnt /= static_cast<double>(1ull << 24);
+					rfEv.entropy = dEnt;
+				}
+				else if (vEvent.has("entropy"))
+				{
+					rfEv.entropy = double(vEvent.get("entropy", -1.0));
+				}
+
+				if (eRansomOp != edr::FileOp::Delete && eRansomOp != edr::FileOp::Open)
+				{
+					const std::wstring& wsHeaderPath =
+						(eRansomOp == edr::FileOp::Rename && !wsRawRenameTarget.empty())
+						? wsRawRenameTarget : wsRawFilePath;
+					rfEv.headerHex = edr::readFileHeaderHex(wsHeaderPath, 32);
+				}
+
+				const auto alert = ransomEngine.evaluateFileEvent(rfEv);
+				if (alert.triggered)
+				{
+					vEvent.put("ransomwareScore", alert.totalScore);
+					vEvent.put("ransomwareOwnScore", alert.ownScore);
+					vEvent.put("ransomwareChildScore", alert.childScore);
+					vEvent.put("ransomwareTrendScore", alert.trendScore);
+					vEvent.put("ransomwareCanaryAlert", alert.canaryAlert);
+					vEvent.put("ransomwareDiagnostic", alert.isDiagnostic);
+					vEvent.put("responseAction", alert.recommendedAction);
+					vEvent.put("rollback", !alert.isDiagnostic);
+
+					Sequence vChildSeq;
+					for (const auto& c : alert.childProcesses)
+						vChildSeq.push_back(Dictionary({ { "pid", c.pid }, { "score", c.score } }));
+					if (!vChildSeq.isEmpty())
+						vEvent.put("childProcesses", vChildSeq);
+
+					Dictionary vBreakdown;
+					for (const auto& [k, v] : alert.scoreBreakdown)
+						vBreakdown.put(k, v);
+					if (!vBreakdown.isEmpty())
+						vEvent.put("scoreBreakdown", vBreakdown);
+
+					Dictionary vSummary;
+					for (const auto& [k, v] : alert.eventsSummary)
+						vSummary.put(k, static_cast<uint64_t>(v));
+					vEvent.put("eventsSummary", vSummary);
+
+					if (!alert.canaryPath.empty())
+						vEvent.put("canaryPath", alert.canaryPath);
+					if (!alert.ransomNoteFile.empty())
+						vEvent.put("ransomNoteFile", alert.ransomNoteFile);
+
+					if (!alert.isDiagnostic)
+					{
+						vEvent.put("baseType", int64_t(1000008));
+						vEvent.put("threatName", alert.canaryAlert
+							? "Behavior.Win32.Ransomware.CanaryTamper"
+							: "Behavior.Win32.Ransomware.ScoreThreshold");
+					}
+				}
+			}
+		}
+
 		// If policy generated any detection/threat event, execute universal remediation (file rollback + terminate + quarantine)
+		// Honors standardized responseAction ("alert_only" / "kill_process" / "kill_tree" / "kill_and_rollback") and rollback flag.
 		const int64_t nBaseType = vEvent.get("baseType", int64_t(0));
 		if (nBaseType >= 1000000 || vEvent.has("threat"))
 		{
@@ -7653,6 +7768,8 @@ void EventEnricher::put(const Variant& vEventRef)
 			}
 			catch (...) {}
 			std::string sThreatName = vEvent.has("threatName") ? std::string(vEvent.get("threatName")) : ("THREAT_BASE_TYPE_" + std::to_string(nBaseType));
+			const std::string sResponseAction = vEvent.has("responseAction") ? std::string(vEvent.get("responseAction")) : "kill_and_rollback";
+			const bool fShouldRollback = bool(vEvent.get("rollback", true));
 			// Capture-on-alert thread stacks (hooksuz/ETWsiz, Process-Hacker style).
 			// Attached to the event, flows into training JSON via whole-event serialize.
 			if (nShieldPid > 0 && nShieldPid < 0xFFFFFFFF && IsThreadStackCaptureEnabled())
@@ -7667,8 +7784,11 @@ void EventEnricher::put(const Variant& vEventRef)
 			}
 			// Paused protection keeps samples alive for training runs:
 			// remediation/rollback skipped, capture + recording continue.
-			if (!DetectionNotifier::isProtectionPaused())
-				handleThreatRemediation(nShieldPid, sImage, sThreatName);
+			if (!DetectionNotifier::isProtectionPaused() && sResponseAction != "alert_only")
+			{
+				if (fShouldRollback)
+					handleThreatRemediation(nShieldPid, sImage, sThreatName);
+			}
 		}
 	}
 	catch (...)

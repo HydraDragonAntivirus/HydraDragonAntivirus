@@ -39,6 +39,10 @@ constexpr char c_sExtract[] = "extract";
 constexpr char c_sHas[] = "has";
 constexpr char c_sNotHas[] = "!has";
 constexpr char c_sMakeDescriptor[] = "makeDescriptor";
+constexpr char c_sRegex[] = "regex";
+constexpr char c_sNotRegex[] = "!regex";
+constexpr char c_sHeaderMatch[] = "headerMatch";
+constexpr char c_sNotHeaderMatch[] = "!headerMatch";
 
 //
 //
@@ -65,6 +69,10 @@ const char* getOperationString(Operation operation)
 		case Operation::Has: return c_sHas;
 		case Operation::NotHas: return c_sNotHas;
 		case Operation::MakeDescriptor: return c_sMakeDescriptor;
+		case Operation::Regex: return c_sRegex;
+		case Operation::NotRegex: return c_sNotRegex;
+		case Operation::HeaderMatch: return c_sHeaderMatch;
+		case Operation::NotHeaderMatch: return c_sNotHeaderMatch;
 	}
 	error::InvalidArgument(SL, FMT("Operation <" << +(std::uint8_t)operation << 
 		"> has no text string")).throwException();
@@ -93,6 +101,10 @@ Operation getOperationFromString(std::string_view sOperation)
 	if (sOperation == c_sHas) return Operation::Has;
 	if (sOperation == c_sNotHas) return Operation::NotHas;
 	if (sOperation == c_sMakeDescriptor) return Operation::MakeDescriptor;
+	if (sOperation == c_sRegex) return Operation::Regex;
+	if (sOperation == c_sNotRegex) return Operation::NotRegex;
+	if (sOperation == c_sHeaderMatch) return Operation::HeaderMatch;
+	if (sOperation == c_sNotHeaderMatch) return Operation::NotHeaderMatch;
 	error::InvalidArgument(SL, FMT("Unknown operation <" << sOperation << ">")).throwException();
 }
 
@@ -602,6 +614,82 @@ public:
 //
 //
 //
+class RawPatternOperation : public CtxOperation
+{
+protected:
+	Variant m_vPattern;
+
+public:
+	RawPatternOperation(Operation op, std::string_view sCtxOp)
+		: CtxOperation(op, sCtxOp, 1) {}
+
+	Variant compile(Context& ctx) const override
+	{
+		return Dictionary({
+			{"$$proxy", "cachedObj"},
+			{"clsid", CLSID_VariantCtxCmd},
+			{"operation", m_sCtxOperation},
+			{"pattern", m_vPattern},
+			{"args", compileArgs(ctx)}
+			});
+	}
+};
+
+class RegexOp : public RawPatternOperation
+{
+public:
+	RegexOp() : RawPatternOperation(Operation::Regex, "regex") {}
+	static OperationPtr create(Variant vArgs, Variant vPattern)
+	{
+		auto pObj = createObject<RegexOp>();
+		pObj->initArgs(vArgs);
+		pObj->m_vPattern = vPattern;
+		return pObj;
+	}
+};
+
+class NotRegexOp : public RawPatternOperation
+{
+public:
+	NotRegexOp() : RawPatternOperation(Operation::NotRegex, "!regex") {}
+	static OperationPtr create(Variant vArgs, Variant vPattern)
+	{
+		auto pObj = createObject<NotRegexOp>();
+		pObj->initArgs(vArgs);
+		pObj->m_vPattern = vPattern;
+		return pObj;
+	}
+};
+
+class HeaderMatchOp : public RawPatternOperation
+{
+public:
+	HeaderMatchOp() : RawPatternOperation(Operation::HeaderMatch, "headerMatch") {}
+	static OperationPtr create(Variant vArgs, Variant vPattern)
+	{
+		auto pObj = createObject<HeaderMatchOp>();
+		pObj->initArgs(vArgs);
+		pObj->m_vPattern = vPattern;
+		return pObj;
+	}
+};
+
+class NotHeaderMatchOp : public RawPatternOperation
+{
+public:
+	NotHeaderMatchOp() : RawPatternOperation(Operation::NotHeaderMatch, "!headerMatch") {}
+	static OperationPtr create(Variant vArgs, Variant vPattern)
+	{
+		auto pObj = createObject<NotHeaderMatchOp>();
+		pObj->initArgs(vArgs);
+		pObj->m_vPattern = vPattern;
+		return pObj;
+	}
+};
+
+//
+//
+//
 class Contain : public CtxOperation
 {
 private:
@@ -913,6 +1001,22 @@ OperationPtr createOperation(Operation operation, Variant vParams, Context& ctx)
 				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
 		case Operation::NotIMatch:
 			return operation::NotIMatch::create(ctx.resolveValue(vParams["args"]),
+				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
+		case Operation::Regex:
+			return operation::RegexOp::create(
+				ctx.resolveValue(vParams["args"]),
+				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
+		case Operation::NotRegex:
+			return operation::NotRegexOp::create(
+				ctx.resolveValue(vParams["args"]),
+				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
+		case Operation::HeaderMatch:
+			return operation::HeaderMatchOp::create(
+				ctx.resolveValue(vParams["args"]),
+				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
+		case Operation::NotHeaderMatch:
+			return operation::NotHeaderMatchOp::create(
+				ctx.resolveValue(vParams["args"]),
 				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
 		case Operation::Contain:
 			return operation::Contain::create(ctx.resolveValue(vParams["args"]),

@@ -36,6 +36,7 @@ enum class Directive : std::uint8_t
 	Discard = 6,
 	Debug = 7,
 	DistinctCounter = 8,
+	Sequence = 9,
 };
 
 ///

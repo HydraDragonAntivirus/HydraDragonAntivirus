@@ -12,6 +12,7 @@
 #include "detectionnotifier.h"
 #include "eventenricher.h"
 #include "openedr_static_runtime.h"
+#include "ransomware_engine.h"
 
 #include <libcore/inc/kstack_resolve.hpp>
 #include <libcore/inc/zerotrust.hpp>
@@ -4452,6 +4453,34 @@ void startSigmaScanTimer(unsigned nIntervalMs)
 	catch (...)
 	{
 		s_started.store(false);
+	}
+}
+
+size_t startCanaryProtection()
+{
+	try
+	{
+		const size_t nCount = edr::RansomwareEngine::instance().deployDefaultCanaries();
+		LOGLVL(Info, FMT("detnotif: Canary protection deployed " << nCount << " decoy file(s)"));
+		return nCount;
+	}
+	catch (...)
+	{
+		return 0;
+	}
+}
+
+size_t stopCanaryProtection()
+{
+	try
+	{
+		const size_t nRemoved = edr::RansomwareEngine::instance().cleanupCanaries();
+		LOGLVL(Info, FMT("detnotif: Canary protection removed " << nRemoved << " decoy file(s)"));
+		return nRemoved;
+	}
+	catch (...)
+	{
+		return 0;
 	}
 }
 

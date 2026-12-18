@@ -47,6 +47,10 @@ enum class Operation : std::uint8_t
 	Clone = 23,				///< clone variant. Has optional parameter "resolve", default is false
 	LogWarning = 24,		///< log some message as warning
 	LogInfo = 25,			///< log some message as information
+	Regex = 26,				///< ECMAScript regex search (case-insensitive)
+	NotRegex = 27,			///< negated ECMAScript regex search
+	HeaderMatch = 28,		///< hex prefix match for file header magic bytes
+	NotHeaderMatch = 29,	///< negated hex prefix match for file header magic bytes
 	//Print = 17,				///< print each elements of args
 
 	/// load Json from file which name is specified in "path".

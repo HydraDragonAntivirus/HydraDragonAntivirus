@@ -1237,3 +1237,82 @@ TEST_CASE("policy.CompileError")
 		}
 	}
 }
+
+TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
+{
+	auto pCtxSvc = createObject<ContextService>();
+	Variant vCfg = Dictionary({
+		{"basket", "testSeq"},
+		{"key", 1234},
+		{"step", 0},
+		{"steps", 2},
+		{"maxspan", 5000},
+		{"until", false}
+		});
+	auto pCmd = queryInterface<ICommandProcessor>(pCtxSvc);
+	// Out-of-order step 1 before step 0 must not match
+	Variant vStep1 = vCfg.clone();
+	vStep1.put("step", 1);
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == false);
+	// Step 0 starts sequence
+	CHECK(bool(pCmd->execute("sequenceTrack", vCfg)) == false);
+	// Step 1 within maxspan completes sequence
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == true);
+	// Reset via until clears active sequence
+	CHECK(bool(pCmd->execute("sequenceTrack", vCfg)) == false);
+	Variant vReset = vCfg.clone();
+	vReset.put("until", true);
+	CHECK(bool(pCmd->execute("sequenceTrack", vReset)) == false);
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == false);
+
+	// Policy compiler accepts regex, !regex, headerMatch, !headerMatch and sequence directive
+	const std::string sPolicy = R"json({
+		"version": 2,
+		"name": "utSeqRegex",
+		"group": "patternsMatching",
+		"patterns": {
+			"TEST_SEQ_REGEX": [
+				{
+					"eventType": "LLE_FILE_CREATE",
+					"rule": {
+						"sequence": {
+							"basket": "ransomSeq",
+							"key": "@event.process.pid",
+							"step": 0,
+							"steps": 2,
+							"maxspan": 5000,
+							"flag": "@event.seqHit"
+						},
+						"condition": {
+							"$operation": "and",
+							"args": [
+								{
+									"$operation": "regex",
+									"pattern": "(how_to_restore|decrypt).*\\.txt$",
+									"args": [ "@event.file.path" ]
+								},
+								{
+									"$operation": "!regex",
+									"pattern": "\\\\safe\\\\",
+									"args": [ "@event.file.path" ]
+								},
+								{
+									"$operation": "headerMatch",
+									"pattern": [ "25504446", "504b0304" ],
+									"args": [ "@event.file.headerBytes" ]
+								},
+								{
+									"$operation": "!headerMatch",
+									"pattern": "4d5a",
+									"args": [ "@event.file.headerBytes" ]
+								}
+							]
+						}
+					}
+				}
+			]
+		}
+	})json";
+	auto pCompiler = createObject<edr::policy::PolicyCompiler>();
+	REQUIRE_NOTHROW(pCompiler->compile(sPolicy));
+}

@@ -5431,6 +5431,8 @@
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.childProcess.imageFile.abstractPath" },
+							{ "name": "responseAction", "value": "kill_tree" },
+							{ "name": "rollback", "value": true },
 							{ "name": "should_trust_viruskov_cloud", "value": false },
 							{ "name": "should_trust_comodo_fls_cloud", "value": false }
 						]
@@ -5466,6 +5468,8 @@
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.childProcess.imageFile.rawPath" },
+							{ "name": "responseAction", "value": "kill_tree" },
+							{ "name": "rollback", "value": true },
 							{ "name": "should_trust_viruskov_cloud", "value": false },
 							{ "name": "should_trust_comodo_fls_cloud", "value": false }
 						]
@@ -5810,83 +5814,6 @@
 					}
 				}
 			},
-			// Step 2f: File Rename -> trigger Candidate
-			{
-				"eventType": "LLE_FILE_RENAME",
-				"rule": {
-					"condition": {
-						"$operation": "!imatch",
-						"pattern": "@const.ransomSystemExclusions",
-						"args": [ "@event.file.path" ]
-					},
-					"createEvent": {
-						"eventType": "MLE_RANSOM_CANDIDATE",
-						"destination": "IN",
-						"clone": false,
-						"data": [
-							{ "name": "baseType", "value": "@const.ransomBehaviorEventBaseType.MLE_RANSOM_BEHAVIOR" },
-							{ "name": "process", "value": "@event.process" },
-							{ "name": "processes", "value": "@event.processes" },
-							{ "name": "destination", "value": "@event.file" },
-							{ "name": "time", "value": "@event.time" },
-							{ "name": "tickTime", "value": "@event.tickTime" },
-							{ "name": "quarantineTarget", "value": "@event.file.path" }
-						]
-					}
-				}
-			},
-
-			// Step 2g: File Delete -> trigger Candidate
-			{
-				"eventType": "LLE_FILE_DELETE",
-				"rule": {
-					"condition": {
-						"$operation": "!imatch",
-						"pattern": "@const.ransomSystemExclusions",
-						"args": [ "@event.file.path" ]
-					},
-					"createEvent": {
-						"eventType": "MLE_RANSOM_CANDIDATE",
-						"destination": "IN",
-						"clone": false,
-						"data": [
-							{ "name": "baseType", "value": "@const.ransomBehaviorEventBaseType.MLE_RANSOM_BEHAVIOR" },
-							{ "name": "process", "value": "@event.process" },
-							{ "name": "processes", "value": "@event.processes" },
-							{ "name": "destination", "value": "@event.file" },
-							{ "name": "time", "value": "@event.time" },
-							{ "name": "tickTime", "value": "@event.tickTime" },
-							{ "name": "quarantineTarget", "value": "@event.file.path" }
-						]
-					}
-				}
-			},
-
-			// Step 2h: Raw RF4* Events (RF4.8) -> trigger Candidate
-			{
-				"eventType": "RF4*",
-				"rule": {
-					"condition": {
-						"$operation": "!imatch",
-						"pattern": "@const.ransomSystemExclusions",
-						"args": [ "@event.file.path" ]
-					},
-					"createEvent": {
-						"eventType": "MLE_RANSOM_CANDIDATE",
-						"destination": "IN",
-						"clone": false,
-						"data": [
-							{ "name": "baseType", "value": "@const.ransomBehaviorEventBaseType.MLE_RANSOM_BEHAVIOR" },
-							{ "name": "process", "value": "@event.process" },
-							{ "name": "processes", "value": "@event.processes" },
-							{ "name": "destination", "value": "@event.file" },
-							{ "name": "time", "value": "@event.time" },
-							{ "name": "tickTime", "value": "@event.tickTime" },
-							{ "name": "quarantineTarget", "value": "@event.file.path" }
-						]
-					}
-				}
-			},
 
 			// Step 3: Forward candidate to evaluation
 			{
@@ -5913,9 +5840,11 @@
 			// NOTE: ptm v2 RuleImpl holds a single "condition" per rule (directives map).
 			// A duplicated "condition" key would silently drop the first filter, so the
 			// file-qualifying checks AND the threshold check must live in ONE "and".
-			// The entropy > 6.8 clause IS the text-like guard: plaintext .js/.txt sits
+			// The entropy > 6 clause IS the text-like guard: plaintext .js/.txt sits
 			// around 4-5, only binary/encrypted content (bozuk dosya) passes. That is why
 			// plain explorer copies of text .js must never reach the counter.
+			// Covers all fixed drives and SMB/UNC shares (not restricted to *\users\*);
+			// system paths, appdata, and Zone.Identifier remain excluded.
 			{
 				"eventType": "MLE_RANSOM_EVALUATE",
 				"rule": {
@@ -5938,11 +5867,6 @@
 							{
 								"$operation": "!imatch",
 								"pattern": "@const.ransomSystemExclusions",
-								"args": [ "@event.destination.path" ]
-							},
-							{
-								"$operation": "imatch",
-								"pattern": "*\\users\\*",
 								"args": [ "@event.destination.path" ]
 							},
 							{
@@ -6037,6 +5961,8 @@
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "responseAction", "value": "kill_and_rollback" },
+							{ "name": "rollback", "value": true },
 							{ "name": "should_trust_viruskov_cloud", "value": true },
 							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]
@@ -9777,6 +9703,8 @@
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
+							{ "name": "responseAction", "value": "kill_and_rollback" },
+							{ "name": "rollback", "value": true },
 							{ "name": "should_trust_viruskov_cloud", "value": true },
 							{ "name": "should_trust_comodo_fls_cloud", "value": true }
 						]

@@ -105,7 +105,20 @@ private:
 		std::unordered_map<Hash, std::list<DistinctValue>> mapKeys;
 	};
 
+	struct SequenceProgress
+	{
+		Size nextStep = 0;
+		Time startTime = 0;
+		Time expireTime = 0;
+	};
+
+	struct SequenceBasketState
+	{
+		std::unordered_map<Hash, SequenceProgress> mapKeys;
+	};
+
 	std::unordered_map<Size, DistinctCounterState> m_distinctCounters;
+	std::unordered_map<Size, SequenceBasketState> m_sequenceStates;
 
 	inline Hash getKeyId(Variant vParams);
 
@@ -127,6 +140,12 @@ private:
 	// is hardcoded to a specific detection.
 	//
 	Variant distinctCounter(Variant vParams);
+
+	//
+	// Ordered multi-step sequence tracker with maxspan & optional until reset.
+	// Mirrors Elastic EQL `sequence by <key> with maxspan=<ms> ... until <cond>`.
+	//
+	Variant sequenceTrack(Variant vParams);
 
 	Variant getStatistic();
 

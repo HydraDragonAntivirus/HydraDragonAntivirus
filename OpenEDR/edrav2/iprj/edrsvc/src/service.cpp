@@ -445,6 +445,7 @@ ErrorCode WinService::doShutdown(ErrorCode errCode)
 {
 	emitViruskovAgentSysop("AGENT_STOP", "edrsvc Windows service stopping",
 		"{\"phase\":\"service_shutdown\"}", true);
+	(void)cmd::stopCanaryProtection();
 	reportStatus(SERVICE_STOP_PENDING, 10000);
 	ErrorCode ec = Application::doShutdown(errCode);
 	reportStatus(SERVICE_STOPPED, 0, errCode);
@@ -855,6 +856,16 @@ Variant WinService::execute(Variant vCommand, Variant vParams)
 		}
 		cmd::startSigmaScanTimer(nInterval);
 		return Dictionary({ { "intervalMs", nInterval } });
+	}
+	else if (vCommand == "startCanaryProtection")
+	{
+		const size_t nCount = cmd::startCanaryProtection();
+		return Dictionary({ { "deployed", nCount } });
+	}
+	else if (vCommand == "stopCanaryProtection")
+	{
+		const size_t nRemoved = cmd::stopCanaryProtection();
+		return Dictionary({ { "removed", nRemoved } });
 	}
 
 	///

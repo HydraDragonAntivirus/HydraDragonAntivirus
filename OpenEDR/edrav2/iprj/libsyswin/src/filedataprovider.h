@@ -142,6 +142,9 @@ private:
 	// Returns false when the stream cannot be opened or the file is deleted.
 	bool isAsciiTextFile(Variant vParams);
 	Variant enrichAsciiTextInfo(Variant vFile);
+	std::string getFileHeaderHex(Variant vParams, size_t nMaxBytes = 32);
+	static std::string extractCleanExtension(const std::wstring& sPath);
+	static bool isOfficeLockPath(const std::wstring& sPath);
 
 	bool hasFileInfo(const FileId& sFileId);
 	Variant getFileInfoById(FileId sFileId);

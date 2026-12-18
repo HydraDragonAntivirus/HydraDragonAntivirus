@@ -37,6 +37,7 @@
     <ClInclude Include="..\..\src\policyoperation.h" />
     <ClInclude Include="..\..\src\policy_v1.h" />
     <ClInclude Include="..\..\src\policy_v2.h" />
+    <ClInclude Include="..\..\src\ransomware_engine.h" />
     <ClInclude Include="..\..\src\signcontext.h" />
   </ItemGroup>
   <ItemGroup>
@@ -57,6 +58,7 @@
     <ClCompile Include="..\..\src\policyoperation.cpp" />
     <ClCompile Include="..\..\src\policy_v1.cpp" />
     <ClCompile Include="..\..\src\policy_v2.cpp" />
+    <ClCompile Include="..\..\src\ransomware_engine.cpp" />
     <ClCompile Include="..\..\src\signcontext.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">

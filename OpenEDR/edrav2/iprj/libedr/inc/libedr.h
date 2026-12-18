@@ -43,6 +43,13 @@ std::string runSigmaEventScan();
 /// process, so there is no external artifact to remove or tamper with, and it
 /// waits for the engine before its first run.
 void startSigmaScanTimer(unsigned nIntervalMs);
+
+/// Deploys ransomware decoy/canary files in user profiles and fixed drive roots.
+/// Returns the number of canary files deployed or registered.
+size_t startCanaryProtection();
+
+/// Removes canary files deployed by startCanaryProtection().
+size_t stopCanaryProtection();
 } // namespace cmd
 
 // Declaration of linking dependences (statical libraries)

@@ -538,6 +538,73 @@ Variant ContextService::distinctCounter(Variant vParams)
 }
 
 //
+// Ordered sequence tracker with maxspan and optional until reset.
+//
+Variant ContextService::sequenceTrack(Variant vParams)
+{
+	TRACE_BEGIN;
+	Size nBasketId = vParams.has("id") ? (Size)vParams["id"] : getBasketId(vParams.get("name", ""));
+	Hash nKeyId = getKeyId(vParams["key"]);
+	Size nStep = vParams.get("step", 0);
+	Size nSteps = vParams.get("steps", 2);
+	Time nMaxSpan = Time(vParams.get("maxspan", 0));
+	bool fUntil = bool(vParams.get("until", false));
+
+	if (nSteps == 0)
+		return false;
+
+	std::scoped_lock _lock(m_mtxDistinct);
+	auto& seqState = m_sequenceStates[nBasketId];
+	const auto now = getCurrentTime();
+
+	if (fUntil)
+	{
+		seqState.mapKeys.erase(nKeyId);
+		return false;
+	}
+
+	auto it = seqState.mapKeys.find(nKeyId);
+	if (it != seqState.mapKeys.end() && it->second.expireTime > 0 && it->second.expireTime <= now)
+	{
+		seqState.mapKeys.erase(it);
+		it = seqState.mapKeys.end();
+	}
+
+	if (nStep == 0)
+	{
+		SequenceProgress progress;
+		progress.nextStep = 1;
+		progress.startTime = now;
+		progress.expireTime = (nMaxSpan > 0) ? (now + nMaxSpan) : 0;
+		if (nSteps == 1)
+		{
+			seqState.mapKeys.erase(nKeyId);
+			return true;
+		}
+		seqState.mapKeys[nKeyId] = progress;
+		if (seqState.mapKeys.size() > c_nBasketMaxSize)
+		{
+			for (auto pit = seqState.mapKeys.begin(); pit != seqState.mapKeys.end(); )
+				pit = (pit->second.expireTime > 0 && pit->second.expireTime <= now)
+					? seqState.mapKeys.erase(pit) : std::next(pit);
+		}
+		return false;
+	}
+
+	if (it == seqState.mapKeys.end() || it->second.nextStep != nStep)
+		return false;
+
+	it->second.nextStep = nStep + 1;
+	if (it->second.nextStep >= nSteps)
+	{
+		seqState.mapKeys.erase(it);
+		return true;
+	}
+	return false;
+	TRACE_END("Failed to process <sequenceTrack> command");
+}
+
+//
 //
 //
 void ContextService::loadState(Variant vState)
@@ -757,6 +824,9 @@ Variant ContextService::execute(Variant vCommand, Variant vParams)
 	///
 	if (vCommand == "distinctCount")
 		return distinctCounter(vParams);
+
+	if (vCommand == "sequenceTrack")
+		return sequenceTrack(vParams);
 
 	///
 	/// @fn Variant ContextService::execute()

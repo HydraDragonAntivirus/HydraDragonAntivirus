@@ -44,6 +44,10 @@ constexpr char c_sNotHas[] = "!has";
 constexpr char c_sClone[] = "clone";
 constexpr char c_sLogWarning[] = "logwrn";
 constexpr char c_sLogInfo[] = "loginf";
+constexpr char c_sRegex[] = "regex";
+constexpr char c_sNotRegex[] = "!regex";
+constexpr char c_sHeaderMatch[] = "headerMatch";
+constexpr char c_sNotHeaderMatch[] = "!headerMatch";
 
 constexpr char c_sReplace[] = "replace";
 
@@ -85,6 +89,10 @@ const char* getOperationString(Operation operation)
 		case Operation::Clone: return c_sClone;
 		case Operation::LogWarning: return c_sLogWarning;
 		case Operation::LogInfo: return c_sLogInfo;
+		case Operation::Regex: return c_sRegex;
+		case Operation::NotRegex: return c_sNotRegex;
+		case Operation::HeaderMatch: return c_sHeaderMatch;
+		case Operation::NotHeaderMatch: return c_sNotHeaderMatch;
 	}
 	error::InvalidArgument(SL, FMT("Variant operation <"
 		<< +(std::uint8_t)operation << "> has no text string")).throwException();
@@ -124,6 +132,10 @@ Operation getOperationFromString(std::string_view sOperation)
 	if (sOperation == c_sClone) return Operation::Clone;
 	if (sOperation == c_sLogWarning) return Operation::LogWarning;
 	if (sOperation == c_sLogInfo) return Operation::LogInfo;
+	if (sOperation == c_sRegex) return Operation::Regex;
+	if (sOperation == c_sNotRegex) return Operation::NotRegex;
+	if (sOperation == c_sHeaderMatch) return Operation::HeaderMatch;
+	if (sOperation == c_sNotHeaderMatch) return Operation::NotHeaderMatch;
 	error::InvalidArgument(SL, FMT("Unknown Variant operation - <"
 		<< sOperation << ">")).throwException();
 }
@@ -620,6 +632,105 @@ OperationPtr createOperation(const Variant& vOperation, const Variant& vConfig)
 				return !operation::match(vData, vPattern, true);
 			}
 			)));
+		case Operation::Regex:
+		case Operation::NotRegex:
+		{
+			const bool fNegate = (eOperation == Operation::NotRegex);
+			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
+				OneArgOneParam("pattern", std::nullopt, [fNegate](const Variant& vData, const Variant& vPattern)
+			{
+				auto evalRegex = [](const Variant& vVal, const Variant& vPat) -> bool {
+					if (vVal.isNull() || vPat.isNull())
+						return false;
+					static std::mutex s_mtxRegex;
+					static std::unordered_map<std::string, std::regex> s_regexCache;
+					auto matchOne = [&](const std::string& sVal, const std::string& sPat) -> bool {
+						if (sPat.empty() || sVal.size() > 65536)
+							return false;
+						try
+						{
+							std::regex re;
+							{
+								std::scoped_lock lock(s_mtxRegex);
+								auto it = s_regexCache.find(sPat);
+								if (it == s_regexCache.end())
+								{
+									if (s_regexCache.size() > 2048)
+										s_regexCache.clear();
+									it = s_regexCache.emplace(sPat,
+										std::regex(sPat, std::regex_constants::ECMAScript | std::regex_constants::icase)).first;
+								}
+								re = it->second;
+							}
+							return std::regex_search(sVal, re);
+						}
+						catch (const std::regex_error&)
+						{
+							return false;
+						}
+					};
+					auto matchValAgainstPat = [&](const std::string& sPat) -> bool {
+						if (vVal.isString())
+							return matchOne(std::string(vVal), sPat);
+						if (vVal.isSequenceLike())
+						{
+							for (const auto& vItem : vVal)
+								if (vItem.isString() && matchOne(std::string(vItem), sPat))
+									return true;
+						}
+						return false;
+					};
+					if (vPat.isString())
+						return matchValAgainstPat(std::string(vPat));
+					if (vPat.isSequenceLike())
+					{
+						for (const auto& vInner : vPat)
+							if (vInner.isString() && matchValAgainstPat(std::string(vInner)))
+								return true;
+					}
+					return false;
+				};
+				const bool fMatched = evalRegex(vData, vPattern);
+				return fNegate ? !fMatched : fMatched;
+			}
+			)));
+		}
+		case Operation::HeaderMatch:
+		case Operation::NotHeaderMatch:
+		{
+			const bool fNegate = (eOperation == Operation::NotHeaderMatch);
+			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
+				OneArgOneParam("pattern", std::nullopt, [fNegate](const Variant& vData, const Variant& vPattern)
+			{
+				auto toLowerHex = [](std::string s) {
+					std::transform(s.begin(), s.end(), s.begin(),
+						[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					return s;
+				};
+				auto checkPrefix = [&](const std::string& sHeaderHex, const std::string& sPrefix) -> bool {
+					if (sHeaderHex.empty() || sPrefix.empty())
+						return false;
+					const std::string h = toLowerHex(sHeaderHex);
+					const std::string p = toLowerHex(sPrefix);
+					return h.size() >= p.size() && h.compare(0, p.size(), p) == 0;
+				};
+				bool fMatched = false;
+				if (vData.isString())
+				{
+					const std::string sHeader(vData);
+					if (vPattern.isString())
+						fMatched = checkPrefix(sHeader, std::string(vPattern));
+					else if (vPattern.isSequenceLike())
+					{
+						for (const auto& vInner : vPattern)
+							if (vInner.isString() && checkPrefix(sHeader, std::string(vInner)))
+								{ fMatched = true; break; }
+					}
+				}
+				return fNegate ? !fMatched : fMatched;
+			}
+			)));
+		}
 		case Operation::Contain:
 			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
 				OneArgOneParam("item", std::nullopt, [](const Variant& vData, const Variant& vItem)
