@@ -7494,14 +7494,8 @@ void EventEnricher::put(const Variant& vEventRef)
 					std::wstring wsApiFunc = sName.substr(nPos + 1);
 					vHook.put("apiModule", sName.substr(0, nPos));
 					vHook.put("apiFunction", wsApiFunc);
-					if (DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed) && srcPid > 4 &&
-						(_wcsicmp(wsApiFunc.c_str(), L"VirtualAllocEx") == 0 ||
-						 _wcsicmp(wsApiFunc.c_str(), L"WriteProcessMemory") == 0 ||
-						 _wcsicmp(wsApiFunc.c_str(), L"CreateRemoteThread") == 0 ||
-						 _wcsicmp(wsApiFunc.c_str(), L"NtCreateThreadEx") == 0))
-					{
-						DumpQueue::enqueue(srcPid, sProcPath, "injection API hook");
-					}
+					// Injection API hooks are reported as behavior telemetry only;
+					// they no longer trigger a memory dump.
 				}
 				else
 				{
