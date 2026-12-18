@@ -1775,12 +1775,9 @@ pub fn ingest_flows(
     events: &EventLog,
     batch: &NetworkFlowBatch,
 ) -> serde_json::Value {
-    ingest_flows_with_lookup(
-        store,
-        events,
-        batch,
-        |flow| crate::firewall_rules::lookup_tls_fingerprint(flow),
-    )
+    ingest_flows_with_lookup(store, events, batch, |flow| {
+        crate::firewall_rules::lookup_tls_fingerprint(flow)
+    })
 }
 
 fn ingest_flows_with_lookup(

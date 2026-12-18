@@ -533,9 +533,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None => match handoff::bind_when_free(ui_addr, Duration::from_secs(30)).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!(
-                    "dashboard: {e}; another server may still be running on {ui_addr}"
-                );
+                eprintln!("dashboard: {e}; another server may still be running on {ui_addr}");
                 return Err(e.into());
             }
         },
