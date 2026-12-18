@@ -1779,7 +1779,7 @@ pub fn ingest_flows(
         store,
         events,
         batch,
-        crate::firewall_rules::lookup_tls_fingerprint,
+        |flow| crate::firewall_rules::lookup_tls_fingerprint(flow),
     )
 }
 
@@ -1788,8 +1788,7 @@ fn ingest_flows_with_lookup(
     events: &EventLog,
     batch: &NetworkFlowBatch,
     tls_lookup: impl Fn(
-        Option<&str>,
-        Option<&str>,
+        &crate::firewall_rules::TlsFlowView<'_>,
     ) -> Option<(
         &'static str,
         String,
@@ -1802,7 +1801,19 @@ fn ingest_flows_with_lookup(
     store.add_flows(&batch.machine_id, &batch.flows);
 
     for flow in &batch.flows {
-        if let Some((kind, hash, hit)) = tls_lookup(flow.ja3.as_deref(), flow.ja3s.as_deref()) {
+        // Fingerprint rules are flow-stateful (Suricata flowbits): pass the
+        // connection endpoints so a client-JA3 flag only arms the paired
+        // server-JA3S rule on the same flow.
+        let tls_flow = crate::firewall_rules::TlsFlowView {
+            ja3: flow.ja3.as_deref(),
+            ja3s: flow.ja3s.as_deref(),
+            src_ip: flow.src_ip.as_str(),
+            src_port: flow.src_port,
+            dst_ip: flow.dst_ip.as_str(),
+            dst_port: flow.dst_port,
+            protocol: flow.protocol.as_str(),
+        };
+        if let Some((kind, hash, hit)) = tls_lookup(&tls_flow) {
             // Inbound JA3S flows record the local ephemeral port in dst_port and the remote
             // server in src_ip:src_port. Resolve the true remote peer before emitting alerts.
             let (remote_ip, remote_port) = if kind == "JA3S"
@@ -3375,7 +3386,7 @@ rules:
                 machine_id: "machine-tls-rules".to_string(),
                 flows: vec![malicious, benign],
             },
-            |ja3, ja3s| crate::firewall_rules::lookup_tls_fingerprint_in_index(&idx, ja3, ja3s),
+            |view| crate::firewall_rules::lookup_tls_fingerprint_in_index(&idx, view),
         );
         let behaviors = store.get_behaviors(20, None, None);
         assert_eq!(behaviors.len(), 1);

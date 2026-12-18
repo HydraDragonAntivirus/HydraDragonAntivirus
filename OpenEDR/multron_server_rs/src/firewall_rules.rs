@@ -748,6 +748,9 @@ struct CompiledRule {
     severity: Option<String>,
     protocol: RuleProto,
     action: String,
+    /// Converter encoding of Suricata `flowbits:noalert`: the rule takes part
+    /// in flowbit state transitions but never emits an alert itself.
+    private: bool,
     or_logic: bool,
     encoding: EncodingKind,
     src_ip: Option<CompiledIpMatcher>,
@@ -791,7 +794,10 @@ fn normalize_md5_hash(s: &str) -> Option<String> {
 
 impl CompiledRule {
     fn from_yaml(r: YamlRule) -> Option<Self> {
-        if !r.enabled || r.private || r.name.trim().is_empty() {
+        // `private: true` rules are NOT dropped: they are Suricata
+        // `flowbits:noalert` helpers that arm flowbits for the chained alert
+        // rules (e.g. ET JA3 client hash -> JA3S server response).
+        if !r.enabled || r.name.trim().is_empty() {
             return None;
         }
         let protocol = RuleProto::parse(&r.protocol);
@@ -872,6 +878,7 @@ impl CompiledRule {
             severity: r.severity,
             protocol,
             action,
+            private: r.private,
             or_logic,
             encoding,
             src_ip,
@@ -1660,10 +1667,15 @@ fn flow_key(req: &FirewallCheckRequest) -> Option<String> {
             format!("{src}:{}", req.src_port),
         )
     };
-    let proto = if req.protocol.is_empty() {
-        "tcp".to_string()
-    } else {
-        req.protocol.to_ascii_lowercase()
+    // Flowbits are per connection, so key them by transport only: the same
+    // TLS flow is reported as `tcp` by the flow telemetry and as `https`/`tls`
+    // by the packet check path.
+    let raw_proto = req.protocol.trim().to_ascii_lowercase();
+    let proto = match raw_proto.as_str() {
+        "udp" => "udp",
+        "icmp" | "icmpv6" => "icmp",
+        "http" | "https" | "tls" | "ssl" | "" | "tcp" => "tcp",
+        other => other,
     };
     Some(format!("{proto}|{a}|{b}"))
 }
@@ -1747,8 +1759,29 @@ pub fn evaluate_in_index(
     guard: &FirewallRuleIndex,
     req: &FirewallCheckRequest,
 ) -> FirewallCheckResult {
+    evaluate_in_index_match(guard, req, None)
+        .map(|(_, result)| result)
+        .unwrap_or_default()
+}
+
+/// Core matcher shared by the packet/HTTP path and the TLS flow-telemetry
+/// lookup. `only_candidates` restricts evaluation to a specific candidate list
+/// (fingerprint lookups) so a synthetic empty request cannot trip payload or
+/// size rules.
+///
+/// Suricata semantics honored here:
+/// - `flowbits: isset` / `isnotset` gate the rule on per-connection state;
+///   such a rule never fires when there is no flow state.
+/// - `flowbits: set` / `unset` / `toggle` are applied when the rule matches.
+/// - `private: true` (`flowbits:noalert`) helper rules update the flow state
+///   but never emit an alert themselves.
+fn evaluate_in_index_match(
+    guard: &FirewallRuleIndex,
+    req: &FirewallCheckRequest,
+    only_candidates: Option<&[usize]>,
+) -> Option<(usize, FirewallCheckResult)> {
     if guard.rules.is_empty() {
-        return FirewallCheckResult::default();
+        return None;
     }
     let payload_owned = req
         .payload_b64
@@ -1781,88 +1814,98 @@ pub fn evaluate_in_index(
     };
 
     let flow = flow_key(req);
-    let flow_bits = flow_bits_for(flow.as_deref());
+    let mut flow_bits = flow_bits_for(flow.as_deref());
 
-    let mut candidates = Vec::with_capacity(64 + guard.fallback_rules.len());
-    candidates.extend_from_slice(&guard.fallback_rules);
+    let candidates = if let Some(list) = only_candidates {
+        let mut list = list.to_vec();
+        list.sort_unstable();
+        list.dedup();
+        list
+    } else {
+        let mut candidates = Vec::with_capacity(64 + guard.fallback_rules.len());
+        candidates.extend_from_slice(&guard.fallback_rules);
 
-    if let Some(ref j) = ja3_norm {
-        if let Some(ids) = guard.ja3_map.get(j) {
-            candidates.extend_from_slice(ids);
+        if let Some(ref j) = ja3_norm {
+            if let Some(ids) = guard.ja3_map.get(j) {
+                candidates.extend_from_slice(ids);
+            }
         }
-    }
-    if let Some(ref js) = ja3s_norm {
-        if let Some(ids) = guard.ja3s_map.get(js) {
-            candidates.extend_from_slice(ids);
+        if let Some(ref js) = ja3s_norm {
+            if let Some(ids) = guard.ja3s_map.get(js) {
+                candidates.extend_from_slice(ids);
+            }
         }
-    }
-    if let Some(ref dom) = req.domain {
-        guard
-            .domain_ac
-            .collect(dom.to_ascii_lowercase().as_bytes(), &mut candidates);
-    }
-    if let Some(u) = effective_url {
-        guard
-            .url_ac
-            .collect(u.to_ascii_lowercase().as_bytes(), &mut candidates);
-    }
-    if let Some(ref p) = req.http_path {
-        if Some(p.as_str()) != effective_url {
+        if let Some(ref dom) = req.domain {
+            guard
+                .domain_ac
+                .collect(dom.to_ascii_lowercase().as_bytes(), &mut candidates);
+        }
+        if let Some(u) = effective_url {
             guard
                 .url_ac
-                .collect(p.to_ascii_lowercase().as_bytes(), &mut candidates);
+                .collect(u.to_ascii_lowercase().as_bytes(), &mut candidates);
         }
-    }
+        if let Some(ref p) = req.http_path {
+            if Some(p.as_str()) != effective_url {
+                guard
+                    .url_ac
+                    .collect(p.to_ascii_lowercase().as_bytes(), &mut candidates);
+            }
+        }
 
-    let mut collect_bytes = |buf: &[u8]| {
-        if buf.is_empty() {
-            return;
+        let mut collect_bytes = |buf: &[u8]| {
+            if buf.is_empty() {
+                return;
+            }
+            guard.bytes_ac_cs.collect(buf, &mut candidates);
+            let lower: Vec<u8> = buf.iter().map(|b| b.to_ascii_lowercase()).collect();
+            guard.bytes_ac_ci.collect(&lower, &mut candidates);
+        };
+        collect_bytes(&payload_owned);
+        for opt in [
+            &req.http_method,
+            &req.http_path,
+            &req.domain,
+            &req.http_user_agent,
+            &req.http_referer,
+            &req.http_content_type,
+            &req.http_request_body,
+            &req.http_response_body,
+        ] {
+            if let Some(s) = opt {
+                collect_bytes(s.as_bytes());
+            }
         }
-        guard.bytes_ac_cs.collect(buf, &mut candidates);
-        let lower: Vec<u8> = buf.iter().map(|b| b.to_ascii_lowercase()).collect();
-        guard.bytes_ac_ci.collect(&lower, &mut candidates);
+
+        candidates.sort_unstable();
+        candidates.dedup();
+        candidates
     };
-    collect_bytes(&payload_owned);
-    for opt in [
-        &req.http_method,
-        &req.http_path,
-        &req.domain,
-        &req.http_user_agent,
-        &req.http_referer,
-        &req.http_content_type,
-        &req.http_request_body,
-        &req.http_response_body,
-    ] {
-        if let Some(s) = opt {
-            collect_bytes(s.as_bytes());
-        }
-    }
-
-    candidates.sort_unstable();
-    candidates.dedup();
 
     for idx in candidates {
         let rule = &guard.rules[idx];
         // Flowbit preconditions: without per-connection state the rule would
         // be a false-positive factory, so gate every candidate on it.
-        if let Some(ref bits) = flow_bits {
-            if rule.flowbit_isset.iter().any(|f| !bits.contains(f)) {
-                continue;
-            }
-            if rule.flowbit_isnotset.iter().any(|f| bits.contains(f)) {
-                continue;
-            }
-        } else if !rule.flowbit_isset.is_empty() || !rule.flowbit_isnotset.is_empty() {
+        if !flowbit_preconditions_met(rule, flow_bits.as_ref()) {
             continue;
         }
-        if rule.matches(&ctx) {
-            flow_apply(
-                flow.as_deref(),
-                &rule.flowbit_set,
-                &rule.flowbit_unset,
-                &rule.flowbit_toggle,
-            );
-            return FirewallCheckResult {
+        if !rule.matches(&ctx) {
+            continue;
+        }
+        flow_apply(
+            flow.as_deref(),
+            &rule.flowbit_set,
+            &rule.flowbit_unset,
+            &rule.flowbit_toggle,
+        );
+        apply_flowbits_local(&mut flow_bits, rule);
+        // `flowbits:noalert` helper: arms the flow state, never alerts.
+        if rule.private {
+            continue;
+        }
+        return Some((
+            idx,
+            FirewallCheckResult {
                 matched: true,
                 rule_name: rule.name.clone(),
                 action: rule.action.clone(),
@@ -1870,10 +1913,37 @@ pub fn evaluate_in_index(
                 severity: rule.severity.clone(),
                 change_request_body: rule.change_request_body.clone(),
                 change_response_body: rule.change_response_body.clone(),
-            };
+            },
+        ));
+    }
+    None
+}
+
+fn flowbit_preconditions_met(rule: &CompiledRule, bits: Option<&HashSet<String>>) -> bool {
+    match bits {
+        Some(bits) => {
+            rule.flowbit_isset.iter().all(|f| bits.contains(f))
+                && rule.flowbit_isnotset.iter().all(|f| !bits.contains(f))
+        }
+        None => rule.flowbit_isset.is_empty() && rule.flowbit_isnotset.is_empty(),
+    }
+}
+
+/// Mirrors a matched rule's flowbit mutations into this evaluation's local
+/// snapshot so later candidates of the same call observe them.
+fn apply_flowbits_local(bits: &mut Option<HashSet<String>>, rule: &CompiledRule) {
+    let Some(bits) = bits.as_mut() else { return };
+    for f in &rule.flowbit_set {
+        bits.insert(f.clone());
+    }
+    for f in &rule.flowbit_unset {
+        bits.remove(f);
+    }
+    for f in &rule.flowbit_toggle {
+        if !bits.remove(f) {
+            bits.insert(f.clone());
         }
     }
-    FirewallCheckResult::default()
 }
 
 /// Evaluates one client packet or HTTP proxy request/response against the loaded firewall rules.
@@ -1882,88 +1952,116 @@ pub fn evaluate(req: &FirewallCheckRequest) -> FirewallCheckResult {
     evaluate_in_index(&guard, req)
 }
 
-/// Looks up a TLS `ja3` or `ja3s` fingerprint against an explicit firewall rule index.
+/// One observed TLS connection fed to the firewall fingerprint engine.
+///
+/// The endpoints are part of the key to the per-flow flowbit state, so
+/// Suricata-style chained rules behave as written: the client-JA3 helper rule
+/// (`flowbits: set`, `flowbits:noalert`) arms the flag on the connection and
+/// the paired server-JA3S rule (`flowbits: isset`) fires only then. Without a
+/// flow identity no `isset` rule may match at all.
+#[derive(Debug, Clone, Copy)]
+pub struct TlsFlowView<'a> {
+    pub ja3: Option<&'a str>,
+    pub ja3s: Option<&'a str>,
+    pub src_ip: &'a str,
+    pub src_port: u16,
+    pub dst_ip: &'a str,
+    pub dst_port: u16,
+    pub protocol: &'a str,
+}
+
+impl<'a> TlsFlowView<'a> {
+    fn fingerprint_request(
+        &self,
+        ja3: Option<String>,
+        ja3s: Option<String>,
+    ) -> FirewallCheckRequest {
+        let protocol = self.protocol.trim();
+        let proto_lower = protocol.to_ascii_lowercase();
+        let ip_proto = match proto_lower.as_str() {
+            "udp" => Some(17u8),
+            "icmp" | "icmpv6" => Some(1u8),
+            _ => Some(6u8),
+        };
+        FirewallCheckRequest {
+            protocol: if protocol.is_empty() {
+                "tcp".to_string()
+            } else {
+                protocol.to_string()
+            },
+            ip_proto,
+            src_ip: (!self.src_ip.trim().is_empty()).then(|| self.src_ip.trim().to_string()),
+            dst_ip: (!self.dst_ip.trim().is_empty()).then(|| self.dst_ip.trim().to_string()),
+            src_port: self.src_port,
+            dst_port: self.dst_port,
+            ja3,
+            ja3s,
+            ..Default::default()
+        }
+    }
+}
+
+/// Evaluates one TLS connection's ja3 (ClientHello) / ja3s (ServerHello)
+/// fingerprints against an explicit rule index with the same flowbit gating
+/// and state transitions as `evaluate_in_index`.
 pub fn lookup_tls_fingerprint_in_index(
     guard: &FirewallRuleIndex,
-    ja3: Option<&str>,
-    ja3s: Option<&str>,
+    flow: &TlsFlowView<'_>,
 ) -> Option<(&'static str, String, FirewallCheckResult)> {
     if guard.ja3_map.is_empty() && guard.ja3s_map.is_empty() {
         return None;
     }
-    let checks: [(
+    let ja3 = flow.ja3.and_then(normalize_md5_hash);
+    let ja3s = flow.ja3s.and_then(normalize_md5_hash);
+
+    // ClientHello is evaluated before ServerHello on the same connection:
+    // the client-JA3 rules (`flowbits: set`, noalert) arm the flags first,
+    // then the server-JA3S rules (`flowbits: isset`) can match.
+    let phases: [(
         &'static str,
-        Option<String>,
+        Option<&String>,
         &HashMap<String, Vec<usize>>,
-        bool,
     ); 2] = [
-        (
-            "JA3",
-            ja3.and_then(normalize_md5_hash),
-            &guard.ja3_map,
-            true,
-        ),
-        (
-            "JA3S",
-            ja3s.and_then(normalize_md5_hash),
-            &guard.ja3s_map,
-            false,
-        ),
+        ("JA3", ja3.as_ref(), &guard.ja3_map),
+        ("JA3S", ja3s.as_ref(), &guard.ja3s_map),
     ];
-    for (kind, hash_opt, map, is_ja3) in checks {
+    for (kind, hash_opt, map) in phases {
         let Some(hash) = hash_opt else { continue };
-        let Some(ids) = map.get(&hash) else { continue };
-        let req = FirewallCheckRequest {
-            protocol: "https".to_string(),
-            ip_proto: Some(6),
-            ja3: is_ja3.then(|| hash.clone()),
-            ja3s: (!is_ja3).then(|| hash.clone()),
-            ..Default::default()
-        };
-        let ctx = EvalCtx {
-            req: &req,
-            src_ip: None,
-            dst_ip: None,
-            effective_url: None,
-            payload: &[],
-            payload_len: 0,
-            ja3_lower: req.ja3.as_deref(),
-            ja3s_lower: req.ja3s.as_deref(),
-        };
-        for &idx in ids {
-            let rule = &guard.rules[idx];
-            if rule.matches(&ctx) {
-                return Some((
-                    kind,
-                    hash,
-                    FirewallCheckResult {
-                        matched: true,
-                        rule_name: rule.name.clone(),
-                        action: rule.action.clone(),
-                        description: rule.description.clone(),
-                        severity: rule.severity.clone(),
-                        change_request_body: rule.change_request_body.clone(),
-                        change_response_body: rule.change_response_body.clone(),
-                    },
-                ));
-            }
+        let Some(ids) = map.get(hash) else { continue };
+        let req = flow.fingerprint_request(
+            (kind == "JA3").then(|| hash.clone()),
+            (kind == "JA3S").then(|| hash.clone()),
+        );
+        if let Some((_, result)) = evaluate_in_index_match(guard, &req, Some(ids)) {
+            return Some((kind, hash.clone(), result));
         }
     }
     None
 }
 
-/// Looks up a TLS `ja3` or `ja3s` fingerprint against the loaded cloud firewall rules.
+/// Looks up a TLS connection's ja3/ja3s fingerprints against the loaded cloud firewall rules.
 pub fn lookup_tls_fingerprint(
-    ja3: Option<&str>,
-    ja3s: Option<&str>,
+    flow: &TlsFlowView<'_>,
 ) -> Option<(&'static str, String, FirewallCheckResult)> {
     let guard = index().read().unwrap();
-    lookup_tls_fingerprint_in_index(&guard, ja3, ja3s)
+    lookup_tls_fingerprint_in_index(&guard, flow)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tls_view<'a>(ja3: Option<&'a str>, ja3s: Option<&'a str>) -> TlsFlowView<'a> {
+        TlsFlowView {
+            ja3,
+            ja3s,
+            src_ip: "10.1.2.3",
+            src_port: 51000,
+            dst_ip: "93.184.216.34",
+            dst_port: 8443,
+            protocol: "tcp",
+        }
+    }
 
     #[test]
     fn ja3_and_ja3s_rules_match_case_insensitively_across_ports() {
@@ -2002,8 +2100,10 @@ rules:
         assert_eq!(res.rule_name, "TLS.CobaltStrike.MalleableC2");
         assert_eq!(res.action, "block");
 
-        let hit =
-            lookup_tls_fingerprint_in_index(&idx, None, Some("ae4edc6faf64d08308082ad26be60767"));
+        let hit = lookup_tls_fingerprint_in_index(
+            &idx,
+            &tls_view(None, Some("ae4edc6faf64d08308082ad26be60767")),
+        );
         assert_eq!(hit.as_ref().map(|(k, _, _)| *k), Some("JA3S"));
         assert_eq!(
             hit.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
@@ -2011,8 +2111,10 @@ rules:
         );
 
         // Suricata `ja3_hash` field matches either ja3 or ja3s.
-        let suri =
-            lookup_tls_fingerprint_in_index(&idx, Some("8916410db85077a5460817142dcbc8de"), None);
+        let suri = lookup_tls_fingerprint_in_index(
+            &idx,
+            &tls_view(Some("8916410db85077a5460817142dcbc8de"), None),
+        );
         assert_eq!(
             suri.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
             Some("TLS.Suricata.Legacy")
@@ -2076,5 +2178,93 @@ rules:
         other.dst_ip = Some("10.9.9.12".to_string());
         let res = evaluate_in_index(&idx, &other);
         assert!(!res.matched, "isset rule fired without flow state");
+    }
+
+    #[test]
+    fn ja3s_flowbit_rules_need_client_ja3_on_same_flow() {
+        // Mirrors ET sid:2033047 (client JA3 helper: flowbits set + noalert,
+        // converted to `private: true`) chained to sid:2033055 (server JA3S
+        // rule gated by `flowbits: isset`).
+        let yaml = r#"
+rules:
+  - name: "sid:2033055"
+    description: "ET JA3 Hash - Possible Rclone Client Response (Mega Storage)"
+    severity: "major"
+    enabled: true
+    protocol: tcp
+    action: traffic_attack
+    ja3s_hashes:
+      - "eb1d94daa7e0344597e756a1fb6e7054"
+    flowbits:
+      - op: isset
+        flag: "Test.rclone.chain"
+  - name: "sid:2033047"
+    description: "ET JA3 Hash - Possible Rclone Client Activity"
+    severity: "major"
+    enabled: true
+    protocol: tcp
+    action: traffic_attack
+    ja3_hashes:
+      - "d0ee3237a14bbd89ca4d2b5356ab20ba"
+    flowbits:
+      - op: set
+        flag: "Test.rclone.chain"
+    private: true
+"#;
+        let idx = build_index_from_yaml_str(yaml).unwrap();
+        // The noalert helper stays in the index; it only arms flow state.
+        assert_eq!(idx.rules.len(), 2);
+        assert!(idx.rules[1].private);
+
+        // A generic TLS 1.3 ServerHello on its own (browser, Defender, ...)
+        // must NOT fire: the `isset` gate is not met.
+        let server_only = lookup_tls_fingerprint_in_index(
+            &idx,
+            &tls_view(None, Some("eb1d94daa7e0344597e756a1fb6e7054")),
+        );
+        assert!(
+            server_only.is_none(),
+            "isset-gated JA3S rule fired without the client-JA3 flowbit"
+        );
+
+        // The client helper match arms the flag on its flow and emits no alert.
+        let client_only = lookup_tls_fingerprint_in_index(
+            &idx,
+            &tls_view(Some("d0ee3237a14bbd89ca4d2b5356ab20ba"), None),
+        );
+        assert!(
+            client_only.is_none(),
+            "flowbits:noalert helper rule emitted an alert"
+        );
+
+        // Server response on the same connection (inbound ServerHello records
+        // swap src/dst) now fires.
+        let same_flow_reversed = TlsFlowView {
+            ja3: None,
+            ja3s: Some("eb1d94daa7e0344597e756a1fb6e7054"),
+            src_ip: "93.184.216.34",
+            src_port: 8443,
+            dst_ip: "10.1.2.3",
+            dst_port: 51000,
+            protocol: "TCP",
+        };
+        let hit = lookup_tls_fingerprint_in_index(&idx, &same_flow_reversed);
+        assert_eq!(hit.as_ref().map(|(k, _, _)| *k), Some("JA3S"));
+        assert_eq!(
+            hit.as_ref().map(|(_, _, r)| r.rule_name.as_str()),
+            Some("sid:2033055")
+        );
+
+        // Another connection must not inherit the flag from the first one.
+        let other_flow = TlsFlowView {
+            ja3: None,
+            ja3s: Some("eb1d94daa7e0344597e756a1fb6e7054"),
+            src_ip: "10.1.2.3",
+            src_port: 51001,
+            dst_ip: "93.184.216.34",
+            dst_port: 8443,
+            protocol: "tcp",
+        };
+        assert!(lookup_tls_fingerprint_in_index(&idx, &other_flow).is_none());
     }
 }
