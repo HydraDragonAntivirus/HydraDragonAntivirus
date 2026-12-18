@@ -1208,11 +1208,24 @@
         <button class="ghost" id="vaFp" disabled title="False positive: turn off the signature that detects this file (from the last engine result or the scan just run here)">Turn off signature…</button>
         <button class="ghost" id="vaImphash" disabled title="Make an analyst imphash signature from this PE (Signature room)">Imphash signature</button>
         <button class="ghost" id="vaUnpack" disabled title="Runs the PE in the engine's Unicorn emulator and opens the memory image">Unpack (Unicorn)</button>
+        <button class="ghost" id="vaUnpackCfgBtn" disabled title="Adjust the Unicorn emulation settings (time and instruction budget, write-execute / section stops, trace)">Settings…</button>
         <button class="ghost" id="vaDevirt" disabled title="VM devirtualizer (hydradragonunicorn): lifts the VM entries symbolically, recompiles the verified ones into a .devirt section and opens the rebuilt PE with the lifter's report">Devirtualize</button>
         <button class="ghost" id="vaDevirtCfgBtn" disabled title="Adjust the lifter budgets (analysis only — these tune how far the lift goes, never what is sound)">Budget…</button>
         <button class="ghost" id="vaExport" disabled title="Saves the open file as it is now (Unicorn memory image, file extracted from an archive, …) to alyzer_saved\ next to the server">Save copy</button>
         <button class="ghost" id="vaDownload" disabled title="Downloads the open file through the browser (runnable extensions get .bin appended)">Download</button>
       </div>
+      <details id="vaUnpackCfg" hidden style="margin:4px 0 8px" class="card">
+        <summary><b>Unicorn settings</b> — analysis-only tuning; empty = engine / packer defaults. Raise the limits to let the emulator reach the payload, lower them for a quicker run.</summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px">
+          <label>Time limit (s)<input id="vaUcTimeout" type="number" min="1" max="900" placeholder="30" title="Emulation time limit in seconds (1..900). Default 30."></label>
+          <label>Max instructions<input id="vaUcMaxInsns" type="number" min="0" placeholder="unlimited" title="Instruction budget for the whole run. 0 = no limit."></label>
+          <label>Write-execute<select id="vaUcWx" title="Stop when the run executes a page it wrote (self-modifying code)."><option value="">Packer default</option><option value="stop">Stop</option><option value="continue">Continue</option></select></label>
+          <label>Section hopping<select id="vaUcHop" title="Stop when execution leaves the packer profile's allowed sections."><option value="">Packer default</option><option value="stop">Stop</option><option value="continue">Continue</option></select></label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px"><input id="vaUcMapFault" type="checkbox" style="width:auto"> Map zeroed pages on faults</label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px"><input id="vaUcTrace" type="checkbox" style="width:auto"> Trace API calls</label>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:18px"><input id="vaUcIgnoreEnd" type="checkbox" style="width:auto"> Run past packer end address</label>
+        </div>
+      </details>
       <div id="vaDevirtRes" hidden style="margin:4px 0 8px"></div>
       <details id="vaDevirtCfg" hidden style="margin:4px 0 8px" class="card">
         <summary><b>Lifter budgets</b> — analysis-only tuning; empty = lifter default. Raise to buy coverage, lower for smaller output.</summary>
@@ -5136,6 +5149,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     $("vaVk").disabled = !d.viruskov;
     $("vaFp").disabled = !d.engine_detail;
     $("vaUnpack").disabled = !r.pe;
+    $("vaUnpackCfgBtn").disabled = !r.pe;
     $("vaDevirt").disabled = !r.pe;
     $("vaDevirtCfgBtn").disabled = !r.pe;
     devirtShow(d.devirt, d.devirt_ms);
@@ -5410,12 +5424,27 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   });
 
   // ---------------- Unicorn unpack (hydradragonunicorn) ----------------
+  // Settings panel: fields left empty / at "Packer default" keep the engine's own
+  // defaults server-side, so the panel only ever sends what the analyst actually set.
+  function unpackConfigFromUi() {
+    const num = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+    const cfg = {};
+    const t = num("vaUcTimeout"); if (t != null && !Number.isNaN(t)) cfg.timeout_secs = t;
+    const m = num("vaUcMaxInsns"); if (m != null && !Number.isNaN(m)) cfg.max_instructions = m;
+    if ($("vaUcWx").value) cfg.write_execute = $("vaUcWx").value === "stop";
+    if ($("vaUcHop").value) cfg.section_hopping = $("vaUcHop").value === "stop";
+    if ($("vaUcMapFault").checked) cfg.map_on_fault = true;
+    if ($("vaUcTrace").checked) cfg.trace_mode = true;
+    if ($("vaUcIgnoreEnd").checked) cfg.ignore_end_addr = true;
+    return Object.keys(cfg).length ? cfg : null;
+  }
+  $("vaUnpackCfgBtn").onclick = () => { const d = $("vaUnpackCfg"); d.hidden = !d.hidden; };
   $("vaUnpack").onclick = async () => {
     if (!doc) return;
     if (hasEdits() && !confirm("Discard the unsaved hex edits of the current file?")) return;
     $("vaUnpack").disabled = true; msg("Emulating in Unicorn… (can take a while)");
     try {
-      const r = await api("/api/alyzer/unpack", { token: doc.token });
+      const r = await api("/api/alyzer/unpack", { token: doc.token, config: unpackConfigFromUi() });
       if (r.ok === false) { msg(r.message || "Nothing unpacked."); $("vaUnpack").disabled = false; return; }
       setDoc(r); msg(`Unpacked: ${r.source}`); refreshDocs();
     } catch (e) { msg(e.message, true); $("vaUnpack").disabled = false; }

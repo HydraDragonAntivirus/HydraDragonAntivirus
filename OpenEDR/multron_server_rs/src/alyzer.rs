@@ -535,9 +535,106 @@ pub async fn handle_decompile(Query(q): Query<DecompileQuery>) -> Response {
     }
 }
 
+/// Default emulation time limit when the request does not set one (`UnpackerEngine::emu`).
+const UNPACK_TIMEOUT_SECS: u64 = 30;
+/// Upper bound for `timeout_secs` (the same 15 minutes the devirtualizer request gets).
+const UNPACK_MAX_TIMEOUT_SECS: u64 = 15 * 60;
+/// Upper bound for `max_instructions`.
+const UNPACK_MAX_INSNS: usize = 1_000_000_000;
+
+/// Optional Unicorn run settings for `handle_unpack` (analyzer-only tuning: how long
+/// and how far the emulation may go, and which stops apply). Every field is optional;
+/// missing ones keep the engine's own default (the packer profile picked for the sample).
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(default, deny_unknown_fields)]
+pub struct UnpackConfigIn {
+    /// Emulation time limit in seconds (default 30, clamped to 1..=900).
+    timeout_secs: Option<u64>,
+    /// Instruction budget for the whole run (0 = no limit).
+    max_instructions: Option<usize>,
+    /// Collect the API / behavior trace.
+    trace_mode: Option<bool>,
+    /// Stop on executing a page the run wrote (empty = the packer profile's setting).
+    write_execute: Option<bool>,
+    /// Stop on leaving the packer profile's allowed sections (empty = its own setting).
+    section_hopping: Option<bool>,
+    /// Map zeroed pages on unmapped accesses instead of stopping.
+    map_on_fault: Option<bool>,
+    /// Ignore the packer profile's end address and run as far as the image goes.
+    ignore_end_addr: Option<bool>,
+}
+
+/// `UnpackConfigIn` with every limit resolved; the stop overrides stay `Option` so an
+/// unset one keeps the packer profile.
+#[derive(Clone, Copy)]
+struct UnpackSettings {
+    timeout_secs: u64,
+    max_instructions: usize,
+    trace_mode: Option<bool>,
+    write_execute: Option<bool>,
+    section_hopping: Option<bool>,
+    map_on_fault: bool,
+    ignore_end_addr: bool,
+}
+
+impl UnpackConfigIn {
+    fn resolve(self) -> UnpackSettings {
+        UnpackSettings {
+            timeout_secs: self
+                .timeout_secs
+                .unwrap_or(UNPACK_TIMEOUT_SECS)
+                .clamp(1, UNPACK_MAX_TIMEOUT_SECS),
+            max_instructions: self.max_instructions.unwrap_or(0).min(UNPACK_MAX_INSNS),
+            trace_mode: self.trace_mode,
+            write_execute: self.write_execute,
+            section_hopping: self.section_hopping,
+            map_on_fault: self.map_on_fault.unwrap_or(false),
+            ignore_end_addr: self.ignore_end_addr.unwrap_or(false),
+        }
+    }
+}
+
+impl UnpackSettings {
+    /// One-line summary of the active settings, like the devirtualizer's budget line.
+    fn describe(self, trace: bool, write_execute: bool, section_hopping: bool) -> String {
+        format!(
+            "time<={}s insns<={} trace={} wx={} hopping={} map_faults={} end={}",
+            self.timeout_secs,
+            if self.max_instructions == 0 {
+                "unlimited".to_string()
+            } else {
+                self.max_instructions.to_string()
+            },
+            if trace { "on" } else { "off" },
+            if write_execute { "stop" } else { "continue" },
+            if section_hopping { "stop" } else { "continue" },
+            if self.map_on_fault { "on" } else { "off" },
+            if self.ignore_end_addr {
+                "unbounded"
+            } else {
+                "profile"
+            },
+        )
+    }
+}
+
+/// Body of the unpack endpoint: the open document token plus optional Unicorn run
+/// settings. `{ token }` alone stays valid (defaults).
+#[derive(Deserialize)]
+pub struct UnpackBody {
+    token: String,
+    #[serde(default)]
+    config: Option<UnpackConfigIn>,
+}
+
 /// Unicorn PE emulation (hydradragonunicorn, the engine's own unpacker): runs the
 /// file in the emulator, dumps the memory image and opens it as a new document.
-pub async fn handle_unpack(State(app): State<Arc<AppState>>, Json(b): Json<TokenBody>) -> Response {
+/// Optional `config` tunes the Unicorn run (time/instruction budget, stops, trace);
+/// missing fields keep the engine's defaults.
+pub async fn handle_unpack(
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<UnpackBody>,
+) -> Response {
     let Some((name, data)) = doc(&b.token) else {
         return err(
             StatusCode::NOT_FOUND,
@@ -551,28 +648,52 @@ pub async fn handle_unpack(State(app): State<Arc<AppState>>, Json(b): Json<Token
         );
     }
     let started = std::time::Instant::now();
-    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(Vec<u8>, String), String>>();
+    let settings = b.config.unwrap_or_default().resolve();
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<(Vec<u8>, String, String), String>>();
     // The emulator needs a big stack (as in the engine's scan threads).
     let spawned = std::thread::Builder::new()
         .name("alyzer-unicorn".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || -> Result<(Vec<u8>, String), String> {
-                    use hydradragonunicorn::unpacker::engine::{Sample, UnpackerEngine};
+                move || -> Result<(Vec<u8>, String, String), String> {
+                    use hydradragonunicorn::unpacker::engine::{
+                        Sample, UnpackerEngine, entrypoint,
+                    };
                     let sample =
                         Sample::from_bytes(&data).map_err(|e| format!("not loadable: {e}"))?;
                     let mut un = UnpackerEngine::new(sample, "memory");
+                    let trace = settings.trace_mode.unwrap_or(un.trace_mode);
+                    un = un.with_trace_mode(trace);
+                    let write_execute = settings
+                        .write_execute
+                        .unwrap_or(un.sample.unpacker.write_execute_control);
+                    let section_hopping = settings
+                        .section_hopping
+                        .unwrap_or(un.sample.unpacker.section_hopping_control);
+                    let summary = settings.describe(trace, write_execute, section_hopping);
                     un.init_uc()
                         .map_err(|e| format!("emulator setup failed: {e}"))?;
-                    let status = match un.emu() {
+                    un.set_controls(write_execute, section_hopping);
+                    if settings.ignore_end_addr {
+                        un.set_end_addr(u64::MAX);
+                    }
+                    if settings.map_on_fault {
+                        un.set_map_on_fault(true);
+                    }
+                    let ep = entrypoint(&un.sample.opt_header);
+                    let status = match un.emu_from(
+                        ep,
+                        settings.timeout_secs.saturating_mul(1_000_000),
+                        settings.max_instructions,
+                    ) {
                         Ok(()) => "emulation finished".to_string(),
                         Err(e) => format!("emulation stopped: {e}"),
                     };
                     let dumped = un
                         .dump_bytes()
                         .map_err(|e| format!("{status}; dump failed: {e}"))?;
-                    Ok((dumped, status))
+                    Ok((dumped, status, summary))
                 },
             ))
             .unwrap_or_else(|_| Err("the emulator crashed on this file".into()));
@@ -581,7 +702,7 @@ pub async fn handle_unpack(State(app): State<Arc<AppState>>, Json(b): Json<Token
     if let Err(e) = spawned {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
-    let (dumped, status) = match rx.await {
+    let (dumped, status, settings_text) = match rx.await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => return err(StatusCode::BAD_REQUEST, e),
         Err(_) => {
@@ -597,7 +718,14 @@ pub async fn handle_unpack(State(app): State<Arc<AppState>>, Json(b): Json<Token
             .as_deref()
             .is_some_and(|o| o.as_slice() == dumped.as_slice())
     {
-        return Json(serde_json::json!({"ok": false, "message": format!("{status} in {} ms; the memory image is the same as the file (nothing unpacked)", started.elapsed().as_millis())})).into_response();
+        return Json(serde_json::json!({
+            "ok": false,
+            "message": format!(
+                "{status} in {} ms; the memory image is the same as the file (nothing unpacked). {settings_text}",
+                started.elapsed().as_millis()
+            )
+        }))
+        .into_response();
     }
     let mut resp = open_doc(
         &app,
@@ -1395,6 +1523,39 @@ mod tests {
         assert!(texts.contains(&("A".into(), "hello world".into())));
         assert!(texts.contains(&("W".into(), "Wide!".into())));
         assert_eq!(extract_strings(&d, 4, "world", None, false).0.len(), 1);
+    }
+
+    #[test]
+    fn unpack_config_defaults_and_clamps() {
+        let d = UnpackConfigIn::default().resolve();
+        assert_eq!(d.timeout_secs, UNPACK_TIMEOUT_SECS);
+        assert_eq!(d.max_instructions, 0);
+        assert!(!d.map_on_fault && !d.ignore_end_addr);
+        assert!(d.write_execute.is_none() && d.section_hopping.is_none());
+        assert_eq!(
+            d.describe(false, true, true),
+            "time<=30s insns<=unlimited trace=off wx=stop hopping=stop map_faults=off end=profile"
+        );
+        let c: UnpackConfigIn = serde_json::from_str(
+            r#"{"timeout_secs":0,"max_instructions":99999999999,"trace_mode":true,
+                "write_execute":false,"section_hopping":false,"map_on_fault":true,
+                "ignore_end_addr":true}"#,
+        )
+        .unwrap();
+        let r = c.resolve();
+        assert_eq!(r.timeout_secs, 1);
+        assert_eq!(r.max_instructions, UNPACK_MAX_INSNS);
+        assert_eq!(r.trace_mode, Some(true));
+        assert_eq!(r.write_execute, Some(false));
+        assert_eq!(r.section_hopping, Some(false));
+        assert!(r.map_on_fault && r.ignore_end_addr);
+        assert_eq!(
+            r.describe(true, false, false),
+            "time<=1s insns<=1000000000 trace=on wx=continue hopping=continue map_faults=on end=unbounded"
+        );
+        let b: UnpackBody = serde_json::from_str(r#"{"token":"abc"}"#).unwrap();
+        assert!(b.config.is_none());
+        assert!(serde_json::from_str::<UnpackConfigIn>(r#"{"nope":1}"#).is_err());
     }
 
     #[test]
