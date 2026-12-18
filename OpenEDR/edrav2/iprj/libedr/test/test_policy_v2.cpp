@@ -1240,9 +1240,9 @@ TEST_CASE("policy.CompileError")
 
 TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
 {
-	auto pCtxSvc = createObject<ContextService>();
-	Variant vCfg = Dictionary({
-		{"basket", "testSeq"},
+	auto pCtxSvc = createObject(CLSID_ContextService);
+	Variant vSeqCfg = Dictionary({
+		{"name", "testSeq"},
 		{"key", 1234},
 		{"step", 0},
 		{"steps", 2},
@@ -1251,19 +1251,53 @@ TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
 		});
 	auto pCmd = queryInterface<ICommandProcessor>(pCtxSvc);
 	// Out-of-order step 1 before step 0 must not match
-	Variant vStep1 = vCfg.clone();
+	Variant vStep1 = vSeqCfg.clone();
 	vStep1.put("step", 1);
 	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == false);
 	// Step 0 starts sequence
-	CHECK(bool(pCmd->execute("sequenceTrack", vCfg)) == false);
+	CHECK(bool(pCmd->execute("sequenceTrack", vSeqCfg)) == false);
 	// Step 1 within maxspan completes sequence
 	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == true);
 	// Reset via until clears active sequence
-	CHECK(bool(pCmd->execute("sequenceTrack", vCfg)) == false);
-	Variant vReset = vCfg.clone();
+	CHECK(bool(pCmd->execute("sequenceTrack", vSeqCfg)) == false);
+	Variant vReset = vSeqCfg.clone();
 	vReset.put("until", true);
 	CHECK(bool(pCmd->execute("sequenceTrack", vReset)) == false);
 	CHECK(bool(pCmd->execute("sequenceTrack", vStep1)) == false);
+
+	// Runtime regex, !regex, headerMatch, !headerMatch checks via VariantCtxCmd
+	auto execCtxOp = [](const Dictionary& vCfg, const Variant& vCtx) -> bool {
+		auto pOp = queryInterface<IContextCommand>(createObject(CLSID_VariantCtxCmd, vCfg));
+		return bool(pOp->execute(vCtx));
+	};
+	Variant vEvCtx = Dictionary({
+		{"event", Dictionary({
+			{"file", Dictionary({
+				{"path", "C:\\Data\\HOW_TO_RESTORE_FILES.txt"},
+				{"headerBytes", "255044462d312e37"}
+			})}
+		})}
+	});
+	CHECK(execCtxOp(Dictionary({
+		{"operation", "regex"},
+		{"pattern", "(how_to_restore|decrypt).*\\.txt$"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.file.path"} }) })}
+	}), vEvCtx) == true);
+	CHECK(execCtxOp(Dictionary({
+		{"operation", "!regex"},
+		{"pattern", "\\\\safe\\\\"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.file.path"} }) })}
+	}), vEvCtx) == true);
+	CHECK(execCtxOp(Dictionary({
+		{"operation", "headerMatch"},
+		{"pattern", Sequence({ "25504446", "504b0304" })},
+		{"args", Sequence({ Dictionary({ {"$path", "event.file.headerBytes"} }) })}
+	}), vEvCtx) == true);
+	CHECK(execCtxOp(Dictionary({
+		{"operation", "!headerMatch"},
+		{"pattern", "4d5a"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.file.headerBytes"} }) })}
+	}), vEvCtx) == true);
 
 	// Policy compiler accepts regex, !regex, headerMatch, !headerMatch and sequence directive
 	const std::string sPolicy = R"json({
@@ -1313,6 +1347,15 @@ TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
 			]
 		}
 	})json";
-	auto pCompiler = createObject<edr::policy::PolicyCompiler>();
-	REQUIRE_NOTHROW(pCompiler->compile(sPolicy));
+	Variant vPolicy = variant::deserializeFromJson(sPolicy);
+	auto vCompilerCfg = Dictionary({
+		{"policyCatalogPath", "test"},
+		{"config", variant::deserializeFromJson(c_sCompilerConfig)}
+	});
+	addGlobalObject("contextService", pCtxSvc);
+	putCatalogData("test.groups.patternsMatching.active", Dictionary());
+	putCatalogData("test.groups.patternsMatching.scenario", Dictionary());
+	auto pCompiler = queryInterface<IPolicyCompiler>(createObject(CLSID_PolicyCompiler, vCompilerCfg));
+	REQUIRE_NOTHROW(pCompiler->compile(PolicyGroup::PatternsMatching,
+		Dictionary({ {"utSeqRegex", vPolicy} }), true /* fActivate */));
 }

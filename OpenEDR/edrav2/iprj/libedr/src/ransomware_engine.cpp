@@ -715,10 +715,14 @@ void RansomwareEngine::registerParentChild(int64_t parentPid, int64_t childPid)
 	std::scoped_lock lock(m_mtx);
 	auto& parent = m_processes[parentPid];
 	parent.pid = parentPid;
+	if (parent.extendedEventLimit == 0)
+		parent.extendedEventLimit = m_config.processEventThreshold;
 	parent.childPids.insert(childPid);
 
 	auto& child = m_processes[childPid];
 	child.pid = childPid;
+	if (child.extendedEventLimit == 0)
+		child.extendedEventLimit = m_config.processEventThreshold;
 	child.parentPid = parentPid;
 }
 
@@ -1086,18 +1090,25 @@ RansomwareAlert RansomwareEngine::evaluateFileEvent(const RansomwareFileEvent& e
 
 	auto& st = m_processes[ev.pid];
 	if (st.pid == 0)
-	{
 		st.pid = ev.pid;
+	if (st.extendedEventLimit == 0)
 		st.extendedEventLimit = m_config.processEventThreshold;
-	}
 	if (ev.parentPid > 0 && st.parentPid <= 0)
 	{
 		st.parentPid = ev.parentPid;
 		auto& parent = m_processes[ev.parentPid];
 		parent.pid = ev.parentPid;
+		if (parent.extendedEventLimit == 0)
+			parent.extendedEventLimit = m_config.processEventThreshold;
 		parent.childPids.insert(ev.pid);
 	}
 	st.lastSeenMs = ev.timestampMs;
+	if (st.parentPid > 0)
+	{
+		auto pit = m_processes.find(st.parentPid);
+		if (pit != m_processes.end())
+			pit->second.lastSeenMs = std::max(pit->second.lastSeenMs, ev.timestampMs);
+	}
 
 	if (st.stopActiveAnalysis)
 		return empty;
@@ -1216,7 +1227,10 @@ void RansomwareEngine::garbageCollect(uint64_t nowMs)
 		const bool expired = (nowMs > 0 && it->second.lastSeenMs > 0 &&
 			nowMs > it->second.lastSeenMs &&
 			(nowMs - it->second.lastSeenMs) > m_config.processTtlMs);
-		if (expired)
+		const bool orphanEmpty = (it->second.lastSeenMs == 0 &&
+			it->second.eventCount == 0 &&
+			it->second.childPids.empty());
+		if (expired || orphanEmpty)
 			it = m_processes.erase(it);
 		else
 			++it;

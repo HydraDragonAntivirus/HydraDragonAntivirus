@@ -7690,16 +7690,36 @@ void EventEnricher::put(const Variant& vEventRef)
 					rfEv.previousPath = sRawFilePathUtf8;
 				rfEv.isSmbPath = edr::isSmbOrUncPath(rfEv.filePath);
 
+				auto parseVariantDouble = [](const Variant& v, double dDefault) -> double {
+					try
+					{
+						if (v.isNull() || v.isEmpty())
+							return dDefault;
+						if (v.getType() == variant::ValueType::Integer)
+							return static_cast<double>(int64_t(v));
+						return std::stod(std::string(v));
+					}
+					catch (...)
+					{
+						return dDefault;
+					}
+				};
+				auto formatScore = [](double d) -> std::string {
+					std::ostringstream oss;
+					oss << std::fixed << std::setprecision(2) << d;
+					return oss.str();
+				};
+
 				if (vEvent.has("owlyEntropy"))
 				{
-					double dEnt = double(vEvent.get("owlyEntropy", 0.0));
+					double dEnt = parseVariantDouble(vEvent.get("owlyEntropy"), 0.0);
 					if (dEnt > 8.0)
 						dEnt /= static_cast<double>(1ull << 24);
 					rfEv.entropy = dEnt;
 				}
 				else if (vEvent.has("entropy"))
 				{
-					rfEv.entropy = double(vEvent.get("entropy", -1.0));
+					rfEv.entropy = parseVariantDouble(vEvent.get("entropy"), -1.0);
 				}
 
 				if (eRansomOp != edr::FileOp::Delete && eRansomOp != edr::FileOp::Open)
@@ -7713,10 +7733,10 @@ void EventEnricher::put(const Variant& vEventRef)
 				const auto alert = ransomEngine.evaluateFileEvent(rfEv);
 				if (alert.triggered)
 				{
-					vEvent.put("ransomwareScore", alert.totalScore);
-					vEvent.put("ransomwareOwnScore", alert.ownScore);
-					vEvent.put("ransomwareChildScore", alert.childScore);
-					vEvent.put("ransomwareTrendScore", alert.trendScore);
+					vEvent.put("ransomwareScore", formatScore(alert.totalScore));
+					vEvent.put("ransomwareOwnScore", formatScore(alert.ownScore));
+					vEvent.put("ransomwareChildScore", formatScore(alert.childScore));
+					vEvent.put("ransomwareTrendScore", formatScore(alert.trendScore));
 					vEvent.put("ransomwareCanaryAlert", alert.canaryAlert);
 					vEvent.put("ransomwareDiagnostic", alert.isDiagnostic);
 					vEvent.put("responseAction", alert.recommendedAction);
@@ -7724,13 +7744,13 @@ void EventEnricher::put(const Variant& vEventRef)
 
 					Sequence vChildSeq;
 					for (const auto& c : alert.childProcesses)
-						vChildSeq.push_back(Dictionary({ { "pid", c.pid }, { "score", c.score } }));
+						vChildSeq.push_back(Dictionary({ { "pid", c.pid }, { "score", formatScore(c.score) } }));
 					if (!vChildSeq.isEmpty())
 						vEvent.put("childProcesses", vChildSeq);
 
 					Dictionary vBreakdown;
 					for (const auto& [k, v] : alert.scoreBreakdown)
-						vBreakdown.put(k, v);
+						vBreakdown.put(k, formatScore(v));
 					if (!vBreakdown.isEmpty())
 						vEvent.put("scoreBreakdown", vBreakdown);
 
