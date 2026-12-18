@@ -409,7 +409,9 @@ fn extract_registry_data_str(raw: &serde_json::Value) -> String {
         .to_string()
 }
 
-fn parse_zone_identifier_ini(text: &str) -> (Option<String>, Option<String>, Option<String>) {
+pub(crate) fn parse_zone_identifier_ini(
+    text: &str,
+) -> (Option<String>, Option<String>, Option<String>) {
     let mut zone_id = None;
     let mut referrer = None;
     let mut host_url = None;
@@ -756,7 +758,7 @@ fn derive_high_signal_events(
     derived
 }
 
-fn read_motw_ads_bounded(raw_path: &str) -> Option<String> {
+pub(crate) fn read_motw_ads_bounded(raw_path: &str) -> Option<String> {
     let norm = crate::pe_hashes::normalize_windows_path(raw_path)?;
     let data = std::fs::read(&norm).ok()?;
     let cap = data.len().min(16 * 1024);

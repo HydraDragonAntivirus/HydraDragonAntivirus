@@ -914,7 +914,7 @@ impl ActionOnKill for VirusKovCloudFeedbackAction {
         let killchain_trace = process_killchain_trace(proc);
 
         let machine_id = crate::edr_feedback::get_machine_guid();
-        let payload = crate::edr_feedback::BehaviorTelemetryPayload {
+        let mut payload = crate::edr_feedback::BehaviorTelemetryPayload {
             machine_id,
             timestamp: now_ts,
             pid,
@@ -939,6 +939,12 @@ impl ActionOnKill for VirusKovCloudFeedbackAction {
                 "killchain_trace": killchain_trace,
             }),
         };
+        // A downloaded process carries its source URL in the Mark-of-the-Web stream.
+        crate::edr_feedback::attach_motw_to_details(
+            &mut payload.details,
+            &payload.exe_path,
+            Some(&payload.process_name),
+        );
 
         crate::edr_feedback::stream_behavior_telemetry_async(payload, file_bytes);
         Ok(())

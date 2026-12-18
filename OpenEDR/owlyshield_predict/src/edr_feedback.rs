@@ -889,7 +889,14 @@ fn post_to_server_opt(
 }
 
 /// Dispatches threat telemetry and sample upload to VirusKov asynchronously.
-pub fn report_threat_async(report: ThreatReport, file_bytes: Option<Vec<u8>>) {
+pub fn report_threat_async(mut report: ThreatReport, file_bytes: Option<Vec<u8>>) {
+    // Attach the download source URL from Mark-of-the-Web before spawning: the
+    // caller may delete/quarantine the file right after this returns.
+    attach_motw_to_details(
+        &mut report.details,
+        &report.original_path,
+        Some(&report.file_name),
+    );
     let _ = std::thread::Builder::new()
         .name("edr-feedback".into())
         .spawn(move || {
@@ -1362,6 +1369,169 @@ fn event_str(event: &serde_json::Value, paths: &[&str]) -> Option<String> {
     })
 }
 
+fn is_http_url_str(s: &str) -> bool {
+    let t = s.trim();
+    t.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || t.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+/// Reads the Mark-of-the-Web `:Zone.Identifier` ADS of a downloaded file and
+/// returns the http(s) source URL plus the page it came from. Multron Download
+/// Manager and the browsers write `HostUrl=` / `ReferrerUrl=` into this stream.
+pub(crate) fn motw_source_urls(raw_path: &str) -> Option<(String, Option<String>)> {
+    let path = raw_path.trim().trim_matches('"');
+    if path.is_empty() || is_http_url_str(path) {
+        return None;
+    }
+    let ads = if path.to_ascii_lowercase().ends_with(":zone.identifier") {
+        path.to_string()
+    } else {
+        format!("{path}:Zone.Identifier")
+    };
+    let ini = crate::telemetry_stream::read_motw_ads_bounded(&ads)?;
+    let (_zone_id, referrer, host_url) = crate::telemetry_stream::parse_zone_identifier_ini(&ini);
+    let host = host_url.filter(|u| is_http_url_str(u));
+    let page = referrer.filter(|u| is_http_url_str(u));
+    match (host, page) {
+        (Some(h), p) => {
+            let p = p.filter(|u| !u.eq_ignore_ascii_case(&h));
+            Some((h, p))
+        }
+        (None, Some(p)) => Some((p.clone(), None)),
+        _ => None,
+    }
+}
+
+/// Adds the file's download URL (Mark-of-the-Web) to a behavior / threat report's
+/// `details` so the server records it in URL intelligence together with the
+/// payload SHA-256. Does nothing when the report already carries a URL or the
+/// file has no Mark-of-the-Web source. Returns true when the URL was added.
+pub(crate) fn attach_motw_to_details(
+    details: &mut serde_json::Value,
+    raw_path: &str,
+    file_name: Option<&str>,
+) -> bool {
+    let has_url = details
+        .get("url")
+        .or_else(|| details.get("target_url"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| is_http_url_str(s));
+    if has_url {
+        return false;
+    }
+    let Some((url, page)) = motw_source_urls(raw_path) else {
+        return false;
+    };
+    if !details.is_object() {
+        *details = serde_json::json!({});
+    }
+    let Some(obj) = details.as_object_mut() else {
+        return false;
+    };
+    obj.insert("url".to_string(), serde_json::Value::String(url));
+    if let Some(p) = page {
+        let has_referer = obj
+            .get("referer")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_referer {
+            obj.insert("referer".to_string(), serde_json::Value::String(p));
+        }
+    }
+    if let Some(name) = file_name.map(str::trim).filter(|s| !s.is_empty()) {
+        let has_name = obj
+            .get("file_name")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_name {
+            obj.insert(
+                "file_name".to_string(),
+                serde_json::Value::String(name.to_string()),
+            );
+        }
+    }
+    obj.entry("motw_source".to_string())
+        .or_insert_with(|| serde_json::json!("zone_identifier"));
+    true
+}
+
+/// Source URL explicitly present on an OpenEDR detection event (some policies
+/// copy it from the network/http event). Returns `(url, page)`.
+fn event_source_url(event: &serde_json::Value) -> Option<(String, Option<String>)> {
+    const URL_PATHS: &[&str] = &[
+        "url",
+        "downloadUrl",
+        "sourceUrl",
+        "hostUrl",
+        "file.url",
+        "file.downloadUrl",
+        "file.sourceUrl",
+        "file.originUrl",
+        "file.hostUrl",
+        "http.url",
+        "http.requestUrl",
+        "network.url",
+        "network.requestUrl",
+        "network.remoteUrl",
+    ];
+    const REF_PATHS: &[&str] = &[
+        "referrerUrl",
+        "file.referrerUrl",
+        "pageUrl",
+        "referer",
+        "referrer",
+    ];
+    let url = URL_PATHS
+        .iter()
+        .find_map(|p| event_str(event, &[*p]))
+        .filter(|u| is_http_url_str(u))?;
+    let page = REF_PATHS
+        .iter()
+        .find_map(|p| event_str(event, &[*p]))
+        .filter(|p| is_http_url_str(p) && !p.eq_ignore_ascii_case(&url));
+    Some((url, page))
+}
+
+/// File paths a detection event is about, in priority order (stage target and
+/// dropped/quarantined file before the acting process image).
+fn detection_file_paths(event: &serde_json::Value, exe_path: &str) -> Vec<String> {
+    const PATHS: &[&str] = &[
+        "quarantineTarget",
+        "file.rawPath",
+        "file.abstractPath",
+        "file.path",
+        "file.uniquePath",
+        "file.renameTarget",
+        "process.imageFile.rawPath",
+        "process.imageFile.abstractPath",
+        "process.imageFile.path",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |p: String| {
+        let t = p.trim();
+        if !t.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+    };
+    for ptr in PATHS {
+        if let Some(p) = event_str(event, &[*ptr]) {
+            push(p);
+        }
+    }
+    if !exe_path.is_empty() {
+        push(exe_path.to_string());
+    }
+    out
+}
+
+fn file_name_of_path(path: &str) -> Option<String> {
+    path.rsplit(['\\', '/'])
+        .next()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.contains(':'))
+        .map(str::to_string)
+}
+
 /// OpenEDR detections waiting for the worker thread. The worker owns the process
 /// records (file operations, written extensions, ML features), so it is the one
 /// that can attach the kill chain of the detected process to the report.
@@ -1480,22 +1650,38 @@ fn behavior_from_openedr_detection(event: &serde_json::Value) -> BehaviorTelemet
         .unwrap_or_else(|| "unknown".to_string());
     let command_line =
         event_str(event, &["process.cmdLine", "childProcess.cmdLine"]).unwrap_or_default();
-    let sha256 = event_str(
+    let file_paths = detection_file_paths(event, &exe_path);
+    let mut sha256 = event_str(
         event,
         &[
             "process.imageFile.rawHash",
             "process.imageFile.hash",
+            "process.imageFile.imageHash",
             "process.imageHash",
+            "childProcess.imageHash",
             "file.rawHash",
             "file.hash",
+            "file.imageHash",
         ],
     )
     .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
     .map(|h| h.to_ascii_lowercase())
     .unwrap_or_default();
+    // OpenEDR events often carry only the SHA-1 imageHash: hash the detected
+    // file on disk so the server can tie the download URL to its SHA-256.
+    if sha256.is_empty() {
+        if let Some(h) = file_paths
+            .iter()
+            .find_map(|p| crate::pe_hashes::compute_file_hashes_cached(p))
+            .filter(|h| !h.sha256.is_empty())
+        {
+            sha256 = h.sha256.to_ascii_lowercase();
+        }
+    }
 
     let mut indicators = vec![format!("OpenEDR policy: {detection}")];
-    if let Some(tn) = event_str(event, &["threatName"]) {
+    let threat_name = event_str(event, &["threatName"]);
+    if let Some(ref tn) = threat_name {
         indicators.push(format!("threat: {tn}"));
     }
     if let Some(base) = event_str(event, &["baseType"]) {
@@ -1506,14 +1692,61 @@ fn behavior_from_openedr_detection(event: &serde_json::Value) -> BehaviorTelemet
     }
     let child_cmd = event_str(event, &["childProcess.cmdLine"]);
 
+    // Source URL of the threat: explicit on the event, else the Mark-of-the-Web
+    // (HostUrl/ReferrerUrl) the browser or Multron Download Manager wrote.
+    let mut source_path: Option<String> = None;
+    let source = match event_source_url(event) {
+        Some(s) => Some(s),
+        None => file_paths.iter().find_map(|p| {
+            motw_source_urls(p).map(|s| {
+                source_path = Some(p.clone());
+                s
+            })
+        }),
+    };
+    if let Some((ref url, _)) = source {
+        indicators.push(format!("source_url: {url}"));
+    }
+
     let raw_len = serde_json::to_vec(event)
         .map(|b| b.len())
         .unwrap_or(usize::MAX);
-    let details = if raw_len <= MAX_DETECTION_DETAILS_BYTES {
+    let mut details = if raw_len <= MAX_DETECTION_DETAILS_BYTES {
         serde_json::json!({ "openedr_event": event, "child_cmdline": child_cmd })
     } else {
         serde_json::json!({ "openedr_event_omitted_bytes": raw_len, "child_cmdline": child_cmd })
     };
+    if let Some((url, page)) = source {
+        if let Some(obj) = details.as_object_mut() {
+            obj.insert("url".to_string(), serde_json::Value::String(url));
+            if let Some(p) = page {
+                obj.insert("referer".to_string(), serde_json::Value::String(p));
+            }
+            if let Some(name) = source_path
+                .as_deref()
+                .and_then(file_name_of_path)
+                .or_else(|| file_paths.iter().find_map(|p| file_name_of_path(p)))
+            {
+                obj.insert("file_name".to_string(), serde_json::Value::String(name));
+            }
+            obj.insert(
+                "payload_verdict".to_string(),
+                serde_json::json!("malicious"),
+            );
+            if let Some(ref tn) = threat_name {
+                obj.insert(
+                    "payload_threat".to_string(),
+                    serde_json::Value::String(tn.clone()),
+                );
+            }
+            if source_path.is_some() {
+                obj.insert(
+                    "motw_source".to_string(),
+                    serde_json::json!("zone_identifier"),
+                );
+            }
+        }
+    }
 
     BehaviorTelemetryPayload {
         machine_id: get_machine_guid(),
@@ -1658,6 +1891,112 @@ mod openedr_detection_tests {
                 .iter()
                 .any(|i| i == "threat: Trojan.Win32.Agent")
         );
+    }
+
+    #[test]
+    fn detection_with_event_source_url_records_url_and_page() {
+        let event = serde_json::json!({
+            "type": "MLE_SUSPICIOUS_DOWNLOAD",
+            "threatName": "Trojan.Downloader",
+            "file": {
+                "rawPath": "C:\\Users\\a\\Downloads\\dropper.exe",
+                "url": "https://cdn.example/dropper.exe",
+                "referrerUrl": "https://files.example/page"
+            },
+            "process": { "pid": 55, "imageFile": { "path": "C:\\Windows\\System32\\curl.exe" } }
+        });
+        let p = behavior_from_openedr_detection(&event);
+        assert_eq!(
+            p.details["url"].as_str(),
+            Some("https://cdn.example/dropper.exe")
+        );
+        assert_eq!(
+            p.details["referer"].as_str(),
+            Some("https://files.example/page")
+        );
+        assert_eq!(p.details["file_name"].as_str(), Some("dropper.exe"));
+        assert_eq!(p.details["payload_verdict"].as_str(), Some("malicious"));
+        assert_eq!(p.details["payload_threat"].as_str(), Some("Trojan.Downloader"));
+        assert!(
+            p.indicators
+                .iter()
+                .any(|i| i == "source_url: https://cdn.example/dropper.exe")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn detection_reads_url_from_motw_of_downloaded_file() {
+        let dir = std::env::temp_dir();
+        let name = format!("hydra_motw_{}.exe", std::process::id());
+        let path = dir.join(&name);
+        std::fs::write(&path, b"MZ-motw-source-test").unwrap();
+        let ads = format!("{}:Zone.Identifier", path.display());
+        std::fs::write(
+            &ads,
+            "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://files.example/download\r\nHostUrl=https://cdn.example/payload.exe\r\n",
+        )
+        .unwrap();
+
+        let event = serde_json::json!({
+            "type": "MLE_MALWARE_FILE",
+            "threatName": "Trojan.DownloadManager.Dropper",
+            "file": { "rawPath": path.to_string_lossy() },
+            "quarantineTarget": path.to_string_lossy()
+        });
+        let p = behavior_from_openedr_detection(&event);
+        assert_eq!(
+            p.details["url"].as_str(),
+            Some("https://cdn.example/payload.exe"),
+            "HostUrl from Zone.Identifier must be attached"
+        );
+        assert_eq!(
+            p.details["referer"].as_str(),
+            Some("https://files.example/download")
+        );
+        assert_eq!(p.details["file_name"].as_str(), Some(name.as_str()));
+        assert_eq!(p.details["motw_source"].as_str(), Some("zone_identifier"));
+        assert!(!p.sha256.is_empty(), "file on disk is hashed for the server");
+
+        // A threat report (ML / quarantine path) gets the same enrichment, and an
+        // existing URL is never overwritten.
+        let mut details = serde_json::json!({ "scanner": "owlyshield_scan_file_name" });
+        assert!(attach_motw_to_details(
+            &mut details,
+            &path.to_string_lossy(),
+            Some(&name)
+        ));
+        assert_eq!(details["url"].as_str(), Some("https://cdn.example/payload.exe"));
+        let before = details.clone();
+        assert!(!attach_motw_to_details(
+            &mut details,
+            &path.to_string_lossy(),
+            Some(&name)
+        ));
+        assert_eq!(details, before);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn motw_without_web_source_adds_nothing() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("hydra_motw_zone_{}.bin", std::process::id()));
+        std::fs::write(&path, b"data").unwrap();
+        std::fs::write(
+            format!("{}:Zone.Identifier", path.display()),
+            "[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
+        let mut details = serde_json::json!({});
+        assert!(!attach_motw_to_details(
+            &mut details,
+            &path.to_string_lossy(),
+            Some("file.bin")
+        ));
+        assert!(details.get("url").is_none());
+        let _ = std::fs::remove_file(&path);
     }
 }
 

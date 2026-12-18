@@ -129,6 +129,13 @@ struct ClientMessage {
     pub csize: i64,
     #[serde(default)]
     pub note: String,
+    /// `report_url`: verdict of the file the download came from
+    /// ("malicious" or "suspicious").
+    #[serde(default)]
+    pub verdict: String,
+    /// `report_url`: the page the malicious download was started from.
+    #[serde(default)]
+    pub page: Option<String>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -1520,7 +1527,7 @@ async fn session_loop(
             // Seamless update in progress: scans go on; the connection is moved to the
             // new version in a few seconds (reconnect when it closes).
             "updating": server.updating(),
-            "features": ["report_fp", "report_fn"],
+            "features": ["report_fp", "report_fn", "report_url"],
         }),
     );
 
@@ -1794,7 +1801,7 @@ async fn session_loop(
                     .await?;
                 }
             }
-            "report_fp" | "report_fn" => {
+            "report_fp" | "report_fn" | "report_url" => {
                 if !report_bucket.take(1.0, REPORT_BURST, REPORTS_PER_SEC) {
                     send_error(
                         out,
@@ -1803,7 +1810,11 @@ async fn session_loop(
                     );
                     continue;
                 }
-                handle_verdict_report(server, session, out, &msg, msg.r#type == "report_fn");
+                if msg.r#type == "report_url" {
+                    handle_url_report(server, session, out, &msg);
+                } else {
+                    handle_verdict_report(server, session, out, &msg, msg.r#type == "report_fn");
+                }
             }
             "session_end" => {
                 let status = match msg.status.as_str() {
@@ -3192,6 +3203,75 @@ fn send_error(tx: &Out, id: Option<i64>, msg: &str) {
             id,
             message: msg,
         },
+    );
+}
+
+/// Records the download address of a malicious or suspicious file reported by a
+/// download manager (`report_url`, Multron Download Manager): the URL goes into
+/// the URL intelligence list with the file's SHA-256, name, verdict and source page.
+fn handle_url_report(
+    server: &Arc<ScanServer>,
+    session: &Arc<SessionHandle>,
+    out: &Out,
+    msg: &ClientMessage,
+) {
+    let id = Some(msg.id);
+    let Some(sha) = valid_sha(&msg.sha256) else {
+        send_error(out, id, "invalid sha256");
+        return;
+    };
+    let raw_url = msg.url.as_deref().unwrap_or("");
+    let Some(sighting) = crate::url_intel::download_report_sighting(
+        raw_url,
+        msg.page.as_deref(),
+        &sha,
+        &msg.name,
+        &msg.verdict,
+    ) else {
+        send_error(
+            out,
+            id,
+            "only malicious or suspicious downloads with an external http(s) url can be reported",
+        );
+        return;
+    };
+    let url_out = sighting.url.clone();
+    let verdict_out = sighting.verdict.clone();
+    let threat_out = sighting.threat.clone();
+    let host_out = sighting.host.clone();
+    crate::url_intel::record_detailed(sighting);
+    server.events.add(Event {
+        seq: 0,
+        time: Utc::now(),
+        kind: "url_report".to_string(),
+        session: Some(session.id),
+        client: Some(session.address.clone()),
+        verdict: Some(verdict_out.clone()),
+        file: Some(url_out.clone()),
+        size: None,
+        ms: None,
+        items: None,
+        threat: threat_out.clone(),
+        detail: Some(format!(
+            "Download Manager reported {verdict_out} download: {} ({})",
+            msg.name.trim(),
+            host_out
+        )),
+        sha256: Some(sha.clone()),
+        message: Some(format!("Download address of threat: {url_out}")),
+        origin_type: Some("URL-Report".to_string()),
+    });
+    send_json(
+        out,
+        &serde_json::json!({
+            "type": "report_result",
+            "id": msg.id,
+            "sha256": sha,
+            "url": url_out,
+            "verdict": verdict_out,
+            "threat_name": threat_out,
+            "status": "recorded",
+        }),
     );
 }
 
@@ -5623,6 +5703,29 @@ async fn handle_dataset_stats(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn report_url_message_parses_download_manager_fields() {
+        let msg: ClientMessage = serde_json::from_str(
+            r#"{"type":"report_url","id":7,"sha256":"aa","name":"payload.exe","verdict":"malicious","url":"https://cdn.example/payload.exe","page":"https://files.example/"}"#,
+        )
+        .unwrap();
+        assert_eq!(msg.r#type, "report_url");
+        assert_eq!(msg.id, 7);
+        assert_eq!(msg.sha256, "aa");
+        assert_eq!(msg.name, "payload.exe");
+        assert_eq!(msg.verdict, "malicious");
+        assert_eq!(msg.url.as_deref(), Some("https://cdn.example/payload.exe"));
+        assert_eq!(msg.page.as_deref(), Some("https://files.example/"));
+
+        // A null page from the client must parse as None.
+        let no_page: ClientMessage = serde_json::from_str(
+            r#"{"type":"report_url","id":8,"sha256":"bb","name":"x.exe","verdict":"suspicious","url":"https://x.example/x.exe","page":null}"#,
+        )
+        .unwrap();
+        assert_eq!(no_page.page, None);
+        assert_eq!(no_page.verdict, "suspicious");
+    }
 
     fn sample_pe_report(
         is_dll: bool,
