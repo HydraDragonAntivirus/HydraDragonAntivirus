@@ -1745,7 +1745,32 @@
 			"*\\ProgramData\\*",
 			"*\\AppData\\*",
 			"*\\Temp\\*",
+			"*\\EBWebView\\*",
+			"*\\Google\\Chrome\\User Data\\*",
+			"*\\Microsoft\\Edge\\User Data\\*",
+			"*\\Mozilla\\Firefox\\Profiles\\*",
+			"*\\HydraDragonBackups\\*",
+			"*\\~$*",
+			"*\\.~lock.*",
 			"*:Zone.Identifier*"
+		],
+		// Legitimate high-entropy/binary extensions suppressed only when their file header magic matches.
+		"ransomValidBinaryExtensions": [
+			"zip", "docx", "docm", "dotx", "xlsx", "xlsm", "xltx",
+			"pptx", "pptm", "potx", "odt", "ods", "odp", "epub", "jar",
+			"pdf", "png", "jpg", "jpeg", "gif", "webp", "tif", "tiff",
+			"psd", "rar", "7z", "gz", "tgz", "bz2", "mp3", "flac", "mkv",
+			"wav", "avi", "doc", "dot", "xls", "xlt", "ppt", "pot", "pps",
+			"msg", "rtf", "bmp", "sqlite", "sqlite3", "db"
+		],
+		"ransomValidMagicPrefixes": [
+			"504b0304", "504b0506", "504b0708", "25504446",
+			"89504e470d0a1a0a", "ffd8ff", "474946383761", "474946383961",
+			"52494646", "49492a00", "4d4d002a", "38425053",
+			"526172211a07", "377abcaf271c", "1f8b", "425a68",
+			"494433", "fffb", "fff3", "fff2", "664c6143",
+			"1a45dfa3", "d0cf11e0a1b11ae1", "7b5c727466", "424d",
+			"53514c6974652066"
 		],
 		"tokenTheftEventBaseType": {
 			"MLE_TOKEN_THEFT_ATTEMPT": 1000013,
@@ -5815,10 +5840,115 @@
 				}
 			},
 
-			// Step 3: Forward candidate to evaluation
+			// Step 3: FP pre-filter gate before MLE_RANSOM_EVALUATE so excluded or
+			// benign files never increment Step 4a's distinctCounter (which runs
+			// before Step 4a's condition).
 			{
 				"eventType": "MLE_RANSOM_CANDIDATE",
 				"rule": {
+					"condition": {
+						"$operation": "and",
+						"args": [
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.ransomSystemExclusions",
+								"args": [ "@event.process.imageFile.rawPath" ]
+							},
+							{
+								"$operation": "!imatch",
+								"pattern": "@const.ransomSystemExclusions",
+								"args": [ "@event.destination.path" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.destination.isOfficeLockFile", true ]
+							},
+							{
+								"$operation": "!regex",
+								"pattern": "^[a-zA-Z]:[^:]+:[^\\\\/]+",
+								"args": [ "@event.destination.path" ]
+							},
+							{
+								"$operation": "equal",
+								"args": [ "@event.destination.type", "OTHER" ]
+							},
+							{
+								"$operation": "!equal",
+								"args": [ "@event.destination.isAsciiText", true ]
+							},
+							{
+								"$operation": "not",
+								"args": [
+									{
+										"$operation": "and",
+										"args": [
+											{
+												"$operation": "imatch",
+												"pattern": "@const.ransomValidBinaryExtensions",
+												"args": [ "@event.destination.cleanExtension" ]
+											},
+											{
+												"$operation": "headerMatch",
+												"pattern": "@const.ransomValidMagicPrefixes",
+												"args": [ "@event.destination.headerBytes" ]
+											}
+										]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "*\\*.*.*",
+										"args": [ "@event.destination.path" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "*\\*.*.*",
+										"args": [ "@event.source.path" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "imatch",
+										"pattern": "@const.ransomFileExtensions",
+										"args": [ "@event.destination.path" ]
+									},
+									{
+										"$operation": "imatch",
+										"pattern": "@const.ransomFileExtensions",
+										"args": [ "@event.source.path" ]
+									}
+								]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{
+										"$operation": "greater",
+										"args": [ "@event.destination.owlyEntropy", 6 ]
+									},
+									{
+										"$operation": "greater",
+										"args": [ "@event.destination.entropy", 6 ]
+									},
+									{
+										"$operation": "greater",
+										"args": [ "@event.owlyEntropy", 6 ]
+									},
+									{
+										"$operation": "greater",
+										"args": [ "@event.entropy", 6 ]
+									}
+								]
+							}
+						]
+					},
 					"createEvent": {
 						"eventType": "MLE_RANSOM_EVALUATE",
 						"destination": "IN",
@@ -5836,15 +5966,9 @@
 				}
 			},
 
-			// Step 4a: Mass file evaluation (distinct target files threshold: 3 within 60s)
-			// NOTE: ptm v2 RuleImpl holds a single "condition" per rule (directives map).
-			// A duplicated "condition" key would silently drop the first filter, so the
-			// file-qualifying checks AND the threshold check must live in ONE "and".
-			// The entropy > 6 clause IS the text-like guard: plaintext .js/.txt sits
-			// around 4-5, only binary/encrypted content (bozuk dosya) passes. That is why
-			// plain explorer copies of text .js must never reach the counter.
-			// Covers all fixed drives and SMB/UNC shares (not restricted to *\users\*);
-			// system paths, appdata, and Zone.Identifier remain excluded.
+			// Step 4a: Mass file evaluation (distinct target files threshold: 3 within 60s).
+			// Only events that passed Step 3's FP guards reach this counter.
+			// Covers all fixed drives and SMB/UNC shares (not restricted to *\users\*).
 			{
 				"eventType": "MLE_RANSOM_EVALUATE",
 				"rule": {
@@ -5870,78 +5994,8 @@
 								"args": [ "@event.destination.path" ]
 							},
 							{
-								"$operation": "!imatch",
-								"pattern": "*\\appdata\\*",
-								"args": [ "@event.destination.path" ]
-							},
-							{
-								"$operation": "!imatch",
-								"pattern": "*:Zone.Identifier*",
-								"args": [ "@event.destination.path" ]
-							},
-							{
-								"$operation": "equal",
-								"args": [ "@event.destination.type", "OTHER" ]
-							},
-							{
-								"$operation": "and",
-								"args": [
-									{
-										"$operation": "or",
-										"args": [
-											{
-												"$operation": "imatch",
-												"pattern": "*\\*.*.*",
-												"args": [ "@event.destination.path" ]
-											},
-											{
-												"$operation": "imatch",
-												"pattern": "*\\*.*.*",
-												"args": [ "@event.source.path" ]
-											}
-										]
-									},
-									{
-										"$operation": "or",
-										"args": [
-											{
-												"$operation": "imatch",
-												"pattern": "@const.ransomFileExtensions",
-												"args": [ "@event.destination.path" ]
-											},
-											{
-												"$operation": "imatch",
-												"pattern": "@const.ransomFileExtensions",
-												"args": [ "@event.source.path" ]
-											}
-										]
-									},
-									{
-										"$operation": "or",
-										"args": [
-											{
-												"$operation": "greater",
-												"args": [ "@event.destination.owlyEntropy", 6 ]
-											},
-											{
-												"$operation": "greater",
-												"args": [ "@event.destination.entropy", 6 ]
-											},
-											{
-												"$operation": "greater",
-												"args": [ "@event.owlyEntropy", 6 ]
-											},
-											{
-												"$operation": "greater",
-												"args": [ "@event.entropy", 6 ]
-											}
-										]
-									}
-								]
-							},
-							{
 								"$operation": "!equal",
-								"args": [ "@event.destination.isAsciiText", true ]
+								"args": [ "@event.destination.isOfficeLockFile", true ]
 							},
 							{
 								"$operation": "equal",
