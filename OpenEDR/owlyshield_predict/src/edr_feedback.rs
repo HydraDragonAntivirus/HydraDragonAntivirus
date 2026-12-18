@@ -1371,8 +1371,10 @@ fn event_str(event: &serde_json::Value, paths: &[&str]) -> Option<String> {
 
 fn is_http_url_str(s: &str) -> bool {
     let t = s.trim();
-    t.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || t.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    t.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || t.get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 /// Reads the Mark-of-the-Web `:Zone.Identifier` ADS of a downloaded file and
@@ -1916,7 +1918,10 @@ mod openedr_detection_tests {
         );
         assert_eq!(p.details["file_name"].as_str(), Some("dropper.exe"));
         assert_eq!(p.details["payload_verdict"].as_str(), Some("malicious"));
-        assert_eq!(p.details["payload_threat"].as_str(), Some("Trojan.Downloader"));
+        assert_eq!(
+            p.details["payload_threat"].as_str(),
+            Some("Trojan.Downloader")
+        );
         assert!(
             p.indicators
                 .iter()
@@ -1956,7 +1961,10 @@ mod openedr_detection_tests {
         );
         assert_eq!(p.details["file_name"].as_str(), Some(name.as_str()));
         assert_eq!(p.details["motw_source"].as_str(), Some("zone_identifier"));
-        assert!(!p.sha256.is_empty(), "file on disk is hashed for the server");
+        assert!(
+            !p.sha256.is_empty(),
+            "file on disk is hashed for the server"
+        );
 
         // A threat report (ML / quarantine path) gets the same enrichment, and an
         // existing URL is never overwritten.
@@ -1966,7 +1974,10 @@ mod openedr_detection_tests {
             &path.to_string_lossy(),
             Some(&name)
         ));
-        assert_eq!(details["url"].as_str(), Some("https://cdn.example/payload.exe"));
+        assert_eq!(
+            details["url"].as_str(),
+            Some("https://cdn.example/payload.exe")
+        );
         let before = details.clone();
         assert!(!attach_motw_to_details(
             &mut details,
