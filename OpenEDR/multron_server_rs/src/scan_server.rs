@@ -1543,8 +1543,12 @@ async fn session_loop(
     // Rates are read on every message, so a change in the dashboard applies at once.
     let msg_rate = || server.limits.msgs_per_sec() as f64;
     let check_rate = || server.limits.checks_per_sec() as f64;
+    // Scans (file uploads) are more expensive than hash checks: cap them by the same
+    // per-connection rate so one client cannot flood the engine with tiny/empty files.
+    let scan_rate = || server.limits.checks_per_sec() as f64;
     let mut msg_bucket = Bucket::full(msg_rate() * 2.0);
     let mut check_bucket = Bucket::full(check_rate() * 2.0);
+    let mut scan_bucket = Bucket::full(scan_rate() * 2.0);
     let mut report_bucket = Bucket::full(REPORT_BURST);
     let flood = |what: &str| {
         server.limiter.strike(&session.address);
@@ -1607,6 +1611,12 @@ async fn session_loop(
             "scan" => {
                 if server.maintenance() {
                     send_error(out, Some(msg.id), server.maintenance_message());
+                } else if !scan_bucket.take(
+                    1.0,
+                    scan_rate() * 2.0,
+                    scan_rate(),
+                ) {
+                    return flood("scans");
                 } else {
                     handle_scan(
                         ws_rx,

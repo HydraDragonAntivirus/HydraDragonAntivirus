@@ -557,7 +557,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     let trace = eng.behavior_trace().clone();
     // Code ran from memory it wrote: in the image, or in VirtualAlloc'd memory.
     let unpacked = eng.wx_hit.is_some();
-    let failed = !unpacked && !eng.end.is_clean();
+    let failed = !unpacked && (!eng.end.is_clean() || eng.stopped_by_limit);
     // A PE the stub mapped into allocated memory and ran is the payload itself.
     let alloc_pe = eng.alloc_payload().and_then(|p| p.pe);
     let dump = if failed { None } else { alloc_pe.or_else(|| dump_image(&mut eng, ep)) };

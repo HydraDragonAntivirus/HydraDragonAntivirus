@@ -444,6 +444,10 @@ struct HookState {
     /// on every instruction and halved the emulation speed.
     insn_budget: u64,
     insn_count: u64,
+    /// The run was stopped by the instruction budget or time limit (as opposed to a
+    /// configured stop condition or a fault). Set in the block hook, read back by
+    /// `emu_from` callers so a timed-out run is not mistaken for a clean completion.
+    stopped_by_limit: bool,
     /// `(insn_count, ends_with_indirect_branch)` of each (block address, size), decoded once.
     block_insns: HashMap<(u64, u32), (u32, bool)>,
     blocks_seen: u32,
@@ -1668,6 +1672,8 @@ pub struct UnpackerEngine {
     pub vm_indirect_blocks: u64,
     pub seh_dispatches: u32,
     pub insn_count: u64,
+    /// The last run was stopped by the instruction budget or time limit.
+    pub stopped_by_limit: bool,
 
     pub(crate) uc: Option<Unicorn<'static, ()>>,
     hook_ids: Vec<UcHookId>,
@@ -1725,6 +1731,7 @@ impl UnpackerEngine {
             vm_indirect_blocks: 0,
             seh_dispatches: 0,
             insn_count: 0,
+            stopped_by_limit: false,
             uc: None,
             hook_ids: Vec::new(),
             hook_state: Rc::new(RefCell::new(HookState {
@@ -1762,6 +1769,7 @@ impl UnpackerEngine {
                 deadline: None,
                 insn_budget: 0,
                 insn_count: 0,
+                stopped_by_limit: false,
                 block_insns: HashMap::new(),
                 blocks_seen: 0,
                 total_blocks: 0,
@@ -2847,6 +2855,9 @@ impl UnpackerEngine {
                     }
                     let out_of_budget = st.insn_budget > 0 && st.insn_count >= st.insn_budget;
                     st.insn_count += n as u64;
+                    if out_of_time || out_of_budget {
+                        st.stopped_by_limit = true;
+                    }
                     if out_of_time
                         || out_of_budget
                         || addr >= st.unpacker.endaddr
@@ -3546,6 +3557,7 @@ impl UnpackerEngine {
             // The instruction budget, for the whole run like the time limit.
             hs.insn_budget = count as u64;
             hs.insn_count = 0;
+            hs.stopped_by_limit = false;
             hs.last_code_write = 0;
             hs.last_fault = None;
             hs.api_end = None;
@@ -3658,6 +3670,7 @@ impl UnpackerEngine {
             self.vm_indirect_blocks = hs.vm_indirect_blocks;
             self.seh_dispatches = hs.seh_count;
             self.insn_count = hs.insn_count;
+            self.stopped_by_limit = hs.stopped_by_limit;
         }
 
         match result {
