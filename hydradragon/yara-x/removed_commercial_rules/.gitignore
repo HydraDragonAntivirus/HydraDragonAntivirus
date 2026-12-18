@@ -1,0 +1,2 @@
+# We are not including the removed commercial rules (except Xcitium's OpenEDR) in the repository, so we ignore them here
+removed_*.yar
