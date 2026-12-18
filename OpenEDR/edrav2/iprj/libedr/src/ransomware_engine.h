@@ -55,7 +55,7 @@ struct ScoreConfig
 	double entropyHigherThreshold = 7.5;
 	double entropyHighestThreshold = 7.9;
 
-	// Per-signal weights (modeled on Elastic protections-artifacts scoring)
+	// Per-signal weights
 	double scoreAbnormalExtensionChars = 0.1;
 	double scoreExtensionBlocklist = 0.4;
 	double scoreRenameKnownToBlank = 0.002;
@@ -174,7 +174,12 @@ public:
 
 	void setConfig(const ScoreConfig& config);
 	ScoreConfig config() const;
+	static constexpr const char* kEndpointVersion = "1.0.0";
+	static bool isVersionCompatible(const std::string& minVersion,
+		const std::string& currentVersion = kEndpointVersion);
 	bool loadConfigFromJson(const std::string& jsonText);
+	bool loadConfigFromJsonVerified(const std::string& jsonText,
+		const std::string& expectedSha256Hex = "");
 	void setDiagnosticShadowEnabled(bool enabled);
 	bool isDiagnosticShadowEnabled() const;
 	void setIgnorePaths(const std::vector<std::string>& substrings);

@@ -707,111 +707,6 @@ OperationPtr createOperation(const Variant& vOperation, const Variant& vConfig)
 			}
 			)));
 		}
-		case Operation::Length:
-			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
-				NoParam([](auto fnGetArg, Size /*nArgCount*/) -> Variant
-			{
-				const Variant vVal = fnGetArg(0);
-				if (vVal.isNull() || vVal.isEmpty())
-					return int64_t(0);
-				if (vVal.isString())
-					return int64_t(std::string(vVal).size());
-				if (vVal.isSequenceLike() || vVal.isDictionaryLike())
-					return int64_t(vVal.getSize());
-				return int64_t(0);
-			}
-			)));
-		case Operation::Number:
-			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
-				NoParam([](auto fnGetArg, Size /*nArgCount*/) -> Variant
-			{
-				const Variant vVal = fnGetArg(0);
-				if (vVal.isNull() || vVal.isEmpty())
-					return int64_t(0);
-				if (vVal.getType() == ValueType::Integer)
-					return int64_t(vVal);
-				if (vVal.getType() == ValueType::Boolean)
-					return int64_t(bool(vVal) ? 1 : 0);
-				if (vVal.isString())
-				{
-					try { return static_cast<int64_t>(std::stoll(std::string(vVal), nullptr, 0)); }
-					catch (...) { return int64_t(0); }
-				}
-				return int64_t(0);
-			}
-			)));
-		case Operation::Count:
-			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
-				NoParam([](auto fnGetArg, Size /*nArgCount*/) -> Variant
-			{
-				const Variant vVal = fnGetArg(0);
-				if (vVal.isNull() || vVal.isEmpty())
-					return int64_t(0);
-				if (vVal.isSequenceLike() || vVal.isDictionaryLike())
-					return int64_t(vVal.getSize());
-				return int64_t(1);
-			}
-			)));
-		case Operation::DescendantOf:
-			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
-				OneArgOneParam("pattern", std::nullopt, [](const Variant& vData, const Variant& vPattern) -> Variant
-			{
-				auto toLower = [](std::string s) {
-					std::transform(s.begin(), s.end(), s.begin(),
-						[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-					return s;
-				};
-				auto matchCandidate = [&](const std::string& sCand, const std::string& sPat) -> bool {
-					if (sCand.empty() || sPat.empty())
-						return false;
-					const std::string c = toLower(sCand);
-					const std::string p = toLower(sPat);
-					return c == p || c.find(p) != std::string::npos;
-				};
-				auto checkAgainstPatterns = [&](const std::string& sCand) -> bool {
-					if (vPattern.isString())
-						return matchCandidate(sCand, std::string(vPattern));
-					if (vPattern.isSequenceLike())
-					{
-						for (const auto& vInner : vPattern)
-							if (vInner.isString() && matchCandidate(sCand, std::string(vInner)))
-								return true;
-					}
-					return false;
-				};
-				auto extractPath = [](const Variant& vNode) -> std::string {
-					if (vNode.isString())
-						return std::string(vNode);
-					if (vNode.isDictionaryLike())
-					{
-						if (auto o = variant::getByPathSafe(vNode, "imageFile.rawPath"))
-							return std::string(o.value());
-						if (auto o = variant::getByPathSafe(vNode, "imageFile.abstractPath"))
-							return std::string(o.value());
-						if (auto o = variant::getByPathSafe(vNode, "imagePath"))
-							return std::string(o.value());
-						if (auto o = variant::getByPathSafe(vNode, "name"))
-							return std::string(o.value());
-					}
-					return {};
-				};
-				if (vData.isSequenceLike())
-				{
-					// Exclude the leaf (self) if multiple entries are present, matching EQL descendant-of semantics.
-					const Size nCount = vData.getSize();
-					for (Size i = 0; i < nCount; ++i)
-					{
-						if (nCount > 1 && i + 1 == nCount)
-							break;
-						if (checkAgainstPatterns(extractPath(vData[i])))
-							return true;
-					}
-					return false;
-				}
-				return checkAgainstPatterns(extractPath(vData));
-			}
-			)));
-		}
 		case Operation::HeaderMatch:
 		case Operation::NotHeaderMatch:
 		{
@@ -938,7 +833,7 @@ OperationPtr createOperation(const Variant& vOperation, const Variant& vConfig)
 				};
 				if (vData.isSequenceLike())
 				{
-					// Exclude the leaf (self) if multiple entries are present, matching EQL descendant-of semantics.
+					// Exclude the leaf (self) when multiple entries are present.
 					const Size nCount = vData.getSize();
 					for (Size i = 0; i < nCount; ++i)
 					{
@@ -952,7 +847,6 @@ OperationPtr createOperation(const Variant& vOperation, const Variant& vConfig)
 				return checkAgainstPatterns(extractPath(vData));
 			}
 			)));
-		}
 		case Operation::Contain:
 			return OperationPtr(new BasicOperation(eOperation, vConfig, 1,
 				OneArgOneParam("item", std::nullopt, [](const Variant& vData, const Variant& vItem)

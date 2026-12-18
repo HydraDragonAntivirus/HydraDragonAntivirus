@@ -985,7 +985,7 @@ Variant FileDataProvider::getFileInfo(Variant vParams)
 		}, true));
 	}
 
-	// Header magic bytes (first 32 bytes, lowercase hex) - lazy, mirrors Elastic file.Ext.header_bytes.
+	// Header magic bytes (first 32 bytes, lowercase hex) - lazy.
 	{
 		auto pThis = getPtrFromThis(this);
 		vFile.put("headerBytes", variant::createLambdaProxy([pThis, vParams]()->Variant

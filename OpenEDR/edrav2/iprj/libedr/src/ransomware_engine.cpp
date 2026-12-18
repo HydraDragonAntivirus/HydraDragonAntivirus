@@ -377,6 +377,12 @@ RansomwareEngine& RansomwareEngine::instance()
 	return s_engine;
 }
 
+RansomwareEngine& RansomwareEngine::diagnosticInstance()
+{
+	static RansomwareEngine s_diagEngine;
+	return s_diagEngine;
+}
+
 void RansomwareEngine::setConfig(const ScoreConfig& config)
 {
 	std::scoped_lock lock(m_mtx);
@@ -387,6 +393,211 @@ ScoreConfig RansomwareEngine::config() const
 {
 	std::scoped_lock lock(m_mtx);
 	return m_config;
+}
+
+void RansomwareEngine::setDiagnosticShadowEnabled(bool enabled)
+{
+	std::scoped_lock lock(m_mtx);
+	m_diagnosticShadowEnabled = enabled;
+}
+
+bool RansomwareEngine::isDiagnosticShadowEnabled() const
+{
+	std::scoped_lock lock(m_mtx);
+	return m_diagnosticShadowEnabled;
+}
+
+void RansomwareEngine::setIgnorePaths(const std::vector<std::string>& substrings)
+{
+	std::scoped_lock lock(m_mtx);
+	m_customIgnorePaths.clear();
+	for (const auto& s : substrings)
+	{
+		if (!s.empty())
+			m_customIgnorePaths.push_back(toLowerAscii(s));
+	}
+}
+
+void RansomwareEngine::addExtensionProfile(const std::string& ext, const ExtensionProfile& profile)
+{
+	if (ext.empty())
+		return;
+	ExtensionProfile normalized = profile;
+	for (auto& m : normalized.magicHexPrefixes)
+		m = toLowerAscii(std::move(m));
+	std::scoped_lock lock(m_mtx);
+	m_extensionMap[toLowerAscii(ext)] = std::move(normalized);
+}
+
+void RansomwareEngine::addRansomwareExtension(const std::string& ext)
+{
+	if (ext.empty())
+		return;
+	std::scoped_lock lock(m_mtx);
+	m_ransomwareExtensions.insert(toLowerAscii(ext));
+}
+
+bool RansomwareEngine::loadConfigFromJson(const std::string& jsonText)
+{
+	if (jsonText.empty())
+		return false;
+	auto extractNumber = [&](const std::string& key, double fallback) -> double {
+		const std::string needle = "\"" + key + "\"";
+		size_t pos = jsonText.find(needle);
+		if (pos == std::string::npos)
+			return fallback;
+		pos = jsonText.find(':', pos + needle.size());
+		if (pos == std::string::npos)
+			return fallback;
+		++pos;
+		while (pos < jsonText.size() && (jsonText[pos] == ' ' || jsonText[pos] == '\t' || jsonText[pos] == '\r' || jsonText[pos] == '\n'))
+			++pos;
+		try
+		{
+			size_t consumed = 0;
+			const double v = std::stod(jsonText.substr(pos), &consumed);
+			return (consumed > 0) ? v : fallback;
+		}
+		catch (...)
+		{
+			return fallback;
+		}
+	};
+	auto extractBool = [&](const std::string& key, bool fallback) -> bool {
+		const std::string needle = "\"" + key + "\"";
+		size_t pos = jsonText.find(needle);
+		if (pos == std::string::npos)
+			return fallback;
+		pos = jsonText.find(':', pos + needle.size());
+		if (pos == std::string::npos)
+			return fallback;
+		const std::string tail = toLowerAscii(jsonText.substr(pos + 1, 16));
+		if (tail.find("true") != std::string::npos)
+			return true;
+		if (tail.find("false") != std::string::npos)
+			return false;
+		return fallback;
+	};
+	auto extractStringArray = [&](const std::string& key) -> std::vector<std::string> {
+		std::vector<std::string> out;
+		const std::string needle = "\"" + key + "\"";
+		size_t pos = jsonText.find(needle);
+		if (pos == std::string::npos)
+			return out;
+		pos = jsonText.find('[', pos + needle.size());
+		if (pos == std::string::npos)
+			return out;
+		const size_t end = jsonText.find(']', pos + 1);
+		if (end == std::string::npos)
+			return out;
+		size_t cur = pos + 1;
+		while (cur < end)
+		{
+			const size_t q1 = jsonText.find('"', cur);
+			if (q1 == std::string::npos || q1 >= end)
+				break;
+			const size_t q2 = jsonText.find('"', q1 + 1);
+			if (q2 == std::string::npos || q2 >= end)
+				break;
+			out.push_back(jsonText.substr(q1 + 1, q2 - q1 - 1));
+			cur = q2 + 1;
+		}
+		return out;
+	};
+
+	ScoreConfig cfg = config();
+	cfg.processEventThreshold = static_cast<size_t>(extractNumber("processEventThreshold", static_cast<double>(cfg.processEventThreshold)));
+	cfg.processTrendFloor = static_cast<size_t>(extractNumber("processTrendFloor", static_cast<double>(cfg.processTrendFloor)));
+	cfg.processAlertScoreThreshold = extractNumber("processAlertScoreThreshold", cfg.processAlertScoreThreshold);
+	cfg.parentChildAlertScoreThreshold = extractNumber("parentChildAlertScoreThreshold", cfg.parentChildAlertScoreThreshold);
+	cfg.headerMismatchThreshold = static_cast<size_t>(extractNumber("headerMismatchThreshold", static_cast<double>(cfg.headerMismatchThreshold)));
+	cfg.ransomNoteMinCount = static_cast<size_t>(extractNumber("ransomNoteMinCount", static_cast<double>(cfg.ransomNoteMinCount)));
+	cfg.entropyHighThreshold = extractNumber("entropyHighThreshold", cfg.entropyHighThreshold);
+	cfg.entropyHigherThreshold = extractNumber("entropyHigherThreshold", cfg.entropyHigherThreshold);
+	cfg.entropyHighestThreshold = extractNumber("entropyHighestThreshold", cfg.entropyHighestThreshold);
+	cfg.scoreExtensionBlocklist = extractNumber("scoreExtensionBlocklist", cfg.scoreExtensionBlocklist);
+	cfg.scoreCanaryHit = extractNumber("scoreCanaryHit", cfg.scoreCanaryHit);
+	cfg.scoreRansomNoteTrend = extractNumber("scoreRansomNoteTrend", cfg.scoreRansomNoteTrend);
+	setConfig(cfg);
+	setDiagnosticShadowEnabled(extractBool("diagnosticShadowEnabled", isDiagnosticShadowEnabled()));
+
+	const auto ignoreList = extractStringArray("ignorePaths");
+	if (!ignoreList.empty())
+		setIgnorePaths(ignoreList);
+	for (const auto& ext : extractStringArray("ransomwareExtensions"))
+		addRansomwareExtension(ext);
+	return true;
+}
+
+bool RansomwareEngine::isVersionCompatible(const std::string& minVersion,
+	const std::string& currentVersion)
+{
+	if (minVersion.empty())
+		return true;
+	auto parseParts = [](const std::string& ver) -> std::array<int, 3> {
+		std::array<int, 3> parts{ 0, 0, 0 };
+		size_t idx = 0;
+		size_t start = 0;
+		while (idx < 3 && start < ver.size())
+		{
+			size_t dot = ver.find('.', start);
+			const std::string tok = (dot == std::string::npos) ? ver.substr(start) : ver.substr(start, dot - start);
+			try { parts[idx] = std::stoi(tok); }
+			catch (...) { parts[idx] = 0; }
+			++idx;
+			if (dot == std::string::npos)
+				break;
+			start = dot + 1;
+		}
+		return parts;
+	};
+	const auto cur = parseParts(currentVersion);
+	const auto req = parseParts(minVersion);
+	for (size_t i = 0; i < 3; ++i)
+	{
+		if (cur[i] != req[i])
+			return cur[i] > req[i];
+	}
+	return true;
+}
+
+bool RansomwareEngine::loadConfigFromJsonVerified(const std::string& jsonText,
+	const std::string& expectedSha256Hex)
+{
+	if (jsonText.empty())
+		return false;
+
+	// Optional integrity check against expected SHA-256 hex digest.
+	if (!expectedSha256Hex.empty())
+	{
+		const std::string expectedLow = toLowerAscii(expectedSha256Hex);
+#ifdef _WIN32
+		crypt::sha256::Hasher hasher;
+		hasher.update(jsonText.data(), jsonText.size());
+		auto hashBuf = hasher.finalize();
+		const std::string actualLow = bytesToLowerHex(hashBuf.byte, sizeof(hashBuf.byte));
+		if (actualLow != expectedLow)
+			return false;
+#endif
+	}
+
+	// Enforce optional minEndpointVersion gate before applying settings.
+	const std::string needle = "\"minEndpointVersion\"";
+	const size_t pos = jsonText.find(needle);
+	if (pos != std::string::npos)
+	{
+		const size_t colon = jsonText.find(':', pos + needle.size());
+		const size_t q1 = (colon == std::string::npos) ? std::string::npos : jsonText.find('"', colon + 1);
+		const size_t q2 = (q1 == std::string::npos) ? std::string::npos : jsonText.find('"', q1 + 1);
+		if (q1 != std::string::npos && q2 != std::string::npos)
+		{
+			const std::string minVer = jsonText.substr(q1 + 1, q2 - q1 - 1);
+			if (!isVersionCompatible(minVer))
+				return false;
+		}
+	}
+
+	return loadConfigFromJson(jsonText);
 }
 
 void RansomwareEngine::initExtensionMap()
@@ -431,9 +642,18 @@ void RansomwareEngine::initExtensionMap()
 	reg({ "flac" }, "media", false, 7.99, { "664c6143" });
 	reg({ "mp4", "m4a", "mov" }, "media", false, 8.0, {});
 	reg({ "mkv" }, "media", false, 8.0, { "1a45dfa3" });
-	reg({ "exe", "dll", "sys", "scr" }, "executable", false, 7.8, { "4d5a" });
+	reg({ "exe", "dll", "sys", "scr", "ocx", "cpl", "drv" }, "executable", false, 7.8, { "4d5a" });
 	reg({ "elf" }, "executable", false, 7.8, { "7f454c46" });
 	reg({ "pst", "ost" }, "email", true, 7.4, { "2142444e" });
+	reg({ "eml", "mbox", "ics", "vcf" }, "email", true, 6.2, {});
+	reg({ "vmdk", "vdi", "vhd", "vhdx" }, "vm", true, 7.5, {});
+	reg({ "dwg", "dxf", "psd", "ai", "eps", "svg", "blend", "fbx", "obj" }, "design", true, 7.2, {});
+	reg({ "bak", "old", "dmp", "etl", "evtx", "reg", "kdbx" }, "backup_or_vault", true, 7.4, {});
+	reg({ "tar", "xz", "lz4", "zst", "cab", "iso", "img", "dmg" }, "archive", false, 8.0, {});
+	reg({ "wasm" }, "executable", false, 7.8, { "0061736d" });
+	reg({ "class" }, "executable", false, 7.8, { "cafebabe" });
+	reg({ "lnk" }, "shortcut", true, 6.5, { "4c00000001140200" });
+	reg({ "one" }, "document", true, 7.2, { "e4525c7b8cd8a74d" });
 }
 
 void RansomwareEngine::initRansomwareExtensions()
@@ -447,7 +667,13 @@ void RansomwareEngine::initRansomwareExtensions()
 		"ragnar", "bianlian", "blackbasta", "basta", "royal", "rhysida",
 		"qilin", "inc", "hunters", "cerber", "zepto", "odin", "thor",
 		"wnry", "gandcrab", "crab", "petya", "notpetya", "winball", "encryptedfile",
-		"pays", "ransom", "pay", "darkbit", "cuba", "avaddon", "lorenz"
+		"pays", "ransom", "pay", "darkbit", "cuba", "avaddon", "lorenz",
+		"noescape", "cactus", "lynx", "ransomhub", "embargo", "fog", "cicada",
+		"dragonforce", "mew", "trigona", "abyss", "monti", "money", "darkside",
+		"blackmatter", "vice", "snatch", "mount", "pysa", "diavol", "zepplin",
+		"karma", "avokado", "medusalocker", "suncrypt", "cryptolocker", "teslacrypt",
+		"bitpaymer", "doppelpaymer", "netwalker", "nefarious", "ragnarok", "qlocker",
+		"deadbolt", "esxiargs", "babuk2", "krypt", "zxcrypt", "lockedfile"
 	};
 }
 
@@ -654,6 +880,24 @@ size_t RansomwareEngine::deployDefaultCanaries()
 	}
 #endif
 	return deployCanaries(profiles, fixedRoots);
+}
+
+size_t RansomwareEngine::syncCanaryProfiles()
+{
+	{
+		std::scoped_lock lock(m_mtx);
+		std::vector<std::string> surviving;
+		for (const auto& p : m_deployedCanaryPaths)
+		{
+			std::error_code ec;
+			if (std::filesystem::exists(std::filesystem::path(utf8ToWide(p)), ec))
+				surviving.push_back(p);
+			else
+				m_canaryPaths.erase(normalizeFilePath(p));
+		}
+		m_deployedCanaryPaths.swap(surviving);
+	}
+	return deployDefaultCanaries();
 }
 
 size_t RansomwareEngine::cleanupCanaries()
@@ -1087,6 +1331,11 @@ RansomwareAlert RansomwareEngine::evaluateFileEvent(const RansomwareFileEvent& e
 	const std::string prevExt = extractExtensionClean(prevNormPath);
 
 	std::scoped_lock lock(m_mtx);
+	for (const auto& custom : m_customIgnorePaths)
+	{
+		if (!custom.empty() && normPath.find(custom) != std::string::npos)
+			return empty;
+	}
 
 	auto& st = m_processes[ev.pid];
 	if (st.pid == 0)

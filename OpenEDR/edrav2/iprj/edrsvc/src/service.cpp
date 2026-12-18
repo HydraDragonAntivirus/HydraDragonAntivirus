@@ -867,6 +867,18 @@ Variant WinService::execute(Variant vCommand, Variant vParams)
 		const size_t nRemoved = cmd::stopCanaryProtection();
 		return Dictionary({ { "removed", nRemoved } });
 	}
+	else if (vCommand == "syncCanaryProtection")
+	{
+		const size_t nSynced = cmd::syncCanaryProtection();
+		return Dictionary({ { "synced", nSynced } });
+	}
+	else if (vCommand == "reloadRansomwareConfig")
+	{
+		const std::string sPath = vParams.get("path", "C:\\ProgramData\\edrsvc\\ransomware_config.json");
+		const std::string sExpectedSha256 = vParams.get("expectedSha256", "");
+		const bool fLoaded = cmd::reloadRansomwareConfigFromFile(sPath, sExpectedSha256);
+		return Dictionary({ { "loaded", fLoaded }, { "path", sPath } });
+	}
 
 	///
 	/// @fn Variant WinService::execute()

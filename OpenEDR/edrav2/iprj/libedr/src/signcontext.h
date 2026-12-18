@@ -145,7 +145,6 @@ private:
 
 	//
 	// Ordered multi-step sequence tracker with maxspan & optional until reset.
-	// Mirrors Elastic EQL `sequence by <key> with maxspan=<ms> ... until <cond>`.
 	//
 	Variant sequenceTrack(Variant vParams);
 

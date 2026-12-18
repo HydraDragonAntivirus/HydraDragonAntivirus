@@ -7508,6 +7508,147 @@ void EventEnricher::put(const Variant& vEventRef)
 					vHook.put("apiFunction", sName);
 				}
 				vEvent.put("owlyHook", vHook);
+
+				// Structured process.ext.api telemetry
+				const std::string sFullApi = Narrow(sName);
+				const std::string sMod = vHook.has("apiModule") ? Narrow(std::wstring(vHook.get("apiModule", L""))) : "";
+				const std::string sFn = vHook.has("apiFunction") ? Narrow(std::wstring(vHook.get("apiFunction", L""))) : sFullApi;
+				std::string sBehavior = "api_call";
+				std::string sFnLow = sFn;
+				std::transform(sFnLow.begin(), sFnLow.end(), sFnLow.begin(),
+					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (sFnLow.find("crypt") != std::string::npos)
+					sBehavior = "encryption";
+				else if (sFnLow.find("writeprocessmemory") != std::string::npos ||
+					sFnLow.find("virtualalloc") != std::string::npos ||
+					sFnLow.find("createthread") != std::string::npos ||
+					sFnLow.find("ntmapview") != std::string::npos)
+					sBehavior = "process_injection";
+				else if (sFnLow.find("amsi") != std::string::npos)
+					sBehavior = "defense_evasion";
+
+				Sequence vParamsSeq;
+				for (const char* szArg : { "arg1", "arg2", "arg3", "arg4" })
+					if (vHook.has(szArg))
+						vParamsSeq.push_back(vHook.get(szArg));
+
+				Dictionary vApiExt;
+				vApiExt.put("name", sFn);
+				vApiExt.put("module", sMod);
+				vApiExt.put("behaviors", Sequence({ sBehavior }));
+				vApiExt.put("summary", sFullApi + " [" + sBehavior + "]");
+				if (!vParamsSeq.isEmpty())
+					vApiExt.put("parameters", vParamsSeq);
+
+				// Lightweight pre-rule unbacked-memory inspection using VirtualQueryEx (no thread suspend)
+				uint64_t nStartAddr = 0;
+				if (auto optAddr = variant::getByPathSafe(vEvent, "owlyHv.threadStartRoutine"))
+					nStartAddr = uint64_t(optAddr.value());
+				else if (auto optMem = variant::getByPathSafe(vEvent, "owlyHv.memoryAddress"))
+					nStartAddr = uint64_t(optMem.value());
+
+				if (srcPid > 4 && nStartAddr != 0)
+				{
+					HANDLE hQuery = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, srcPid);
+					if (hQuery)
+					{
+						MEMORY_BASIC_INFORMATION mbi = {};
+						if (::VirtualQueryEx(hQuery, reinterpret_cast<LPCVOID>(nStartAddr), &mbi, sizeof(mbi)) == sizeof(mbi))
+						{
+							const bool fIsPrivate = (mbi.Type == MEM_PRIVATE);
+							const bool fIsExec = (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+							Dictionary vCallStack;
+							vCallStack.put("containsUnbacked", fIsPrivate && fIsExec);
+							vCallStack.put("summary", (fIsPrivate && fIsExec) ? "unbacked_executable_private" : "backed_or_non_exec");
+							Dictionary vFinalMod;
+							vFinalMod.put("protection", static_cast<uint64_t>(mbi.Protect));
+							vFinalMod.put("isPrivate", fIsPrivate);
+							vFinalMod.put("allocationPrivateBytes", fIsPrivate ? static_cast<uint64_t>(mbi.RegionSize) : uint64_t(0));
+							// Resolve backed module path, cached SHA-256, and signature status (non-suspending).
+							if (!fIsPrivate && mbi.Type == MEM_IMAGE)
+							{
+								static std::mutex s_mtxModMeta;
+								struct CachedModMeta { std::string dosPath; std::string baseName; std::string sha256; bool isSigned = false; };
+								static std::unordered_map<std::string, CachedModMeta> s_modMetaCache;
+								wchar_t wszMapped[MAX_PATH * 2] = {};
+								HMODULE hPsapi = ::GetModuleHandleW(L"psapi.dll");
+								if (!hPsapi) hPsapi = ::LoadLibraryW(L"psapi.dll");
+								auto pGetMapped = hPsapi
+									? reinterpret_cast<DWORD(WINAPI*)(HANDLE, LPVOID, LPWSTR, DWORD)>(::GetProcAddress(hPsapi, "GetMappedFileNameW"))
+									: nullptr;
+								if (pGetMapped && pGetMapped(hQuery, reinterpret_cast<LPVOID>(nStartAddr), wszMapped, static_cast<DWORD>(MAX_PATH * 2)) > 0)
+								{
+									std::wstring wsModPath(wszMapped);
+									std::string sNtKey = Narrow(wsModPath);
+									CachedModMeta meta;
+									bool fFound = false;
+									{
+										std::scoped_lock _lk(s_mtxModMeta);
+										auto it = s_modMetaCache.find(sNtKey);
+										if (it != s_modMetaCache.end()) { meta = it->second; fFound = true; }
+									}
+									if (!fFound)
+									{
+										wchar_t wszDrives[256] = {};
+										if (::GetLogicalDriveStringsW(ARRAYSIZE(wszDrives) - 1, wszDrives) > 0)
+										{
+											for (const wchar_t* d = wszDrives; *d; d += wcslen(d) + 1)
+											{
+												wchar_t drv[3] = { d[0], L':', L'\0' };
+												wchar_t dev[MAX_PATH] = {};
+												if (::QueryDosDeviceW(drv, dev, MAX_PATH) > 0)
+												{
+													const size_t nDev = wcslen(dev);
+													if (nDev > 0 && _wcsnicmp(wsModPath.c_str(), dev, nDev) == 0 && wsModPath[nDev] == L'\\')
+													{
+														wsModPath = std::wstring(drv) + wsModPath.substr(nDev);
+														break;
+													}
+												}
+											}
+										}
+										meta.dosPath = Narrow(wsModPath);
+										const size_t nSl = meta.dosPath.find_last_of("\\/");
+										meta.baseName = (nSl == std::string::npos) ? meta.dosPath : meta.dosPath.substr(nSl + 1);
+										meta.sha256 = sha256HexOfFile(wsModPath);
+										WINTRUST_FILE_INFO fi = {};
+										fi.cbStruct = sizeof(fi);
+										fi.pcwszFilePath = wsModPath.c_str();
+										WINTRUST_DATA wd = {};
+										wd.cbStruct = sizeof(wd);
+										wd.dwUIChoice = WTD_UI_NONE;
+										wd.fdwRevocationChecks = WTD_REVOKE_NONE;
+										wd.dwUnionChoice = WTD_CHOICE_FILE;
+										wd.pFile = &fi;
+										wd.dwStateAction = WTD_STATEACTION_IGNORE;
+										GUID actionId = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+										meta.isSigned = (::WinVerifyTrust(nullptr, &actionId, &wd) == ERROR_SUCCESS);
+										std::scoped_lock _lk(s_mtxModMeta);
+										if (s_modMetaCache.size() > 1024) s_modMetaCache.clear();
+										s_modMetaCache[sNtKey] = meta;
+									}
+									if (!meta.dosPath.empty())
+									{
+										vFinalMod.put("path", meta.dosPath);
+										vFinalMod.put("name", meta.baseName);
+										if (!meta.sha256.empty())
+											vFinalMod.put("hash", Dictionary({ { "sha256", meta.sha256 } }));
+										vFinalMod.put("codeSignature", Dictionary({ { "trusted", meta.isSigned } }));
+										vCallStack.put("finalHookModule", Dictionary({ { "path", meta.dosPath } }));
+									}
+								}
+							}
+							vCallStack.put("finalUserModule", vFinalMod);
+							vEvent.put("callStack", vCallStack);
+						}
+						::CloseHandle(hQuery);
+					}
+				}
+
+				Dictionary vExt;
+				vExt.put("api", vApiExt);
+				vProcess.put("ext", vExt);
+				vEvent.put("process", vProcess);
 			}
 		}
 		break;
@@ -7614,8 +7755,44 @@ void EventEnricher::put(const Variant& vEventRef)
 			}
 			catch (...) {}
 		}
+		// Pre-rule unbacked-memory inspection for remote thread start address
+		if (auto optAddr = variant::getByPathSafe(vEvent, "owlyHv.threadStartRoutine"))
+		{
+			const uint64_t nAddr = uint64_t(optAddr.value());
+			const uint32_t nTargetPid = static_cast<uint32_t>(getByPath(vEvent, "target.pid", int64_t(0)));
+			if (nTargetPid > 4 && nAddr != 0)
+			{
+				HANDLE hQ = ::OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, nTargetPid);
+				if (hQ)
+				{
+					MEMORY_BASIC_INFORMATION mbi = {};
+					if (::VirtualQueryEx(hQ, reinterpret_cast<LPCVOID>(nAddr), &mbi, sizeof(mbi)) == sizeof(mbi))
+					{
+						const bool fPriv = (mbi.Type == MEM_PRIVATE);
+						const bool fExec = (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+						Dictionary vCallStack;
+						vCallStack.put("containsUnbacked", fPriv && fExec);
+						vCallStack.put("summary", (fPriv && fExec) ? "remote_thread_unbacked_exec" : "remote_thread_backed");
+						vEvent.put("callStack", vCallStack);
+					}
+					::CloseHandle(hQ);
+				}
+			}
+		}
 		break;
 	}
+	}
+
+	// Structured DNS & authentication normalization for rule engine parity
+	if (auto optDomain = variant::getByPathSafe(vEvent, "network.remote.domain"))
+	{
+		if (!optDomain.value().isEmpty())
+			vEvent.put("dns", Dictionary({ { "question", Dictionary({ { "name", optDomain.value() } }) } }));
+	}
+	if (eEventType == Event::LLE_PROCESS_CREATE)
+	{
+		if (auto optSid = variant::getByPathSafe(vProcess, "userSid"))
+			vEvent.put("authentication", Dictionary({ { "userSid", optSid.value() }, { "type", "process_logon" } }));
 	}
 
 	// Shadow-backup shield: record pre-images under %PROGRAMDATA%\HydraDragonBackups\<pid>
@@ -7724,10 +7901,29 @@ void EventEnricher::put(const Variant& vEventRef)
 
 				if (eRansomOp != edr::FileOp::Delete && eRansomOp != edr::FileOp::Open)
 				{
-					const std::wstring& wsHeaderPath =
-						(eRansomOp == edr::FileOp::Rename && !wsRawRenameTarget.empty())
-						? wsRawRenameTarget : wsRawFilePath;
-					rfEv.headerHex = edr::readFileHeaderHex(wsHeaderPath, 32);
+					// Prefer kernel-captured inline header bytes (slot 131) to avoid exclusive-lock/delete races.
+					if (auto optHdr = variant::getByPathSafe(vEvent, "file.headerBytes"))
+					{
+						if (!optHdr.value().isEmpty())
+							rfEv.headerHex = std::string(optHdr.value());
+					}
+					if (rfEv.headerHex.empty())
+					{
+						const std::wstring& wsHeaderPath =
+							(eRansomOp == edr::FileOp::Rename && !wsRawRenameTarget.empty())
+							? wsRawRenameTarget : wsRawFilePath;
+						rfEv.headerHex = edr::readFileHeaderHex(wsHeaderPath, 32);
+					}
+				}
+
+				if (ransomEngine.isDiagnosticShadowEnabled())
+				{
+					const auto shadowAlert = edr::RansomwareEngine::diagnosticInstance().evaluateFileEvent(rfEv);
+					if (shadowAlert.triggered)
+					{
+						vEvent.put("diagnosticShadowTriggered", true);
+						vEvent.put("diagnosticShadowScore", formatScore(shadowAlert.totalScore));
+					}
 				}
 
 				const auto alert = ransomEngine.evaluateFileEvent(rfEv);
@@ -7806,6 +8002,51 @@ void EventEnricher::put(const Variant& vEventRef)
 			// remediation/rollback skipped, capture + recording continue.
 			if (!DetectionNotifier::isProtectionPaused() && sResponseAction != "alert_only")
 			{
+				if (sResponseAction == "kill_tree" && nShieldPid > 4)
+				{
+					const DWORD nSelfPid = ::GetCurrentProcessId();
+					std::unordered_map<DWORD, std::vector<DWORD>> childMap;
+					HANDLE hSnap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+					if (hSnap != INVALID_HANDLE_VALUE)
+					{
+						PROCESSENTRY32W pe = {};
+						pe.dwSize = sizeof(pe);
+						if (::Process32FirstW(hSnap, &pe))
+						{
+							do
+							{
+								if (pe.th32ProcessID > 4 && pe.th32ProcessID != nSelfPid)
+									childMap[pe.th32ParentProcessID].push_back(pe.th32ProcessID);
+							} while (::Process32NextW(hSnap, &pe));
+						}
+						::CloseHandle(hSnap);
+					}
+					std::vector<DWORD> order;
+					std::vector<DWORD> stack{ static_cast<DWORD>(nShieldPid) };
+					std::unordered_set<DWORD> visited;
+					while (!stack.empty())
+					{
+						const DWORD cur = stack.back();
+						stack.pop_back();
+						if (cur <= 4 || cur == nSelfPid || !visited.insert(cur).second)
+							continue;
+						order.push_back(cur);
+						auto it = childMap.find(cur);
+						if (it != childMap.end())
+							for (DWORD child : it->second)
+								stack.push_back(child);
+					}
+					// Terminate children before parent to prevent respawn races.
+					for (auto it = order.rbegin(); it != order.rend(); ++it)
+					{
+						HANDLE hProc = ::OpenProcess(PROCESS_TERMINATE, FALSE, *it);
+						if (hProc)
+						{
+							::TerminateProcess(hProc, 1);
+							::CloseHandle(hProc);
+						}
+					}
+				}
 				if (fShouldRollback)
 					handleThreatRemediation(nShieldPid, sImage, sThreatName);
 			}

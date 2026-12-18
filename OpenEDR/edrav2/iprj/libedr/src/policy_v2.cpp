@@ -503,7 +503,7 @@ public:
 };
 
 //
-// Ordered multi-step sequence directive (EQL sequence / maxspan / until).
+// Ordered multi-step sequence directive (maxspan / until / join / runs).
 //
 class SequenceDirective : public IDirective
 {

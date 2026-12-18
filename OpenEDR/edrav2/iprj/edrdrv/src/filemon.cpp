@@ -187,6 +187,8 @@ struct SequenceActionInfo
 	xxh::hash_state64_t hash;  ///< Processed data hash
 	uint64_t nNextPos = 0;  ///< Expected offset of next action
 	ULONGLONG nMaxEntropyQ24 = 0; ///< Maximum entropy detected during sequence
+	uint8_t headerBytes[32] = {}; ///< First 32 bytes captured inline at IRP write time
+	size_t nHeaderBytesLen = 0;
 
 	// Allow processing sub-IRP requests 
 	// sub-IRP can be sent if driver returns STATUS_FLT_DISALLOW_FAST_IO
@@ -200,6 +202,12 @@ struct SequenceActionInfo
 		NTSTATUS eCalcStatus = STATUS_SUCCESS;
 		__try
 		{
+			if (pData != nullptr && nDataSize > 0 && nHeaderBytesLen < sizeof(headerBytes))
+			{
+				const size_t nCopy = min(sizeof(headerBytes) - nHeaderBytesLen, nDataSize);
+				RtlCopyMemory(headerBytes + nHeaderBytesLen, pData, nCopy);
+				nHeaderBytesLen += nCopy;
+			}
 			auto eErrorCode = hash.update(pData, nDataSize);
 			if (eErrorCode == xxh::error_code::ok)
 			{
@@ -1502,6 +1510,12 @@ FLT_POSTOP_CALLBACK_STATUS FLTAPI postCleanup(
 					// Write entropy as raw Q24 uint64; Rust side divides by (1<<24) to get float.
 					pSerializer->write(EvFld::OwlyEntropy, (uint64_t)writeInfo.nMaxEntropyQ24);
 					pSerializer->write(EvFld::OwlyIsEntropyCalc, (uint32_t)1);
+					if (writeInfo.nHeaderBytesLen > 0)
+					{
+						char sHdrHex[sizeof(writeInfo.headerBytes) * 2 + 1] = {};
+						convertBinToHex(writeInfo.headerBytes, writeInfo.nHeaderBytesLen, sHdrHex, ARRAYSIZE(sHdrHex));
+						(void)pSerializer->write(EvFld::FileHeaderBytes, sHdrHex);
+					}
 					return writeFileHash(pSerializer, writeInfo);
 				}
 			);

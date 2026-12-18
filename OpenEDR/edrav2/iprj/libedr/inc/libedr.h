@@ -50,6 +50,13 @@ size_t startCanaryProtection();
 
 /// Removes canary files deployed by startCanaryProtection().
 size_t stopCanaryProtection();
+
+/// Re-synchronizes canary files across current user profiles and fixed drives.
+size_t syncCanaryProtection();
+
+/// Reloads RansomwareEngine scoring/ignore/extension config from a JSON file path.
+bool reloadRansomwareConfigFromFile(const std::string& sPath,
+	const std::string& sExpectedSha256 = "");
 } // namespace cmd
 
 // Declaration of linking dependences (statical libraries)

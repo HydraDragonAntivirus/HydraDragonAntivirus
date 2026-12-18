@@ -1360,3 +1360,72 @@ TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
 		Dictionary({ {"utSeqRegex", vPolicy} }), true /* fActivate */));
 	removeGlobalObject("contextService");
 }
+
+TEST_CASE("policy.EqlOpsAndSequenceJoinAndRuns")
+{
+	auto pCtxSvc = createObject(CLSID_ContextService);
+	auto pCmd = queryInterface<ICommandProcessor>(pCtxSvc);
+
+	// Sequence cross-step field join + runs=2
+	Variant vBase = Dictionary({
+		{"name", "joinSeq"},
+		{"key", 55},
+		{"step", 0},
+		{"steps", 2},
+		{"runs", 2},
+		{"maxspan", 5000},
+		{"until", false},
+		{"joinValue", "C:\\Data\\a.docx"}
+	});
+	Variant vStep1Mismatch = vBase.clone();
+	vStep1Mismatch.put("step", 1);
+	vStep1Mismatch.put("joinValue", "C:\\Data\\other.docx");
+	Variant vStep1Match = vBase.clone();
+	vStep1Match.put("step", 1);
+
+	CHECK(bool(pCmd->execute("sequenceTrack", vBase)) == false);
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1Mismatch)) == false); // different join field
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1Match)) == false);    // run 1 of 2
+	CHECK(bool(pCmd->execute("sequenceTrack", vBase)) == false);
+	CHECK(bool(pCmd->execute("sequenceTrack", vStep1Match)) == true);     // run 2 of 2
+
+	auto execOp = [](const Dictionary& vCfg, const Variant& vCtx) -> Variant {
+		auto pOp = queryInterface<IContextCommand>(createObject(CLSID_VariantCtxCmd, vCfg));
+		return pOp->execute(vCtx);
+	};
+	Variant vCtx = Dictionary({
+		{"event", Dictionary({
+			{"cmd", "powershell -enc AAAA"},
+			{"numStr", "42"},
+			{"items", Sequence({ "a", "b", "c" })},
+			{"processes", Sequence({
+				Dictionary({ {"imageFile", Dictionary({ {"rawPath", "C:\\Program Files\\Microsoft Office\\winword.exe"} })} }),
+				Dictionary({ {"imageFile", Dictionary({ {"rawPath", "C:\\Windows\\System32\\cmd.exe"} })} }),
+				Dictionary({ {"imageFile", Dictionary({ {"rawPath", "C:\\Windows\\System32\\powershell.exe"} })} })
+			})}
+		})}
+	});
+
+	CHECK(int64_t(execOp(Dictionary({
+		{"operation", "length"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.cmd"} }) })}
+	}), vCtx)) == 20);
+	CHECK(int64_t(execOp(Dictionary({
+		{"operation", "number"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.numStr"} }) })}
+	}), vCtx)) == 42);
+	CHECK(int64_t(execOp(Dictionary({
+		{"operation", "count"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.items"} }) })}
+	}), vCtx)) == 3);
+	CHECK(bool(execOp(Dictionary({
+		{"operation", "descendantOf"},
+		{"pattern", "winword.exe"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.processes"} }) })}
+	}), vCtx)) == true);
+	CHECK(bool(execOp(Dictionary({
+		{"operation", "descendantOf"},
+		{"pattern", "powershell.exe"},
+		{"args", Sequence({ Dictionary({ {"$path", "event.processes"} }) })}
+	}), vCtx)) == false); // leaf (self) excluded
+}

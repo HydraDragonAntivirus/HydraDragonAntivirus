@@ -4484,6 +4484,44 @@ size_t stopCanaryProtection()
 	}
 }
 
+size_t syncCanaryProtection()
+{
+	try
+	{
+		const size_t nCount = edr::RansomwareEngine::instance().syncCanaryProfiles();
+		LOGLVL(Detailed, FMT("detnotif: Canary protection synced " << nCount << " decoy file(s)"));
+		return nCount;
+	}
+	catch (...)
+	{
+		return 0;
+	}
+}
+
+bool reloadRansomwareConfigFromFile(const std::string& sPath,
+	const std::string& sExpectedSha256)
+{
+	try
+	{
+		if (sPath.empty())
+			return false;
+		std::ifstream ifs(sPath, std::ios::binary);
+		if (!ifs.is_open())
+			return false;
+		std::ostringstream oss;
+		oss << ifs.rdbuf();
+		const std::string sJson = oss.str();
+		const bool fOk = edr::RansomwareEngine::instance().loadConfigFromJsonVerified(sJson, sExpectedSha256);
+		if (fOk)
+			edr::RansomwareEngine::diagnosticInstance().loadConfigFromJsonVerified(sJson, sExpectedSha256);
+		return fOk;
+	}
+	catch (...)
+	{
+		return false;
+	}
+}
+
 } // namespace cmd
 
 /// @}

@@ -163,3 +163,161 @@ TEST_CASE("ransomware.CumulativeScorePathHistoryAndParentChild")
 	engine.garbageCollect(10000000);
 	CHECK(engine.trackedProcessCount() == 0);
 }
+
+TEST_CASE("ransomware.HotReloadAndDiagnosticShadowAndExtendedMap")
+{
+	RansomwareEngine prod;
+	const std::string cfgJson = R"json({
+		"processAlertScoreThreshold": 4.0,
+		"diagnosticShadowEnabled": true,
+		"ignorePaths": [ "\\custom_safe_dir\\" ],
+		"ransomwareExtensions": [ "mynewransom" ]
+	})json";
+	REQUIRE(prod.loadConfigFromJson(cfgJson));
+	CHECK(prod.config().processAlertScoreThreshold == Approx(4.0));
+	CHECK(prod.isDiagnosticShadowEnabled());
+	CHECK(prod.isKnownRansomwareExtension("mynewransom"));
+	CHECK(prod.isKnownRansomwareExtension("ransomhub"));
+	CHECK(prod.findExtensionProfile("vmdk") != nullptr);
+	CHECK(prod.findExtensionProfile("vhdx") != nullptr);
+	CHECK(prod.findExtensionProfile("kdbx") != nullptr);
+	CHECK(prod.findExtensionProfile("one") != nullptr);
+
+	// Custom ignore path suppresses alert
+	RansomwareFileEvent ignored;
+	ignored.pid = 777;
+	ignored.timestampMs = 1000;
+	ignored.op = FileOp::Rename;
+	ignored.previousPath = "C:\\custom_safe_dir\\a.txt";
+	ignored.filePath = "C:\\custom_safe_dir\\a.txt.mynewransom";
+	ignored.entropy = 7.99;
+	CHECK(!prod.evaluateFileEvent(ignored).triggered);
+
+	// Parallel diagnostic shadow instance stays isolated from production state
+	auto& diag = RansomwareEngine::diagnosticInstance();
+	diag.reset();
+	diag.registerCanaryPath("C:\\diag\\canary.docx");
+	RansomwareFileEvent dEv;
+	dEv.pid = 888;
+	dEv.timestampMs = 2000;
+	dEv.op = FileOp::Overwrite;
+	dEv.filePath = "C:\\diag\\canary.docx";
+	CHECK(diag.evaluateFileEvent(dEv).canaryAlert);
+	CHECK(!prod.isCanaryPath("C:\\diag\\canary.docx"));
+	diag.reset();
+}
+
+TEST_CASE("ransomware.ReplayBenchmarkTprAndFp")
+{
+	ScoreConfig cfg;
+	cfg.processAlertScoreThreshold = 10.0;
+	RansomwareEngine engine(cfg);
+	engine.registerCanaryPath("C:\\Users\\alice\\Documents\\aa_hd_canary\\enterprise_report.docx");
+
+	auto runBenignWorkload = [&](int64_t pid, int kind) -> bool {
+		for (int i = 0; i < 40; ++i)
+		{
+			RansomwareFileEvent ev;
+			ev.pid = pid;
+			ev.timestampMs = 1000 + static_cast<uint64_t>(i * 500);
+			if (kind == 0)
+			{
+				// Office lock files
+				ev.op = FileOp::Create;
+				ev.filePath = "C:\\Users\\alice\\Documents\\~$report" + std::to_string(i) + ".docx";
+				ev.entropy = 7.9;
+			}
+			else if (kind == 1)
+			{
+				// Legitimate compressed archives with valid ZIP magic header
+				ev.op = FileOp::Create;
+				ev.filePath = "C:\\Users\\alice\\Downloads\\archive" + std::to_string(i) + ".zip";
+				ev.headerHex = "504b030414000000";
+				ev.entropy = 7.95;
+			}
+			else if (kind == 2)
+			{
+				// Normal plaintext source edits
+				ev.op = FileOp::Modify;
+				ev.filePath = "C:\\Users\\alice\\src\\module" + std::to_string(i) + ".cpp";
+				ev.entropy = 4.6;
+			}
+			else
+			{
+				// Browser cache path
+				ev.op = FileOp::Overwrite;
+				ev.filePath = "C:\\Users\\alice\\AppData\\Local\\Google\\Chrome\\User Data\\cache_" + std::to_string(i);
+				ev.entropy = 7.99;
+			}
+			if (engine.evaluateFileEvent(ev).triggered)
+				return true;
+		}
+		return false;
+	};
+
+	int fpCount = 0;
+	for (int k = 0; k < 4; ++k)
+		if (runBenignWorkload(1000 + k, k))
+			++fpCount;
+	CHECK(fpCount == 0);
+
+	// Malicious replay scenarios: canary hit, in-place encryption, rename+blocklist storm
+	int tpCount = 0;
+	{
+		RansomwareFileEvent c;
+		c.pid = 2001; c.timestampMs = 5000; c.op = FileOp::Overwrite;
+		c.filePath = "C:\\Users\\alice\\Documents\\aa_hd_canary\\enterprise_report.docx";
+		c.entropy = 7.99;
+		if (engine.evaluateFileEvent(c).triggered) ++tpCount;
+	}
+	{
+		bool hit = false;
+		for (int i = 0; i < 30 && !hit; ++i)
+		{
+			RansomwareFileEvent e;
+			e.pid = 2002; e.timestampMs = 5000 + static_cast<uint64_t>(i * 300);
+			e.op = FileOp::Overwrite;
+			e.filePath = "D:\\Data\\doc" + std::to_string(i) + ".txt";
+			e.entropy = 7.97;
+			e.headerHex = "deadbeefcafebabe";
+			hit = engine.evaluateFileEvent(e).triggered;
+		}
+		if (hit) ++tpCount;
+	}
+	{
+		bool hit = false;
+		for (int i = 0; i < 30 && !hit; ++i)
+		{
+			RansomwareFileEvent e;
+			e.pid = 2003; e.timestampMs = 5000 + static_cast<uint64_t>(i * 300);
+			e.op = FileOp::Rename;
+			e.previousPath = "\\\\srv\\share\\sheet" + std::to_string(i) + ".docx";
+			e.filePath = "\\\\srv\\share\\sheet" + std::to_string(i) + ".docx.locked";
+			e.entropy = 7.98;
+			e.headerHex = "0102030405060708";
+			hit = engine.evaluateFileEvent(e).triggered;
+		}
+		if (hit) ++tpCount;
+	}
+	CHECK(tpCount == 3);
+}
+
+TEST_CASE("ransomware.VerifiedHotReloadAndVersionGate")
+{
+	CHECK(RansomwareEngine::isVersionCompatible("1.0.0", "1.0.0"));
+	CHECK(RansomwareEngine::isVersionCompatible("0.9.5", "1.0.0"));
+	CHECK(!RansomwareEngine::isVersionCompatible("2.0.0", "1.0.0"));
+	CHECK(!RansomwareEngine::isVersionCompatible("1.0.1", "1.0.0"));
+
+	RansomwareEngine eng;
+	const std::string badVerJson = R"json({"minEndpointVersion":"9.9.0","processAlertScoreThreshold":2.0})json";
+	CHECK(!eng.loadConfigFromJsonVerified(badVerJson));
+	CHECK(eng.config().processAlertScoreThreshold != Approx(2.0));
+
+	const std::string goodJson = R"json({"minEndpointVersion":"1.0.0","processAlertScoreThreshold":7.5})json";
+	// Wrong SHA-256 rejected
+	CHECK(!eng.loadConfigFromJsonVerified(goodJson, "0000000000000000000000000000000000000000000000000000000000000000"));
+	// Compatible version with empty hash accepted
+	REQUIRE(eng.loadConfigFromJsonVerified(goodJson));
+	CHECK(eng.config().processAlertScoreThreshold == Approx(7.5));
+}
