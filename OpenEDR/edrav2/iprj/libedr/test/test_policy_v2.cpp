@@ -1358,4 +1358,5 @@ TEST_CASE("policy.RegexAndHeaderMatchAndSequence")
 	auto pCompiler = queryInterface<IPolicyCompiler>(createObject(CLSID_PolicyCompiler, vCompilerCfg));
 	REQUIRE_NOTHROW(pCompiler->compile(PolicyGroup::PatternsMatching,
 		Dictionary({ {"utSeqRegex", vPolicy} }), true /* fActivate */));
+	removeGlobalObject("contextService");
 }
