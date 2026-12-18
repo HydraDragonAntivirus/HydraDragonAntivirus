@@ -2017,11 +2017,7 @@ pub fn lookup_tls_fingerprint_in_index(
     // ClientHello is evaluated before ServerHello on the same connection:
     // the client-JA3 rules (`flowbits: set`, noalert) arm the flags first,
     // then the server-JA3S rules (`flowbits: isset`) can match.
-    let phases: [(
-        &'static str,
-        Option<&String>,
-        &HashMap<String, Vec<usize>>,
-    ); 2] = [
+    let phases: [(&'static str, Option<&String>, &HashMap<String, Vec<usize>>); 2] = [
         ("JA3", ja3.as_ref(), &guard.ja3_map),
         ("JA3S", ja3s.as_ref(), &guard.ja3s_map),
     ];
