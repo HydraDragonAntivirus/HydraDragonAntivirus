@@ -936,7 +936,10 @@ pub fn smart_whitelist(
 
     // Same candidate bytes -> same report -> same answer: a rescan of a file already
     // decided needs neither the index scan nor the corpus scan.
-    let cand_sha = candidate["hashes"]["sha256"].as_str().unwrap_or("").to_ascii_lowercase();
+    let cand_sha = candidate["hashes"]["sha256"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     if !cand_sha.is_empty() {
         if let Some(hit) = index.smart_wl_cache.read().unwrap().get(&cand_sha) {
             return hit.clone();
@@ -969,7 +972,12 @@ pub fn smart_whitelist(
         let mut corpus_hits: Vec<(u32, &CorpusRef)> = Vec::new();
         trace.corpus_compared = corpus.near(&q, SMART_WL_MAX_DIST, &mut corpus_hits);
         for (d, r) in corpus_hits {
-            refs.push((d, r.sha256.clone(), std::sync::Arc::clone(&r.st), "benign reference corpus"));
+            refs.push((
+                d,
+                r.sha256.clone(),
+                std::sync::Arc::clone(&r.st),
+                "benign reference corpus",
+            ));
         }
         trace.corpus_scan = t.elapsed();
     }
