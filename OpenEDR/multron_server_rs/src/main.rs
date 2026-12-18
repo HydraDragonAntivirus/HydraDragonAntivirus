@@ -524,10 +524,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Start Dashboard HTTP Server on UI port (default 127.0.0.1:9440); after a
-    // seamless-update takeover it is already bound.
+    // seamless-update takeover it is already bound. A normal start may run while the
+    // previous server is still exiting (the updater's fallback restarts without
+    // --handoff right after closing it): wait for the port instead of dying with
+    // `Os { code: 10048, kind: AddrInUse }`.
     let dash_listener = match early_dashboard {
         Some(l) => l,
-        None => tokio::net::TcpListener::bind(ui_addr).await?,
+        None => match handoff::bind_when_free(ui_addr, Duration::from_secs(30)).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!(
+                    "dashboard: {e}; another server may still be running on {ui_addr}"
+                );
+                return Err(e.into());
+            }
+        },
     };
     let dash_url = format!("http://{}/", dash_listener.local_addr()?);
     eprintln!("dashboard: {}", dash_url);
