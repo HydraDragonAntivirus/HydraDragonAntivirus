@@ -714,12 +714,18 @@ pub fn extract_http_url(text: &str) -> Option<&str> {
             .split(|c: char| {
                 c.is_whitespace()
                     || c.is_control()
-                    || matches!(c, '"' | '<' | '>' | '`' | '|' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}')
+                    || matches!(
+                        c,
+                        '"' | '<' | '>' | '`' | '|' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}'
+                    )
             })
             .next()
             .unwrap_or("")
             .trim_end_matches(|c: char| matches!(c, '.' | ':' | '!' | '?' | '\'' | ')' | ']'));
-        let host_part = token[scheme_len..].split(['/', '?', '#']).next().unwrap_or("");
+        let host_part = token[scheme_len..]
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
         if !host_part.is_empty() && is_http_url(token) {
             return Some(token);
         }
@@ -756,8 +762,8 @@ pub fn download_report_sighting(
         return None;
     }
     let sha = sha256.trim().to_ascii_lowercase();
-    let payload_sha256 = (sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()))
-        .then_some(sha);
+    let payload_sha256 =
+        (sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit())).then_some(sha);
     let name: String = file_name.trim().chars().take(260).collect();
     let score = if verdict == "malicious" { 95 } else { 60 };
     let title = if verdict == "malicious" {
@@ -1448,7 +1454,11 @@ mod tests {
         assert_eq!(s.payload_sha256.as_deref(), Some(sha.as_str()));
         assert_eq!(s.file_name.as_deref(), Some("payload.exe"));
         assert_eq!(s.referer.as_deref(), Some(page));
-        assert!(s.detections.iter().any(|d| d.rule_id == "multron_download_manager"));
+        assert!(
+            s.detections
+                .iter()
+                .any(|d| d.rule_id == "multron_download_manager")
+        );
         let mut entry = UrlInsight {
             url: s.url.clone(),
             host: "cdn.example".into(),
@@ -1459,14 +1469,33 @@ mod tests {
         assert_eq!(entry.file_name.as_deref(), Some("payload.exe"));
         assert_eq!(entry.referer.as_deref(), Some(page));
         assert_eq!(entry.verdict, "malicious");
-        assert!(entry.sources.iter().any(|src| src == "multron_download_manager"));
+        assert!(
+            entry
+                .sources
+                .iter()
+                .any(|src| src == "multron_download_manager")
+        );
 
         // Only threats on external http(s) URLs are recorded.
-        assert!(download_report_sighting("https://x.example/a.exe", None, &sha, "a.exe", "clean").is_none());
-        assert!(download_report_sighting("ftp://x.example/a.exe", None, &sha, "a.exe", "malicious").is_none());
-        assert!(download_report_sighting("http://127.0.0.1/a.exe", None, &sha, "a.exe", "malicious").is_none());
-        assert!(download_report_sighting("http://localhost/a.exe", None, &sha, "a.exe", "malicious").is_none());
-        let suspicious = download_report_sighting("https://x.example/a.exe", None, &sha, "a.exe", "suspicious").unwrap();
+        assert!(
+            download_report_sighting("https://x.example/a.exe", None, &sha, "a.exe", "clean")
+                .is_none()
+        );
+        assert!(
+            download_report_sighting("ftp://x.example/a.exe", None, &sha, "a.exe", "malicious")
+                .is_none()
+        );
+        assert!(
+            download_report_sighting("http://127.0.0.1/a.exe", None, &sha, "a.exe", "malicious")
+                .is_none()
+        );
+        assert!(
+            download_report_sighting("http://localhost/a.exe", None, &sha, "a.exe", "malicious")
+                .is_none()
+        );
+        let suspicious =
+            download_report_sighting("https://x.example/a.exe", None, &sha, "a.exe", "suspicious")
+                .unwrap();
         assert_eq!(suspicious.verdict, "suspicious");
         assert!(suspicious.payload_detections[0].contains("Suspicious"));
     }
