@@ -1611,11 +1611,7 @@ async fn session_loop(
             "scan" => {
                 if server.maintenance() {
                     send_error(out, Some(msg.id), server.maintenance_message());
-                } else if !scan_bucket.take(
-                    1.0,
-                    scan_rate() * 2.0,
-                    scan_rate(),
-                ) {
+                } else if !scan_bucket.take(1.0, scan_rate() * 2.0, scan_rate()) {
                     return flood("scans");
                 } else {
                     handle_scan(
