@@ -43,6 +43,10 @@ constexpr char c_sRegex[] = "regex";
 constexpr char c_sNotRegex[] = "!regex";
 constexpr char c_sHeaderMatch[] = "headerMatch";
 constexpr char c_sNotHeaderMatch[] = "!headerMatch";
+constexpr char c_sLength[] = "length";
+constexpr char c_sNumber[] = "number";
+constexpr char c_sCount[] = "count";
+constexpr char c_sDescendantOf[] = "descendantOf";
 
 //
 //
@@ -73,6 +77,10 @@ const char* getOperationString(Operation operation)
 		case Operation::NotRegex: return c_sNotRegex;
 		case Operation::HeaderMatch: return c_sHeaderMatch;
 		case Operation::NotHeaderMatch: return c_sNotHeaderMatch;
+		case Operation::Length: return c_sLength;
+		case Operation::Number: return c_sNumber;
+		case Operation::Count: return c_sCount;
+		case Operation::DescendantOf: return c_sDescendantOf;
 	}
 	error::InvalidArgument(SL, FMT("Operation <" << +(std::uint8_t)operation << 
 		"> has no text string")).throwException();
@@ -105,6 +113,10 @@ Operation getOperationFromString(std::string_view sOperation)
 	if (sOperation == c_sNotRegex) return Operation::NotRegex;
 	if (sOperation == c_sHeaderMatch) return Operation::HeaderMatch;
 	if (sOperation == c_sNotHeaderMatch) return Operation::NotHeaderMatch;
+	if (sOperation == c_sLength) return Operation::Length;
+	if (sOperation == c_sNumber) return Operation::Number;
+	if (sOperation == c_sCount) return Operation::Count;
+	if (sOperation == c_sDescendantOf) return Operation::DescendantOf;
 	error::InvalidArgument(SL, FMT("Unknown operation <" << sOperation << ">")).throwException();
 }
 
@@ -687,6 +699,55 @@ public:
 	}
 };
 
+class DescendantOfOp : public RawPatternOperation
+{
+public:
+	DescendantOfOp() : RawPatternOperation(Operation::DescendantOf, "descendantOf") {}
+	static OperationPtr create(Variant vArgs, Variant vPattern)
+	{
+		auto pObj = createObject<DescendantOfOp>();
+		pObj->initArgs(vArgs);
+		pObj->m_vPattern = vPattern;
+		return pObj;
+	}
+};
+
+class LengthOp : public CtxOperation
+{
+public:
+	LengthOp() : CtxOperation(Operation::Length, "length", 1) {}
+	static OperationPtr create(Variant vArgs)
+	{
+		auto pObj = createObject<LengthOp>();
+		pObj->initArgs(vArgs);
+		return pObj;
+	}
+};
+
+class NumberOp : public CtxOperation
+{
+public:
+	NumberOp() : CtxOperation(Operation::Number, "number", 1) {}
+	static OperationPtr create(Variant vArgs)
+	{
+		auto pObj = createObject<NumberOp>();
+		pObj->initArgs(vArgs);
+		return pObj;
+	}
+};
+
+class CountOp : public CtxOperation
+{
+public:
+	CountOp() : CtxOperation(Operation::Count, "count", 1) {}
+	static OperationPtr create(Variant vArgs)
+	{
+		auto pObj = createObject<CountOp>();
+		pObj->initArgs(vArgs);
+		return pObj;
+	}
+};
+
 //
 //
 //
@@ -1016,6 +1077,16 @@ OperationPtr createOperation(Operation operation, Variant vParams, Context& ctx)
 				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
 		case Operation::NotHeaderMatch:
 			return operation::NotHeaderMatchOp::create(
+				ctx.resolveValue(vParams["args"]),
+				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
+		case Operation::Length:
+			return operation::LengthOp::create(ctx.resolveValue(vParams["args"]));
+		case Operation::Number:
+			return operation::NumberOp::create(ctx.resolveValue(vParams["args"]));
+		case Operation::Count:
+			return operation::CountOp::create(ctx.resolveValue(vParams["args"]));
+		case Operation::DescendantOf:
+			return operation::DescendantOfOp::create(
 				ctx.resolveValue(vParams["args"]),
 				ctx.resolveValue(vParams["pattern"], false /* fRuntime */));
 		case Operation::Contain:

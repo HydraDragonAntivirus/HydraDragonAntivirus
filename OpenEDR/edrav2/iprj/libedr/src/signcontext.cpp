@@ -547,11 +547,16 @@ Variant ContextService::sequenceTrack(Variant vParams)
 	Hash nKeyId = getKeyId(vParams["key"]);
 	Size nStep = vParams.get("step", 0);
 	Size nSteps = vParams.get("steps", 2);
+	Size nRuns = vParams.get("runs", 1);
 	Time nMaxSpan = Time(vParams.get("maxspan", 0));
 	bool fUntil = bool(vParams.get("until", false));
+	std::string sJoinValue = vParams.has("joinValue") && !vParams["joinValue"].isNull()
+		? std::string(vParams["joinValue"]) : std::string();
 
 	if (nSteps == 0)
 		return false;
+	if (nRuns == 0)
+		nRuns = 1;
 
 	std::scoped_lock _lock(m_mtxDistinct);
 	auto& seqState = m_sequenceStates[nBasketId];
@@ -573,13 +578,23 @@ Variant ContextService::sequenceTrack(Variant vParams)
 	if (nStep == 0)
 	{
 		SequenceProgress progress;
+		if (it != seqState.mapKeys.end())
+			progress.completedRuns = it->second.completedRuns;
 		progress.nextStep = 1;
 		progress.startTime = now;
 		progress.expireTime = (nMaxSpan > 0) ? (now + nMaxSpan) : 0;
+		progress.joinValue = sJoinValue;
 		if (nSteps == 1)
 		{
-			seqState.mapKeys.erase(nKeyId);
-			return true;
+			++progress.completedRuns;
+			if (progress.completedRuns >= nRuns)
+			{
+				seqState.mapKeys.erase(nKeyId);
+				return true;
+			}
+			progress.nextStep = 0;
+			seqState.mapKeys[nKeyId] = progress;
+			return false;
 		}
 		seqState.mapKeys[nKeyId] = progress;
 		if (seqState.mapKeys.size() > c_nBasketMaxSize)
@@ -594,11 +609,25 @@ Variant ContextService::sequenceTrack(Variant vParams)
 	if (it == seqState.mapKeys.end() || it->second.nextStep != nStep)
 		return false;
 
+	// Optional cross-step field-value join (e.g. step0.file.path == step1.file.path)
+	if (!it->second.joinValue.empty() && !sJoinValue.empty() &&
+		_stricmp(it->second.joinValue.c_str(), sJoinValue.c_str()) != 0)
+		return false;
+	if (it->second.joinValue.empty() && !sJoinValue.empty())
+		it->second.joinValue = sJoinValue;
+
 	it->second.nextStep = nStep + 1;
 	if (it->second.nextStep >= nSteps)
 	{
-		seqState.mapKeys.erase(it);
-		return true;
+		++it->second.completedRuns;
+		if (it->second.completedRuns >= nRuns)
+		{
+			seqState.mapKeys.erase(it);
+			return true;
+		}
+		it->second.nextStep = 0;
+		it->second.joinValue.clear();
+		return false;
 	}
 	return false;
 	TRACE_END("Failed to process <sequenceTrack> command");

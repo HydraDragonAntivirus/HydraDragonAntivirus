@@ -172,6 +172,7 @@ enum class EventField : variant::lbvs::FieldId
 	FileBackupPath = 128,          ///< str - where the pre-image backup was saved
 	KernelStack = 129,             ///< str (wide) - comma-separated hex kernel return addresses (RtlWalkFrameChain)
 	OwlyHvContext = 130,           ///< uint64 - hypervisor event-specific value (MSR index, exit qualification, VMCALL number...)
+	FileHeaderBytes = 131,         ///< str - lowercase hex prefix of file header bytes captured inline at IRP time
 };
 
 ///
@@ -310,7 +311,8 @@ constexpr char c_sEventSchema[] = R"json({
 	{ "name": "thread.id" },
 	{ "name": "file.backupPath" },
 	{ "name": "file.kernelStack" },
-	{ "name": "owlyHv.context" }
+	{ "name": "owlyHv.context" },
+	{ "name": "file.headerBytes" }
 ]})json";
 
 //////////////////////////////////////////////////////////////////////////

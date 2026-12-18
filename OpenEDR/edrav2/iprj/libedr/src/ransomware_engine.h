@@ -170,9 +170,16 @@ public:
 	explicit RansomwareEngine(ScoreConfig config = ScoreConfig{});
 
 	static RansomwareEngine& instance();
+	static RansomwareEngine& diagnosticInstance();
 
 	void setConfig(const ScoreConfig& config);
 	ScoreConfig config() const;
+	bool loadConfigFromJson(const std::string& jsonText);
+	void setDiagnosticShadowEnabled(bool enabled);
+	bool isDiagnosticShadowEnabled() const;
+	void setIgnorePaths(const std::vector<std::string>& substrings);
+	void addExtensionProfile(const std::string& ext, const ExtensionProfile& profile);
+	void addRansomwareExtension(const std::string& ext);
 
 	// Extension database & heuristics
 	const ExtensionProfile* findExtensionProfile(const std::string& ext) const;
@@ -188,6 +195,7 @@ public:
 	size_t deployCanaries(const std::vector<std::string>& userProfiles,
 		const std::vector<std::string>& fixedDriveRoots);
 	size_t deployDefaultCanaries();
+	size_t syncCanaryProfiles();
 	size_t cleanupCanaries();
 	std::vector<std::string> deployedCanaryPaths() const;
 
@@ -277,6 +285,8 @@ private:
 
 	mutable std::mutex m_mtx;
 	ScoreConfig m_config;
+	bool m_diagnosticShadowEnabled = false;
+	std::vector<std::string> m_customIgnorePaths;
 	std::unordered_map<std::string, ExtensionProfile> m_extensionMap;
 	std::unordered_set<std::string> m_ransomwareExtensions;
 	std::unordered_set<std::string> m_canaryPaths;

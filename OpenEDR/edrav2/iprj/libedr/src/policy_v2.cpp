@@ -510,8 +510,10 @@ class SequenceDirective : public IDirective
 private:
 	std::string m_sBasketName;
 	Variant m_vKey;
+	Variant m_vJoinValue;
 	Size m_nStep = 0;
 	Size m_nSteps = 2;
+	Size m_nRuns = 1;
 	Size m_nMaxSpan = 0;
 	bool m_fUntil = false;
 	std::string m_sFlagDst;
@@ -547,8 +549,12 @@ public:
 			error::CompileError(SL, ctx.location, "Missing <key> field").throwException();
 		m_vKey = ctx.resolveValue(vData["key"]);
 
+		if (vData.has("join"))
+			m_vJoinValue = ctx.resolveValue(vData["join"]);
+
 		m_nStep = vData.get("step", 0);
 		m_nSteps = vData.get("steps", 2);
+		m_nRuns = vData.get("runs", 1);
 		m_nMaxSpan = vData.get("maxspan", 0);
 		m_fUntil = bool(vData.get("until", false));
 		m_sFlagDst = ctx.resolveValue(vData.get("flag", "@event.sequenceMatched"),
@@ -563,6 +569,25 @@ public:
 		if (sDst.rfind("@event.", 0) == 0)
 			sDst = "event." + sDst.substr(std::string("@event.").size());
 
+		Dictionary vCtxParams({
+			{"id", Dictionary({
+				{"$val", Dictionary({
+					{"$$proxy", "cachedCmd"},
+					{"processor", "objects.contextService"},
+					{"command", "getBasketId"},
+					{"params", Dictionary({ {"name", m_sBasketName} })}
+					})}
+				})},
+			{"key", wrapSeq(m_vKey)},
+			{"step", m_nStep},
+			{"steps", m_nSteps},
+			{"runs", m_nRuns},
+			{"maxspan", m_nMaxSpan},
+			{"until", m_fUntil}
+			});
+		if (!m_vJoinValue.isNull() && !m_vJoinValue.isEmpty())
+			vCtxParams.put("joinValue", wrapSeq(m_vJoinValue));
+
 		Variant vCodeLine = Dictionary({
 			{"clsid", CLSID_CallCtxCmd},
 			{"command", Dictionary({
@@ -571,21 +596,7 @@ public:
 				{"processor", "objects.contextService"},
 				{"command", "sequenceTrack"}
 				})},
-			{"ctxParams", Dictionary({
-				{"id", Dictionary({
-					{"$val", Dictionary({
-						{"$$proxy", "cachedCmd"},
-						{"processor", "objects.contextService"},
-						{"command", "getBasketId"},
-						{"params", Dictionary({ {"name", m_sBasketName} })}
-						})}
-					})},
-				{"key", wrapSeq(m_vKey)},
-				{"step", m_nStep},
-				{"steps", m_nSteps},
-				{"maxspan", m_nMaxSpan},
-				{"until", m_fUntil}
-				})},
+			{"ctxParams", vCtxParams},
 			{"$dst", sDst}
 			});
 		return Sequence({ vCodeLine });

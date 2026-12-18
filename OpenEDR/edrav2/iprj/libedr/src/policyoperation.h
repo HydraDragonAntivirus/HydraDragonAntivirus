@@ -42,6 +42,10 @@ enum class Operation : std::uint8_t
 	NotRegex = 19,		///< negated case-insensitive ECMAScript regex search
 	HeaderMatch = 20,	///< hex prefix match against file header magic bytes
 	NotHeaderMatch = 21,	///< negated hex prefix match against file header magic bytes
+	Length = 22,		///< string or sequence length
+	Number = 23,		///< convert string/bool/int to integer
+	Count = 24,			///< element count
+	DescendantOf = 25,	///< process ancestry check
 	Unknown = UINT8_MAX
 };
 

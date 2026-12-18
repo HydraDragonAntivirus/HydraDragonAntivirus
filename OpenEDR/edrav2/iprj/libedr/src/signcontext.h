@@ -108,8 +108,10 @@ private:
 	struct SequenceProgress
 	{
 		Size nextStep = 0;
+		Size completedRuns = 0;
 		Time startTime = 0;
 		Time expireTime = 0;
+		std::string joinValue;
 	};
 
 	struct SequenceBasketState

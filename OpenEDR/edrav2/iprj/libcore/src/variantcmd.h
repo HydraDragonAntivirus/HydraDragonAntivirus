@@ -51,6 +51,10 @@ enum class Operation : std::uint8_t
 	NotRegex = 27,			///< negated ECMAScript regex search
 	HeaderMatch = 28,		///< hex prefix match for file header magic bytes
 	NotHeaderMatch = 29,	///< negated hex prefix match for file header magic bytes
+	Length = 31,			///< length of string or sequence
+	Number = 32,			///< parse string/bool/int to integer
+	Count = 33,				///< element count (sequence size or 1 for non-empty scalar)
+	DescendantOf = 34,		///< true if process ancestry chain contains target image/name
 	//Print = 17,				///< print each elements of args
 
 	/// load Json from file which name is specified in "path".
