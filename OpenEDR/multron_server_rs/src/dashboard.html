@@ -1269,6 +1269,7 @@
             <label class="chkl">Min length <input id="vaStrMin" type="number" min="3" max="64" value="5" style="width:64px"></label>
             <select id="vaStrEnc"><option value="">ASCII + UTF-16</option><option value="A">ASCII</option><option value="W">UTF-16LE</option></select>
             <label class="chkl" title="Hide the strings found in files with a human clean verdict (the string whitelist, like yarGen's goodware strings) and list only the unknown ones."><input id="vaStrUnknown" type="checkbox"> Only unknown strings</label>
+            <button class="ghost" id="vaStrRebuild" title="Rebuild the string whitelist from all human clean files (slow, minutes). Not done at startup.">Rebuild whitelist</button>
           </div>
           <div class="hint" id="vaStrInfo" style="margin:4px 0"></div>
           <div class="tablewrap" style="max-height:560px"><table><thead><tr><th class="num">Offset</th><th>Enc</th><th>String</th></tr></thead><tbody id="vaStrRows"></tbody></table></div>
@@ -5625,6 +5626,16 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   ["vaStrQ", "vaStrMin"].forEach(id => $(id).addEventListener("input", () => { clearTimeout(strTimer); strTimer = setTimeout(loadStrings, 350); }));
   $("vaStrEnc").onchange = () => renderStrings();
   $("vaStrUnknown").onchange = () => loadStrings();
+  $("vaStrRebuild").onclick = async () => {
+    if (!confirm("Rebuilding the string whitelist reads every human clean file and can take many minutes. Continue?")) return;
+    const b = $("vaStrRebuild"); b.disabled = true; b.textContent = "Rebuilding…";
+    try {
+      const res = await api(`/api/string-wl/rebuild?token=${encodeURIComponent(doc.token)}`, {});
+      if (res.ok) msg("String whitelist rebuild started (check the Strings status below).");
+      else msg("Rebuild failed: " + (await res.json().catch(() => ({}))).error || res.statusText, true);
+    } catch (e) { msg(e.message, true); }
+    b.disabled = false; b.textContent = "Rebuild whitelist";
+  };
 
   // ---------------- hex editor ----------------
   const ROW_H = 20, CHUNK = 65536;

@@ -390,7 +390,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if !args.archive {
         // VirusKovAlyzer string whitelist: strings of the human clean files.
-        string_wl::start(Arc::clone(&engine), Arc::clone(&threat_intel));
+        // Disabled at startup: too slow on large clean corpora. Rebuild manually from
+        // the dashboard Strings page (POST /api/string-wl/rebuild).
+        // string_wl::start(Arc::clone(&engine), Arc::clone(&threat_intel));
     }
     let scan_server = ScanServer::new(
         args.clone(),

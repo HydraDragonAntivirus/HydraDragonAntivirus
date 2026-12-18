@@ -18,6 +18,7 @@ use crate::engine_adapter::EngineAdapter;
 use crate::events::EventLog;
 use crate::limits::LimitSettings;
 use crate::scan_server::ScanServer;
+use crate::string_wl;
 use crate::threat_intel::ThreatIntelStore;
 
 static DASHBOARD_HTML: &str = include_str!("dashboard.html");
@@ -497,6 +498,7 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/handoff/cancel", post(handle_handoff_cancel))
         .route("/api/handoff/release", post(handle_handoff_release))
         .route("/api/keep-possible-clean", post(handle_keep_possible_clean))
+        .route("/api/string-wl/rebuild", post(handle_string_wl_rebuild))
         .route(
             "/api/tlsh-blacklist-distance",
             post(handle_tlsh_blacklist_distance),
@@ -2184,6 +2186,28 @@ async fn handle_maintenance(
         },
     );
     Json(maintenance_json(&app))
+}
+
+/// Manually rebuild the string whitelist from all human clean files (slow on large
+/// corpora; only triggered from the dashboard button, not at startup).
+async fn handle_string_wl_rebuild(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    let engine = Arc::clone(&app.engine);
+    let ti = Arc::clone(&app.threat_intel);
+    let _ = tokio::task::spawn_blocking(move || {
+        let Some(wl) = string_wl::get() else {
+            eprintln!("[string-wl] not initialized: rebuild skipped");
+            return;
+        };
+        let desired: std::collections::HashSet<String> = ti
+            .reviews
+            .completed_verdicts()
+            .into_iter()
+            .filter(|(_, v)| v == "clean")
+            .map(|(s, _)| s.to_ascii_uppercase())
+            .collect();
+        let _ = wl.sync(&desired, &|sha: &str| engine.read_kept_indexed(sha));
+    });
+    Json(serde_json::json!({ "ok": true, "rebuilding": true }))
 }
 
 #[derive(Deserialize)]
