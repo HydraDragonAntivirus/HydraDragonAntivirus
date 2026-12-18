@@ -1621,6 +1621,9 @@ impl EngineAdapter {
             }
             {
                 let _t = openedr_static::memtrack::stage("server:threat_intel");
+                // Threat intel (including the TLSH smart whitelist) runs once for the
+                // scanned main file. Extracted objects in `report.extracted_objects` are
+                // engine-internal results and never pass through `refine`.
                 refine(&mut res);
             }
             res.scan_ms = started.elapsed().as_millis() as i64;

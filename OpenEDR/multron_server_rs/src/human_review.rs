@@ -393,6 +393,13 @@ impl HumanReviewStore {
         parse_sha(sha_hex).is_some_and(|sha| self.completed_clean.read().unwrap().contains(&sha))
     }
 
+    /// True when at least one analyst completed a "clean" review (a possible
+    /// smart-whitelist reference); lets the scan path skip the reference index scan
+    /// when there is nothing to match against.
+    pub fn has_completed_clean(&self) -> bool {
+        !self.completed_clean.read().unwrap().is_empty()
+    }
+
     /// Completed (verdict, threat name) by raw hash (statistics by malware type).
     pub fn completed_raw(&self, sha: &Sha) -> Option<(Option<String>, Option<String>)> {
         self.map

@@ -440,7 +440,10 @@ impl Follow {
                 f(&l, true)
             }
         };
-        feed(&mut self.reviews, &|l, r| ti.reviews.archive_ingest(l, r));
+        feed(&mut self.reviews, &|l, r| {
+            ti.reviews.archive_ingest(l, r);
+            ti.similarity.clear_smart_wl_cache();
+        });
         feed(&mut self.tlsh, &|l, r| {
             ti.similarity.archive_ingest_index(l, r)
         });

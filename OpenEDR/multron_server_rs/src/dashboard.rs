@@ -3306,7 +3306,10 @@ async fn handle_reviews_bulk(
                 if !is_pending {
                     skipped += 1;
                 } else if !b.dry_run {
-                    if ti.reviews.remove(&sha) { written += 1 } else { failed += 1 }
+                    if ti.reviews.remove(&sha) {
+                        ti.similarity.clear_smart_wl_cache();
+                        written += 1
+                    } else { failed += 1 }
                 }
                 continue;
             }
@@ -3355,6 +3358,7 @@ async fn handle_reviews_bulk(
             match ti.reviews.complete(&sha, &verdict, threat, &b.note, &b.internal_note, &b.analyst) {
                 Ok(r) => {
                     written += 1;
+                    ti.similarity.clear_smart_wl_cache();
                     relabel.push((sha.clone(), verdict.clone()));
                     sync_analyst_tlsh(&adapter, &ti, &sha, &verdict, r.threat_name.as_deref(), &b.analyst);
                 }
@@ -3491,6 +3495,7 @@ async fn handle_review_save(
         &b.analyst,
     ) {
         Ok(r) => {
+            app.threat_intel.similarity.clear_smart_wl_cache();
             if let Some(v) = r.verdict.clone() {
                 let (eng, ti, sha) = (
                     Arc::clone(&app.engine),
@@ -3607,6 +3612,7 @@ async fn handle_review_delete(
     Json(b): Json<ReviewDeleteBody>,
 ) -> Response {
     if app.threat_intel.reviews.remove(b.sha256.trim()) {
+        app.threat_intel.similarity.clear_smart_wl_cache();
         app.threat_intel
             .similarity
             .remove_analyst_sig(b.sha256.trim());

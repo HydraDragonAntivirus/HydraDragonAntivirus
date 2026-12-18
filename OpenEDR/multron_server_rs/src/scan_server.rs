@@ -2885,6 +2885,10 @@ pub fn apply_imphash_sigs(
 /// (live scans, rescans, VirusKovAlyzer, disinfection) uses this, so they all
 /// give the same verdict. Returns the static report when the smart whitelist had
 /// to build it.
+///
+/// Runs only for the scanned main file: objects the engine extracted from an archive
+/// or unpacked payload are reported in `ResultMessage::extracted_objects` and never
+/// go through the threat-intel / smart-whitelist pipeline.
 pub fn apply_threat_intel(
     ti: &crate::threat_intel::ThreatIntelStore,
     data: &[u8],
@@ -3051,6 +3055,17 @@ pub fn apply_smart_whitelist(
         }))
         .ok()
     })?;
+    // No PE/APK structure (e.g. a ZIP archive that is not an APK): the smart whitelist
+    // only handles those two kinds, so skip serializing the report and the scans.
+    if rep.pe.is_none() && rep.apk.is_none() {
+        return Some(rep);
+    }
+    // Nothing to match against: no verified benign corpus and no analyst-clean file
+    // means the smart whitelist cannot accept anything, so skip the whole step (its
+    // report serialization and reference scans) and return the report for the caller.
+    if ti.similarity.corpus_is_empty() && !ti.reviews.has_completed_clean() {
+        return Some(rep);
+    }
     if let Ok(cand) = trace.step("server:ti_report_json", |_| serde_json::to_value(&rep)) {
         let reviews = &ti.reviews;
         let decision = trace.step("server:ti_smart_whitelist", |d| {

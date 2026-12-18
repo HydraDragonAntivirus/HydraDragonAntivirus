@@ -34,6 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
+use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::{Mutex, RwLock};
 
@@ -110,10 +111,65 @@ struct Entry {
     size: u64,
 }
 
+/// One verified-benign reference. The structure is behind an `Arc` so the TLSH scan
+/// does not clone a `Fingerprint` (sections, sets) for every one of the 205k refs:
+/// it is only inspected after the distance check.
 struct CorpusRef {
     sha256: String,
     tlsh: Tlsh,
-    st: Structure,
+    st: std::sync::Arc<Structure>,
+}
+
+/// Length-bucketed view of the corpus (like `FileIndex.by_length`): `near()` only
+/// compares refs whose TLSH length is within `(max_dist / 12).max(1)` of the query's,
+/// instead of all 205k references on every unknown PE.
+#[derive(Default)]
+struct CorpusIndex {
+    all: Vec<CorpusRef>,
+    by_length: Vec<Vec<u32>>,
+}
+
+impl CorpusIndex {
+    fn push(&mut self, r: CorpusRef) {
+        if self.by_length.is_empty() {
+            self.by_length = vec![Vec::new(); 256];
+        }
+        self.by_length[r.tlsh.length().value() as usize].push(self.all.len() as u32);
+        self.all.push(r);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    /// Corpus references within `max_dist` of `q`. Returns how many references were
+    /// actually compared (for the trace log).
+    fn near<'a>(&'a self, q: &Tlsh, max_dist: u32, out: &mut Vec<(u32, &'a CorpusRef)>) -> usize {
+        let reach = (max_dist / 12).max(1) as i32;
+        if self.by_length.is_empty() || reach >= 64 {
+            for r in self.all.iter() {
+                let d = q.compare(&r.tlsh);
+                if d <= max_dist {
+                    out.push((d, r));
+                }
+            }
+            return self.all.len();
+        }
+        let l = q.length().value();
+        let mut compared = 0usize;
+        for k in -reach..=reach {
+            let bucket = self.by_length[l.wrapping_add(k as u8) as usize].as_slice();
+            compared += bucket.len();
+            for &i in bucket {
+                let r = &self.all[i as usize];
+                let d = q.compare(&r.tlsh);
+                if d <= max_dist {
+                    out.push((d, r));
+                }
+            }
+        }
+        compared
+    }
 }
 
 /// One blacklist digest: the sample's file name and the threat name (None = no virus
@@ -330,9 +386,16 @@ impl FileIndex {
 #[derive(Default)]
 pub struct SimilarityIndex {
     /// Verified benign corpus (`tlsh_signatures/tlsh_whitelist_refs.jsonl`).
-    corpus_refs: RwLock<Vec<CorpusRef>>,
+    corpus_refs: RwLock<CorpusIndex>,
     /// SHA-256 (lower case) of every corpus reference: exact copies are simply clean.
     corpus_shas: RwLock<HashSet<String>>,
+    /// `smart_whitelist` results by candidate SHA-256 (only the tri-state decision and
+    /// reference details are cached, not the full report): rescans of the same file
+    /// skip the TLSH scan and structure guard entirely.
+    smart_wl_cache: RwLock<HashMap<String, Option<(String, u32, String)>>>,
+    /// Fingerprint of the last loaded corpus file so an engine reload with an unchanged
+    /// corpus keeps the cached smart-whitelist decisions.
+    corpus_fp: Mutex<Option<u64>>,
     files: RwLock<FileIndex>,
     seen: RwLock<HashSet<String>>,
     known_malware: RwLock<KnownList>,
@@ -506,6 +569,7 @@ impl SimilarityIndex {
         sigs.retain(|s| s.meta.sha256 != meta.sha256);
         Self::append_analyst_line(&serde_json::to_value(&meta).unwrap_or_default());
         sigs.push(AnalystSig { meta, tlsh });
+        self.clear_smart_wl_cache();
         true
     }
 
@@ -518,6 +582,7 @@ impl SimilarityIndex {
         let removed = sigs.len() != before;
         if removed {
             Self::append_analyst_line(&serde_json::json!({ "sha256": sha, "removed": true }));
+            self.clear_smart_wl_cache();
         }
         removed
     }
@@ -566,8 +631,9 @@ impl SimilarityIndex {
         self.corpus_refs
             .read()
             .unwrap()
+            .all
             .iter()
-            .filter(|r| matches!(&r.st, Structure::Pe(fp) if fp.imphash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(imphash))))
+            .filter(|r| matches!(r.st.as_ref(), Structure::Pe(fp) if fp.imphash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(imphash))))
             .take(limit)
             .map(|r| r.sha256.clone())
             .collect()
@@ -577,9 +643,11 @@ impl SimilarityIndex {
     /// `tlsh_builder refs` from a verified benign corpus.
     pub fn reload_corpus_refs(&self) -> usize {
         let path = tlsh_file("tlsh_whitelist_refs.jsonl");
-        let mut v = Vec::new();
+        let mut v = CorpusIndex::default();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
         if let Ok(f) = std::fs::File::open(path) {
             for line in BufReader::new(f).lines().map_while(Result::ok) {
+                line.hash(&mut hasher);
                 let Ok(r) = serde_json::from_str::<RefLine>(&line) else {
                     continue;
                 };
@@ -590,13 +658,21 @@ impl SimilarityIndex {
                 v.push(CorpusRef {
                     sha256: r.sha256.to_ascii_lowercase(),
                     tlsh: t,
-                    st,
+                    st: std::sync::Arc::new(st),
                 });
             }
         }
-        let n = v.len();
-        *self.corpus_shas.write().unwrap() = v.iter().map(|r| r.sha256.clone()).collect();
+        let n = v.all.len();
+        *self.corpus_shas.write().unwrap() = v.all.iter().map(|r| r.sha256.clone()).collect();
         *self.corpus_refs.write().unwrap() = v;
+        // Only references that actually changed invalidate the decisions; an engine
+        // reload without a new corpus file keeps the cache (rescans stay cheap).
+        let fp = hasher.finish();
+        let changed = *self.corpus_fp.lock().unwrap() != Some(fp);
+        *self.corpus_fp.lock().unwrap() = Some(fp);
+        if changed {
+            self.smart_wl_cache.write().unwrap().clear();
+        }
         eprintln!("[similarity] {n} benign corpus references loaded");
         n
     }
@@ -685,6 +761,27 @@ impl SimilarityIndex {
                 tlsh: k.tlsh.to_string(),
                 file: k.file.clone().unwrap_or_default(),
             })
+    }
+
+    /// Forgets every cached `smart_whitelist` decision: a human review changed which
+    /// files count as analyst-clean references.
+    pub fn clear_smart_wl_cache(&self) {
+        self.smart_wl_cache.write().unwrap().clear();
+    }
+
+    fn remember_smart_wl(&self, sha: String, decision: Option<(String, u32, String)>) {
+        const MAX_ENTRIES: usize = 200_000;
+        let mut c = self.smart_wl_cache.write().unwrap();
+        if c.len() >= MAX_ENTRIES {
+            c.clear();
+        }
+        c.insert(sha, decision);
+    }
+
+    /// True when no verified benign reference corpus is loaded (`tlsh_whitelist_refs.jsonl`
+    /// missing or empty).
+    pub fn corpus_is_empty(&self) -> bool {
+        self.corpus_refs.read().unwrap().is_empty()
     }
 
     /// The file itself (same SHA-256) is in the verified benign corpus.
@@ -790,15 +887,15 @@ impl SimilarityIndex {
         let Ok(q) = tlsh.parse::<Tlsh>() else {
             return Vec::new();
         };
-        let near: Vec<(String, u32)> = self
+        let mut v: Vec<(String, u32)> = self
             .files
             .read()
             .unwrap()
             .near(&q, SMART_WL_MAX_DIST)
             .into_iter()
+            .filter(|(_, e, _)| is_clean(&e.sha256))
             .map(|(_, e, d)| (e.sha256.clone(), d))
             .collect();
-        let mut v: Vec<(String, u32)> = near.into_iter().filter(|(sha, _)| is_clean(sha)).collect();
         v.sort_by_key(|x| x.1);
         v.truncate(8);
         v
@@ -837,8 +934,17 @@ pub fn smart_whitelist(
     let cand = Structure::from_report(candidate)?; // PE or APK only
     let q = tlsh.parse::<Tlsh>().ok()?;
 
+    // Same candidate bytes -> same report -> same answer: a rescan of a file already
+    // decided needs neither the index scan nor the corpus scan.
+    let cand_sha = candidate["hashes"]["sha256"].as_str().unwrap_or("").to_ascii_lowercase();
+    if !cand_sha.is_empty() {
+        if let Some(hit) = index.smart_wl_cache.read().unwrap().get(&cand_sha) {
+            return hit.clone();
+        }
+    }
+
     // (distance, sha, structure, origin)
-    let mut refs: Vec<(u32, String, Structure, &'static str)> = Vec::new();
+    let mut refs: Vec<(u32, String, std::sync::Arc<Structure>, &'static str)> = Vec::new();
     let t = std::time::Instant::now();
     trace.indexed = index.files.read().unwrap().all.len();
     let clean = index.clean_references(tlsh, is_analyst_clean);
@@ -850,22 +956,23 @@ pub fn smart_whitelist(
             .as_ref()
             .and_then(Structure::from_report)
         {
-            refs.push((d, sha, st, "analyst-verified clean"));
+            refs.push((d, sha, std::sync::Arc::new(st), "analyst-verified clean"));
         }
     }
     trace.report_load = t.elapsed();
     let t = std::time::Instant::now();
-    {
+    if index.corpus_refs.read().unwrap().is_empty() {
+        // No verified corpus: skip the whole corpus stage, including its lock.
+        trace.corpus_scan = t.elapsed();
+    } else {
         let corpus = index.corpus_refs.read().unwrap();
-        trace.corpus_compared = corpus.len();
-        for r in corpus.iter() {
-            let d = q.compare(&r.tlsh);
-            if d <= SMART_WL_MAX_DIST {
-                refs.push((d, r.sha256.clone(), r.st.clone(), "benign reference corpus"));
-            }
+        let mut corpus_hits: Vec<(u32, &CorpusRef)> = Vec::new();
+        trace.corpus_compared = corpus.near(&q, SMART_WL_MAX_DIST, &mut corpus_hits);
+        for (d, r) in corpus_hits {
+            refs.push((d, r.sha256.clone(), std::sync::Arc::clone(&r.st), "benign reference corpus"));
         }
+        trace.corpus_scan = t.elapsed();
     }
-    trace.corpus_scan = t.elapsed();
     refs.sort_by_key(|r| r.0);
     refs.truncate(16);
 
@@ -874,24 +981,31 @@ pub fn smart_whitelist(
         trace.refs_tried += 1;
         match accept(d, &cand, &st) {
             Ok(()) => {
-                let what = if matches!(st, Structure::Apk(_)) {
+                let what = if matches!(st.as_ref(), Structure::Apk(_)) {
                     "DEX TLSH"
                 } else {
                     "TLSH"
                 };
-                return Some((
+                let decision = Some((
                     sha.clone(),
                     d,
                     format!(
                         "Smart whitelist: {what} distance {d} to {origin} {sha}; structure unchanged"
                     ),
                 ));
+                if !cand_sha.is_empty() {
+                    index.remember_smart_wl(cand_sha, decision.clone());
+                }
+                return decision;
             }
             Err(r) => last_reason = r,
         }
     }
     if !last_reason.is_empty() {
         eprintln!("[similarity] smart whitelist refused: {last_reason}");
+    }
+    if !cand_sha.is_empty() {
+        index.remember_smart_wl(cand_sha, None);
     }
     None
 }

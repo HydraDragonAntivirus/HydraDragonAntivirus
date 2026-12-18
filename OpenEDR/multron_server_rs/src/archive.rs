@@ -1037,7 +1037,12 @@ pub fn spawn_reloader(server: Arc<crate::scan_server::ScanServer>) {
                     TailRead::Reset(l) => f(&l, true),
                 };
                 follow_insights(&ti, &mut insights);
-                feed(&mut reviews, &|l, r| ti.reviews.archive_ingest(l, r));
+                feed(&mut reviews, &|l, r| {
+                    ti.reviews.archive_ingest(l, r);
+                    // A new completed "clean" review changes the smart-whitelist
+                    // reference set (which files count as analyst-clean).
+                    ti.similarity.clear_smart_wl_cache();
+                });
                 feed(&mut cache, &|l, r| server.cache.archive_ingest(l, r));
                 feed(&mut tlsh, &|l, r| ti.similarity.archive_ingest_index(l, r));
                 let fp = fingerprint(&sig_paths);
