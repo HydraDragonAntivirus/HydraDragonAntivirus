@@ -7,7 +7,7 @@
   <title>VIRUSKOV | Live Threat Scanner &amp; URL Analysis Workbench</title>
   <meta name="description" data-i18n="scan_page.meta_desc" content="VirusKov EDR live file inspection, OpenTIP hash lookup, and pure Machine Learning (ML) + Dynamic Whitelist next-gen URL scanner.">
   <link rel="icon" type="image/svg+xml" href="../viruskov-fav.svg?v=20261014">
-  <script src="../i18n.js?v=14"></script>
+  <script src="../i18n.js?v=15"></script>
   <style>
     :root {
       --bg-base: #06090a;
@@ -478,6 +478,16 @@
       function esc(v) {
         return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       }
+      // Mailto link with a subject tag that follows the active language
+      // (the Turkish [FP-BILDIRIMI] becomes [FP-REPORT] in English).
+      function mailtoHref(subjectTail) {
+        const href = 'mailto:viruskov@viruskov.com?subject=' + subjectTail;
+        const i18n = window.ViruskovI18n;
+        if (i18n && typeof i18n.mailtoHrefForLang === 'function') {
+          return i18n.mailtoHrefForLang(href, i18n.getLang());
+        }
+        return href;
+      }
       // " MALICIOUS (THREAT DETECTED)" -> pill + quiet sub-label
       function verdictPill(text) {
         const m = String(text || '').trim().match(/^([^(]+)(?:\((.*)\))?/);
@@ -828,7 +838,7 @@
               <div class="sc-r-target">${esc(res.url)}</div>
               ${threatLine}
             </div>
-            <a class="vk-btn vk-btn-ghost" href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]%20URL%20-%20${encodeURIComponent(res.url)}">${t('sc.fp', 'Report a wrong verdict')}</a>
+            <a class="vk-btn vk-btn-ghost" href="${esc(mailtoHref('[FP-BILDIRIMI]%20URL%20-%20' + encodeURIComponent(res.url)))}">${t('sc.fp', 'Report a wrong verdict')}</a>
           </div>
           <dl class="sc-r-kv">
             <div><dt>${t('scan.lbl_domain').replace(/:\s*$/, '')}</dt><dd>${esc(res.host)}</dd></div>
@@ -1074,7 +1084,7 @@
             <div><dt>${t('res.filesize').replace(/:\s*$/, '')}</dt><dd>${(size/1024).toFixed(1)} KB</dd></div>
             <div class="w"><dt>SHA-256</dt><dd class="m">${esc(sha)}</dd></div>
           </dl>
-          <p class="sc-r-note">${t('scan.file_fp_note')} <a href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]%20${encodeURIComponent(sha)}">viruskov@viruskov.com</a></p>
+          <p class="sc-r-note">${t('scan.file_fp_note')} <a href="${esc(mailtoHref('[FP-BILDIRIMI]%20' + encodeURIComponent(sha)))}">viruskov@viruskov.com</a></p>
         `;
 
         saveRecordToHistory(name, size, sha, verdict, res.antivirus ? res.antivirus.score : 0, threat, 'file');

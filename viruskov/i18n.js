@@ -6,6 +6,42 @@
 (function () {
   const STORAGE_KEY = 'viruskov_lang';
 
+  // Mailto subject tags: Turkish prefix -> English prefix (href form, ASCII).
+  // Only the tag at the start of the subject is translated; the rest of the
+  // subject line (SHA-256, URL, ...) is kept as it is.
+  const MAILTO_SUBJECT_MAP = [
+    ['[FP-BILDIRIMI]', '[FP-REPORT]'],
+    ['[FN-BILDIRIMI]', '[FN-REPORT]'],
+    ['[KURAL]', '[RULE]'],
+    ['[KATKI]', '[CONTRIBUTION]'],
+    ['[HATA]', '[BUG]'],
+    ['[KURUMSAL]', '[BUSINESS]'],
+    ['[EULA-TALEP]%20Kisisel%20Veri%20ve%20Hizmet%20Sartlari', '[EULA-REQUEST]%20Personal%20Data%20and%20Service%20Terms'],
+    ['[OPENEDR-EULA]%20Talep', '[OPENEDR-EULA]%20Request']
+  ];
+
+  function mailtoHrefForLang(href, lang) {
+    if (lang !== 'en' || !href) return href;
+    let out = href;
+    for (const pair of MAILTO_SUBJECT_MAP) {
+      out = out.split(pair[0]).join(pair[1]);
+    }
+    return out;
+  }
+
+  // Rewrites every mailto link for the active language (the Turkish subject tag
+  // becomes the English one). The original href is kept in data-mailto-tr, so
+  // switching back to Turkish always restores the untouched original.
+  function applyMailtoLang(lang) {
+    document.querySelectorAll('a[href^="mailto:"]').forEach((a) => {
+      if (!a.hasAttribute('data-mailto-tr')) {
+        a.setAttribute('data-mailto-tr', a.getAttribute('href'));
+      }
+      const base = a.getAttribute('data-mailto-tr') || a.getAttribute('href');
+      a.setAttribute('href', mailtoHrefForLang(base, lang));
+    });
+  }
+
   const translations = {
     tr: {
       // ---- Site v4 (redesign): shared chrome, home, about ----
@@ -371,6 +407,12 @@
       "h.su.t3": "Kural önerisi",
       "h.su.t4": "Katkı ve bağış",
       "h.su.t5": "Hata bildirimi",
+      "h.su.c1": "[FP-BİLDİRİMİ]",
+      "h.su.c2": "[FN-BİLDİRİMİ]",
+      "h.su.c3": "[KURAL]",
+      "h.su.c4": "[KATKI]",
+      "h.su.c5": "[HATA]",
+      "h.su.c6": "[KURUMSAL]",
       "h.su.t6": "Kurumsal",
       "vk.foot.tagline": "Kaynağı açık, her satırı denetlenebilir uç nokta koruması. Ring-0 sürücü, iki aşamalı makine öğrenimi ve davranış kuralları.",
       "vk.foot.product": "Ürün",
@@ -1345,6 +1387,12 @@
       "h.su.t3": "Rule proposal",
       "h.su.t4": "Contribution & donation",
       "h.su.t5": "Bug report",
+      "h.su.c1": "[FP-REPORT]",
+      "h.su.c2": "[FN-REPORT]",
+      "h.su.c3": "[RULE]",
+      "h.su.c4": "[CONTRIBUTION]",
+      "h.su.c5": "[BUG]",
+      "h.su.c6": "[BUSINESS]",
       "h.su.t6": "Enterprise",
       "vk.foot.tagline": "Open-source endpoint protection where every line can be audited. Ring-0 driver, two-stage machine learning and behavioural rules.",
       "vk.foot.product": "Product",
@@ -2058,6 +2106,9 @@
       if (val !== null && val !== undefined && val !== key) el.setAttribute('title', val);
     });
 
+    // Translate mailto subject tags (FP/FN report, contribution, ...) as well
+    applyMailtoLang(lang);
+
     // Update switcher buttons UI
     document.querySelectorAll('.lang-btn').forEach((btn) => {
       const btnLang = btn.getAttribute('data-lang');
@@ -2096,6 +2147,7 @@
   window.ViruskovI18n = {
     t,
     getLang: getCurrentLang,
-    setLang: applyLanguage
+    setLang: applyLanguage,
+    mailtoHrefForLang
   };
 })();
