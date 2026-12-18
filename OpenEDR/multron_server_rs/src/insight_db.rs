@@ -909,8 +909,11 @@ mod tests {
         }
         let db = InsightDb::open(&p).unwrap();
         db.ensure_indexes();
+        // `recount` and `stale_rows` read through `scan`, which opens a fresh
+        // connection; `lookup` connections were opened before `ensure_indexes()`
+        // and still hold the old schema in an EXPLAIN without reading the table.
         let recount_plan: String = db
-            .lookup(|c| {
+            .scan(|c| {
                 c.query_row(
                     "EXPLAIN QUERY PLAN SELECT verdict, COUNT(*), COALESCE(SUM(seen_count), 0) FROM insights WHERE verdict IS NOT NULL GROUP BY verdict",
                     [],
@@ -923,7 +926,7 @@ mod tests {
             "{recount_plan}"
         );
         let stale_plan: String = db
-            .lookup(|c| {
+            .scan(|c| {
                 c.query_row(
                     "EXPLAIN QUERY PLAN SELECT sha, seq, data FROM insights WHERE sha > ?1 AND (cols_seq IS NOT seq OR not_scanned IS NULL) ORDER BY sha LIMIT ?2",
                     params![&[0u8; 32][..], 5000i64],
