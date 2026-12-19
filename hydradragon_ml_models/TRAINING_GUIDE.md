@@ -1,7 +1,7 @@
 # PE model training
 
 `train_pe_lgbm.py --features v2` produces the one PE model the scanner uses: a tree
-ensemble over the full v2 feature vector (165 features, `openedr_static`
+ensemble over the full v2 feature vector (163 features, `openedr_static`
 `ml/pe_combined.rs`). The vector describes the file as it is (shell), what is inside it
 (the image after emulation, the payload it unpacks to, or the PE an archive / installer
 holds), where that inner part came from, and the string counts of both together. The
@@ -100,3 +100,55 @@ model; the scanner does not use it.
 
 See `dataset_paths.py --help` and `python train_pe_lgbm.py --help` for dataset and
 training options.
+
+# Supervised similarity hashing (pre-detect)
+
+`train_similarity_hash.py` trains the lightweight Kaspersky-style similarity hash used
+before the full scan/extraction phase. It does not use the 163-feature PE vector:
+features come from `openedr_static` `ml/similarity_features.rs` (152 features in four
+groups: `structure`, `content`, `strings`, `api_url`), extracted with
+`pe_feature_dump --similarity`. One linear hash mapping per group learns from labelled
+pairs `[X1, X2]` with similarity label `Y`: similar pairs should hash identically
+(same bucket), dissimilar pairs should hash differently.
+
+Run from `hydradragon_ml_models`:
+
+```powershell
+python train_similarity_hash.py
+```
+
+By default it collects the Windows dataset via `dataset_paths.py`, builds balanced
+similar (same label) and dissimilar (cross label) pairs, trains the four mappings (32
+bits each, 12 epochs, Adam lr 0.02, batch 256, seed `0x4859445241474F4E`), evaluates
+collision accuracy and bucket purity on a held-out validation split, and writes
+`similarity_hash/model.json`. The model is copied to
+`OpenMalwareScannerPortable/similarity_hash/` and to existing server build output folders
+(`OpenEDR/multron_server_rs/target/{release,debug}/similarity_hash/` when
+`multron_server.exe` is there), because the server reads `<exe dir>/similarity_hash/`,
+not `models/`; use `--no-sync` to skip or `--sync-dir DIR` to add folders.
+Lightweight feature chunks are cached in `cache_chunks_similarity`
+using `dataset_paths.ChunkManifest`; `--train-only` reuses them and `--extract-only`
+stops after extraction.
+
+Train only some groups (`--groups structure content ...`) or change `--bits`,
+`--epochs`, `--lr`, `--batch-size`, `--max-pairs` and `--seed`. For explicit labelled
+pairs pass `--pairs-file pairs.jsonl`, where each line is
+`{"path1": "...", "path2": "...", "similar": true}` (or `sha1` / `sha2`) and both
+endpoints are samples in the extracted dataset. `--build-index` exports
+`index.jsonl` entries for the labelled dataset; `--sync-index` also appends them to the
+server folder.
+
+At scan time the server's stage-1 pre-detect hashes the file with the active model and
+looks up its buckets from `similarity_hash/index.jsonl` (append-only, latest entry per
+SHA wins, entries from an older `model_id` are ignored): a pure malicious or clean
+bucket answers early (`source: "similarity_hash"`), while mixed, disagreeing or
+unmatched files fall through to the full scan engine. Final scan verdicts are recorded
+back into the index. Without a model the whole stage is a no-op. Inference and the
+model fingerprint (`model_id`) must match the Rust server exactly;
+`python train_similarity_hash.py --self-test` and the Rust unit test
+`python_parity_model_fingerprint_and_hashes` check the shared reference math.
+
+Dashboard endpoints: `GET /api/similarity/status`, `POST /api/similarity/lookup`
+(`hashes`, `features` or indexed `sha256`) and `POST /api/similarity/train` (trains
+from completed human reviews and kept files, then installs the model and seeds the
+index).

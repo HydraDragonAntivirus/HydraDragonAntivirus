@@ -18,9 +18,8 @@ use crate::engine_adapter::EngineAdapter;
 use crate::events::EventLog;
 use crate::limits::LimitSettings;
 use crate::scan_server::ScanServer;
-use crate::similarity;
 use crate::string_wl;
-use crate::supervised_similarity;
+use crate::supervised_similarity::{self, SimLookupReq, SimTrainReq};
 use crate::threat_intel::ThreatIntelStore;
 
 static DASHBOARD_HTML: &str = include_str!("dashboard.html");
@@ -501,6 +500,10 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/handoff/release", post(handle_handoff_release))
         .route("/api/keep-possible-clean", post(handle_keep_possible_clean))
         .route("/api/string-wl/rebuild", post(handle_string_wl_rebuild))
+        .route(
+            "/api/similarity/status",
+            get(handle_similarity_status),
+        )
         .route("/api/similarity/train", post(handle_similarity_train))
         .route("/api/similarity/lookup", post(handle_similarity_lookup))
         .route(
@@ -2214,64 +2217,309 @@ async fn handle_string_wl_rebuild(State(app): State<Arc<AppState>>) -> impl Into
     Json(serde_json::json!({ "ok": true, "rebuilding": true }))
 }
 
-/// Train the supervised similarity model from labeled pairs.
-/// Body: { pairs: [{sha1, sha2, similar}], feats: {sha: {...features}}, lr?: float }
-async fn handle_similarity_train(
-    State(_app): State<Arc<AppState>>,
-    Json(req): Json<supervised_similarity::SimTrainReq>,
-) -> impl IntoResponse {
-    let lr = req.lr.unwrap_or(0.1);
-    let mut m = supervised_similarity::model().write().unwrap();
-    supervised_similarity::train(&mut m, &req.pairs, &req.feats, lr);
-    Json(serde_json::json!({
-        "ok": true,
-        "pairs_seen": m.pairs_seen,
-        "buckets": m.buckets,
-    }))
+struct SimSampleRow {
+    sha256: String,
+    verdict: bool,
+    threat_name: Option<String>,
+    size: u64,
+    features: Vec<f32>,
 }
 
-/// Look up similar files for a feature hash.
-/// Body: { sha256, hash, feat: {...features}, limit }
-/// Returns similar files with verdicts from the local similarity index.
-async fn handle_similarity_lookup(
-    State(app): State<Arc<AppState>>,
-    Json(req): Json<supervised_similarity::SimLookupReq>,
-) -> impl IntoResponse {
-    let ti = &app.threat_intel;
-    let model = supervised_similarity::model().read().unwrap();
-    let hash = if req.hash != 0 {
-        req.hash
-    } else {
-        supervised_similarity::hash_features(&req.feat, &model)
+/// Gathers labelled samples (completed human reviews whose kept file can be read, plus
+/// any explicit samples), builds similar/dissimilar pairs and trains the multi-mapping
+/// supervised hash model. Blocking (file reads + training): call from spawn_blocking.
+fn similarity_train_blocking(
+    store: &supervised_similarity::SimilarityStore,
+    engine: &crate::engine_adapter::EngineAdapter,
+    ti: &crate::threat_intel::ThreatIntelStore,
+    req: SimTrainReq,
+) -> Result<serde_json::Value, String> {
+    use openedr_static::ml::similarity_features::{
+        extract_similarity_features, SIMILARITY_FEATURE_COUNT,
     };
-    drop(model);
+    use supervised_similarity::{
+        verdict_label, verdict_name, FeaturePair, MappingSpec, SimilarityTrainConfig,
+    };
 
-    // Look up similar files in the local TLSH similarity index.
-    let digest = req.feat.tlsh.as_deref().unwrap_or("");
-    let mut matches: Vec<serde_json::Value> = Vec::new();
-    if !digest.is_empty() {
-        let near = app.threat_intel.similarity.nearest(
-            digest,
-            similarity::SIMILAR_MAX_DIST,
-            req.limit,
-            &req.sha256,
-        );
-        for m in near {
-            let (verdict, source, threat) = ti.effective(&m.sha256);
-            matches.push(serde_json::json!({
-                "sha256": m.sha256,
-                "verdict": verdict,
-                "verdict_source": source,
-                "threat_name": threat,
-                "distance": m.distance,
-            }));
+    let mut by_sha: std::collections::BTreeMap<String, SimSampleRow> =
+        std::collections::BTreeMap::new();
+
+    if req.use_reviews.unwrap_or(true) {
+        for (sha, verdict, threat) in ti.reviews.completed_overrides() {
+            let Some(verdict) = verdict.as_deref() else {
+                continue;
+            };
+            let Some(label) = verdict_label(verdict) else {
+                continue;
+            };
+            let sha_hex = hex::encode_upper(sha);
+            let Some(bytes) = engine.read_kept_indexed(&sha_hex) else {
+                continue;
+            };
+            let features = extract_similarity_features(&bytes).to_vec();
+            by_sha.insert(
+                sha_hex.clone(),
+                SimSampleRow {
+                    sha256: sha_hex,
+                    verdict: label,
+                    threat_name: threat
+                        .map(|t| t.trim().to_string())
+                        .filter(|t| !t.is_empty()),
+                    size: bytes.len() as u64,
+                    features,
+                },
+            );
         }
     }
 
+    for s in &req.samples {
+        let Some(label) = verdict_label(&s.verdict) else {
+            return Err(format!(
+                "sample {} has non-binary verdict {:?} (malicious or clean)",
+                s.sha256, s.verdict
+            ));
+        };
+        if s.features.len() != SIMILARITY_FEATURE_COUNT {
+            return Err(format!(
+                "sample {} has {} features (expected {SIMILARITY_FEATURE_COUNT})",
+                s.sha256,
+                s.features.len()
+            ));
+        }
+        if s.features.iter().any(|v| !v.is_finite()) {
+            return Err(format!("sample {} has non-finite features", s.sha256));
+        }
+        let sha = s.sha256.trim().to_ascii_uppercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("sample {} has an invalid sha256", s.sha256));
+        }
+        let features: Vec<f32> = s.features.iter().map(|&v| v as f32).collect();
+        by_sha.insert(
+            sha.clone(),
+            SimSampleRow {
+                sha256: sha,
+                verdict: label,
+                threat_name: s
+                    .threat_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string),
+                size: s.size,
+                features,
+            },
+        );
+    }
+
+    let rows: Vec<SimSampleRow> = by_sha.into_values().collect();
+    let malicious = rows.iter().filter(|r| r.verdict).count();
+    let clean = rows.len() - malicious;
+    if malicious == 0 || clean == 0 {
+        return Err(format!(
+            "need both malicious and clean samples (got {malicious} malicious, {clean} clean); \
+             add samples or complete human reviews of kept files, and pass use_reviews: false to skip reviews"
+        ));
+    }
+    let index: std::collections::HashMap<String, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.sha256.clone(), i))
+        .collect();
+    let labels: Vec<Option<bool>> = rows.iter().map(|r| Some(r.verdict)).collect();
+    let seed = req.seed.unwrap_or(supervised_similarity::DEFAULT_SEED);
+    let pairs: Vec<FeaturePair> = if req.pairs.is_empty() {
+        let max_pairs = req
+            .max_pairs
+            .unwrap_or(supervised_similarity::DEFAULT_MAX_PAIRS);
+        let generated = supervised_similarity::pairs_from_labels(&labels, max_pairs, seed);
+        if generated.is_empty() {
+            return Err("could not build any training pair from the samples".into());
+        }
+        generated
+    } else {
+        let mut out = Vec::with_capacity(req.pairs.len());
+        for p in &req.pairs {
+            let a = index
+                .get(&p.sha1.trim().to_ascii_uppercase())
+                .copied()
+                .ok_or_else(|| format!("pair references unknown sample {}", p.sha1))?;
+            let b = index
+                .get(&p.sha2.trim().to_ascii_uppercase())
+                .copied()
+                .ok_or_else(|| format!("pair references unknown sample {}", p.sha2))?;
+            if a == b {
+                return Err("pair references the same sample twice".into());
+            }
+            out.push(FeaturePair {
+                a,
+                b,
+                similar: p.similar,
+            });
+        }
+        out
+    };
+    let similar_pairs = pairs.iter().filter(|p| p.similar).count();
+    let dissimilar_pairs = pairs.len() - similar_pairs;
+    if similar_pairs == 0 || dissimilar_pairs == 0 {
+        return Err(format!(
+            "need both similar and dissimilar pairs (got {similar_pairs} similar, {dissimilar_pairs} dissimilar)"
+        ));
+    }
+
+    let bits = req.bits.unwrap_or(supervised_similarity::DEFAULT_BITS);
+    let mappings: Vec<MappingSpec> =
+        supervised_similarity::mapping_specs_for_groups(&req.feature_groups, bits)?;
+    let cfg = SimilarityTrainConfig {
+        mappings,
+        epochs: req.epochs.unwrap_or(supervised_similarity::DEFAULT_EPOCHS),
+        lr: req.lr.unwrap_or(supervised_similarity::DEFAULT_LR),
+        batch_size: req
+            .batch_size
+            .unwrap_or(supervised_similarity::DEFAULT_BATCH_SIZE),
+        seed,
+    };
+    let features: Vec<Vec<f32>> = rows.iter().map(|r| r.features.clone()).collect();
+    let trained = supervised_similarity::train_similarity_model(&features, &pairs, &cfg)?;
+
+    let save = req.save.unwrap_or(true);
+    if save {
+        store.install_model(&trained.model)?;
+    }
+    let mut indexed = 0usize;
+    if req.seed_index.unwrap_or(true) && store.has_model() {
+        for row in &rows {
+            match store.record_features(
+                &row.features,
+                row.size,
+                &row.sha256,
+                verdict_name(row.verdict),
+                row.threat_name.as_deref(),
+            ) {
+                Ok(Some(_)) => indexed += 1,
+                Ok(None) => {}
+                Err(e) => eprintln!("[similarity] seed index failed for {}: {e}", row.sha256),
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "saved": save,
+        "model_id": trained.model.model_id,
+        "samples": rows.len(),
+        "malicious_samples": malicious,
+        "clean_samples": clean,
+        "pairs": trained.pairs,
+        "similar_pairs": similar_pairs,
+        "dissimilar_pairs": dissimilar_pairs,
+        "epochs": trained.epochs,
+        "initial_loss": trained.initial_loss,
+        "final_loss": trained.final_loss,
+        "mappings": trained.mappings,
+        "indexed_samples": indexed,
+        "store": store.stats(),
+    }))
+}
+
+/// Train the supervised similarity model from labelled pairs / samples.
+/// Body: `SimTrainReq`; see `supervised_similarity.rs`. Completed human reviews whose
+/// kept file can be read are added unless `use_reviews: false`.
+async fn handle_similarity_train(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<SimTrainReq>,
+) -> Response {
+    let engine = Arc::clone(&app.engine);
+    let ti = Arc::clone(&app.threat_intel);
+    let store = Arc::clone(&app.threat_intel.similarity_hash);
+    let result = tokio::task::spawn_blocking(move || {
+        similarity_train_blocking(&store, &engine, &ti, req)
+    })
+    .await;
+    match result {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("similarity training task failed: {e}"),
+            })),
+        )
+            .into_response(),
+    }
+}
+
+/// Look up similar labelled samples for hashes / a feature vector / an indexed SHA-256.
+/// Body: `SimLookupReq`. Returns the multi-mapping hashes, bucket matches and the
+/// pre-detect decision (`malicious` / `clean` / `hard` / `unmatched`).
+async fn handle_similarity_lookup(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<SimLookupReq>,
+) -> Response {
+    let store = &app.threat_intel.similarity_hash;
+    let limit = req
+        .limit
+        .unwrap_or(supervised_similarity::SIMILARITY_LOOKUP_LIMIT);
+    let exclude = req.sha256.as_deref();
+    let result = if let Some(hashes) = req.hashes.as_ref() {
+        store.lookup_hashes(hashes, exclude, limit)
+    } else if let Some(features) = req.features.as_deref() {
+        match store.lookup_feature_values(features, exclude, limit) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": e })),
+                )
+                    .into_response();
+            }
+        }
+    } else if let Some(sha_hex) = exclude {
+        let Some(entry) = store.entry(sha_hex) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": "sha256 is not in the similarity index",
+                })),
+            )
+                .into_response();
+        };
+        store.lookup_hashes(&entry.hashes, Some(sha_hex), limit)
+    } else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "give hashes, features or sha256",
+            })),
+        )
+            .into_response();
+    };
+    let early = result.early_hit();
     Json(serde_json::json!({
         "ok": true,
-        "hash": hash,
-        "matches": matches,
+        "model_id": result.model_id,
+        "hashes": result.hashes,
+        "matches": result.matches,
+        "decision": result.decision,
+        "malicious_buckets": result.malicious_buckets,
+        "clean_buckets": result.clean_buckets,
+        "mixed_buckets": result.mixed_buckets,
+        "early": early,
+    }))
+    .into_response()
+}
+
+/// Similarity model + bucket index status.
+async fn handle_similarity_status(State(app): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "ok": true,
+        "store": app.threat_intel.similarity_hash.stats(),
     }))
 }
 

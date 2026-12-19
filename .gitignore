@@ -11,6 +11,7 @@ pe_strings_malicious.xf
 # Cache chunks PE machine learning joblib model files
 /hydradragon_ml_models/cache_chunks_pe
 /hydradragon_ml_models/cache_chunks_pe_v2
+/hydradragon_ml_models/cache_chunks_similarity
 
 # TLSH Smart Whitelist 
 OpenMalwareScannerPortable/tlsh_signatures/tlsh_whitelist_refs.jsonl

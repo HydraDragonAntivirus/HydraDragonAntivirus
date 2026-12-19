@@ -2056,6 +2056,9 @@ struct PostScanReportJob {
     name: String,
     sha: String,
     report: Option<crate::analyzer::FileReport>,
+    /// Final binary verdict of the scan (malicious/clean) observed into the
+    /// supervised similarity bucket index (no-op without a model).
+    label: Option<(String, Option<String>)>,
     _bytes: ReportBytesGuard,
 }
 
@@ -2065,8 +2068,8 @@ fn enqueue_post_scan_report(
     name: String,
     sha: String,
     report: Option<crate::analyzer::FileReport>,
+    label: Option<(String, Option<String>)>,
 ) {
-    let data = if report.is_some() { Vec::new() } else { data };
     let len = data.len();
     if len > 0 && !try_reserve_report_bytes(len) {
         return;
@@ -2087,8 +2090,19 @@ fn enqueue_post_scan_report(
                         name,
                         sha,
                         report,
+                        label,
                         _bytes,
                     } = job;
+                    if let Some((verdict, threat)) = label.as_ref() {
+                        if let Err(e) = ti.similarity_hash.record_bytes(
+                            &data,
+                            &sha,
+                            verdict,
+                            threat.as_deref(),
+                        ) {
+                            eprintln!("[similarity] index record failed for {sha}: {e}");
+                        }
+                    }
                     if crate::reports::exists(&sha) {
                         drop(data);
                         drop(_bytes);
@@ -2119,6 +2133,7 @@ fn enqueue_post_scan_report(
         name,
         sha,
         report,
+        label,
         _bytes,
     });
 }
@@ -2346,6 +2361,31 @@ async fn handle_scan(
         .bytes_uploaded
         .fetch_add(size, Ordering::Relaxed);
     session.uploads.fetch_add(1, Ordering::Relaxed);
+
+    // Stage 1 pre-detect: lightweight supervised similarity hashing. A pure malicious
+    // or pure clean bucket answers without the engine; mixed/unknown files fall through
+    // to the full scan. No-op when no similarity model is installed.
+    let t_sim0 = std::time::Instant::now();
+    if let Some(hit) = server
+        .threat_intel
+        .similarity_hash
+        .pre_detect(&data, &sha_hex)
+    {
+        let v = CachedVerdict {
+            verdict: hit.verdict.clone(),
+            threat: hit.threat_name.clone(),
+            detail: Some(hit.detail.clone()),
+            score: hit.score,
+            at: now_secs(),
+        };
+        let mut r = verdict_message(&sha_hex, v, "similarity_hash", &hit.source);
+        r.scan_ms = t_sim0.elapsed().as_millis() as i64;
+        r.id = id;
+        send_json(out, &r);
+        record_result(server, session, &r, &name, size);
+        return Ok(());
+    }
+
     session.in_flight.fetch_add(1, Ordering::Relaxed);
 
     let (rtx, rrx) = oneshot::channel();
@@ -2388,11 +2428,21 @@ async fn handle_scan(
                 );
                 let engine_ms = t_eng0.elapsed().as_secs_f64() * 1000.0;
                 let _ = ttx.send((sched_wait_ms, engine_ms));
+                let label = match &r {
+                    Ok(res)
+                        if crate::supervised_similarity::verdict_label(&res.verdict).is_some() =>
+                    {
+                        Some((res.verdict.clone(), res.threat.clone()))
+                    }
+                    _ => None,
+                };
+                let need_report = !crate::reports::exists(&job_sha);
                 let _ = rtx.send(r);
-                // VirusKovAlyzer static report, offloaded off the scan worker so the
-                // scheduler thread is immediately free for the next scan.
-                if !crate::reports::exists(&job_sha) {
-                    enqueue_post_scan_report(ti, data, job_name, job_sha, report);
+                // VirusKovAlyzer static report and similarity bucket observation,
+                // offloaded off the scan worker so the scheduler thread is immediately
+                // free for the next scan.
+                if need_report || label.is_some() {
+                    enqueue_post_scan_report(ti, data, job_name, job_sha, report, label);
                 }
             }),
         );

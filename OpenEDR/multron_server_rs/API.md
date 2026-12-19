@@ -429,6 +429,50 @@ JSON body:
 
 <sub>Handler: `src/dashboard.rs` → `handle_keep_possible_clean`</sub>
 
+#### `GET /api/similarity/status`
+
+Similarity model + bucket index status.
+
+<sub>Handler: `src/dashboard.rs` → `handle_similarity_status`</sub>
+
+#### `POST /api/similarity/train`
+
+Train the supervised similarity model from labelled pairs / samples. Body: `SimTrainReq`; see `supervised_similarity.rs`. Completed human reviews whose kept file can be read are added unless `use_reviews: false`.
+
+JSON body:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `pairs` | `array of SimTrainPair` | no | Explicit labelled pairs; empty = generate them from the sample labels. |
+| `samples` | `array of SimTrainSample` | no | Labelled samples with feature vectors. |
+| `feature_groups` | `array of string` | no | Feature groups to train one mapping each for (empty or `all` = all four). |
+| `bits` | `integer` | no | Bits per hash mapping (1..64, default 32). |
+| `epochs` | `integer` | no | Training epochs per mapping (default 12). |
+| `lr` | `number` | no | Adam learning rate (default 0.02). |
+| `batch_size` | `integer` | no | Pairs per Adam batch (default 256). |
+| `max_pairs` | `integer` | no | Max auto-generated pairs from labels (default 100000). |
+| `seed` | `integer` | no | PRNG seed for pair sampling, initialization and shuffling. |
+| `use_reviews` | `boolean` | no | Include completed human reviews of kept files (default true). |
+| `seed_index` | `boolean` | no | Record the training samples in the bucket index after installing the model. |
+| `save` | `boolean` | no | Install the model into `similarity_hash/model.json` and memory (default true). |
+
+<sub>Handler: `src/dashboard.rs` → `handle_similarity_train`</sub>
+
+#### `POST /api/similarity/lookup`
+
+Look up similar labelled samples for hashes / a feature vector / an indexed SHA-256. Body: `SimLookupReq`. Returns the multi-mapping hashes, bucket matches and the pre-detect decision (`malicious` / `clean` / `hard` / `unmatched`).
+
+JSON body:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `sha256` | `string` | no | Hash an indexed sample by its SHA-256 (also excludes it from matches). |
+| `features` | `array of number` | no | 152 similarity feature values to normalize and hash. |
+| `hashes` | `BTreeMap<String, u64>` | no | Already computed mapping name -> packed hash. |
+| `limit` | `integer` | no | Maximum number of matching samples to return. |
+
+<sub>Handler: `src/dashboard.rs` → `handle_similarity_lookup`</sub>
+
 #### `POST /api/tlsh-blacklist-distance`
 
 Largest TLSH distance to a TLSH blacklist digest that still flags a file (one of 5, 10, 15, 20, 30; default 10). Applies to new scans at once and is saved to multron_server.json; verdicts already cached stay until those files are rescanned.

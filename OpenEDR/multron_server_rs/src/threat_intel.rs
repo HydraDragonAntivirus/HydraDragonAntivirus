@@ -342,6 +342,9 @@ pub struct ThreatIntelStore {
     pub reviews: HumanReviewStore,
     /// TLSH index of analysed files (smart whitelist, similar files).
     pub similarity: crate::similarity::SimilarityIndex,
+    /// Supervised similarity hashing: learned hash mappings + labelled bucket index
+    /// (`similarity_hash/` next to the executable). No-op until a model is trained.
+    pub similarity_hash: Arc<crate::supervised_similarity::SimilarityStore>,
 }
 
 impl ThreatIntelStore {
@@ -387,6 +390,7 @@ impl ThreatIntelStore {
             takeover_synced,
             reviews,
             similarity: crate::similarity::SimilarityIndex::load(),
+            similarity_hash: crate::supervised_similarity::SimilarityStore::load_default(),
         })
     }
 

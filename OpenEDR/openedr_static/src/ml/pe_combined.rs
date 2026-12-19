@@ -23,7 +23,6 @@
 
 use super::features::PeFeatureVector;
 use super::pe_features::{extract_pe_features, extract_pe_infector, extract_pe_mimicry, PeInfectorMetrics, PeMimicryMetrics};
-use pefile_rs::PE;
 
 /// Strings shorter than this are not counted (`pe_strings::MIN_LEN`).
 const MIN_STRING: usize = crate::pe_strings::MIN_LEN;
@@ -640,8 +639,6 @@ pub fn dotnet_kind(data: &[u8]) -> u8 {
 ///   its clean original no longer share one vector)
 /// + shell `pe_signature` (1: intact signature whose digest no longer matches the file,
 ///   i.e. changed after signing)
-/// + similarity hash features (8: size_mb, entropy, section_count, import_count,
-///   is_signed, ascii_strings_k, utf16_strings_k, machine_type)
 /// (each block appended last, so earlier positions never move: a model trained before
 /// a block was added reads it as unused columns).
 /// `unknown_str_ratio`, `ben_str_hits`, and `mal_ben_str_ratio` were removed first
@@ -661,8 +658,7 @@ pub const PE_V2_FEATURE_COUNT: usize = 65
     + 2
     + 2 * PeMimicryMetrics::LEN
     + PeInfectorMetrics::LEN
-    + super::pe_signature::LEN
-    + 8;
+    + super::pe_signature::LEN;
 /// Where the shell / inner `PeMimicryMetrics` and shell `PeInfectorMetrics` start in the v2 vector.
 #[cfg(test)]
 const SHELL_MIMICRY: usize = 145;
@@ -726,31 +722,7 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         let _t = crate::memtrack::stage("ml:pe_header_features");
         super::pe_signature::to_array(data)
     });
-    put(&similarity_features(data));
     Some(v)
-}
-
-/// Supervised similarity features, appended last so older models read them as unused
-/// columns. 8 columns: `size_mb`, `entropy`, `section_count`, `import_count`,
-/// `is_signed`, `ascii_strings_k`, `utf16_strings_k`, `machine_type`.
-fn similarity_features(data: &[u8]) -> [f32; 8] {
-    let pe = PE::parse(data).ok();
-    let size_mb = (data.len() as f32 / (1024.0 * 1024.0)).ln_1p();
-    let entropy = pe.as_ref().map_or(0.0f32, |p| p.get_entropy() as f32);
-    let section_count = pe.as_ref().map_or(0.0f32, |p| p.sections.len() as f32);
-    let import_count =
-        pe.as_ref().map_or(0.0f32, |p| p.imports.iter().map(|d| d.entries.len()).sum::<usize>() as f32);
-    let is_signed = pe.as_ref().map_or(false, |p| {
-        p.optional_header
-            .data_directories
-            .get(4)
-            .is_some_and(|dd| dd.size > 0)
-    }) as u8 as f32;
-    let strings = StringCounts::of(data);
-    let ascii_strings_k = strings.ascii as f32 / 1000.0;
-    let utf16_strings_k = strings.utf16 as f32 / 1000.0;
-    let machine_type = pe.as_ref().map_or(0.0f32, |p| p.file_header.machine as f32);
-    [size_mb, entropy, section_count, import_count, is_signed, ascii_strings_k, utf16_strings_k, machine_type]
 }
 
 /// The inner PE's strings split into malicious / benign / unknown, for the report.
@@ -785,16 +757,6 @@ pub fn pe_v2_feature_names() -> Vec<String> {
     n.extend(PeMimicryMetrics::NAMES.iter().map(|s| format!("inner_{s}")));
     n.extend(PeInfectorMetrics::NAMES.iter().map(|s| format!("shell_{s}")));
     n.extend(super::pe_signature::NAMES.iter().map(|s| format!("shell_{s}")));
-    n.extend([
-        "shell_sim_size_mb",
-        "shell_sim_entropy",
-        "shell_sim_section_count",
-        "shell_sim_import_count",
-        "shell_sim_is_signed",
-        "shell_sim_ascii_strings_k",
-        "shell_sim_utf16_strings_k",
-        "shell_sim_machine_type",
-    ].map(String::from));
     n
 }
 
@@ -873,12 +835,12 @@ mod tests {
         ] {
             assert!(!names.iter().any(|n| n.contains(removed)), "{removed} removed from PE ML");
         }
-        assert_eq!(PE_V2_FEATURE_COUNT, 171);
+        assert_eq!(PE_V2_FEATURE_COUNT, 163);
         assert_eq!(SHELL_INFECTOR, 153);
         assert_eq!(names[SHELL_INFECTOR], "shell_inf_ep_section_position");
         assert_eq!(names[161], "shell_inf_overlay_pe_share");
         assert_eq!(names[162], "shell_signature_tampered");
-        assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_sim_machine_type");
+        assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_signature_tampered");
         assert_eq!(pe_v2_feature_names_static().len(), PE_V2_FEATURE_COUNT);
         assert!(extract_pe_features_v2(b"not a pe").is_none());
     }

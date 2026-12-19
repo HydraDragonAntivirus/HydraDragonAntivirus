@@ -2,7 +2,9 @@
 //!
 //!   pe_feature_dump @<files.lst> <out.csv>          v1: 65 shell features
 //!   pe_feature_dump --v2 @<files.lst> <out.csv>     v2: shell + inner + combined
+//!   pe_feature_dump --similarity @<files.lst> <out.csv>  lightweight similarity features
 //!   pe_feature_dump --show <file>                   one file's v2 vector, by name
+//!   pe_feature_dump --similarity --show <file>      one file's similarity vector, by name
 //!
 //! `files.lst` is a UTF-8 list of files, one path per line (train_pe_lgbm.py writes one
 //! per feature chunk). Calls openedr_static's `extract_pe_features` (v1) or
@@ -21,6 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use openedr_static::ml::features::PeFeatureVector;
 use openedr_static::ml::pe_combined::{extract_pe_features_v2, inner_of, pe_v2_feature_names, InnerSource};
 use openedr_static::ml::pe_features::extract_pe_features;
+use openedr_static::ml::similarity_features::{extract_similarity_features, similarity_feature_names};
 
 /// Emulation and archive parsing go deep; give every worker room.
 const STACK: usize = 64 * 1024 * 1024;
@@ -33,7 +36,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: pe_feature_dump [--v2] @<files.lst> <out.csv>\n       pe_feature_dump --harvest-strings @<files.lst> <out.bin>\n       pe_feature_dump --show <file>");
+    eprintln!("usage: pe_feature_dump [--v2] @<files.lst> <out.csv>\n       pe_feature_dump --similarity @<files.lst> <out.csv>\n       pe_feature_dump --harvest-strings @<files.lst> <out.bin>\n       pe_feature_dump --show <file>\n       pe_feature_dump --similarity --show <file>");
     std::process::exit(2);
 }
 
@@ -104,7 +107,7 @@ fn harvest_strings(list: &str, out: &str) {
 }
 
 /// Plain std threads, one emulation per worker (no rayon).
-fn extract(files: &[&str], v2: bool) -> Vec<(usize, Vec<f32>)> {
+fn extract(files: &[&str], v2: bool, similarity: bool) -> Vec<(usize, Vec<f32>)> {
     if files.is_empty() {
         return Vec::new();
     }
@@ -134,7 +137,11 @@ fn extract(files: &[&str], v2: bool) -> Vec<(usize, Vec<f32>)> {
                             eprintln!("  {n}/{total}");
                         }
                         let Ok(bytes) = std::fs::read(p) else { continue };
-                        let f = if v2 {
+                        let f = if similarity {
+                            std::panic::catch_unwind(|| extract_similarity_features(&bytes))
+                                .ok()
+                                .map(|v| v.to_vec())
+                        } else if v2 {
                             std::panic::catch_unwind(|| extract_pe_features_v2(&bytes))
                                 .ok()
                                 .flatten()
@@ -166,11 +173,19 @@ fn extract(files: &[&str], v2: bool) -> Vec<(usize, Vec<f32>)> {
 
 fn run() {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
+    let similarity = a.first().map(String::as_str) == Some("--similarity");
+    if similarity {
+        a.remove(0);
+    }
     if a.first().map(String::as_str) == Some("--show") {
         // RUST_LOG=debug shows the emulator's own messages (faulting addresses, ...).
         let _ = env_logger::try_init();
         let Some(path) = a.get(1) else { usage() };
-        show(path);
+        if similarity {
+            show_similarity(path);
+        } else {
+            show(path);
+        }
         return;
     }
     let v2 = a.first().map(String::as_str) == Some("--v2");
@@ -191,18 +206,30 @@ fn run() {
     let files: Vec<&str> = text.lines().map(str::trim).collect();
     std::panic::set_hook(Box::new(|_| {})); // malformed PE: skip the file quietly
 
-    let rows = extract(&files, v2);
+    let rows = extract(&files, v2, similarity);
 
     let mut w = std::io::BufWriter::new(std::fs::File::create(out).unwrap_or_else(|e| {
         eprintln!("cannot create {out}: {e}");
         std::process::exit(2);
     }));
-    let names: Vec<String> = if v2 { pe_v2_feature_names() } else { PeFeatureVector::NAMES.iter().map(|s| s.to_string()).collect() };
+    let names: Vec<String> = if similarity {
+        similarity_feature_names().iter().map(|s| s.to_string()).collect()
+    } else if v2 {
+        pe_v2_feature_names()
+    } else {
+        PeFeatureVector::NAMES.iter().map(|s| s.to_string()).collect()
+    };
     writeln!(w, "line,{}", names.join(",")).expect("write");
     let mut rows = rows;
     rows.sort_by_key(|r| r.0);
     for (i, f) in rows {
-        let vals: Vec<String> = f.iter().map(|v| format!("{v:e}")).collect();
+        let vals: Vec<String> = if similarity {
+            // Exact f64 value of the f32 feature: Python parses the same double the
+            // server computes (f32 -> f64), so trained hashes agree bit for bit.
+            f.iter().map(|v| format!("{:.17e}", *v as f64)).collect()
+        } else {
+            f.iter().map(|v| format!("{v:e}")).collect()
+        };
         writeln!(w, "{i},{}", vals.join(",")).expect("write");
     }
 }
@@ -231,6 +258,18 @@ fn unpack_trace(bytes: &[u8]) {
     match eng.dump_bytes() {
         Ok(d) => println!("unpack: dump {} bytes, same as file: {}", d.len(), d == bytes),
         Err(e) => println!("unpack: dump_bytes failed: {e}"),
+    }
+}
+
+/// Prints one file's lightweight similarity vector with the feature names.
+fn show_similarity(path: &str) {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| {
+        eprintln!("cannot read {path}: {e}");
+        std::process::exit(2);
+    });
+    let v = extract_similarity_features(&bytes);
+    for (n, x) in similarity_feature_names().iter().zip(v) {
+        println!("{n} = {:.17e}", x as f64);
     }
 }
 
