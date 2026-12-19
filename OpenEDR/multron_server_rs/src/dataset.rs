@@ -1031,108 +1031,109 @@ impl Dataset {
             total: u64,
         }
 
-        let run_folder = |job: &FolderJob,
-                          cache: &HashMap<String, (u64, u64, String)>,
-                          cache_keys: &[(String, &String, &(u64, u64, String))]| {
-            let mut out = FolderOut {
-                entries: Vec::new(),
-                fresh: Vec::new(),
-                hashed: 0,
-                empty: 0,
-                offline: false,
-                dir: job.dir.clone(),
-                remembered: 0,
-                total: 0,
-            };
-            if !dir_is_reachable(&job.dir) {
-                // Not reachable (on another PC, or this is the cloud server): its files
-                // stay counted by hash from the digest cache, and their cache lines stay.
-                out.offline = true;
-                let prefix = job.prefix.as_str();
-                let lo = cache_keys.partition_point(|(k, _, _)| k.as_str() < prefix);
-                let hi = cache_keys.partition_point(|(k, _, _)| !k.starts_with(prefix));
-                for (key, p, (s, m, h)) in cache_keys[lo..hi].iter() {
-                    if *s == 0 || h == EMPTY_SHA256 {
+        let run_folder =
+            |job: &FolderJob,
+             cache: &HashMap<String, (u64, u64, String)>,
+             cache_keys: &[(String, &String, &(u64, u64, String))]| {
+                let mut out = FolderOut {
+                    entries: Vec::new(),
+                    fresh: Vec::new(),
+                    hashed: 0,
+                    empty: 0,
+                    offline: false,
+                    dir: job.dir.clone(),
+                    remembered: 0,
+                    total: 0,
+                };
+                if !dir_is_reachable(&job.dir) {
+                    // Not reachable (on another PC, or this is the cloud server): its files
+                    // stay counted by hash from the digest cache, and their cache lines stay.
+                    out.offline = true;
+                    let prefix = job.prefix.as_str();
+                    let lo = cache_keys.partition_point(|(k, _, _)| k.as_str() < prefix);
+                    let hi = cache_keys.partition_point(|(k, _, _)| !k.starts_with(prefix));
+                    for (key, p, (s, m, h)) in cache_keys[lo..hi].iter() {
+                        if *s == 0 || h == EMPTY_SHA256 {
+                            continue;
+                        }
+                        if job.nested_keys.iter().any(|n| key_inside(key, n)) {
+                            continue;
+                        }
+                        out.fresh.push(CacheLine {
+                            p: p.to_string(),
+                            s: *s,
+                            m: *m,
+                            h: h.to_string(),
+                        });
+                        let path = PathBuf::from(*p);
+                        let ours = is_ours(&path, h);
+                        out.entries.push((
+                            h.clone(),
+                            Entry {
+                                platform: job.platform,
+                                label: job.label,
+                                path,
+                                ours,
+                                source: job.source,
+                                added: *m,
+                                group: job.group.clone(),
+                                offline: true,
+                            },
+                        ));
+                        out.remembered += 1;
+                        out.total += 1;
+                    }
+                    return out;
+                }
+                for path in walk_files(&job.dir, &job.nested) {
+                    let Ok(meta) = std::fs::metadata(&path) else {
+                        continue;
+                    };
+                    let size = meta.len();
+                    if size == 0 {
+                        out.empty += 1;
                         continue;
                     }
-                    if job.nested_keys.iter().any(|n| key_inside(key, n)) {
-                        continue;
-                    }
+                    let mtime = unix_secs(meta.modified().ok());
+                    let added = match unix_secs(meta.created().ok()) {
+                        0 => mtime,
+                        c => c,
+                    };
+                    let key = path.to_string_lossy().into_owned();
+                    let sha = match cache.get(&key) {
+                        Some((s, m, h)) if *s == size && *m == mtime => h.clone(),
+                        _ => match sha256_file(&path) {
+                            Some(h) => {
+                                out.hashed += 1;
+                                h
+                            }
+                            None => continue,
+                        },
+                    };
                     out.fresh.push(CacheLine {
-                        p: p.to_string(),
-                        s: *s,
-                        m: *m,
-                        h: h.to_string(),
+                        p: key,
+                        s: size,
+                        m: mtime,
+                        h: sha.clone(),
                     });
-                    let path = PathBuf::from(*p);
-                    let ours = is_ours(&path, h);
+                    let ours = is_ours(&path, &sha);
                     out.entries.push((
-                        h.clone(),
+                        sha,
                         Entry {
                             platform: job.platform,
                             label: job.label,
                             path,
                             ours,
                             source: job.source,
-                            added: *m,
+                            added,
                             group: job.group.clone(),
-                            offline: true,
+                            offline: false,
                         },
                     ));
-                    out.remembered += 1;
                     out.total += 1;
                 }
-                return out;
-            }
-            for path in walk_files(&job.dir, &job.nested) {
-                let Ok(meta) = std::fs::metadata(&path) else {
-                    continue;
-                };
-                let size = meta.len();
-                if size == 0 {
-                    out.empty += 1;
-                    continue;
-                }
-                let mtime = unix_secs(meta.modified().ok());
-                let added = match unix_secs(meta.created().ok()) {
-                    0 => mtime,
-                    c => c,
-                };
-                let key = path.to_string_lossy().into_owned();
-                let sha = match cache.get(&key) {
-                    Some((s, m, h)) if *s == size && *m == mtime => h.clone(),
-                    _ => match sha256_file(&path) {
-                        Some(h) => {
-                            out.hashed += 1;
-                            h
-                        }
-                        None => continue,
-                    },
-                };
-                out.fresh.push(CacheLine {
-                    p: key,
-                    s: size,
-                    m: mtime,
-                    h: sha.clone(),
-                });
-                let ours = is_ours(&path, &sha);
-                out.entries.push((
-                    sha,
-                    Entry {
-                        platform: job.platform,
-                        label: job.label,
-                        path,
-                        ours,
-                        source: job.source,
-                        added,
-                        group: job.group.clone(),
-                        offline: false,
-                    },
-                ));
-                out.total += 1;
-            }
-            out
-        };
+                out
+            };
 
         let collected: std::sync::Mutex<Vec<(usize, FolderOut)>> =
             std::sync::Mutex::new(Vec::new());
@@ -1828,10 +1829,7 @@ fn dir_is_reachable(dir: &Path) -> bool {
     if spawned.is_err() {
         return dir.is_dir();
     }
-    matches!(
-        rx.recv_timeout(std::time::Duration::from_secs(3)),
-        Ok(true)
-    )
+    matches!(rx.recv_timeout(std::time::Duration::from_secs(3)), Ok(true))
 }
 
 /// Regular files under `dir` (not following links), skipping our `.part` temp files.

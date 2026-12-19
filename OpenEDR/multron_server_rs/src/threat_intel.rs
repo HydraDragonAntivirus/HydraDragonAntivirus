@@ -1768,7 +1768,9 @@ fn load_counts_snapshot(db: &crate::insight_db::InsightDb) -> Option<Counts> {
 /// Stores the Counts snapshot together with the DB seq it was computed at.
 fn save_counts_snapshot(db: &crate::insight_db::InsightDb, c: &Counts) {
     let Ok(seq) = db.max_seq() else { return };
-    let Ok(json) = serde_json::to_string(c) else { return };
+    let Ok(json) = serde_json::to_string(c) else {
+        return;
+    };
     let _ = db.set_meta("counts_json", &json);
     let _ = db.set_meta("counts_seq", &seq.to_string());
 }
