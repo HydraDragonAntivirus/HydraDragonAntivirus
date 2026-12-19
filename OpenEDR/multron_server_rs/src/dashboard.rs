@@ -789,11 +789,45 @@ async fn guard_middleware(mut req: Request<axum::body::Body>, next: Next) -> Res
 }
 
 /// The dashboard page (HTML).
-async fn handle_index() -> impl IntoResponse {
+async fn handle_index(req_headers: HeaderMap) -> Response {
+    // The dashboard is ~350 KB of inline HTML/JS. Every refresh used to send it
+    // uncompressed with `no-store`; now it is gzipped once and revalidated with an
+    // ETag (304 Not Modified when unchanged).
+    const ETAG: &str = "\"dashboard-v1\"";
     let mut headers = HeaderMap::new();
+    headers.insert("ETag", ETAG.parse().unwrap());
+    headers.insert("Cache-Control", "no-cache".parse().unwrap());
+    headers.insert("Vary", "Accept-Encoding".parse().unwrap());
+    if req_headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == ETAG))
+    {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
     headers.insert("Content-Type", "text/html; charset=utf-8".parse().unwrap());
-    headers.insert("Cache-Control", "no-store".parse().unwrap());
-    (headers, Html(DASHBOARD_HTML))
+    static GZIP_BODY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let gz = GZIP_BODY.get_or_init(|| {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(
+            Vec::with_capacity(DASHBOARD_HTML.len() / 4),
+            flate2::Compression::new(6),
+        );
+        if enc.write_all(DASHBOARD_HTML.as_bytes()).is_err() {
+            return Vec::new();
+        }
+        enc.finish().unwrap_or_default()
+    });
+    let accepts_gzip = req_headers
+        .get("accept-encoding")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
+    if accepts_gzip && !gz.is_empty() {
+        headers.insert("Content-Encoding", "gzip".parse().unwrap());
+        (headers, gz.clone()).into_response()
+    } else {
+        (headers, DASHBOARD_HTML).into_response()
+    }
 }
 
 /// Kept-file counts walk multron_incoming; refreshed at most every 30 s.
@@ -854,24 +888,39 @@ async fn handle_state(
 
     let clients = app.scan_server.get_clients().await;
     let (events, seq) = app.events.since(q.since);
-    // Whole database, not only this run of the server.
-    let tstats = app.threat_intel.stats();
-    let rstats = app.threat_intel.reviews.stats();
-    let all_time = serde_json::json!({
-        "hashes": tstats.total_unique_hashes,
-        "sightings": tstats.total_sightings,
-        "malicious": tstats.malicious_count,
-        "suspicious": tstats.suspicious_count,
-        "clean": tstats.clean_count,
-        "possibleClean": tstats.possible_clean_count,
-        "unknown": tstats.unknown_count,
-        "humanVerdicts": rstats.completed,
-        "humanQueue": rstats.pending,
-        "kept": kept_counts_cached(&app.engine).await,
-        "archived": archived_counts_cached().await,
-    });
+    // Whole database, not only this run of the server. `stats()` waits on the
+    // telemetry writer and queries SQLite for human-review overrides, and
+    // `reviews.stats()` walks every review: both run on a blocking worker, and the
+    // TTL cache keeps the once-a-second poll from repeating that work.
+    let ti = Arc::clone(&app.threat_intel);
+    let all_time_core = tokio::task::spawn_blocking(move || {
+        let tstats = ti.stats_cached(std::time::Duration::from_secs(2));
+        let rstats = ti.reviews.stats();
+        serde_json::json!({
+            "hashes": tstats.total_unique_hashes,
+            "sightings": tstats.total_sightings,
+            "malicious": tstats.malicious_count,
+            "suspicious": tstats.suspicious_count,
+            "clean": tstats.clean_count,
+            "possibleClean": tstats.possible_clean_count,
+            "unknown": tstats.unknown_count,
+            "humanVerdicts": rstats.completed,
+            "humanQueue": rstats.pending,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({}));
+    let kept = kept_counts_cached(&app.engine).await;
+    let archived = archived_counts_cached().await;
+    let mut all_time = all_time_core;
+    if let Some(obj) = all_time.as_object_mut() {
+        obj.insert("kept".to_string(), kept);
+        obj.insert("archived".to_string(), archived);
+    }
 
     let srv = &app.scan_server;
+    let banned_now = srv.limiter.banned_now();
+    let banned_now_count = banned_now.len();
     let queued = srv.scheduler.queued();
     let inflight_mb = srv.budget.in_use_bytes() as f64 / (1024.0 * 1024.0);
     let ld = |a: &std::sync::atomic::AtomicI64| a.load(std::sync::atomic::Ordering::Relaxed);
@@ -943,7 +992,7 @@ async fn handle_state(
         "mirror": srv.mirror.status(),
         "uptimeTotal": crate::uptime::json(),
         "archive": if crate::config::is_archive() { crate::archive::info_json() } else { serde_json::Value::Null },
-        "bannedIps": srv.limiter.banned_now(),
+        "bannedIps": banned_now,
         "lanAddresses": lan_addresses(),
         "stats": {
             "connections": clients.len(),
@@ -968,7 +1017,7 @@ async fn handle_state(
             "rejectedAuth": ld(&srv.stats.rejected_auth),
             "blocked": ld(&srv.limiter.blocked),
             "bansTotal": ld(&srv.limiter.bans),
-            "bannedNow": srv.limiter.banned_now().len(),
+            "bannedNow": banned_now_count,
             "cacheSize": srv.cache.len(),
             "keptUnknown": ld(&app.engine.kept_files),
             "uploadSavedPct": saved_pct,
@@ -2516,10 +2565,26 @@ async fn handle_similarity_lookup(
 
 /// Similarity model + bucket index status.
 async fn handle_similarity_status(State(app): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(serde_json::json!({
-        "ok": true,
-        "store": app.threat_intel.similarity_hash.stats(),
-    }))
+    // `stats()` walks every entry and bucket of the similarity store; cache the
+    // serialized answer briefly so repeated dashboard refreshes are free.
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>> =
+        std::sync::Mutex::new(None);
+    if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
+        if t.elapsed() < std::time::Duration::from_secs(10) {
+            return Json(v.clone());
+        }
+    }
+    let ti = Arc::clone(&app.threat_intel);
+    let v = tokio::task::spawn_blocking(move || {
+        serde_json::json!({
+            "ok": true,
+            "store": ti.similarity_hash.stats(),
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "ok": false }));
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+    Json(v)
 }
 
 #[derive(Deserialize)]
@@ -2999,6 +3064,15 @@ async fn handle_rules_reload(
 }
 
 fn lan_addresses() -> Vec<String> {
+    // Network interface lookup involves a socket bind + route probe: cache it so
+    // the once-a-second state poll does not repeat it.
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>> =
+        std::sync::Mutex::new(None);
+    if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
+        if t.elapsed() < std::time::Duration::from_secs(60) {
+            return v.clone();
+        }
+    }
     let mut addrs = Vec::new();
     if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
         if socket.connect("8.8.8.8:80").is_ok() {
@@ -3013,31 +3087,42 @@ fn lan_addresses() -> Vec<String> {
     if addrs.is_empty() {
         addrs.push("127.0.0.1".to_string());
     }
+    *CACHE.lock().unwrap() = Some((std::time::Instant::now(), addrs.clone()));
     addrs
 }
 
 /// Telemetry totals by verdict and the file-type statistics.
 async fn handle_dashboard_insights_stats(State(app): State<Arc<AppState>>) -> impl IntoResponse {
-    let stats = app.threat_intel.stats();
     let srv = Arc::clone(&app.scan_server);
-    let types = tokio::task::spawn_blocking(move || crate::scan_server::cached_type_stats(&srv))
-        .await
-        .unwrap_or_default();
-    Json(serde_json::json!({
-        "ok": true,
-        "types": types,
-        "telemetry": {
-            "total_unique_hashes": stats.total_unique_hashes,
-            "total_sightings": stats.total_sightings,
-            "verdicts": {
-                "malicious": stats.malicious_count,
-                "suspicious": stats.suspicious_count,
-                "clean": stats.clean_count,
-                "possible_clean": stats.possible_clean_count,
-                "unknown": stats.unknown_count,
+    let ti = Arc::clone(&app.threat_intel);
+    let computed = tokio::task::spawn_blocking(move || {
+        let stats = ti.stats_cached(std::time::Duration::from_secs(2));
+        let types = crate::scan_server::cached_type_stats(&srv);
+        serde_json::json!({
+            "ok": true,
+            "types": types,
+            "telemetry": {
+                "total_unique_hashes": stats.total_unique_hashes,
+                "total_sightings": stats.total_sightings,
+                "verdicts": {
+                    "malicious": stats.malicious_count,
+                    "suspicious": stats.suspicious_count,
+                    "clean": stats.clean_count,
+                    "possible_clean": stats.possible_clean_count,
+                    "unknown": stats.unknown_count,
+                }
             }
-        }
-    }))
+        })
+    })
+    .await;
+    match computed {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// Everything known about one SHA-256: telemetry insight, prevalence, human review and
@@ -3046,42 +3131,55 @@ async fn handle_dashboard_insights_hash(
     State(app): State<Arc<AppState>>,
     Path(sha256): Path<String>,
 ) -> impl IntoResponse {
-    let clean = sha256.trim().to_lowercase();
-    let is_bl = app.engine.is_blacklisted(&clean);
-    let is_wl = app.engine.is_whitelisted(&clean);
-    let bl_removed = crate::blacklist_removals::get(&clean);
-    if let Some(insight) = app.threat_intel.get(&clean) {
-        Json(serde_json::json!({
-            "ok": true,
-            "found": true,
-            "prevalence": insight.prevalence(),
-            "insight": insight,
-            "private": crate::private_samples::get(&clean),
-            "deleted": crate::sample_deletions::get(&clean),
-            "kept": app.engine.is_kept(&clean),
-            "review": app.threat_intel.reviews.get(&clean).map(|r| r.to_dashboard_json()),
-            "virustotal": crate::human_review::virustotal_url(&clean),
-            "history": crate::verdict_history::get(&clean),
-            "is_blacklisted": is_bl,
-            "is_whitelisted": is_wl,
-            "blacklist_removed": bl_removed,
-        }))
-    } else {
-        Json(serde_json::json!({
-            "ok": true,
-            "found": false,
-            "sha256": clean,
-            "private": crate::private_samples::get(&clean),
-            "deleted": crate::sample_deletions::get(&clean),
-            "kept": app.engine.is_kept(&clean),
-            "review": app.threat_intel.reviews.get(&clean).map(|r| r.to_dashboard_json()),
-            "virustotal": crate::human_review::virustotal_url(&clean),
-            "history": crate::verdict_history::get(&clean),
-            "message": "Hash has not been observed in VirusKov telemetry",
-            "is_blacklisted": is_bl,
-            "is_whitelisted": is_wl,
-            "blacklist_removed": bl_removed,
-        }))
+    // SQLite lookup + kept-file stats + several JSONL side stores: keep it off the
+    // async worker threads so a slow hash lookup cannot stall the rest of the poll.
+    let out = tokio::task::spawn_blocking(move || {
+        let clean = sha256.trim().to_lowercase();
+        let is_bl = app.engine.is_blacklisted(&clean);
+        let is_wl = app.engine.is_whitelisted(&clean);
+        let bl_removed = crate::blacklist_removals::get(&clean);
+        if let Some(insight) = app.threat_intel.get(&clean) {
+            serde_json::json!({
+                "ok": true,
+                "found": true,
+                "prevalence": insight.prevalence(),
+                "insight": insight,
+                "private": crate::private_samples::get(&clean),
+                "deleted": crate::sample_deletions::get(&clean),
+                "kept": app.engine.is_kept(&clean),
+                "review": app.threat_intel.reviews.get(&clean).map(|r| r.to_dashboard_json()),
+                "virustotal": crate::human_review::virustotal_url(&clean),
+                "history": crate::verdict_history::get(&clean),
+                "is_blacklisted": is_bl,
+                "is_whitelisted": is_wl,
+                "blacklist_removed": bl_removed,
+            })
+        } else {
+            serde_json::json!({
+                "ok": true,
+                "found": false,
+                "sha256": clean,
+                "private": crate::private_samples::get(&clean),
+                "deleted": crate::sample_deletions::get(&clean),
+                "kept": app.engine.is_kept(&clean),
+                "review": app.threat_intel.reviews.get(&clean).map(|r| r.to_dashboard_json()),
+                "virustotal": crate::human_review::virustotal_url(&clean),
+                "history": crate::verdict_history::get(&clean),
+                "message": "Hash has not been observed in VirusKov telemetry",
+                "is_blacklisted": is_bl,
+                "is_whitelisted": is_wl,
+                "blacklist_removed": bl_removed,
+            })
+        }
+    })
+    .await;
+    match out {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 

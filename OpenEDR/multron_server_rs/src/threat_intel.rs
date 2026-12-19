@@ -380,6 +380,11 @@ pub struct ThreatIntelStore {
     /// Supervised similarity hashing: learned hash mappings + labelled bucket index
     /// (`similarity_hash/` next to the executable). No-op until a model is trained.
     pub similarity_hash: Arc<crate::supervised_similarity::SimilarityStore>,
+    /// Short-lived cache of `stats()`: the dashboard polls `/api/state` every second,
+    /// and each `stats()` waits for pending telemetry ops and queries SQLite for the
+    /// human-review overrides. Two seconds of staleness is invisible in the header
+    /// and keeps the poll off the writer queue and SQLite.
+    stats_cache: Mutex<Option<(std::time::Instant, ThreatIntelStats)>>,
 }
 
 impl ThreatIntelStore {
@@ -461,6 +466,7 @@ impl ThreatIntelStore {
             reviews,
             similarity: LazySimilarity::new(),
             similarity_hash: crate::supervised_similarity::SimilarityStore::load_default(),
+            stats_cache: Mutex::new(None),
         })
     }
 
@@ -1443,6 +1449,20 @@ impl ThreatIntelStore {
             }
         }
         out
+    }
+
+    /// `stats()` behind a short TTL cache (for the dashboard poll). `ttl` is chosen
+    /// by the caller so tests and public statistics can ask for fresh numbers while
+    /// the once-a-second header poll reuses the last snapshot.
+    pub fn stats_cached(&self, ttl: Duration) -> ThreatIntelStats {
+        if let Some((t, s)) = self.stats_cache.lock().unwrap().as_ref() {
+            if t.elapsed() < ttl {
+                return s.clone();
+            }
+        }
+        let s = self.stats();
+        *self.stats_cache.lock().unwrap() = Some((std::time::Instant::now(), s.clone()));
+        s
     }
 
     pub fn stats(&self) -> ThreatIntelStats {
