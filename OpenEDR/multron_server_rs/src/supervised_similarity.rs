@@ -86,9 +86,7 @@ static MODEL: std::sync::OnceLock<RwLock<SimModel>> = std::sync::OnceLock::new()
 
 /// Get or initialize the global model.
 pub fn model() -> &'static RwLock<SimModel> {
-    MODEL.get_or_init(|| {
-        RwLock::new(SimModel::new(9, 4096))
-    })
+    MODEL.get_or_init(|| RwLock::new(SimModel::new(9, 4096)))
 }
 
 /// Train request: labeled pairs + their features.
@@ -169,11 +167,20 @@ pub fn hash_features(feat: &SimFeature, model: &SimModel) -> u64 {
 
 /// Train the model on labeled pairs using a simple perceptron-style update:
 /// similar pairs -> pull weights toward feature difference; dissimilar -> push apart.
-pub fn train(model: &mut SimModel, pairs: &[SimPair], feats: &HashMap<String, SimFeature>, lr: f64) {
+pub fn train(
+    model: &mut SimModel,
+    pairs: &[SimPair],
+    feats: &HashMap<String, SimFeature>,
+    lr: f64,
+) {
     let mut seen = 0u64;
     for p in pairs {
-        let Some(a) = feats.get(&p.sha1) else { continue };
-        let Some(b) = feats.get(&p.sha2) else { continue };
+        let Some(a) = feats.get(&p.sha1) else {
+            continue;
+        };
+        let Some(b) = feats.get(&p.sha2) else {
+            continue;
+        };
         let va = feat_to_vec(a);
         let vb = feat_to_vec(b);
         if va.len() != vb.len() || va.len() != model.weights.len() {
@@ -214,14 +221,14 @@ pub fn deserialize_model(bytes: &[u8]) -> Option<SimModel> {
 
 fn feat_to_vec(f: &SimFeature) -> Vec<f64> {
     vec![
-        f.size as f64 / 1_000_000.0,           // size in MB
-        f.entropy,                              // 0..=8
-        f.section_count as f64,                 // section count
-        f.import_count as f64,                  // import count
-        f.is_signed as u32 as f64,              // signed flag
-        f.ascii_strings as f64 / 1000.0,        // ASCII strings (k)
-        f.utf16_strings as f64 / 1000.0,        // UTF-16 strings (k)
-        f.machine as f64,                       // machine type
+        f.size as f64 / 1_000_000.0,                     // size in MB
+        f.entropy,                                       // 0..=8
+        f.section_count as f64,                          // section count
+        f.import_count as f64,                           // import count
+        f.is_signed as u32 as f64,                       // signed flag
+        f.ascii_strings as f64 / 1000.0,                 // ASCII strings (k)
+        f.utf16_strings as f64 / 1000.0,                 // UTF-16 strings (k)
+        f.machine as f64,                                // machine type
         f.tlsh.as_ref().map_or(0.0, |t| t.len() as f64), // tlsh present flag
     ]
 }
@@ -250,52 +257,86 @@ fn shannon_entropy(data: &[u8]) -> f64 {
         counts[b as usize] += 1;
     }
     let n = data.len() as f64;
-    counts.iter().filter(|&&c| c > 0).map(|&c| {
-        let p = c as f64 / n;
-        -p * p.log2()
-    }).sum()
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 fn pe_machine(data: &[u8]) -> u16 {
     if data.get(..2) != Some(b"MZ") {
         return 0;
     }
-    let pe_off = u32::from_le_bytes(data.get(0x3c..0x40).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
+    let pe_off = u32::from_le_bytes(
+        data.get(0x3c..0x40)
+            .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+    ) as usize;
     if data.get(pe_off..pe_off + 4) != Some(b"PE\0\0") {
         return 0;
     }
     let machine_off = pe_off + 4;
-    u16::from_le_bytes(data.get(machine_off..machine_off + 2).map_or([0; 2], |s| s.try_into().unwrap_or([0;2])))
+    u16::from_le_bytes(
+        data.get(machine_off..machine_off + 2)
+            .map_or([0; 2], |s| s.try_into().unwrap_or([0; 2])),
+    )
 }
 
 fn pe_stats(data: &[u8]) -> (u32, u32, bool) {
     if data.get(..2) != Some(b"MZ") {
         return (0, 0, false);
     }
-    let pe_off = u32::from_le_bytes(data.get(0x3c..0x40).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
+    let pe_off = u32::from_le_bytes(
+        data.get(0x3c..0x40)
+            .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+    ) as usize;
     if data.get(pe_off..pe_off + 4) != Some(b"PE\0\0") {
         return (0, 0, false);
     }
     let opt_off = pe_off + 24;
-    let num_sections = u16::from_le_bytes(data.get(pe_off + 6..pe_off + 8).map_or([0; 2], |s| s.try_into().unwrap_or([0;2]))) as u32;
-    let _opt_size = u16::from_le_bytes(data.get(pe_off + 20..pe_off + 22).map_or([0; 2], |s| s.try_into().unwrap_or([0;2]))) as usize;
-    let is_64 = u16::from_le_bytes(data.get(opt_off..opt_off + 2).map_or([0; 2], |s| s.try_into().unwrap_or([0;2]))) == 0x20b;
+    let num_sections = u16::from_le_bytes(
+        data.get(pe_off + 6..pe_off + 8)
+            .map_or([0; 2], |s| s.try_into().unwrap_or([0; 2])),
+    ) as u32;
+    let _opt_size = u16::from_le_bytes(
+        data.get(pe_off + 20..pe_off + 22)
+            .map_or([0; 2], |s| s.try_into().unwrap_or([0; 2])),
+    ) as usize;
+    let is_64 = u16::from_le_bytes(
+        data.get(opt_off..opt_off + 2)
+            .map_or([0; 2], |s| s.try_into().unwrap_or([0; 2])),
+    ) == 0x20b;
     let num_dirs_off = if is_64 { opt_off + 112 } else { opt_off + 96 };
-    let num_dirs = u32::from_le_bytes(data.get(num_dirs_off - 4..num_dirs_off).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
+    let num_dirs = u32::from_le_bytes(
+        data.get(num_dirs_off - 4..num_dirs_off)
+            .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+    ) as usize;
     let dirs_off = num_dirs_off;
     // Security directory is index 4 (offset 4*8 from dirs_off).
     let mut has_sig = false;
     if num_dirs > 4 {
         let sec_off = dirs_off + 4 * 8;
-        let virt_addr = u32::from_le_bytes(data.get(sec_off..sec_off + 4).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
-        let size = u32::from_le_bytes(data.get(sec_off + 4..sec_off + 8).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
+        let virt_addr = u32::from_le_bytes(
+            data.get(sec_off..sec_off + 4)
+                .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+        ) as usize;
+        let size = u32::from_le_bytes(
+            data.get(sec_off + 4..sec_off + 8)
+                .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+        ) as usize;
         has_sig = virt_addr != 0 && size != 0;
     }
     // Import directory is index 1.
     let mut import_count = 0u32;
     if num_dirs > 1 {
         let imp_off = dirs_off + 1 * 8;
-        let virt_addr = u32::from_le_bytes(data.get(imp_off..imp_off + 4).map_or([0; 4], |s| s.try_into().unwrap_or([0;4]))) as usize;
+        let virt_addr = u32::from_le_bytes(
+            data.get(imp_off..imp_off + 4)
+                .map_or([0; 4], |s| s.try_into().unwrap_or([0; 4])),
+        ) as usize;
         if virt_addr != 0 {
             import_count = count_imports(data, virt_addr);
         }
@@ -318,11 +359,15 @@ fn ascii_string_count(data: &[u8]) -> u64 {
         if b.is_ascii_graphic() || b == b' ' {
             run += 1;
         } else {
-            if run >= 6 { n += 1; }
+            if run >= 6 {
+                n += 1;
+            }
             run = 0;
         }
     }
-    if run >= 6 { n += 1; }
+    if run >= 6 {
+        n += 1;
+    }
     n
 }
 
@@ -335,12 +380,16 @@ fn utf16le_string_count(data: &[u8]) -> u64 {
             run += 1;
             i += 2;
         } else {
-            if run >= 6 { n += 1; }
+            if run >= 6 {
+                n += 1;
+            }
             run = 0;
             i += 1;
         }
     }
-    if run >= 6 { n += 1; }
+    if run >= 6 {
+        n += 1;
+    }
     n
 }
 
@@ -360,18 +409,25 @@ mod tests {
         let mut feats = HashMap::new();
         feats.insert("a".to_string(), fa.clone());
         feats.insert("b".to_string(), fb.clone());
-        pairs.push(SimPair { sha1: "a".to_string(), sha2: "b".to_string(), similar: true });
+        pairs.push(SimPair {
+            sha1: "a".to_string(),
+            sha2: "b".to_string(),
+            similar: true,
+        });
         train(&mut model, &pairs, &feats, 0.1);
         let ha = hash_features(&fa, &model);
         let hb = hash_features(&fb, &model);
         // After training, similar files should be close (same or adjacent bucket).
-        assert!((ha as i64 - hb as i64).abs() <= 16, "buckets too far apart: {ha} vs {hb}");
+        assert!(
+            (ha as i64 - hb as i64).abs() <= 16,
+            "buckets too far apart: {ha} vs {hb}"
+        );
     }
 
     #[test]
     fn dissimilar_files_different_bucket() {
         let mut model = SimModel::new(9, 1024);
-        let a = b"MZ\x90\x00PE\0\0" ;
+        let a = b"MZ\x90\x00PE\0\0";
         let b = b"#!/bin/bash\necho hello world\n";
         let fa = extract_features(a);
         let fb = extract_features(b);
@@ -379,7 +435,11 @@ mod tests {
         let mut feats = HashMap::new();
         feats.insert("a".to_string(), fa.clone());
         feats.insert("b".to_string(), fb.clone());
-        pairs.push(SimPair { sha1: "a".to_string(), sha2: "b".to_string(), similar: false });
+        pairs.push(SimPair {
+            sha1: "a".to_string(),
+            sha2: "b".to_string(),
+            similar: false,
+        });
         train(&mut model, &pairs, &feats, 0.5);
         let ha = hash_features(&fa, &model);
         let hb = hash_features(&fb, &model);
