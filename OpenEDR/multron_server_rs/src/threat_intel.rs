@@ -363,13 +363,29 @@ impl ThreatIntelStore {
         if !crate::config::is_standby() {
             fill_stale_columns(&db);
         }
-        let counts = Arc::new(Mutex::new(recount(&db)));
-        eprintln!(
-            "[telemetry] {} hashes in {} ({:.1} s)",
-            counts.lock().unwrap().hashes,
-            db_path_for(&target_path, archive).display(),
-            started.elapsed().as_secs_f64()
-        );
+        let counts = Arc::new(Mutex::new(Counts::default()));
+        // Filling the stale columns (a walk over every row) and the first recount
+        // (a GROUP BY over every row) take tens of seconds on a large database;
+        // neither blocks a verdict, so they run on a background thread while the
+        // server starts. Counts read as empty until it finishes.
+        let warm_db = Arc::clone(&db);
+        let warm_counts = Arc::clone(&counts);
+        let warm_standby = crate::config::is_standby();
+        let warm_path = db_path_for(&target_path, archive);
+        let _ = std::thread::Builder::new()
+            .name("telemetry-warm".into())
+            .spawn(move || {
+                if !warm_standby {
+                    fill_stale_columns(&warm_db);
+                }
+                *warm_counts.lock().unwrap() = recount(&warm_db);
+                eprintln!(
+                    "[telemetry] {} hashes in {} ({:.1} s)",
+                    warm_counts.lock().unwrap().hashes,
+                    warm_path.display(),
+                    started.elapsed().as_secs_f64()
+                );
+            });
 
         let reviews =
             HumanReviewStore::new(&crate::human_review::analyst_dir().join("human_verdicts.jsonl"));
@@ -1606,7 +1622,7 @@ fn log_err<T>(what: &str, r: rusqlite::Result<T>) -> Option<T> {
 /// First start with SQLite: the records of the old `threat_insights.jsonl` are moved
 /// in once (the file itself is left as it is).
 fn migrate_jsonl(db: &crate::insight_db::InsightDb, jsonl_path: &Path) {
-    if db.count().unwrap_or(1) != 0 || !jsonl_path.exists() {
+    if !jsonl_path.exists() || !db.is_empty().unwrap_or(false) {
         return;
     }
     eprintln!(

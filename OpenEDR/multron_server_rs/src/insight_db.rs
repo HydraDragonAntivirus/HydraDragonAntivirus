@@ -274,10 +274,23 @@ impl InsightDb {
         f(&open_read(&self.path, SCAN_CACHE_KIB)?)
     }
 
+    /// Row count (tests only; production code probes with `is_empty`).
+    #[cfg(test)]
     pub fn count(&self) -> Res<u64> {
         self.lookup(|c| {
             c.query_row("SELECT COUNT(*) FROM insights", [], |r| r.get::<_, i64>(0))
                 .map(|n| n as u64)
+        })
+    }
+
+    /// True when the table has no rows. A constant-time probe (stops at the first
+    /// row) unlike a `COUNT(*)`, which walks the whole table.
+    pub fn is_empty(&self) -> Res<bool> {
+        self.lookup(|c| {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM insights LIMIT 1)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .map(|e| e == 0)
         })
     }
 

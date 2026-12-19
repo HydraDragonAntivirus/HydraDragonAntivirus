@@ -260,12 +260,141 @@ pub enum OffsetAnchor {
 
 impl Database {
     pub fn load_dir(path: impl AsRef<Path>) -> io::Result<(Self, LoadReport)> {
+        let path = path.as_ref();
+        let mut files: Vec<std::path::PathBuf> = Vec::new();
+        visit_database_dir(path, &mut |file| {
+            files.push(file.to_path_buf());
+            Ok(())
+        })?;
         let mut database = Database::default();
         let mut report = LoadReport::default();
-        let ignored = collect_ignored(path.as_ref(), &mut report)?;
-        visit_database_dir(path.as_ref(), &mut |file| {
-            load_file(file, &mut database, &mut report, &ignored)
-        })?;
+        let ignored = collect_ignored(path, &mut report)?;
+
+        // The per-line text databases (.ndb/.db/.ldb/.cdb/.ftm) hold ~400k lines
+        // whose parsing is pure CPU, so they are split at line boundaries into
+        // range shards parsed on every core. Shards merge back in exact
+        // (file, range, line) order, so the resulting vectors — and the slot
+        // indices every automaton refers to — are identical to a sequential
+        // load. The small stateful stores (phishing/icon/cert, ignore lists)
+        // and the bookkeeping-only kinds stay on the sequential path.
+        const RANGE_TARGET: usize = 8 << 20;
+        enum FilePlan {
+            Sequential,
+            Parallel { shards: Vec<usize> },
+        }
+        struct Task {
+            kind: ExtKind,
+            src_path: Arc<Path>,
+            bytes: Arc<Vec<u8>>,
+            start: usize,
+            end: usize,
+            first_line: usize,
+        }
+        let mut plans: Vec<FilePlan> = Vec::with_capacity(files.len());
+        let mut tasks: Vec<Task> = Vec::new();
+        for file in &files {
+            let ext = extension_key(file);
+            let kind = classify_extension(&ext);
+            if !matches!(
+                kind,
+                ExtKind::BodyNdb
+                    | ExtKind::BodyOldDb
+                    | ExtKind::Logical
+                    | ExtKind::Container
+                    | ExtKind::FileMagic
+            ) {
+                plans.push(FilePlan::Sequential);
+                continue;
+            }
+            let bytes = Arc::new(std::fs::read(file)?);
+            let src_path: Arc<Path> = Arc::from(file.as_path());
+            let mut shards = Vec::new();
+            for (start, end, first_line) in split_line_ranges(&bytes, RANGE_TARGET) {
+                shards.push(tasks.len());
+                tasks.push(Task {
+                    kind,
+                    src_path: Arc::clone(&src_path),
+                    bytes: Arc::clone(&bytes),
+                    start,
+                    end,
+                    first_line,
+                });
+            }
+            plans.push(FilePlan::Parallel { shards });
+        }
+
+        let mut results: Vec<Option<(Database, LoadReport)>> =
+            (0..tasks.len()).map(|_| None).collect();
+        if !tasks.is_empty() {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(tasks.len());
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..workers)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut done: Vec<(usize, Database, LoadReport)> = Vec::new();
+                            loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(t) = tasks.get(i) else {
+                                    break;
+                                };
+                                let mut db = Database::default();
+                                let mut rep = LoadReport::default();
+                                parse_line_range(
+                                    t.kind,
+                                    &t.src_path,
+                                    &t.bytes[t.start..t.end],
+                                    t.first_line,
+                                    &mut db,
+                                    &mut rep,
+                                    &ignored,
+                                );
+                                done.push((i, db, rep));
+                            }
+                            done
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    for (i, db, rep) in h.join().unwrap_or_default() {
+                        results[i] = Some((db, rep));
+                    }
+                }
+            });
+        }
+
+        for (idx, file) in files.iter().enumerate() {
+            match &plans[idx] {
+                FilePlan::Sequential => {
+                    load_file(file, &mut database, &mut report, &ignored)?;
+                }
+                FilePlan::Parallel { shards, .. } => {
+                    report.files_seen += 1;
+                    let ext = extension_key(file);
+                    *report.by_extension.entry(ext).or_insert(0) += 1;
+                    for &ti in shards {
+                        match results[ti].take() {
+                            Some((db, rep)) => merge_shard(&mut database, &mut report, db, rep),
+                            // A parse worker died mid-shard: fail the load
+                            // loudly instead of silently dropping signatures.
+                            None => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Other,
+                                    format!(
+                                        "parallel parse shard {} of {} failed",
+                                        ti,
+                                        file.display()
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         database.extended.shrink_to_fit();
         database.logical.shrink_to_fit();
         database.container.shrink_to_fit();
@@ -536,108 +665,249 @@ fn load_file(
             path: src_path.clone(),
             line: line_number,
         };
-        match kind {
-            // `.sdb` parses identically to `.ndb`; ClamAV's `sdb` flag only sets
-            // engine->sdb and skips the sigload callback (readdb.c cli_loadndb).
-            ExtKind::BodyNdb => {
-                match parse_extended_signature(line, source.clone(), &mut database.name_arena) {
-                    Ok(Some(signature)) if ignored.contains(database.ext_name(&signature)) => {
-                        report.ignored_skipped += 1;
-                    }
-                    Ok(Some(signature)) => {
-                        database.extended.push(signature);
-                        report.extended_loaded += 1;
-                    }
-                    // Out of f-level range or unsupported target → skip (as ClamAV does).
-                    Ok(None) => {}
-                    Err(message) => push_error(report, source, message),
-                }
-            }
-            // Old-format `.db`: `name=hexsig`, generic target, offset `*`
-            // (readdb.c cli_loaddb -> cli_add_content_match_pattern on root[0]).
-            ExtKind::BodyOldDb => {
-                match parse_db_signature(line, source.clone(), &mut database.name_arena) {
-                    Ok(Some(signature)) if ignored.contains(database.ext_name(&signature)) => {
-                        report.ignored_skipped += 1;
-                    }
-                    Ok(Some(signature)) => {
-                        database.extended.push(signature);
-                        report.db_loaded += 1;
-                    }
-                    Ok(None) => {}
-                    Err(message) => push_error(report, source, message),
-                }
-            }
-            ExtKind::Logical => match parse_logical_signature(line, source.clone()) {
-                Ok((signature, _)) if ignored.contains(&*signature.name) => {
-                    report.ignored_skipped += 1;
-                }
-                Ok((signature, warnings)) => {
-                    for warning in warnings {
-                        push_unsupported(database, report, source.clone(), warning);
-                    }
-                    database.logical.push(signature);
-                    report.logical_loaded += 1;
-                }
-                // An unrecognised TDB attribute is a clean skip (ClamAV CL_BREAK),
-                // not a malformed-parse error — count it as such.
-                Err(message) if message.starts_with("unrecognised TDB attribute") => {
-                    report.tdb_attr_skipped += 1;
-                }
-                Err(message) => push_error(report, source, message),
-            },
-            ExtKind::Container => match parse_container_signature(line, source.clone()) {
-                Ok(signature) if ignored.contains(&*signature.name) => {
-                    report.ignored_skipped += 1;
-                }
-                Ok(signature) => {
-                    database.container.push(signature);
-                    report.container_loaded += 1;
-                }
-                Err(message) => push_error(report, source, message),
-            },
-            ExtKind::FileMagic => match parse_ftm(line, source.clone()) {
-                Ok(signature) => {
-                    database.file_type_magic.push(signature);
-                    report.ftm_loaded += 1;
-                }
-                Err(message) => push_error(report, source, message),
-            },
-            // Phishing URL databases: `.pdb`/`.gdb` → protected-domain matcher,
-            // `.wdb` → allow-list matcher (readdb.c cli_loadpdb / cli_loadwdb).
-            ExtKind::Phishing => {
-                let result = if ext == "wdb" {
-                    database.phishing.allow.add_line(line)
-                } else {
-                    database.phishing.protected.add_line(line, source.clone())
-                };
-                match result {
-                    Ok(true) => report.phishing_loaded += 1,
-                    Ok(false) => {} // intentionally skipped (e.g. `S:` hash entry)
-                    Err(message) => push_error(report, source, message),
-                }
-            }
-            // Icon signatures (`.idb`): fingerprint loaded; matched against
-            // PE icons via `icon_match` (readdb.c cli_loadidb).
-            ExtKind::Icon => match database.icons.add_line(line, source.clone()) {
-                Ok(()) => report.icon_loaded += 1,
-                Err(message) => push_error(report, source, message),
-            },
-            // Certificate trust/block rules (`.crb`): record loaded; Authenticode
-            // verification engine is a follow-up (readdb.c cli_loadcrt).
-            ExtKind::CertCrb => {
-                let flevel = crate::bytecode_vm::ENGINE_FLEVEL;
-                match database.certs.add_line(line, source.clone(), flevel) {
-                    Ok(true) => report.cert_loaded += 1,
-                    Ok(false) => {} // skipped by functionality-level gating
-                    Err(message) => push_error(report, source, message),
-                }
-            }
-            // The non-per-line kinds returned early above before the read loop.
-            _ => unreachable!("non-per-line ExtKind reached the parse loop"),
-        }
+        parse_db_line(kind, &ext, line, source, database, report, ignored);
     }
     Ok(())
+}
+
+/// One line of a per-line text database, parsed and pushed into `database`.
+/// Shared by the sequential loader ([`load_file`]) and the parallel range
+/// shards ([`parse_line_range`]), so both produce identical results.
+fn parse_db_line(
+    kind: ExtKind,
+    ext: &str,
+    line: &str,
+    source: SourceLocation,
+    database: &mut Database,
+    report: &mut LoadReport,
+    ignored: &HashSet<Box<str>>,
+) {
+    match kind {
+        // `.sdb` parses identically to `.ndb`; ClamAV's `sdb` flag only sets
+        // engine->sdb and skips the sigload callback (readdb.c cli_loadndb).
+        ExtKind::BodyNdb => {
+            match parse_extended_signature(line, source.clone(), &mut database.name_arena) {
+                Ok(Some(signature)) if ignored.contains(database.ext_name(&signature)) => {
+                    report.ignored_skipped += 1;
+                }
+                Ok(Some(signature)) => {
+                    database.extended.push(signature);
+                    report.extended_loaded += 1;
+                }
+                // Out of f-level range or unsupported target → skip (as ClamAV does).
+                Ok(None) => {}
+                Err(message) => push_error(report, source, message),
+            }
+        }
+        // Old-format `.db`: `name=hexsig`, generic target, offset `*`
+        // (readdb.c cli_loaddb -> cli_add_content_match_pattern on root[0]).
+        ExtKind::BodyOldDb => {
+            match parse_db_signature(line, source.clone(), &mut database.name_arena) {
+                Ok(Some(signature)) if ignored.contains(database.ext_name(&signature)) => {
+                    report.ignored_skipped += 1;
+                }
+                Ok(Some(signature)) => {
+                    database.extended.push(signature);
+                    report.db_loaded += 1;
+                }
+                Ok(None) => {}
+                Err(message) => push_error(report, source, message),
+            }
+        }
+        ExtKind::Logical => match parse_logical_signature(line, source.clone()) {
+            Ok((signature, _)) if ignored.contains(&*signature.name) => {
+                report.ignored_skipped += 1;
+            }
+            Ok((signature, warnings)) => {
+                for warning in warnings {
+                    push_unsupported(database, report, source.clone(), warning);
+                }
+                database.logical.push(signature);
+                report.logical_loaded += 1;
+            }
+            // An unrecognised TDB attribute is a clean skip (ClamAV CL_BREAK),
+            // not a malformed-parse error — count it as such.
+            Err(message) if message.starts_with("unrecognised TDB attribute") => {
+                report.tdb_attr_skipped += 1;
+            }
+            Err(message) => push_error(report, source, message),
+        },
+        ExtKind::Container => match parse_container_signature(line, source.clone()) {
+            Ok(signature) if ignored.contains(&*signature.name) => {
+                report.ignored_skipped += 1;
+            }
+            Ok(signature) => {
+                database.container.push(signature);
+                report.container_loaded += 1;
+            }
+            Err(message) => push_error(report, source, message),
+        },
+        ExtKind::FileMagic => match parse_ftm(line, source.clone()) {
+            Ok(signature) => {
+                database.file_type_magic.push(signature);
+                report.ftm_loaded += 1;
+            }
+            Err(message) => push_error(report, source, message),
+        },
+        // Phishing URL databases: `.pdb`/`.gdb` → protected-domain matcher,
+        // `.wdb` → allow-list matcher (readdb.c cli_loadpdb / cli_loadwdb).
+        ExtKind::Phishing => {
+            let result = if ext == "wdb" {
+                database.phishing.allow.add_line(line)
+            } else {
+                database.phishing.protected.add_line(line, source.clone())
+            };
+            match result {
+                Ok(true) => report.phishing_loaded += 1,
+                Ok(false) => {} // intentionally skipped (e.g. `S:` hash entry)
+                Err(message) => push_error(report, source, message),
+            }
+        }
+        // Icon signatures (`.idb`): fingerprint loaded; matched against
+        // PE icons via `icon_match` (readdb.c cli_loadidb).
+        ExtKind::Icon => match database.icons.add_line(line, source.clone()) {
+            Ok(()) => report.icon_loaded += 1,
+            Err(message) => push_error(report, source, message),
+        },
+        // Certificate trust/block rules (`.crb`): record loaded; Authenticode
+        // verification engine is a follow-up (readdb.c cli_loadcrt).
+        ExtKind::CertCrb => {
+            let flevel = crate::bytecode_vm::ENGINE_FLEVEL;
+            match database.certs.add_line(line, source.clone(), flevel) {
+                Ok(true) => report.cert_loaded += 1,
+                Ok(false) => {} // skipped by functionality-level gating
+                Err(message) => push_error(report, source, message),
+            }
+        }
+        // The non-per-line kinds returned early above before the read loop.
+        _ => unreachable!("non-per-line ExtKind reached the parse loop"),
+    }
+}
+
+/// Splits `bytes` into line-aligned ranges of roughly `target` bytes each:
+/// every range starts at a line start and ends just after a `\n` (or at EOF).
+/// Returns `(start, end, first_line_number)` — 1-based — in ascending order
+/// covering the whole slice.
+fn split_line_ranges(bytes: &[u8], target: usize) -> Vec<(usize, usize, usize)> {
+    let mut ranges = Vec::new();
+    if bytes.is_empty() {
+        return ranges;
+    }
+    let mut start = 0usize;
+    let mut first_line = 1usize;
+    while start < bytes.len() {
+        let approx = start.saturating_add(target).min(bytes.len());
+        let end = if approx >= bytes.len() {
+            bytes.len()
+        } else {
+            match bytes[approx..].iter().position(|&b| b == b'\n') {
+                Some(p) => approx + p + 1,
+                None => bytes.len(),
+            }
+        };
+        let end = (end.max(start + 1)).min(bytes.len());
+        ranges.push((start, end, first_line));
+        first_line += bytes[start..end]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        start = end;
+    }
+    ranges
+}
+
+/// Parses one line-aligned byte range of a per-line text database into its own
+/// shard `Database`, using the same per-line helper as [`load_file`].
+fn parse_line_range(
+    kind: ExtKind,
+    src_path: &Arc<Path>,
+    bytes: &[u8],
+    first_line: usize,
+    database: &mut Database,
+    report: &mut LoadReport,
+    ignored: &HashSet<Box<str>>,
+) {
+    // Only kinds that push into plain vectors and the name arena are ever
+    // shard-parsed (see `Database::load_dir`); none of them reads `ext`.
+    let ext = "";
+    let mut pos = 0usize;
+    let mut line_number = first_line;
+    while pos < bytes.len() {
+        let nl = match bytes[pos..].iter().position(|&b| b == b'\n') {
+            Some(p) => pos + p + 1,
+            None => bytes.len(),
+        };
+        let raw = &bytes[pos..nl];
+        pos = nl;
+        let decoded = String::from_utf8_lossy(raw);
+        let line = decoded.trim();
+        let source = SourceLocation {
+            path: Arc::clone(src_path),
+            line: line_number,
+        };
+        line_number += 1;
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        report.lines_seen += 1;
+        parse_db_line(kind, ext, line, source, database, report, ignored);
+    }
+}
+
+/// Appends a parsed shard into the merged database, preserving the exact
+/// signature order of a sequential load: callers merge shards in
+/// (file, range, line) order. Name-arena spans are offset by the arena
+/// length accumulated so far.
+fn merge_shard(
+    database: &mut Database,
+    report: &mut LoadReport,
+    mut shard: Database,
+    mut shard_report: LoadReport,
+) {
+    let arena_off = database.name_arena.len() as u32;
+    database.name_arena.push_str(&shard.name_arena);
+    for sig in &mut shard.extended {
+        sig.name.start = sig.name.start.saturating_add(arena_off);
+    }
+    database.extended.append(&mut shard.extended);
+    database.logical.append(&mut shard.logical);
+    database.container.append(&mut shard.container);
+    database
+        .file_type_magic
+        .append(&mut shard.file_type_magic);
+    database.unsupported.append(&mut shard.unsupported);
+
+    let sr = &mut shard_report;
+    report.files_seen += sr.files_seen;
+    report.lines_seen += sr.lines_seen;
+    report.extended_loaded += sr.extended_loaded;
+    report.db_loaded += sr.db_loaded;
+    report.logical_loaded += sr.logical_loaded;
+    report.container_loaded += sr.container_loaded;
+    report.ftm_loaded += sr.ftm_loaded;
+    report.hash_files_skipped += sr.hash_files_skipped;
+    report.unsupported_files += sr.unsupported_files;
+    report.unsupported_records += sr.unsupported_records;
+    report.bytecodes_loaded += sr.bytecodes_loaded;
+    report.ign_entries += sr.ign_entries;
+    report.ignored_skipped += sr.ignored_skipped;
+    report.tdb_attr_skipped += sr.tdb_attr_skipped;
+    report.phishing_files += sr.phishing_files;
+    report.phishing_loaded += sr.phishing_loaded;
+    report.icon_files += sr.icon_files;
+    report.icon_loaded += sr.icon_loaded;
+    report.cert_files += sr.cert_files;
+    report.cert_loaded += sr.cert_loaded;
+    report.ioc_files += sr.ioc_files;
+    report.config_files += sr.config_files;
+    report.metadata_files += sr.metadata_files;
+    report.container_db_files += sr.container_db_files;
+    report.deprecated_files += sr.deprecated_files;
+    report.unknown_files += sr.unknown_files;
+    for (k, v) in std::mem::take(&mut sr.by_extension) {
+        *report.by_extension.entry(k).or_insert(0) += v;
+    }
+    report.errors.append(&mut sr.errors);
 }
 
 fn parse_container_signature(

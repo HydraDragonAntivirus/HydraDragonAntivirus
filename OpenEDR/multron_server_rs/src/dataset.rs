@@ -954,14 +954,21 @@ impl Dataset {
     /// Read-only walk and SHA-256 pass over the configured folders (reusing cached digests).
     fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64) {
         let mut cache: HashMap<String, (u64, u64, String)> = HashMap::new();
+        let mut fresh: Vec<CacheLine> = Vec::new();
         if let Ok(f) = std::fs::File::open(self.cache_file()) {
+            // Rough pre-size from the file size (~140 bytes per line) so the map does
+            // not rehash through a multi-million-line cache.
+            if let Ok(md) = f.metadata() {
+                let guess = (md.len() / 140).min(50_000_000) as usize;
+                cache.reserve(guess);
+                fresh.reserve(guess);
+            }
             for line in BufReader::new(f).lines().map_while(Result::ok) {
                 if let Ok(c) = serde_json::from_str::<CacheLine>(&line) {
                     cache.insert(c.p, (c.s, c.m, c.h));
                 }
             }
         }
-        let mut fresh: Vec<CacheLine> = Vec::new();
         let mut map: HashMap<String, Vec<Entry>> = HashMap::new();
         let mut hashed = 0u64;
         let mut empty = 0u64;
@@ -973,13 +980,18 @@ impl Dataset {
             if !dir.is_dir() {
                 // Not reachable (on another PC, or this is the cloud server): its files
                 // stay counted by hash from the digest cache, and their cache lines stay.
+                // String-prefix checks on precomputed keys: a PathBuf + `path_key` per
+                // cache entry per unreachable folder was the slow part.
+                let dir_key = path_key(&dir);
+                let nested_keys: Vec<String> = nested.iter().map(|n| path_key(n)).collect();
                 let mut remembered = 0u64;
                 for (p, (s, m, h)) in &cache {
-                    let path = PathBuf::from(p);
-                    if !is_inside(&path, &dir)
-                        || nested.iter().any(|n| is_inside(&path, n))
-                        || *s == 0
-                        || h == EMPTY_SHA256
+                    if *s == 0 || h == EMPTY_SHA256 {
+                        continue;
+                    }
+                    let key = path_key(Path::new(p.as_str()));
+                    if !key_inside(&key, &dir_key)
+                        || nested_keys.iter().any(|n| key_inside(&key, n))
                     {
                         continue;
                     }
@@ -989,6 +1001,7 @@ impl Dataset {
                         m: *m,
                         h: h.clone(),
                     });
+                    let path = PathBuf::from(p);
                     let ours = is_ours(&path, h);
                     map.entry(h.clone()).or_default().push(Entry {
                         platform,
@@ -1074,13 +1087,16 @@ impl Dataset {
                 }
             }
         }
-        // Rewrite the cache with what exists now (drops deleted files).
-        if let Ok(mut f) = std::fs::File::create(self.cache_file()) {
+        // Rewrite the cache with what exists now (drops deleted files). Buffered:
+        // an unbuffered `writeln!` per line made this a syscall per record.
+        if let Ok(f) = std::fs::File::create(self.cache_file()) {
+            let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
             for c in fresh {
                 if let Ok(s) = serde_json::to_string(c) {
-                    let _ = writeln!(f, "{s}");
+                    let _ = writeln!(w, "{s}");
                 }
             }
+            let _ = std::io::Write::flush(&mut w);
         }
         let removed = if self.remove_dups.load(Ordering::Relaxed) {
             self.remove_duplicates(&mut map)
@@ -1713,7 +1729,16 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// `child` is a folder strictly inside `parent`.
 fn is_inside(child: &Path, parent: &Path) -> bool {
     let (c, p) = (path_key(child), path_key(parent));
-    !p.is_empty() && c.len() > p.len() + 1 && c.starts_with(&p) && c.as_bytes()[p.len()] == b'/'
+    key_inside(&c, &p)
+}
+
+/// String form of `is_inside` for already-normalized keys (`path_key` outputs):
+/// `key` is strictly inside `parent_key`.
+fn key_inside(key: &str, parent_key: &str) -> bool {
+    !parent_key.is_empty()
+        && key.len() > parent_key.len() + 1
+        && key.starts_with(parent_key)
+        && key.as_bytes()[parent_key.len()] == b'/'
 }
 
 /// Label from an analyst verdict (`suspicious` and the rest are not labels).

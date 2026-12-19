@@ -4628,8 +4628,11 @@ fn atomfilter_cache_path(db: &Path) -> Option<std::path::PathBuf> {
     Some(db.with_file_name(file))
 }
 
-/// SHA-256 over every database file (path, size, mtime, in load order),
-/// matcher acceleration options, and the running executable.
+/// SHA-256 over every database file (path, size, mtime, in load order) and the
+/// matcher acceleration options. The running executable is NOT hashed on
+/// purpose: a server/rule rebuild must not invalidate the cache, or every
+/// update pays a full rebuild + rewrite (minutes on a slow disk). Builder or
+/// wire-format changes bump [`ATOMFILTER_CACHE_MAGIC`] instead.
 fn atomfilter_stamp(db: &Path, matcher: MatcherOptions) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
     fn add(h: &mut Sha256, file: &Path) -> io::Result<()> {
@@ -4666,7 +4669,6 @@ fn atomfilter_stamp(db: &Path, matcher: MatcherOptions) -> Option<[u8; 32]> {
         u8::from(matcher.argon_matcher),
         u8::from(matcher.optimize_boyer_moore),
     ]);
-    add(&mut h, &std::env::current_exe().ok()?).ok()?;
     walk(&mut h, db).ok()?;
     Some(h.finalize().into())
 }
@@ -4698,35 +4700,58 @@ fn read_atomfilter_cache(file: &Path, stamp: &[u8; 32]) -> Option<crate::atomfil
 
 /// Written to a temporary file and renamed into place, so a crash mid-write
 /// leaves either the old cache or none. Failure only costs the next start.
+///
+/// The blob is serialised here (cheap, memory-bound) but the disk write and
+/// `sync_all` happen on a detached background thread: on a slow disk the write
+/// of the ~hundreds-of-MB cache took longer than the whole engine load, and the
+/// cache is only an optimisation for the NEXT start — nothing at runtime ever
+/// reads the file back.
 fn write_atomfilter_cache(file: &Path, stamp: &[u8; 32], db: &crate::atomfilter::AtomFilterDb) {
     let t = Instant::now();
-    let tmp = file.with_extension("cache.tmp");
-    let written = (|| -> io::Result<u64> {
-        use std::io::Write;
-        let mut out = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
-        out.write_all(ATOMFILTER_CACHE_MAGIC)?;
-        out.write_all(stamp)?;
-        db.write_to(&mut out)?;
-        let f = out.into_inner().map_err(|e| e.into_error())?;
-        let bytes_written = f.metadata()?.len();
-        f.sync_all()?;
-        std::fs::rename(&tmp, file)?;
-        Ok(bytes_written)
-    })();
-    match written {
-        Ok(bytes_written) => {
-            rust_timing_log!(
-                "atomfilter_build :: cache written in {}ms ({} MB)",
-                t.elapsed().as_millis(),
-                bytes_written >> 20
-            );
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            rust_timing_log!(
-                "atomfilter_build :: cache {} not written: {e}",
-                file.display()
-            );
-        }
+    let mut blob = Vec::new();
+    if db.write_to(&mut blob).is_err() {
+        return;
+    }
+    let file = file.to_path_buf();
+    let stamp = *stamp;
+    let file_disp = file.display().to_string();
+    let spawned = std::thread::Builder::new()
+        .name("atomfilter-cache-write".into())
+        .spawn(move || {
+            let tmp = file.with_extension("cache.tmp");
+            let written = (|| -> io::Result<u64> {
+                use std::io::Write;
+                let mut out =
+                    std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
+                out.write_all(ATOMFILTER_CACHE_MAGIC)?;
+                out.write_all(&stamp)?;
+                out.write_all(&blob)?;
+                let f = out.into_inner().map_err(|e| e.into_error())?;
+                let bytes_written = f.metadata()?.len();
+                f.sync_all()?;
+                std::fs::rename(&tmp, &file)?;
+                Ok(bytes_written)
+            })();
+            match written {
+                Ok(bytes_written) => {
+                    rust_timing_log!(
+                        "atomfilter_build :: cache written in {}ms ({} MB)",
+                        t.elapsed().as_millis(),
+                        bytes_written >> 20
+                    );
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    rust_timing_log!(
+                        "atomfilter_build :: cache {} not written: {e}",
+                        file.display()
+                    );
+                }
+            }
+        });
+    if spawned.is_err() {
+        rust_timing_log!(
+            "atomfilter_build :: cache {file_disp} not written: thread spawn failed"
+        );
     }
 }

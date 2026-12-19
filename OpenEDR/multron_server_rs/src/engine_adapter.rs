@@ -257,12 +257,30 @@ impl EngineAdapter {
                 eprintln!("[engine] loading from: {}", rules_dir.display());
                 *adapter.rules_dir.write().unwrap() = Some(rules_dir.clone());
 
-                *adapter.malicious_sha256_xf.write().unwrap() = load_filter(&rules_dir, "malicious_sha256.xf", "SHA-256");
-                *adapter.malicious_sha1_xf.write().unwrap() = load_filter(&rules_dir, "malicious_sha1.xf", "SHA-1");
-                *adapter.malicious_md5_xf.write().unwrap() = load_filter(&rules_dir, "malicious_md5.xf", "MD5");
-                *adapter.xvirus_plain_md5.write().unwrap() = load_plain_xvirus_md5(&rules_dir);
+                // The XOR filters and the plain MD5 list are independent file reads;
+                // load them on side threads while StaticEngine::init (the long pole)
+                // runs on this thread, instead of one after another.
+                let (sha256_xf, sha1_xf, md5_xf, xvirus, init) = std::thread::scope(|s| {
+                    let h256 =
+                        s.spawn(|| load_filter(&rules_dir, "malicious_sha256.xf", "SHA-256"));
+                    let h1 = s.spawn(|| load_filter(&rules_dir, "malicious_sha1.xf", "SHA-1"));
+                    let h5 = s.spawn(|| load_filter(&rules_dir, "malicious_md5.xf", "MD5"));
+                    let hxv = s.spawn(|| load_plain_xvirus_md5(&rules_dir));
+                    let init = std::panic::catch_unwind(|| StaticEngine::init(&rules_dir));
+                    (
+                        h256.join().unwrap_or(None),
+                        h1.join().unwrap_or(None),
+                        h5.join().unwrap_or(None),
+                        hxv.join().unwrap_or_default(),
+                        init,
+                    )
+                });
+                *adapter.malicious_sha256_xf.write().unwrap() = sha256_xf;
+                *adapter.malicious_sha1_xf.write().unwrap() = sha1_xf;
+                *adapter.malicious_md5_xf.write().unwrap() = md5_xf;
+                *adapter.xvirus_plain_md5.write().unwrap() = xvirus;
 
-                match std::panic::catch_unwind(|| StaticEngine::init(&rules_dir)) {
+                match init {
                     Ok(mut engine) => {
                         load_analyst_yara_into(&mut engine);
                         load_analyst_rules_into(&mut engine);
@@ -962,11 +980,22 @@ impl EngineAdapter {
                 let started = Instant::now();
                 prepare();
                 eprintln!("[engine] hot reload from: {}", rules_dir.display());
-                let new_sha256 = load_filter(&rules_dir, "malicious_sha256.xf", "SHA-256");
-                let new_sha1 = load_filter(&rules_dir, "malicious_sha1.xf", "SHA-1");
-                let new_md5 = load_filter(&rules_dir, "malicious_md5.xf", "MD5");
-                let new_xvirus = load_plain_xvirus_md5(&rules_dir);
-                let result = match std::panic::catch_unwind(|| StaticEngine::init(&rules_dir)) {
+                let (new_sha256, new_sha1, new_md5, new_xvirus, init) = std::thread::scope(|s| {
+                    let h256 =
+                        s.spawn(|| load_filter(&rules_dir, "malicious_sha256.xf", "SHA-256"));
+                    let h1 = s.spawn(|| load_filter(&rules_dir, "malicious_sha1.xf", "SHA-1"));
+                    let h5 = s.spawn(|| load_filter(&rules_dir, "malicious_md5.xf", "MD5"));
+                    let hxv = s.spawn(|| load_plain_xvirus_md5(&rules_dir));
+                    let init = std::panic::catch_unwind(|| StaticEngine::init(&rules_dir));
+                    (
+                        h256.join().unwrap_or(None),
+                        h1.join().unwrap_or(None),
+                        h5.join().unwrap_or(None),
+                        hxv.join().unwrap_or_default(),
+                        init,
+                    )
+                });
+                let result = match init {
                     Ok(mut new_engine) => {
                         // Analyst signer / registry / URL / Sigma rules go into the new
                         // engine *before* the swap: a trusted-signer rule missing for even
