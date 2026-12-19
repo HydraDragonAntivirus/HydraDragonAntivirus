@@ -995,6 +995,13 @@ pub fn pairs_from_labels(labels: &[Option<bool>], max_pairs: usize, seed: u64) -
 
 /// Response detail limit when a caller does not ask for a specific one.
 pub const SIMILARITY_LOOKUP_LIMIT: usize = 50;
+/// Minimum number of labelled samples in a bucket before its pure label may answer
+/// the stage-1 pre-detect. Buckets with fewer samples are uncertain and fall through
+/// to the full engine, like a hard region.
+pub const SIMILARITY_MIN_BUCKET_SUPPORT: usize = 3;
+/// Multi-mapping models require at least this many mappings to agree on a pure label
+/// before an early verdict is returned (a single-mapping model falls back to 1).
+pub const SIMILARITY_MIN_AGREEING_MAPPINGS: usize = 2;
 /// Threat name used when a pure malicious bucket has no named sample.
 pub const DEFAULT_SIMILARITY_THREAT: &str = "Malware.Similarity.gen";
 /// `ResultMessage::source` of an early verdict from this stage.
@@ -1028,11 +1035,16 @@ pub struct SimilarityLookupResult {
     pub matches: Vec<SimilarityMatch>,
     /// "malicious" | "clean" | "hard" | "unmatched"
     pub decision: String,
-    /// Buckets whose remaining samples are all malicious / all clean.
+    /// Pure malicious / pure clean buckets with at least
+    /// `SIMILARITY_MIN_BUCKET_SUPPORT` labelled samples (one per matching mapping).
     pub malicious_buckets: usize,
     pub clean_buckets: usize,
-    /// Buckets holding both labels (or disagreeing with another mapping).
+    /// Buckets holding both labels (always a hard region).
     pub mixed_buckets: usize,
+    /// Pure buckets below `SIMILARITY_MIN_BUCKET_SUPPORT`; uncertain buckets make the
+    /// query fall through to the engine instead of answering early.
+    #[serde(default)]
+    pub low_support_buckets: usize,
 }
 
 impl SimilarityLookupResult {
@@ -1066,7 +1078,7 @@ impl SimilarityLookupResult {
         };
         let mappings: Vec<String> = mappings.iter().map(|m| (*m).to_string()).collect();
         let detail = format!(
-            "Supervised similarity hash: {} labelled {} match(es) in pure buckets ({})",
+            "Supervised similarity hash: {} labelled {} match(es) in supported pure buckets ({})",
             self.matches.len(),
             if malicious { "malicious" } else { "clean" },
             if mappings.is_empty() {
@@ -1442,7 +1454,8 @@ impl SimilarityStore {
             .unwrap_or_default();
         let mut candidate_mappings: BTreeMap<String, std::collections::BTreeSet<String>> =
             BTreeMap::new();
-        let (mut malicious_buckets, mut clean_buckets, mut mixed_buckets) = (0usize, 0usize, 0usize);
+        let (mut malicious_buckets, mut clean_buckets, mut mixed_buckets, mut low_support_buckets) =
+            (0usize, 0usize, 0usize, 0usize);
         for (mapping, hash) in hashes {
             if !known_mappings.is_empty() && !known_mappings.contains(mapping.as_str()) {
                 continue;
@@ -1455,9 +1468,9 @@ impl SimilarityStore {
                 let Some(e) = state.entries.get(sha) else {
                     continue;
                 };
-                // Bucket purity always sees every labelled sample (the query's own
-                // label too: a mixed bucket stays mixed on a rescan); the query itself
-                // is only left out of the returned neighbour list.
+                // Bucket purity and support always see every labelled sample (the
+                // query's own label too: a mixed bucket stays mixed on a rescan); the
+                // query itself is only left out of the returned neighbour list.
                 match e.verdict.as_str() {
                     "malicious" => malicious += 1,
                     "clean" => clean += 1,
@@ -1470,11 +1483,16 @@ impl SimilarityStore {
                         .insert(mapping.clone());
                 }
             }
+            let support = malicious + clean;
             if malicious > 0 && clean > 0 {
                 mixed_buckets += 1;
+            } else if support == 0 {
+                continue;
+            } else if support < SIMILARITY_MIN_BUCKET_SUPPORT {
+                low_support_buckets += 1;
             } else if malicious > 0 {
                 malicious_buckets += 1;
-            } else if clean > 0 {
+            } else {
                 clean_buckets += 1;
             }
         }
@@ -1494,15 +1512,28 @@ impl SimilarityStore {
                 mappings: mappings.iter().cloned().collect(),
             });
         }
-        // Purity counts every labelled sample in the hit buckets, including the query
-        // itself when it is indexed: excluding the query only filters `matches`. A
-        // pure bucket still answers even when the query is its only member.
-        let decision = if mixed_buckets > 0 || (malicious_buckets > 0 && clean_buckets > 0) {
+        // Early decisions need both a supported pure bucket and enough agreeing
+        // mappings. Any mixed, disagreeing, under-supported (or missing) bucket is a
+        // risky region and falls through to the engine. Single-mapping models still
+        // work with one mapping, but only after the bucket reaches minimum support.
+        let mapping_count = model.as_ref().map(|m| m.mappings.len()).unwrap_or(0);
+        let required_mappings = if mapping_count <= 1 {
+            1
+        } else {
+            SIMILARITY_MIN_AGREEING_MAPPINGS.min(mapping_count)
+        };
+        let decision = if mixed_buckets > 0
+            || low_support_buckets > 0
+            || (malicious_buckets > 0 && clean_buckets > 0)
+        {
             "hard"
-        } else if malicious_buckets > 0 {
+        } else if malicious_buckets >= required_mappings {
             "malicious"
-        } else if clean_buckets > 0 {
+        } else if clean_buckets >= required_mappings {
             "clean"
+        } else if malicious_buckets > 0 || clean_buckets > 0 {
+            // Pure supported bucket(s), but not enough mappings agree yet.
+            "hard"
         } else {
             "unmatched"
         };
@@ -1514,6 +1545,7 @@ impl SimilarityStore {
             malicious_buckets,
             clean_buckets,
             mixed_buckets,
+            low_support_buckets,
         }
     }
 
@@ -1544,8 +1576,9 @@ impl SimilarityStore {
         Ok(self.lookup_hashes(&hashes, exclude_sha, limit))
     }
 
-    /// Two-stage pre-detect: Some(hit) only for a pure malicious or pure clean bucket.
-    /// Mixed or unknown files fall through to the existing scan engine.
+    /// Two-stage pre-detect: Some(hit) only for a supported pure malicious/clean bucket
+    /// with enough agreeing mappings. Mixed, low-support, disagreeing or unknown files
+    /// fall through to the existing scan engine.
     pub fn pre_detect(&self, data: &[u8], sha: &str) -> Option<SimilarityEarlyHit> {
         if !self.has_model() {
             return None;
@@ -2212,36 +2245,51 @@ mod tests {
             "unmatched"
         );
 
-        // hash 0 (below the threshold): two clean samples -> pure clean.
+        // hash 0 (below the threshold): pure clean, but one/two samples are below the
+        // minimum bucket support -> uncertain region, falls through to the engine.
         let clean1 = features_with(&[("content_size", 1.0)]);
         let clean2 = features_with(&[("content_size", 1.2)]);
+        let clean3 = features_with(&[("content_size", 1.4)]);
         store
             .record_features(&clean1, 10, &sha(10), "clean", None)
             .unwrap();
-        // The query itself is its bucket's only member: purity still counts it, so
-        // the pure bucket answers early while the returned neighbour list is empty.
+        // The query itself counts as the bucket's only labelled member (1 < 3), so it
+        // is low support and the neighbour list is empty.
         let self_only = store
             .lookup_feature_values(&q_low, Some(&sha(10)), 10)
             .unwrap();
-        assert_eq!(self_only.decision, "clean");
-        assert_eq!(self_only.clean_buckets, 1);
+        assert_eq!(self_only.decision, "hard");
+        assert_eq!(self_only.clean_buckets, 0);
+        assert_eq!(self_only.low_support_buckets, 1);
         assert!(self_only.matches.is_empty());
-        assert_eq!(self_only.early_hit().unwrap().verdict, "clean");
+        assert!(self_only.early_hit().is_none());
         store
             .record_features(&clean2, 12, &sha(12), "clean", None)
             .unwrap();
         let r = store.lookup_feature_values(&q_low, None, 10).unwrap();
-        assert_eq!(r.decision, "clean");
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.clean_buckets, 0);
+        assert_eq!(r.low_support_buckets, 1);
         assert_eq!(r.matches.len(), 2);
+        assert!(r.early_hit().is_none());
+        store
+            .record_features(&clean3, 14, &sha(14), "clean", None)
+            .unwrap();
+        let r = store.lookup_feature_values(&q_low, None, 10).unwrap();
+        assert_eq!(r.decision, "clean");
+        assert_eq!(r.matches.len(), 3);
         assert_eq!(r.clean_buckets, 1);
+        assert_eq!(r.low_support_buckets, 0);
         let early = r.early_hit().unwrap();
         assert_eq!(early.verdict, "clean");
         assert_eq!(early.threat_name, None);
         assert_eq!(early.source, "similarity_hash");
 
-        // hash 1 (above the threshold): two malicious samples -> pure malicious.
+        // hash 1 (above the threshold): pure malicious, again needing 3 samples before
+        // the bucket is trusted for an early verdict.
         let mal1 = features_with(&[("content_size", 4.0)]);
         let mal2 = features_with(&[("content_size", 4.2)]);
+        let mal3 = features_with(&[("content_size", 4.3)]);
         store
             .record_features(&mal1, 30, &sha(30), "malicious", Some("Trojan.Sim.Test"))
             .unwrap();
@@ -2249,20 +2297,31 @@ mod tests {
             .record_features(&mal2, 31, &sha(31), "malicious", Some("Trojan.Sim.Test"))
             .unwrap();
         let r = store.lookup_feature_values(&q_high, None, 10).unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.low_support_buckets, 1);
+        assert_eq!(r.malicious_buckets, 0);
+        assert!(r.early_hit().is_none());
+        store
+            .record_features(&mal3, 32, &sha(32), "malicious", Some("Trojan.Sim.Test"))
+            .unwrap();
+        let r = store.lookup_feature_values(&q_high, None, 10).unwrap();
         assert_eq!(r.decision, "malicious");
         assert_eq!(r.malicious_buckets, 1);
+        assert_eq!(r.low_support_buckets, 0);
+        assert_eq!(r.matches.len(), 3);
         let early = r.early_hit().unwrap();
         assert_eq!(early.verdict, "malicious");
         assert_eq!(early.threat_name.as_deref(), Some("Trojan.Sim.Test"));
         assert_eq!(early.score, 100.0);
-        // Excluding the query SHA keeps the bucket purity (self label counts) but
-        // leaves only the other neighbour in the list.
+        // Excluding the query SHA keeps the bucket purity and support (self label
+        // counts) but leaves only the other neighbours in the list.
         let r = store
             .lookup_feature_values(&q_high, Some(&sha(30)), 10)
             .unwrap();
         assert_eq!(r.decision, "malicious");
-        assert_eq!(r.matches.len(), 1);
+        assert_eq!(r.matches.len(), 2);
         assert_eq!(r.matches[0].sha256, sha(31));
+        assert_eq!(r.matches[1].sha256, sha(32));
         // Unknown SHA exclusion does not change anything.
         let r = store
             .lookup_feature_values(&q_high, Some(&sha(999)), 1)
@@ -2278,35 +2337,43 @@ mod tests {
         assert_eq!(r.decision, "hard");
         assert!(r.early_hit().is_none());
         assert_eq!(r.mixed_buckets, 1);
-        assert_eq!(r.matches.len(), 3);
+        assert_eq!(r.matches.len(), 4);
 
-        // Latest verdict wins for a SHA: relabel the two malicious samples as clean,
-        // which turns the high bucket into a pure clean bucket.
+        // Latest verdict wins for a SHA: relabel the malicious samples as clean; the
+        // bucket stays mixed (hard) until all three agree on clean.
         store
             .record_features(&mal1, 30, &sha(30), "clean", None)
             .unwrap();
         let r = store.lookup_feature_values(&q_high, None, 10).unwrap();
         assert_eq!(r.decision, "hard");
+        assert_eq!(r.mixed_buckets, 1);
         assert_eq!(store.entry(&sha(30)).unwrap().verdict, "clean");
         store
             .record_features(&mal2, 31, &sha(31), "clean", None)
             .unwrap();
         let r = store.lookup_feature_values(&q_high, None, 10).unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.mixed_buckets, 1);
+        store
+            .record_features(&mal3, 32, &sha(32), "clean", None)
+            .unwrap();
+        let r = store.lookup_feature_values(&q_high, None, 10).unwrap();
         assert_eq!(r.decision, "clean");
-        assert_eq!(r.matches.len(), 2);
+        assert_eq!(r.matches.len(), 3);
+        assert_eq!(r.clean_buckets, 1);
 
         let stats = store.stats();
-        assert_eq!(stats.entries, 5);
+        assert_eq!(stats.entries, 7);
         assert_eq!(stats.malicious_entries, 1);
-        assert_eq!(stats.clean_entries, 4);
-        assert_eq!(stats.index_lines, 7); // 7 distinct entries appended
+        assert_eq!(stats.clean_entries, 6);
+        assert_eq!(stats.index_lines, 10); // 7 distinct entries + 3 relabels
         assert_eq!(stats.stale_lines, 0);
 
         // Replay from JSONL: latest entry per SHA, same buckets.
         let reloaded = SimilarityStore::load(dir.path().to_path_buf());
         let st = reloaded.stats();
-        assert_eq!(st.entries, 5);
-        assert_eq!(st.index_lines, 7);
+        assert_eq!(st.entries, 7);
+        assert_eq!(st.index_lines, 10);
         assert_eq!(st.rejected_lines, 0);
         assert_eq!(st.stale_lines, 0);
         assert_eq!(reloaded.entry(&sha(30)).unwrap().verdict, "clean");
@@ -2324,7 +2391,7 @@ mod tests {
         reloaded.install_model(&new_model).unwrap();
         let st = reloaded.stats();
         assert_eq!(st.entries, 0);
-        assert!(st.stale_lines >= 7);
+        assert!(st.stale_lines >= 10);
         assert_eq!(
             reloaded
                 .lookup_feature_values(&q_high, None, 10)
@@ -2353,6 +2420,45 @@ mod tests {
             .unwrap();
         assert_eq!(e_long.hashes["size"], 1);
 
+        // Two clean samples are still below the minimum support (3): pre-detect falls
+        // through instead of answering early from a thin bucket.
+        store
+            .record_bytes(b"abcdefghijk", &sha(13), "clean", None)
+            .unwrap()
+            .unwrap();
+        assert!(store.pre_detect(b"abcdefghijkl", &sha(12)).is_none());
+        store
+            .record_bytes(b"abcdefghijklm", &sha(14), "clean", None)
+            .unwrap()
+            .unwrap();
+        store
+            .record_bytes(b"abcdefghijkn", &sha(15), "clean", None)
+            .unwrap()
+            .unwrap();
+        let clean_hit = store.pre_detect(b"abcdefghijkl", &sha(12)).unwrap();
+        assert_eq!(clean_hit.verdict, "clean");
+        assert_eq!(clean_hit.matched, 4);
+
+        // Same for the malicious bucket: 3 labelled samples are needed (the long
+        // sample above is already the first one).
+        store
+            .record_bytes(&vec![b'B'; 32], &sha(31), "malicious", Some("Trojan.Sim.Test"))
+            .unwrap()
+            .unwrap();
+        assert!(store.pre_detect(&vec![b'B'; 40], &sha(40)).is_none());
+        store
+            .record_bytes(&vec![b'B'; 34], &sha(32), "malicious", Some("Trojan.Sim.Test"))
+            .unwrap()
+            .unwrap();
+        store
+            .record_bytes(&vec![b'B'; 36], &sha(33), "malicious", Some("Trojan.Sim.Test"))
+            .unwrap()
+            .unwrap();
+        let mal_hit = store.pre_detect(&vec![b'B'; 40], &sha(40)).unwrap();
+        assert_eq!(mal_hit.verdict, "malicious");
+        assert_eq!(mal_hit.threat_name.as_deref(), Some("Trojan.Sim.Test"));
+        assert_eq!(mal_hit.matched, 4);
+
         // Non-binary verdicts are not indexed.
         assert!(store
             .record_bytes(b"zzz", &sha(11), "suspicious", None)
@@ -2364,13 +2470,7 @@ mod tests {
             .is_none());
         assert!(store.record_bytes(b"zzz", "not-a-sha", "clean", None).is_err());
 
-        // Pre-detect: clean bucket / malicious bucket / mixed bucket falls through.
-        let clean_hit = store.pre_detect(b"abcdefghijkl", &sha(12)).unwrap();
-        assert_eq!(clean_hit.verdict, "clean");
-        assert_eq!(clean_hit.matched, 1);
-        let mal_hit = store.pre_detect(&vec![b'B'; 40], &sha(40)).unwrap();
-        assert_eq!(mal_hit.verdict, "malicious");
-        assert_eq!(mal_hit.threat_name.as_deref(), Some("Trojan.Sim.Test"));
+        // A clean sample in the malicious bucket makes it mixed -> hard region.
         store
             .record_bytes(&vec![b'C'; 35], &sha(35), "clean", None)
             .unwrap();
@@ -2387,9 +2487,150 @@ mod tests {
         let reloaded = SimilarityStore::load(dir.path().to_path_buf());
         assert_eq!(reloaded.entry(&sha(10)).unwrap().hashes["size"], 0);
         assert_eq!(reloaded.entry(&sha(30)).unwrap().verdict, "malicious");
-        assert_eq!(reloaded.stats().entries, 3);
-        assert_eq!(reloaded.pre_detect(b"abcdefghijkl", &sha(42)).unwrap().verdict, "clean");
+        assert_eq!(reloaded.stats().entries, 9);
+        let clean_hit = reloaded.pre_detect(b"abcdefghijkl", &sha(42)).unwrap();
+        assert_eq!(clean_hit.verdict, "clean");
+        assert_eq!(clean_hit.matched, 4);
         // The high bucket is still mixed after the reload, so a long file falls through.
         assert!(reloaded.pre_detect(&vec![b'B'; 40], &sha(41)).is_none());
+    }
+
+    fn consensus_model() -> SimilarityModel {
+        let mut model = size_bucket_model(-3.0);
+        model.mappings.push(HashMapping {
+            name: "strings".into(),
+            description: String::new(),
+            feature_names: vec![
+                "strings_ascii_count".into(),
+                "strings_utf16_count".into(),
+            ],
+            bits: 2,
+            weights: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+            bias: vec![-3.0, -3.0],
+        });
+        model.validate().unwrap();
+        model.refresh_model_id();
+        model
+    }
+
+    #[test]
+    fn store_requires_min_support_and_multi_mapping_consensus() {
+        let dir = TempDir::new("consensus");
+        let store = SimilarityStore::load(dir.path().to_path_buf());
+        store.install_model(&consensus_model()).unwrap();
+
+        let q_clean = features64_with(&[
+            ("content_size", 1.0),
+            ("strings_ascii_count", 1.0),
+            ("strings_utf16_count", 1.0),
+        ]);
+        let q_mal = features64_with(&[
+            ("content_size", 4.0),
+            ("strings_ascii_count", 4.0),
+            ("strings_utf16_count", 1.0),
+        ]);
+
+        // Both mappings hit pure clean buckets, but 2 samples are below min support.
+        let clean = features_with(&[
+            ("content_size", 1.0),
+            ("strings_ascii_count", 1.0),
+            ("strings_utf16_count", 1.0),
+        ]);
+        store
+            .record_features(&clean, 10, &sha(100), "clean", None)
+            .unwrap();
+        store
+            .record_features(&clean, 11, &sha(101), "clean", None)
+            .unwrap();
+        let r = store.lookup_feature_values(&q_clean, None, 10).unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.clean_buckets, 0);
+        assert_eq!(r.low_support_buckets, 2);
+        assert_eq!(r.matches.len(), 2);
+        assert!(r.early_hit().is_none());
+        store
+            .record_features(&clean, 12, &sha(102), "clean", None)
+            .unwrap();
+        let r = store.lookup_feature_values(&q_clean, None, 10).unwrap();
+        assert_eq!(r.decision, "clean");
+        assert_eq!(r.clean_buckets, 2);
+        assert_eq!(r.low_support_buckets, 0);
+        let early = r.early_hit().unwrap();
+        assert_eq!(early.verdict, "clean");
+        assert_eq!(early.mappings, vec!["size", "strings"]);
+
+        // Malicious samples hash to bit 1 of both mappings.
+        let mal = features_with(&[
+            ("content_size", 4.0),
+            ("strings_ascii_count", 4.0),
+            ("strings_utf16_count", 1.0),
+        ]);
+        for (i, s) in [(200u64, 20u64), (201, 21), (202, 22)] {
+            store
+                .record_features(&mal, s, &sha(i), "malicious", Some("Trojan.Consensus"))
+                .unwrap();
+        }
+        // Both mappings agree on malicious -> early verdict.
+        let r = store.lookup_feature_values(&q_mal, None, 10).unwrap();
+        assert_eq!(r.decision, "malicious");
+        assert_eq!(r.malicious_buckets, 2);
+        assert_eq!(r.low_support_buckets, 0);
+        assert_eq!(r.matches.len(), 3);
+        let early = r.early_hit().unwrap();
+        assert_eq!(early.verdict, "malicious");
+        assert_eq!(early.threat_name.as_deref(), Some("Trojan.Consensus"));
+        assert_eq!(early.mappings, vec!["size", "strings"]);
+
+        // Only one mapping hits a supported pure bucket (the strings hash is unmatched):
+        // a single mapping is not enough for a multi-mapping model.
+        let q_one_hit = features64_with(&[
+            ("content_size", 4.0),
+            ("strings_ascii_count", 4.0),
+            ("strings_utf16_count", 4.0),
+        ]);
+        let r = store
+            .lookup_feature_values(&q_one_hit, None, 10)
+            .unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.malicious_buckets, 1);
+        assert_eq!(r.clean_buckets, 0);
+        assert_eq!(r.low_support_buckets, 0);
+        assert_eq!(r.matches.len(), 3);
+        assert!(r.matches.iter().all(|m| m.mappings == vec!["size".to_string()]));
+        assert!(r.early_hit().is_none());
+
+        // The two mappings disagree (clean vs malicious) -> hard region.
+        let q_disagree = features64_with(&[
+            ("content_size", 1.0),
+            ("strings_ascii_count", 4.0),
+            ("strings_utf16_count", 1.0),
+        ]);
+        let r = store
+            .lookup_feature_values(&q_disagree, None, 10)
+            .unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.clean_buckets, 1);
+        assert_eq!(r.malicious_buckets, 1);
+        assert_eq!(r.mixed_buckets, 0);
+        assert!(r.early_hit().is_none());
+
+        // An under-supported pure bucket in another mapping blocks an otherwise valid
+        // consensus vote (risky/uncertain region falls through). The clean sample lands
+        // in the already-supported clean size bucket, but opens a 1-sample strings
+        // bucket (hash 3) that q_one_hit also hashes to.
+        let risky = features_with(&[
+            ("content_size", 1.0),
+            ("strings_ascii_count", 4.0),
+            ("strings_utf16_count", 4.0),
+        ]);
+        store
+            .record_features(&risky, 30, &sha(300), "clean", None)
+            .unwrap();
+        let r = store.lookup_feature_values(&q_one_hit, None, 10).unwrap();
+        assert_eq!(r.decision, "hard");
+        assert_eq!(r.malicious_buckets, 1);
+        assert_eq!(r.clean_buckets, 0);
+        assert_eq!(r.low_support_buckets, 1);
+        assert!(r.early_hit().is_none());
     }
 }

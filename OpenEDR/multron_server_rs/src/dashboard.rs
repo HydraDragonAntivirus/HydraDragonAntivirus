@@ -2510,6 +2510,9 @@ async fn handle_similarity_lookup(
         "malicious_buckets": result.malicious_buckets,
         "clean_buckets": result.clean_buckets,
         "mixed_buckets": result.mixed_buckets,
+        "low_support_buckets": result.low_support_buckets,
+        "min_bucket_support": supervised_similarity::SIMILARITY_MIN_BUCKET_SUPPORT,
+        "min_agreeing_mappings": supervised_similarity::SIMILARITY_MIN_AGREEING_MAPPINGS,
         "early": early,
     }))
     .into_response()
