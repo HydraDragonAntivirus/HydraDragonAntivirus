@@ -1211,8 +1211,25 @@ impl SimilarityStore {
     }
 
     /// The deployed location: `similarity_hash/` next to the server executable.
+    ///
+    /// The store starts empty and replays `index.jsonl` on a background thread:
+    /// on a large trained index that replay is seconds of blocking file parsing and
+    /// nothing on the server's startup path (scanning, dashboard, health) needs it
+    /// before the first request. `has_model()` / `stats()` simply read the empty
+    /// state until the replay finishes; `reload()` (or `install_model`) is the
+    /// synchronous path when a caller needs the data right now.
     pub fn load_default() -> Arc<Self> {
-        Self::load(crate::config::app_dir().join(SIMILARITY_DIR_NAME))
+        let store = Arc::new(Self {
+            dir: crate::config::app_dir().join(SIMILARITY_DIR_NAME),
+            model: RwLock::new(None),
+            state: RwLock::new(StoreState::default()),
+            write_lock: Mutex::new(()),
+        });
+        let bg = Arc::clone(&store);
+        let _ = std::thread::Builder::new()
+            .name("similarity-hash-load".into())
+            .spawn(move || bg.reload());
+        store
     }
 
     pub fn has_model(&self) -> bool {

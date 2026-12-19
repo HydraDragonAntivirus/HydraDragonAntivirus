@@ -952,6 +952,13 @@ impl Dataset {
     }
 
     /// Read-only walk and SHA-256 pass over the configured folders (reusing cached digests).
+    ///
+    /// Folders are indexed in parallel (bounded to 4 threads) and their results are
+    /// merged in configured folder order, so the resulting map and digest cache are
+    /// identical to the old sequential walk. Reachability of each root is probed with
+    /// a timeout on its own helper: a dead mapped drive or sleeping USB root that used
+    /// to block `is_dir()` for many seconds is treated as offline instead of stalling
+    /// the whole index.
     fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64) {
         let mut cache: HashMap<String, (u64, u64, String)> = HashMap::new();
         let mut fresh: Vec<CacheLine> = Vec::new();
@@ -969,66 +976,121 @@ impl Dataset {
                 }
             }
         }
-        let mut map: HashMap<String, Vec<Entry>> = HashMap::new();
-        let mut hashed = 0u64;
-        let mut empty = 0u64;
-        for (platform, label, source, dir) in self.paths.folders() {
-            // A configured folder inside this one is walked on its own (its source and
-            // name win), so its files are not counted twice.
-            let nested = self.paths.nested_in(platform, label, &dir);
-            let group: Option<Arc<str>> = self.paths.name_of(platform, label, &dir).map(Arc::from);
-            if !dir.is_dir() {
+        // Sorted key view: all cache entries under one folder are contiguous, so
+        // retaining an unreachable folder's files is a binary-search slice instead
+        // of a full 458k-line scan per offline root.
+        let mut cache_keys: Vec<(String, &String, &(u64, u64, String))> = cache
+            .iter()
+            .map(|(p, v)| (path_key(Path::new(p.as_str())), p, v))
+            .collect();
+        cache_keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        struct FolderJob {
+            platform: Platform,
+            label: Label,
+            source: Source,
+            dir: PathBuf,
+            nested: Vec<PathBuf>,
+            group: Option<Arc<str>>,
+            nested_keys: Vec<String>,
+            prefix: String,
+        }
+        let jobs: Vec<FolderJob> = self
+            .paths
+            .folders()
+            .into_iter()
+            .map(|(platform, label, source, dir)| {
+                // A configured folder inside this one is walked on its own (its source
+                // and name win), so its files are not counted twice.
+                let nested = self.paths.nested_in(platform, label, &dir);
+                let group: Option<Arc<str>> =
+                    self.paths.name_of(platform, label, &dir).map(Arc::from);
+                let nested_keys: Vec<String> = nested.iter().map(|n| path_key(n)).collect();
+                let prefix = format!("{}/", path_key(&dir));
+                FolderJob {
+                    platform,
+                    label,
+                    source,
+                    dir,
+                    nested,
+                    group,
+                    nested_keys,
+                    prefix,
+                }
+            })
+            .collect();
+
+        struct FolderOut {
+            entries: Vec<(String, Entry)>,
+            fresh: Vec<CacheLine>,
+            hashed: u64,
+            empty: u64,
+            offline: bool,
+            dir: PathBuf,
+            remembered: u64,
+            total: u64,
+        }
+
+        let run_folder = |job: &FolderJob,
+                          cache: &HashMap<String, (u64, u64, String)>,
+                          cache_keys: &[(String, &String, &(u64, u64, String))]| {
+            let mut out = FolderOut {
+                entries: Vec::new(),
+                fresh: Vec::new(),
+                hashed: 0,
+                empty: 0,
+                offline: false,
+                dir: job.dir.clone(),
+                remembered: 0,
+                total: 0,
+            };
+            if !dir_is_reachable(&job.dir) {
                 // Not reachable (on another PC, or this is the cloud server): its files
                 // stay counted by hash from the digest cache, and their cache lines stay.
-                // String-prefix checks on precomputed keys: a PathBuf + `path_key` per
-                // cache entry per unreachable folder was the slow part.
-                let dir_key = path_key(&dir);
-                let nested_keys: Vec<String> = nested.iter().map(|n| path_key(n)).collect();
-                let mut remembered = 0u64;
-                for (p, (s, m, h)) in &cache {
+                out.offline = true;
+                let prefix = job.prefix.as_str();
+                let lo = cache_keys.partition_point(|(k, _, _)| k.as_str() < prefix);
+                let hi = cache_keys.partition_point(|(k, _, _)| !k.starts_with(prefix));
+                for (key, p, (s, m, h)) in cache_keys[lo..hi].iter() {
                     if *s == 0 || h == EMPTY_SHA256 {
                         continue;
                     }
-                    let key = path_key(Path::new(p.as_str()));
-                    if !key_inside(&key, &dir_key)
-                        || nested_keys.iter().any(|n| key_inside(&key, n))
-                    {
+                    if job.nested_keys.iter().any(|n| key_inside(key, n)) {
                         continue;
                     }
-                    fresh.push(CacheLine {
-                        p: p.clone(),
+                    out.fresh.push(CacheLine {
+                        p: p.to_string(),
                         s: *s,
                         m: *m,
-                        h: h.clone(),
+                        h: h.to_string(),
                     });
-                    let path = PathBuf::from(p);
+                    let path = PathBuf::from(*p);
                     let ours = is_ours(&path, h);
-                    map.entry(h.clone()).or_default().push(Entry {
-                        platform,
-                        label,
-                        path,
-                        ours,
-                        source,
-                        added: *m,
-                        group: group.clone(),
-                        offline: true,
-                    });
-                    self.indexed_files.fetch_add(1, Ordering::Relaxed);
-                    remembered += 1;
+                    out.entries.push((
+                        h.clone(),
+                        Entry {
+                            platform: job.platform,
+                            label: job.label,
+                            path,
+                            ours,
+                            source: job.source,
+                            added: *m,
+                            group: job.group.clone(),
+                            offline: true,
+                        },
+                    ));
+                    out.remembered += 1;
+                    out.total += 1;
                 }
-                eprintln!(
-                    "[dataset] {} is not reachable: {remembered} remembered files stay counted (never moved or removed)",
-                    dir.display()
-                );
-                continue;
+                return out;
             }
-            for path in walk_files(&dir, &nested) {
+            for path in walk_files(&job.dir, &job.nested) {
                 let Ok(meta) = std::fs::metadata(&path) else {
                     continue;
                 };
                 let size = meta.len();
                 if size == 0 {
-                    empty += 1;
+                    out.empty += 1;
                     continue;
                 }
                 let mtime = unix_secs(meta.modified().ok());
@@ -1041,35 +1103,103 @@ impl Dataset {
                     Some((s, m, h)) if *s == size && *m == mtime => h.clone(),
                     _ => match sha256_file(&path) {
                         Some(h) => {
-                            hashed += 1;
+                            out.hashed += 1;
                             h
                         }
                         None => continue,
                     },
                 };
-                fresh.push(CacheLine {
+                out.fresh.push(CacheLine {
                     p: key,
                     s: size,
                     m: mtime,
                     h: sha.clone(),
                 });
                 let ours = is_ours(&path, &sha);
-                map.entry(sha).or_default().push(Entry {
-                    platform,
-                    label,
-                    path,
-                    ours,
-                    source,
-                    added,
-                    group: group.clone(),
-                    offline: false,
-                });
-                let n = self.indexed_files.fetch_add(1, Ordering::Relaxed) + 1;
-                if n % 20_000 == 0 {
-                    eprintln!("[dataset] indexing: {n} files ({hashed} hashed)");
+                out.entries.push((
+                    sha,
+                    Entry {
+                        platform: job.platform,
+                        label: job.label,
+                        path,
+                        ours,
+                        source: job.source,
+                        added,
+                        group: job.group.clone(),
+                        offline: false,
+                    },
+                ));
+                out.total += 1;
+            }
+            out
+        };
+
+        let collected: std::sync::Mutex<Vec<(usize, FolderOut)>> =
+            std::sync::Mutex::new(Vec::new());
+        if !jobs.is_empty() {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(jobs.len())
+                .clamp(1, 4);
+            let jobs_ref = &jobs;
+            let cache_ref = &cache;
+            let cache_keys_ref = &cache_keys;
+            let collected_ref = &collected;
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(|| {
+                        let mut local: Vec<(usize, FolderOut)> = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(job) = jobs_ref.get(i) else {
+                                break;
+                            };
+                            local.push((i, run_folder(job, cache_ref, cache_keys_ref)));
+                        }
+                        if let Ok(mut guard) = collected_ref.lock() {
+                            guard.extend(local);
+                        }
+                    });
                 }
+            });
+        }
+        let mut outputs: Vec<Option<FolderOut>> = (0..jobs.len()).map(|_| None).collect();
+        for (i, out) in collected.into_inner().unwrap_or_default() {
+            if let Some(slot) = outputs.get_mut(i) {
+                *slot = Some(out);
             }
         }
+
+        let mut map: HashMap<String, Vec<Entry>> = HashMap::new();
+        let mut hashed = 0u64;
+        let mut empty = 0u64;
+        let mut indexed_total = 0u64;
+        for out in outputs.into_iter().flatten() {
+            hashed += out.hashed;
+            empty += out.empty;
+            indexed_total += out.total;
+            fresh.extend(out.fresh);
+            for (sha, entry) in out.entries {
+                map.entry(sha).or_default().push(entry);
+            }
+            if out.offline {
+                eprintln!(
+                    "[dataset] {} is not reachable: {} remembered files stay counted (never moved or removed)",
+                    out.dir.display(),
+                    out.remembered
+                );
+            } else {
+                eprintln!(
+                    "[dataset] indexed {} files under {} ({} hashed)",
+                    out.total,
+                    out.dir.display(),
+                    out.hashed
+                );
+            }
+        }
+        self.indexed_files.store(indexed_total, Ordering::Relaxed);
         (map, fresh, hashed, empty)
     }
 
@@ -1681,6 +1811,27 @@ pub(crate) fn sha256_file(path: &Path) -> Option<String> {
         h.update(&buf[..n]);
     }
     Some(h.finalize().encode_hex_upper::<String>())
+}
+
+/// Is `dir` a reachable folder? A dead mapped drive / sleeping USB root can block
+/// the filesystem call for many seconds; probe it on a short-lived helper thread
+/// and treat no answer within 3 s as offline. A timed-out probe thread is detached
+/// (it unblocks whenever the OS gives up); it never holds anything the index needs.
+fn dir_is_reachable(dir: &Path) -> bool {
+    let d = dir.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("dataset-probe".into())
+        .spawn(move || {
+            let _ = tx.send(d.is_dir());
+        });
+    if spawned.is_err() {
+        return dir.is_dir();
+    }
+    matches!(
+        rx.recv_timeout(std::time::Duration::from_secs(3)),
+        Ok(true)
+    )
 }
 
 /// Regular files under `dir` (not following links), skipping our `.part` temp files.

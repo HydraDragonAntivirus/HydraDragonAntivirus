@@ -381,7 +381,29 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         yara_classes::apply();
     }
     if !standby && !args.archive {
-        startup_upkeep(&engine, &threat_intel);
+        // Upkeep (dedupe/relabel kept files, review queue sync, legacy sort) is
+        // housekeeping over the kept-files folder: it does not gate scanning or the
+        // dashboard, and on a large folder it delayed startup by many seconds. Run
+        // it on its own thread after the engine is ready, next to the firewall
+        // rule preload, instead of blocking the listener start.
+        let upkeep_started = std::time::Instant::now();
+        let upkeep_engine = Arc::clone(&engine);
+        let upkeep_ti = Arc::clone(&threat_intel);
+        let _ = std::thread::Builder::new()
+            .name("startup-upkeep".into())
+            .spawn(move || {
+                while !upkeep_engine.ready() {
+                    if upkeep_engine.load_failed() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                startup_upkeep(&upkeep_engine, &upkeep_ti);
+                eprintln!(
+                    "[upkeep] startup upkeep finished in {} ms",
+                    upkeep_started.elapsed().as_millis()
+                );
+            });
         let _ = std::thread::Builder::new()
             .name("firewall-rules-load".into())
             .spawn(|| {

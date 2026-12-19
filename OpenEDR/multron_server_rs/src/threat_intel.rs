@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -313,11 +313,45 @@ const KNOWN_VERDICTS: [&str; 4] = ["malicious", "suspicious", "clean", "possible
 
 /// Engine verdict counts of every record (`stats`), kept up to date by each change
 /// instead of walking the table on every dashboard refresh.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Counts {
     hashes: u64,
     sightings: u64,
     by_verdict: HashMap<String, u64>,
+}
+
+/// The TLSH similarity index (often >1M entries) loaded on first use instead of
+/// during `ThreatIntelStore::new`: scanning and the dashboard warmup do not need
+/// it before the server answers requests, and reading it blocked boot for tens of
+/// seconds. `Deref` keeps every existing `ti.similarity.foo()` call unchanged.
+pub struct LazySimilarity {
+    inner: OnceLock<crate::similarity::SimilarityIndex>,
+}
+
+impl LazySimilarity {
+    pub fn new() -> Self {
+        Self {
+            inner: OnceLock::new(),
+        }
+    }
+
+    pub fn get(&self) -> &crate::similarity::SimilarityIndex {
+        self.inner
+            .get_or_init(crate::similarity::SimilarityIndex::load)
+    }
+}
+
+impl Default for LazySimilarity {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::ops::Deref for LazySimilarity {
+    type Target = crate::similarity::SimilarityIndex;
+    fn deref(&self) -> &Self::Target {
+        self.get()
+    }
 }
 
 impl Counts {
@@ -340,8 +374,9 @@ pub struct ThreatIntelStore {
     takeover_synced: Arc<Mutex<bool>>,
     /// Human analysis queue and verdicts (override the engine verdict).
     pub reviews: HumanReviewStore,
-    /// TLSH index of analysed files (smart whitelist, similar files).
-    pub similarity: crate::similarity::SimilarityIndex,
+    /// TLSH index of analysed files (smart whitelist, similar files). Loaded lazily
+    /// on first access (derefs to `SimilarityIndex`).
+    pub similarity: LazySimilarity,
     /// Supervised similarity hashing: learned hash mappings + labelled bucket index
     /// (`similarity_hash/` next to the executable). No-op until a model is trained.
     pub similarity_hash: Arc<crate::supervised_similarity::SimilarityStore>,
@@ -359,15 +394,14 @@ impl ThreatIntelStore {
         if !archive {
             migrate_jsonl(&db, &target_path);
         }
-        // A standby must not write: the running server fills these after the hand-over.
-        if !crate::config::is_standby() {
-            fill_stale_columns(&db);
-        }
-        let counts = Arc::new(Mutex::new(Counts::default()));
-        // Filling the stale columns (a walk over every row) and the first recount
-        // (a GROUP BY over every row) take tens of seconds on a large database;
-        // neither blocks a verdict, so they run on a background thread while the
-        // server starts. Counts read as empty until it finishes.
+        // Stats snapshot from the last clean shutdown: valid while the database's
+        // highest seq is the one it was taken at. Anything written since (or a
+        // missing/invalid snapshot) falls back to the background recount.
+        let snapshot = load_counts_snapshot(&db);
+        let snapshot_valid = snapshot.is_some();
+        let counts = Arc::new(Mutex::new(snapshot.unwrap_or_default()));
+        // A standby must not write: the running server fills the stale columns and
+        // builds the missing indexes after the hand-over.
         let warm_db = Arc::clone(&db);
         let warm_counts = Arc::clone(&counts);
         let warm_standby = crate::config::is_standby();
@@ -376,9 +410,29 @@ impl ThreatIntelStore {
             .name("telemetry-warm".into())
             .spawn(move || {
                 if !warm_standby {
+                    // `insights_counts` (covering the recount GROUP BY) and
+                    // `insights_stale` (partial index for stale_rows). On an existing
+                    // multi-million-row DB these were missing: FAST_INDEXES was only
+                    // created for a brand-new database, so fill_stale_columns did a
+                    // full table scan per 5000-row batch and recount a full scan.
+                    // Creating them once here (background, after ready) turns both
+                    // into index scans.
+                    let t = std::time::Instant::now();
+                    warm_db.ensure_indexes();
+                    eprintln!(
+                        "[telemetry] indexes ready in {:.1} s",
+                        t.elapsed().as_secs_f64()
+                    );
                     fill_stale_columns(&warm_db);
                 }
-                *warm_counts.lock().unwrap() = recount(&warm_db);
+                let still_valid = snapshot_valid && snapshot_seq_matches(&warm_db);
+                if !still_valid {
+                    let c = recount(&warm_db);
+                    if !warm_standby {
+                        save_counts_snapshot(&warm_db, &c);
+                    }
+                    *warm_counts.lock().unwrap() = c;
+                }
                 eprintln!(
                     "[telemetry] {} hashes in {} ({:.1} s)",
                     warm_counts.lock().unwrap().hashes,
@@ -405,7 +459,7 @@ impl ThreatIntelStore {
             db,
             takeover_synced,
             reviews,
-            similarity: crate::similarity::SimilarityIndex::load(),
+            similarity: LazySimilarity::new(),
             similarity_hash: crate::supervised_similarity::SimilarityStore::load_default(),
         })
     }
@@ -1673,6 +1727,30 @@ fn fill_stale_columns(db: &crate::insight_db::InsightDb) {
     if n > 0 {
         eprintln!("[telemetry] filled the query columns of {n} records");
     }
+}
+
+/// True when the DB's highest seq is still the one the stored snapshot was taken at.
+fn snapshot_seq_matches(db: &crate::insight_db::InsightDb) -> bool {
+    let Some(seq) = db.meta("counts_seq").and_then(|s| s.parse::<i64>().ok()) else {
+        return false;
+    };
+    db.max_seq().ok() == Some(seq)
+}
+
+/// Loads the Counts snapshot saved by the last recount, if it is still current.
+fn load_counts_snapshot(db: &crate::insight_db::InsightDb) -> Option<Counts> {
+    if !snapshot_seq_matches(db) {
+        return None;
+    }
+    serde_json::from_str::<Counts>(&db.meta("counts_json")?).ok()
+}
+
+/// Stores the Counts snapshot together with the DB seq it was computed at.
+fn save_counts_snapshot(db: &crate::insight_db::InsightDb, c: &Counts) {
+    let Ok(seq) = db.max_seq() else { return };
+    let Ok(json) = serde_json::to_string(c) else { return };
+    let _ = db.set_meta("counts_json", &json);
+    let _ = db.set_meta("counts_seq", &seq.to_string());
 }
 
 /// Engine verdict counts of every record, from SQLite.

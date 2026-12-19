@@ -4631,25 +4631,31 @@ fn atomfilter_cache_path(db: &Path) -> Option<std::path::PathBuf> {
     Some(db.with_file_name(file))
 }
 
-/// SHA-256 over every database file (path, size, mtime, in load order) and the
-/// matcher acceleration options. The running executable is NOT hashed on
-/// purpose: a server/rule rebuild must not invalidate the cache, or every
-/// update pays a full rebuild + rewrite (minutes on a slow disk). Builder or
-/// wire-format changes bump [`ATOMFILTER_CACHE_MAGIC`] instead.
+/// SHA-256 over every database file (path + content, in load order) and the
+/// matcher acceleration options. Content, not mtime: a freshclam rewrite or a
+/// backup/restore that touches mtimes without changing bytes used to invalidate
+/// the cache and pay a full 58s rebuild + 468MB rewrite for nothing. The running
+/// executable is NOT hashed on purpose: a server/rule rebuild must not invalidate
+/// the cache. Builder or wire-format changes bump [`ATOMFILTER_CACHE_MAGIC`].
 fn atomfilter_stamp(db: &Path, matcher: MatcherOptions) -> Option<[u8; 32]> {
     use sha2::{Digest, Sha256};
     fn add(h: &mut Sha256, file: &Path) -> io::Result<()> {
-        let meta = std::fs::metadata(file)?;
-        let mtime = meta
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
+        use std::io::Read;
         let name = file.to_string_lossy();
         h.update((name.len() as u64).to_le_bytes());
         h.update(name.as_bytes());
-        h.update(meta.len().to_le_bytes());
-        h.update(mtime.to_le_bytes());
+        let mut f = std::fs::File::open(file)?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut total: u64 = 0;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+            total += n as u64;
+        }
+        h.update(total.to_le_bytes());
         Ok(())
     }
     fn walk(h: &mut Sha256, path: &Path) -> io::Result<()> {
@@ -4715,6 +4721,11 @@ fn write_atomfilter_cache(file: &Path, stamp: &[u8; 32], db: &crate::atomfilter:
     if db.write_to(&mut blob).is_err() {
         return;
     }
+    rust_timing_log!(
+        "atomfilter_build :: cache serialised in {}ms ({} MB) — disk write runs in background",
+        t.elapsed().as_millis(),
+        blob.len() >> 20
+    );
     let file = file.to_path_buf();
     let stamp = *stamp;
     let file_disp = file.display().to_string();
