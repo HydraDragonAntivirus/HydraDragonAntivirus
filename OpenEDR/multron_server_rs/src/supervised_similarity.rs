@@ -34,8 +34,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use openedr_static::ml::similarity_features::{
-    extract_similarity_features, similarity_feature_names, SimilarityFeatureGroup,
-    SIMILARITY_FEATURE_COUNT,
+    SIMILARITY_FEATURE_COUNT, SimilarityFeatureGroup, extract_similarity_features,
+    similarity_feature_names,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -450,10 +450,7 @@ pub fn default_mapping_specs(bits: usize) -> Vec<MappingSpec> {
             MappingSpec {
                 name: group.name().to_string(),
                 description: description.to_string(),
-                feature_names: group
-                    .range()
-                    .map(|i| names[i].to_string())
-                    .collect(),
+                feature_names: group.range().map(|i| names[i].to_string()).collect(),
                 bits,
             }
         })
@@ -462,13 +459,12 @@ pub fn default_mapping_specs(bits: usize) -> Vec<MappingSpec> {
 
 /// Build mapping specs for selected group names (`structure`, `content`, `strings`,
 /// `api_url`, or `all`). Unknown names are an error.
-pub fn mapping_specs_for_groups(groups: &[String], bits: usize) -> Result<Vec<MappingSpec>, String> {
+pub fn mapping_specs_for_groups(
+    groups: &[String],
+    bits: usize,
+) -> Result<Vec<MappingSpec>, String> {
     let all = default_mapping_specs(bits);
-    if groups.is_empty()
-        || groups
-            .iter()
-            .any(|g| g.trim().eq_ignore_ascii_case("all"))
-    {
+    if groups.is_empty() || groups.iter().any(|g| g.trim().eq_ignore_ascii_case("all")) {
         return Ok(all);
     }
     let mut out = Vec::new();
@@ -632,11 +628,7 @@ fn mapping_pair_loss(
             let q = (p1 * p2 + (1.0 - p1) * (1.0 - p2)).clamp(EPS_Q, 1.0 - EPS_Q);
             logp += q.ln();
         }
-        let loss = if p.similar {
-            -logp
-        } else {
-            -log1mexp(logp)
-        };
+        let loss = if p.similar { -logp } else { -log1mexp(logp) };
         if loss.is_finite() {
             total += loss;
             used += 1;
@@ -822,7 +814,10 @@ pub fn train_similarity_model(
             ));
         }
         if spec.feature_names.is_empty() {
-            return Err(format!("similarity mapping {:?} has no features", spec.name));
+            return Err(format!(
+                "similarity mapping {:?} has no features",
+                spec.name
+            ));
         }
         let mut idx = Vec::with_capacity(spec.feature_names.len());
         let mut seen = HashSet::new();
@@ -880,10 +875,10 @@ pub fn train_similarity_model(
     };
     model.validate()?;
     model.refresh_model_id();
-    let initial_loss = summaries.iter().map(|s| s.initial_loss).sum::<f64>()
-        / summaries.len().max(1) as f64;
-    let final_loss = summaries.iter().map(|s| s.final_loss).sum::<f64>()
-        / summaries.len().max(1) as f64;
+    let initial_loss =
+        summaries.iter().map(|s| s.initial_loss).sum::<f64>() / summaries.len().max(1) as f64;
+    let final_loss =
+        summaries.iter().map(|s| s.final_loss).sum::<f64>() / summaries.len().max(1) as f64;
     Ok(SimilarityTrainingResult {
         model,
         pairs: pairs.len(),
@@ -1320,7 +1315,10 @@ impl SimilarityStore {
         SimilarityStoreStats {
             dir: self.dir.display().to_string(),
             has_model: model.is_some(),
-            model_id: model.as_ref().map(|m| m.model_id.clone()).unwrap_or_default(),
+            model_id: model
+                .as_ref()
+                .map(|m| m.model_id.clone())
+                .unwrap_or_default(),
             mappings,
             bits,
             entries: state.entries.len(),
@@ -1379,13 +1377,9 @@ impl SimilarityStore {
         let Some(label) = verdict_label(verdict) else {
             return Ok(None);
         };
-        self.record_with(
-            sha,
-            verdict_name(label),
-            threat_name,
-            size,
-            |model| model.hash_features(features),
-        )
+        self.record_with(sha, verdict_name(label), threat_name, size, |model| {
+            model.hash_features(features)
+        })
     }
 
     fn record_with<F>(
@@ -1440,7 +1434,10 @@ impl SimilarityStore {
         limit: usize,
     ) -> SimilarityLookupResult {
         let model = self.model();
-        let model_id = model.as_ref().map(|m| m.model_id.clone()).unwrap_or_default();
+        let model_id = model
+            .as_ref()
+            .map(|m| m.model_id.clone())
+            .unwrap_or_default();
         let exclude = exclude_sha.and_then(normalize_sha);
         let limit = if limit == 0 {
             SIMILARITY_LOOKUP_LIMIT
@@ -1871,16 +1868,8 @@ mod tests {
 
     #[test]
     fn hash_packs_bits_from_sign_of_linear_projection() {
-        let model = identity_model(
-            "structure",
-            &["pe_is_pe", "pe_is_64bit", "pe_is_dll"],
-            4,
-        );
-        let f = features64_with(&[
-            ("pe_is_pe", 2.0),
-            ("pe_is_64bit", -1.0),
-            ("pe_is_dll", 3.0),
-        ]);
+        let model = identity_model("structure", &["pe_is_pe", "pe_is_64bit", "pe_is_dll"], 4);
+        let f = features64_with(&[("pe_is_pe", 2.0), ("pe_is_64bit", -1.0), ("pe_is_dll", 3.0)]);
         // bits 0 and 2 set (positive), bit 1 clear (negative), bit 3 set (0 >= 0).
         let hashes = model.hash_feature_values(&f).unwrap();
         assert_eq!(hashes.get("structure").copied(), Some(0b1101));
@@ -2187,7 +2176,12 @@ mod tests {
             seed: 1234,
         };
         let trained = train_similarity_model(&features, &pairs, &cfg).unwrap();
-        assert!(trained.final_loss < trained.initial_loss * 0.5, "loss {} -> {}", trained.initial_loss, trained.final_loss);
+        assert!(
+            trained.final_loss < trained.initial_loss * 0.5,
+            "loss {} -> {}",
+            trained.initial_loss,
+            trained.final_loss
+        );
         let mut sim_ok = 0usize;
         let mut sim_total = 0usize;
         let mut dis_ok = 0usize;
@@ -2228,10 +2222,18 @@ mod tests {
         let dir = TempDir::new("store");
         let store = SimilarityStore::load(dir.path().to_path_buf());
         assert!(!store.has_model());
-        assert!(store
-            .record_features(&features_with(&[("content_size", 1.0)]), 1, &sha(1), "clean", None)
-            .unwrap()
-            .is_none());
+        assert!(
+            store
+                .record_features(
+                    &features_with(&[("content_size", 1.0)]),
+                    1,
+                    &sha(1),
+                    "clean",
+                    None
+                )
+                .unwrap()
+                .is_none()
+        );
         assert!(store.pre_detect(b"abc", &sha(1)).is_none());
 
         let model = size_bucket_model(-3.0);
@@ -2241,7 +2243,10 @@ mod tests {
         let q_low = features64_with(&[("content_size", 1.3)]);
         let q_high = features64_with(&[("content_size", 4.1)]);
         assert_eq!(
-            store.lookup_feature_values(&q_low, None, 10).unwrap().decision,
+            store
+                .lookup_feature_values(&q_low, None, 10)
+                .unwrap()
+                .decision,
             "unmatched"
         );
 
@@ -2442,16 +2447,31 @@ mod tests {
         // Same for the malicious bucket: 3 labelled samples are needed (the long
         // sample above is already the first one).
         store
-            .record_bytes(&vec![b'B'; 32], &sha(31), "malicious", Some("Trojan.Sim.Test"))
+            .record_bytes(
+                &vec![b'B'; 32],
+                &sha(31),
+                "malicious",
+                Some("Trojan.Sim.Test"),
+            )
             .unwrap()
             .unwrap();
         assert!(store.pre_detect(&vec![b'B'; 40], &sha(40)).is_none());
         store
-            .record_bytes(&vec![b'B'; 34], &sha(32), "malicious", Some("Trojan.Sim.Test"))
+            .record_bytes(
+                &vec![b'B'; 34],
+                &sha(32),
+                "malicious",
+                Some("Trojan.Sim.Test"),
+            )
             .unwrap()
             .unwrap();
         store
-            .record_bytes(&vec![b'B'; 36], &sha(33), "malicious", Some("Trojan.Sim.Test"))
+            .record_bytes(
+                &vec![b'B'; 36],
+                &sha(33),
+                "malicious",
+                Some("Trojan.Sim.Test"),
+            )
             .unwrap()
             .unwrap();
         let mal_hit = store.pre_detect(&vec![b'B'; 40], &sha(40)).unwrap();
@@ -2460,15 +2480,23 @@ mod tests {
         assert_eq!(mal_hit.matched, 4);
 
         // Non-binary verdicts are not indexed.
-        assert!(store
-            .record_bytes(b"zzz", &sha(11), "suspicious", None)
-            .unwrap()
-            .is_none());
-        assert!(store
-            .record_bytes(b"zzz", &sha(12), "possible_clean", None)
-            .unwrap()
-            .is_none());
-        assert!(store.record_bytes(b"zzz", "not-a-sha", "clean", None).is_err());
+        assert!(
+            store
+                .record_bytes(b"zzz", &sha(11), "suspicious", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .record_bytes(b"zzz", &sha(12), "possible_clean", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .record_bytes(b"zzz", "not-a-sha", "clean", None)
+                .is_err()
+        );
 
         // A clean sample in the malicious bucket makes it mixed -> hard region.
         store
@@ -2478,9 +2506,7 @@ mod tests {
 
         // Re-recording an identical entry does not append a line.
         let lines = store.stats().index_lines;
-        store
-            .record_bytes(short, &sha(10), "clean", None)
-            .unwrap();
+        store.record_bytes(short, &sha(10), "clean", None).unwrap();
         assert_eq!(store.stats().index_lines, lines);
 
         // Index survives a reload.
@@ -2500,10 +2526,7 @@ mod tests {
         model.mappings.push(HashMapping {
             name: "strings".into(),
             description: String::new(),
-            feature_names: vec![
-                "strings_ascii_count".into(),
-                "strings_utf16_count".into(),
-            ],
+            feature_names: vec!["strings_ascii_count".into(), "strings_utf16_count".into()],
             bits: 2,
             weights: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
             bias: vec![-3.0, -3.0],
@@ -2588,15 +2611,17 @@ mod tests {
             ("strings_ascii_count", 4.0),
             ("strings_utf16_count", 4.0),
         ]);
-        let r = store
-            .lookup_feature_values(&q_one_hit, None, 10)
-            .unwrap();
+        let r = store.lookup_feature_values(&q_one_hit, None, 10).unwrap();
         assert_eq!(r.decision, "hard");
         assert_eq!(r.malicious_buckets, 1);
         assert_eq!(r.clean_buckets, 0);
         assert_eq!(r.low_support_buckets, 0);
         assert_eq!(r.matches.len(), 3);
-        assert!(r.matches.iter().all(|m| m.mappings == vec!["size".to_string()]));
+        assert!(
+            r.matches
+                .iter()
+                .all(|m| m.mappings == vec!["size".to_string()])
+        );
         assert!(r.early_hit().is_none());
 
         // The two mappings disagree (clean vs malicious) -> hard region.
@@ -2605,9 +2630,7 @@ mod tests {
             ("strings_ascii_count", 4.0),
             ("strings_utf16_count", 1.0),
         ]);
-        let r = store
-            .lookup_feature_values(&q_disagree, None, 10)
-            .unwrap();
+        let r = store.lookup_feature_values(&q_disagree, None, 10).unwrap();
         assert_eq!(r.decision, "hard");
         assert_eq!(r.clean_buckets, 1);
         assert_eq!(r.malicious_buckets, 1);
