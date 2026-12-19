@@ -2712,7 +2712,11 @@ mod tests {
             }
             i += 1;
         }
-        assert!(hints.len() > 4_000, "need enough hints, got {}", hints.len());
+        assert!(
+            hints.len() > 4_000,
+            "need enough hints, got {}",
+            hints.len()
+        );
         assert!(hints.len() * (max_prefix - min_prefix + 1) > 16_384);
 
         let ranges = [(0usize, data.len())];
