@@ -500,10 +500,7 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/handoff/release", post(handle_handoff_release))
         .route("/api/keep-possible-clean", post(handle_keep_possible_clean))
         .route("/api/string-wl/rebuild", post(handle_string_wl_rebuild))
-        .route(
-            "/api/similarity/status",
-            get(handle_similarity_status),
-        )
+        .route("/api/similarity/status", get(handle_similarity_status))
         .route("/api/similarity/train", post(handle_similarity_train))
         .route("/api/similarity/lookup", post(handle_similarity_lookup))
         .route(
@@ -2235,10 +2232,10 @@ fn similarity_train_blocking(
     req: SimTrainReq,
 ) -> Result<serde_json::Value, String> {
     use openedr_static::ml::similarity_features::{
-        extract_similarity_features, SIMILARITY_FEATURE_COUNT,
+        SIMILARITY_FEATURE_COUNT, extract_similarity_features,
     };
     use supervised_similarity::{
-        verdict_label, verdict_name, FeaturePair, MappingSpec, SimilarityTrainConfig,
+        FeaturePair, MappingSpec, SimilarityTrainConfig, verdict_label, verdict_name,
     };
 
     let mut by_sha: std::collections::BTreeMap<String, SimSampleRow> =
@@ -2431,10 +2428,9 @@ async fn handle_similarity_train(
     let engine = Arc::clone(&app.engine);
     let ti = Arc::clone(&app.threat_intel);
     let store = Arc::clone(&app.threat_intel.similarity_hash);
-    let result = tokio::task::spawn_blocking(move || {
-        similarity_train_blocking(&store, &engine, &ti, req)
-    })
-    .await;
+    let result =
+        tokio::task::spawn_blocking(move || similarity_train_blocking(&store, &engine, &ti, req))
+            .await;
     match result {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => (

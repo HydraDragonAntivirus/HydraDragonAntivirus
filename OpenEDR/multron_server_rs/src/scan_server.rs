@@ -2094,12 +2094,10 @@ fn enqueue_post_scan_report(
                         _bytes,
                     } = job;
                     if let Some((verdict, threat)) = label.as_ref() {
-                        if let Err(e) = ti.similarity_hash.record_bytes(
-                            &data,
-                            &sha,
-                            verdict,
-                            threat.as_deref(),
-                        ) {
+                        if let Err(e) =
+                            ti.similarity_hash
+                                .record_bytes(&data, &sha, verdict, threat.as_deref())
+                        {
                             eprintln!("[similarity] index record failed for {sha}: {e}");
                         }
                     }
