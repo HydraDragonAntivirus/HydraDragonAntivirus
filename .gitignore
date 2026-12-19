@@ -28,9 +28,6 @@ OpenMalwareScannerPortable/multron_cache.jsonl
 # https://openpagerank.keywordseverywhere.com/top-10-million-domains
 hydradragon/website/top10milliondomains.csv
 
-# HydradragonAVPortablev2 release .gitignore
-OpenMalwareScannerPortable.7z
-
 # Filtered ClamAV Windows Database Files
 clamav_database_windows/
 
@@ -46,21 +43,9 @@ clamav/
 # Unipacker
 unipacker/
 
-# Portable Release File
-HydraDragonAVPortable.7z
-
 # Pre Bloom Files
 allblooms/
 falsepositiveblooms/
-
-# DIE Rust Inspect
-die-rust-inspect/
-
-# Wiki
-tempwiki/
-
-# Portable Antivirus
-HydraDragonAVPortable/
 
 # hashes
 hashes/

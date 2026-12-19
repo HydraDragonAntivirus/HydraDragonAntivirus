@@ -9,9 +9,6 @@ updates:
   - package-ecosystem: "cargo"
     directories:
       - "**/*"
-    exclude-paths:
-      - "Owlyshield/owlyshield_predict-old/**"
-      - "hydradragonclamav_old/**"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
