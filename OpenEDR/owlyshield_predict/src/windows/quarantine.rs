@@ -216,19 +216,94 @@ pub fn incident_alert(key: &str, message: &str) {
     }
 }
 
-pub fn compute_sha256(src: &Path) -> Result<String, QuarantineError> {
-    let mut file = fs::File::open(src)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 8192];
-
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
+/// Enable the process privileges a scanner needs to touch files whose DACL or
+/// ownership denies the current user (e.g. a malware sample left owned by
+/// SYSTEM with restricted permissions, the case where plain `fs::read` /
+/// `remove_file` returned Access Denied). SeDebugPrivilege for terminating
+/// lockers, SeBackupPrivilege/SeRestorePrivilege for backup-intent read/delete,
+/// SeTakeOwnershipPrivilege for taking ownership. Missing privileges (a normal
+/// user) are ignored; the subsequent operation just fails as before.
+fn enable_file_privileges() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if !OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .as_bool()
+        {
+            return;
         }
-        hasher.update(&buffer[..read]);
+        for name in [
+            "SeDebugPrivilege",
+            "SeBackupPrivilege",
+            "SeRestorePrivilege",
+            "SeTakeOwnershipPrivilege",
+        ] {
+            let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut luid = LUID::default();
+            if !LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(wide.as_ptr()), &mut luid).as_bool() {
+                continue;
+            }
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let _ = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+        }
+        let _ = CloseHandle(token);
     }
+}
 
+/// FILE_FLAG_BACKUP_SEMANTICS: open with backup intent so SeBackupPrivilege
+/// bypasses a restrictive DACL on a malware sample left owned by SYSTEM.
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+/// Read a file, retrying once with the scanner privileges enabled and a
+/// backup-intent open when the normal read is denied.
+fn read_file_bytes(src: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(src) {
+        Ok(bytes) => Ok(bytes),
+        Err(first) => {
+            enable_file_privileges();
+            if let Ok(bytes) = fs::read(src) {
+                return Ok(bytes);
+            }
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(src)?;
+            let mut bytes = Vec::new();
+            f.read_to_end(&mut bytes)?;
+            if bytes.is_empty() && first.kind() != io::ErrorKind::NotFound {
+                // Keep the original error for an empty/permission-denied open: an
+                // empty file is a valid input, so only return Ok when the open
+                // actually produced bytes or the original metadata says size 0.
+                if fs::metadata(src).map(|m| m.len()).unwrap_or(0) > 0 {
+                    return Err(first);
+                }
+            }
+            Ok(bytes)
+        }
+    }
+}
+
+pub fn compute_sha256(src: &Path) -> Result<String, QuarantineError> {
+    let bytes = read_file_bytes(src)?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -260,7 +335,7 @@ pub fn quarantine_file(
     detection: &str,
     sha256: &str,
 ) -> Result<(), QuarantineError> {
-    let payload = fs::read(src)?;
+    let payload = read_file_bytes(src)?;
 
     let xored: Vec<u8> = payload.iter().map(|b| b ^ XOR_KEY).collect();
 
@@ -438,6 +513,14 @@ pub fn try_delete_file_now(path: &Path) -> std::io::Result<()> {
     }
 
     // Step 2: Try immediate removal
+    if std::fs::remove_file(&norm_path).is_ok() {
+        return Ok(());
+    }
+
+    // Step 2b: Access denied on a SYSTEM-owned / restrictive-DACL sample:
+    // enable the scanner privileges and retry (backup-intent delete works
+    // with SeBackupPrivilege/SeRestorePrivilege where plain DeleteFile fails).
+    enable_file_privileges();
     if std::fs::remove_file(&norm_path).is_ok() {
         return Ok(());
     }
@@ -790,6 +873,61 @@ pub extern "C" fn owlyshield_quarantine_restore(
         }
         Err(e) => {
             Logging::error(&format!("[Quarantine] Restore failed: {e}"));
+            -2
+        }
+    }
+}
+
+/// Manual quarantine from the GUI ("Quarantine File..." / drag-and-drop).
+/// Seals `path` into the quarantine store with `label` as the Detection column
+/// (empty → "Manual Quarantine") and neutralizes the original file with the
+/// same delete path automatic quarantine uses.
+/// Returns 0 on success, -1 bad arguments, -2 I/O/quarantine failure,
+/// -3 refused: protected Windows system file (System32/SysWOW64/explorer.exe),
+/// -4 the file is on the user's exclusion list.
+#[unsafe(no_mangle)]
+pub extern "C" fn owlyshield_quarantine_add(
+    path_ptr: *const u16,
+    path_len: u32,
+    label_ptr: *const u16,
+    label_len: u32,
+) -> i32 {
+    let Some(src) = utf16_path(path_ptr, path_len) else {
+        return -1;
+    };
+    if !src.is_file() {
+        Logging::warning(&format!(
+            "[Quarantine] Manual quarantine refused (not a file): {}",
+            src.display()
+        ));
+        return -2;
+    }
+    if let Some(reason) = crate::utils::protected_system_path_reason(&src) {
+        Logging::warning(&format!(
+            "[Quarantine] Manual quarantine refused for system file {}: {reason}",
+            src.display()
+        ));
+        return -3;
+    }
+    let label = utf16_str(label_ptr, label_len)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Manual Quarantine".to_string());
+    match quarantine_path(&src, &label) {
+        Ok(container) => {
+            Logging::warning(&format!(
+                "[Quarantine] Manually quarantined {} -> {} ({label})",
+                src.display(),
+                container.display()
+            ));
+            0
+        }
+        Err(QuarantineError::Excluded) => -4,
+        Err(e) => {
+            Logging::error(&format!(
+                "[Quarantine] Manual quarantine failed for {}: {e}",
+                src.display()
+            ));
             -2
         }
     }

@@ -229,9 +229,11 @@ var
   ShExecInfo: TShellExecuteInfoW;
   CmdLine: string;
   Buffer: array[0..4095] of AnsiChar;
-  BytesRead: DWORD;
+  BytesRead, Avail: DWORD;
   Output: string;
   hInst: PtrUInt;
+  Deadline: QWord;
+  TimedOut: Boolean;
 begin
   FSuccess := False;
   FExitCode := DWORD(-1);
@@ -294,20 +296,56 @@ begin
       StartInfo, ProcInfo) then
   begin
     CloseHandle(StdOutWrite);
+    // Old code called ReadFile in a blocking loop until the child closed
+    // stdout. When `edrsvc.exe stop` hung during shutdown (logs ended with no
+    // completion line) the thread never returned, FBusy stayed True and every
+    // service menu item stayed greyed out until reboot. Poll the pipe with a
+    // 30 s deadline and kill the helper if it does not finish.
+    TimedOut := False;
+    Deadline := GetTickCount64 + 30000;
     repeat
-      if ReadFile(StdOutRead, Buffer, SizeOf(Buffer) - 1, BytesRead, nil)
-         and (BytesRead > 0) then
+      Avail := 0;
+      if PeekNamedPipe(StdOutRead, nil, 0, nil, @Avail, nil) and (Avail > 0) then
       begin
-        Buffer[BytesRead] := #0;
-        Output := Output + string(Buffer);
-      end
-      else
+        BytesRead := 0;
+        if ReadFile(StdOutRead, Buffer, SizeOf(Buffer) - 1, BytesRead, nil)
+           and (BytesRead > 0) then
+        begin
+          Buffer[BytesRead] := #0;
+          Output := Output + string(Buffer);
+        end;
+      end;
+      if WaitForSingleObject(ProcInfo.hProcess, 50) = WAIT_OBJECT_0 then
         Break;
+      if GetTickCount64 > Deadline then
+      begin
+        TimedOut := True;
+        TerminateProcess(ProcInfo.hProcess, 1);
+        WaitForSingleObject(ProcInfo.hProcess, 2000);
+        Break;
+      end;
+    until False;
+    // Drain whatever the helper wrote before exiting.
+    repeat
+      Avail := 0;
+      if not PeekNamedPipe(StdOutRead, nil, 0, nil, @Avail, nil) or (Avail = 0) then
+        Break;
+      BytesRead := 0;
+      if not ReadFile(StdOutRead, Buffer, SizeOf(Buffer) - 1, BytesRead, nil) or (BytesRead = 0) then
+        Break;
+      Buffer[BytesRead] := #0;
+      Output := Output + string(Buffer);
     until False;
 
-    WaitForSingleObject(ProcInfo.hProcess, 30000);
     GetExitCodeProcess(ProcInfo.hProcess, FExitCode);
-    FSuccess := FExitCode = 0;
+    if TimedOut then
+    begin
+      FSuccess := False;
+      FExitCode := DWORD(-2);
+      Output := Output + LineEnding + 'Operation timed out after 30 seconds and was aborted.';
+    end
+    else
+      FSuccess := FExitCode = 0;
 
     CloseHandle(ProcInfo.hProcess);
     CloseHandle(ProcInfo.hThread);

@@ -17,7 +17,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Menus, LCLIntf,
   Windows, fpjson, jsonparser,
-  USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UUpdate;
+  USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UScan, UHub, UUpdate;
 
 type
 
@@ -44,7 +44,9 @@ type
     MenuZeroTrust: TMenuItem;
     MenuEnableCloudToggle: TMenuItem;
     MenuCloudFirstToggle: TMenuItem;
+    MenuOpenHub: TMenuItem;
     MenuQuarantine: TMenuItem;
+    MenuScanner: TMenuItem;
     MenuReputation: TMenuItem;
     MenuCheckUpdates: TMenuItem;
     MenuAddBypassHost: TMenuItem;
@@ -58,14 +60,19 @@ type
     procedure MenuStartClick(Sender: TObject);
     procedure MenuStopClick(Sender: TObject);
     procedure MenuUninstallClick(Sender: TObject);
+    procedure MenuAllowUnloadClick(Sender: TObject);
     procedure MenuPauseResumeClick(Sender: TObject);
     procedure MenuMitmToggleClick(Sender: TObject);
     procedure MenuCloudWaitToggleClick(Sender: TObject);
     procedure MenuZeroTrustClick(Sender: TObject);
     procedure MenuEnableCloudToggleClick(Sender: TObject);
     procedure MenuCloudFirstToggleClick(Sender: TObject);
+    procedure MenuOpenHubClick(Sender: TObject);
+    procedure HubFormClosed(Sender: TObject; var CloseAction: TCloseAction);
     procedure MenuQuarantineClick(Sender: TObject);
     procedure QuarFormClosed(Sender: TObject; var CloseAction: TCloseAction);
+    procedure MenuScannerClick(Sender: TObject);
+    procedure ScanFormClosed(Sender: TObject; var CloseAction: TCloseAction);
     procedure MenuReputationClick(Sender: TObject);
     procedure RepFormClosed(Sender: TObject; var CloseAction: TCloseAction);
     procedure MenuCheckUpdatesClick(Sender: TObject);
@@ -87,7 +94,9 @@ type
     FZeroTrustEnabled: Boolean;
     FEnableCloudEnabled: Boolean;
     FCloudFirstEnabled: Boolean;
+    FHubForm: THubForm;
     FQuarForm: TQuarForm;
+    FScanForm: TScanForm;
     FRepForm: TRepForm;
     FBehaviorLogs: TStringList;
     FMLPredictions: TStringList;
@@ -129,6 +138,7 @@ type
       const Detections: TDetInfoArray);
     procedure OnHipMessage(Sender: TObject; const AKind, AText: string);
     procedure RefreshStatus(AShowChangeAlert: Boolean);
+    procedure UpdateHubStatus(AState: TSvcState);
     procedure UpdateMenuEnabled(AState: TSvcState);
     procedure LoadStateIcon(const AFileNameNoExt: string);
     procedure LoadAgentIcon;
@@ -169,6 +179,13 @@ begin
   RefreshStatus(False);
   Timer1.Interval := 4000;
   Timer1.Enabled := True;
+
+  // Unified dashboard entry: one window that shows status and opens the
+  // Scanner / Quarantine / File Reputation tools and protection toggles.
+  MenuOpenHub := TMenuItem.Create(Self);
+  MenuOpenHub.Caption := 'Open HydraDragon Dashboard...';
+  MenuOpenHub.OnClick := @MenuOpenHubClick;
+  PopupMenu1.Items.Insert(0, MenuOpenHub);
 
   // Pause/Resume Protection toggle (writes HKLM\SOFTWARE\Owlyshield!
   // PROTECTION_PAUSED; the agent picks it up within ~2 seconds).
@@ -227,11 +244,18 @@ begin
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuCloudFirstToggle) + 1,
     MenuQuarantine);
 
+  // On-demand Scanner screen (files / registry targets).
+  MenuScanner := TMenuItem.Create(Self);
+  MenuScanner.Caption := 'Scanner...';
+  MenuScanner.OnClick := @MenuScannerClick;
+  PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuQuarantine) + 1,
+    MenuScanner);
+
   // File reputation screen (cloud verdicts, display only).
   MenuReputation := TMenuItem.Create(Self);
-  MenuReputation.Caption := 'Scanner...';
+  MenuReputation.Caption := 'File Reputation...';
   MenuReputation.OnClick := @MenuReputationClick;
-  PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuQuarantine) + 1,
+  PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuScanner) + 1,
     MenuReputation);
 
   // Updates: update.msi of the latest GitHub release (UUpdate). Checked
@@ -268,6 +292,15 @@ begin
   PopupMenu1.Items.Insert(PopupMenu1.Items.IndexOf(MenuWebConsole) + 1,
     MenuPairConsole);
 
+  // Self-Protection was declared in unit1.lfm as a permanently disabled
+  // placeholder. Make it clickable and explain how kernel self-protection
+  // works instead of showing a dead greyed-out row.
+  if MenuAllowUnload <> nil then
+  begin
+    MenuAllowUnload.Enabled := True;
+    MenuAllowUnload.OnClick := @MenuAllowUnloadClick;
+  end;
+
   FBehaviorLogs := TStringList.Create;
   FMLPredictions := TStringList.Create;
   FRecentAlerts := TStringList.Create;
@@ -279,6 +312,12 @@ end;
 procedure TForm1.FormDestroy(Sender: TObject);
 begin
   // An update check still running must not call back into this freed form.
+  if FHubForm <> nil then
+  begin
+    FHubForm.OnClose := nil;
+    FHubForm.Free;
+    FHubForm := nil;
+  end;
   if FUpdateTimer <> nil then
     FUpdateTimer.Enabled := False;
   DetachUpdateCallbacks;
@@ -454,6 +493,28 @@ begin
   end;
 
   UpdateMenuEnabled(NewState);
+  UpdateHubStatus(NewState);
+end;
+
+procedure TForm1.UpdateHubStatus(AState: TSvcState);
+var
+  sProt, sMitm, sCloud: string;
+begin
+  if FHubForm = nil then
+    Exit;
+  if ReadProtectionPaused then
+    sProt := 'PAUSED'
+  else
+    sProt := 'Active';
+  if FMitmEnabled then
+    sMitm := 'ENABLED'
+  else
+    sMitm := 'Disabled';
+  if FCloudWaitEnabled then
+    sCloud := 'ENABLED'
+  else
+    sCloud := 'Disabled';
+  FHubForm.SetStatus(SvcStateToStr(AState), sProt, sMitm, sCloud);
 end;
 
 procedure TForm1.Timer1Timer(Sender: TObject);
@@ -1474,6 +1535,49 @@ begin
   WriteCloudFirstEnabled(not ReadCloudFirstEnabled);
 end;
 
+procedure TForm1.MenuOpenHubClick(Sender: TObject);
+begin
+  if FHubForm = nil then
+  begin
+    FHubForm := THubForm.Create(Application);
+    FHubForm.OnClose := @HubFormClosed;
+    FHubForm.OnOpenScanner := @MenuScannerClick;
+    FHubForm.OnOpenQuarantine := @MenuQuarantineClick;
+    FHubForm.OnOpenReputation := @MenuReputationClick;
+    FHubForm.OnCheckUpdates := @MenuCheckUpdatesClick;
+    FHubForm.OnTogglePause := @MenuPauseResumeClick;
+    FHubForm.OnToggleMitm := @MenuMitmToggleClick;
+    FHubForm.OnToggleCloudWait := @MenuCloudWaitToggleClick;
+    FHubForm.OnOpenWebConsole := @MenuWebConsoleClick;
+  end;
+  FHubForm.Show;
+  FHubForm.BringToFront;
+  UpdateHubStatus(FLastState);
+end;
+
+procedure TForm1.HubFormClosed(Sender: TObject; var CloseAction: TCloseAction);
+begin
+  CloseAction := caFree;
+  FHubForm := nil;
+end;
+
+procedure TForm1.MenuScannerClick(Sender: TObject);
+begin
+  if FScanForm = nil then
+  begin
+    FScanForm := TScanForm.Create(Application);
+    FScanForm.OnClose := @ScanFormClosed;
+  end;
+  FScanForm.Show;
+  FScanForm.BringToFront;
+end;
+
+procedure TForm1.ScanFormClosed(Sender: TObject; var CloseAction: TCloseAction);
+begin
+  CloseAction := caFree;
+  FScanForm := nil;
+end;
+
 procedure TForm1.MenuQuarantineClick(Sender: TObject);
 begin
   if FQuarForm = nil then
@@ -1659,6 +1763,18 @@ begin
   end;
 
   RefreshStatus(False);
+end;
+
+procedure TForm1.MenuAllowUnloadClick(Sender: TObject);
+begin
+  MessageDlg('Self-Protection (Allow Unload)',
+    'Kernel self-protection is enforced by the HydraDragon EDR driver ' +
+    '(edrdrv) and cannot be switched off from this menu while the service ' +
+    'is running.' + LineEnding + LineEnding +
+    'To unload the agent: use Uninstall Service (administrator/UAC) and ' +
+    'restart Windows when the driver is still loaded. Protection can be ' +
+    'paused temporarily with "Pause Protection" without unloading the driver.',
+    mtInformation, [mbOK], 0);
 end;
 
 procedure TForm1.MenuStartClick(Sender: TObject);

@@ -125,7 +125,7 @@ begin
   BtnUpdates.Tag := 4;
   BtnWeb := MakeNavButton(SidePnl, 'Web Console...', 16, 180, 188, nil);
   BtnWeb.OnClick := @Forward;
-  BtnWeb.Tag = 5;
+  BtnWeb.Tag := 5;
 
   // Status cards on the right.
   CardPnl := TPanel.Create(Self);

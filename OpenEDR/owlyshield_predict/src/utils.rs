@@ -60,7 +60,64 @@ fn is_own_companion_process(pid: u32) -> bool {
     }
 }
 
-pub fn protected_process_reason(pid: u32, _fallback_path: Option<&Path>) -> Option<String> {
+/// Core Windows processes an antivirus must never terminate or quarantine by
+/// itself: terminating them breaks the user's desktop/session (the reported
+/// explorer.exe MLE_PSW_STEALER false positive kept closing File Explorer) and
+/// a heuristic verdict on one of them is always a false positive.
+pub fn protected_system_path_reason(path: &Path) -> Option<String> {
+    let norm = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let base = norm.rsplit('\\').next().unwrap_or("");
+    let in_windows = norm.starts_with(r"c:\windows\\") || norm.starts_with(r"\\?\c:\windows\\")
+        || norm.contains("\\windows\\");
+    if !in_windows {
+        return None;
+    }
+    // Shell / session / security processes: never ours to kill from a
+    // behavioral verdict, even when they read a browser profile (explorer
+    // thumbnailers, backup agents, etc.).
+    const ALWAYS: &[&str] = &[
+        "explorer.exe",
+        "winlogon.exe",
+        "userinit.exe",
+        "lsass.exe",
+        "services.exe",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "svchost.exe",
+        "dwm.exe",
+        "logonui.exe",
+        "consent.exe",
+    ];
+    if ALWAYS.contains(&base) {
+        return Some(format!("protected Windows system process ({base})"));
+    }
+    let in_system_dir = norm.contains("\\windows\\system32\\")
+        || norm.contains("\\windows\\syswow64\\")
+        || norm.contains("\\windows\\winsxs\\");
+    const SYSTEM_DIR: &[&str] = &[
+        "taskhostw.exe",
+        "sihost.exe",
+        "searchhost.exe",
+        "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe",
+        "runtimebroker.exe",
+        "ctfmon.exe",
+        "spoolsv.exe",
+        "audiodg.exe",
+        "fontdrvhost.exe",
+        "securityhealthservice.exe",
+        "msmpeng.exe",
+        "msiexec.exe",
+        "wuauclt.exe",
+    ];
+    if in_system_dir && SYSTEM_DIR.contains(&base) {
+        return Some(format!("protected Windows system process ({base})"));
+    }
+    None
+}
+
+pub fn protected_process_reason(pid: u32, fallback_path: Option<&Path>) -> Option<String> {
     if pid == 0 {
         return Some("PID 0 is not a terminable user process".to_string());
     }
@@ -75,6 +132,15 @@ pub fn protected_process_reason(pid: u32, _fallback_path: Option<&Path>) -> Opti
 
     if is_own_companion_process(pid) {
         return Some("Process is a trusted EDR companion (same install directory)".to_string());
+    }
+
+    let img = fallback_path
+        .map(PathBuf::from)
+        .or_else(|| process_image_path(pid));
+    if let Some(img) = img {
+        if let Some(reason) = protected_system_path_reason(&img) {
+            return Some(reason);
+        }
     }
 
     None

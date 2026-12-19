@@ -87,6 +87,20 @@ object QuarForm: TQuarForm
       ParentColor = False
       ParentFont = False
     end
+    object DropHintLbl: TLabel
+      Left = 430
+      Height = 16
+      Top = 11
+      Width = 470
+      Anchors = [akTop, akRight]
+      Caption = 'Drag and drop files here to quarantine'
+      Font.Color = 6839366
+      Font.Height = -10
+      Font.Name = 'Segoe UI'
+      ParentColor = False
+      ParentFont = False
+      Alignment = taRightJustify
+    end
     object ItemsView: TListView
       Left = 20
       Height = 176
@@ -171,6 +185,17 @@ object QuarForm: TQuarForm
       ParentFont = False
       TabOrder = 2
       OnClick = DeleteBtnClick
+    end
+    object AddBtn: TButton
+      Left = 404
+      Height = 30
+      Top = 8
+      Width = 150
+      Caption = 'Quarantine File...'
+      Font.Name = 'Segoe UI'
+      ParentFont = False
+      TabOrder = 3
+      OnClick = AddBtnClick
     end
   end
   object ExclusionsSurface: TPanel

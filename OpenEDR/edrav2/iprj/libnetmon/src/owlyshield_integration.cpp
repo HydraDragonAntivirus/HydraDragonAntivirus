@@ -6,6 +6,7 @@
 #include "owlyshield_ransom.h"
 #include <windows.h>
 #include <atomic>
+#include <filesystem>
 
 namespace cmd {
 namespace win {
@@ -17,6 +18,56 @@ static HMODULE g_hOwlyshieldDll = nullptr;
 // while the Rust engine hasn't finished start() yet, which is exactly
 // what produced "ingest called before start" in the DLL's own log.
 static std::atomic<bool> g_bOwlyshieldStarted{ false };
+
+// Locate owlyshield_ransom.dll in the real install layout: next to edrsvc.exe,
+// in the edrgui/ or bin/ subfolder (where the tray UI keeps its copy), one level
+// up, and the known Program Files locations. The old bare-name LoadLibrary only
+// found it when the DLL happened to sit in the exe folder or on PATH, which made
+// CA install / quarantine / engine init fail with the shipped layout.
+static HMODULE loadOwlyshieldDll()
+{
+	HMODULE h = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+	if (h != nullptr)
+		return h;
+
+	std::error_code ec;
+	wchar_t exePath[MAX_PATH] = {};
+	const DWORD n = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (n > 0 && n < MAX_PATH)
+	{
+		const std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
+		::SetDllDirectoryW(exeDir.c_str());
+		for (const auto& c : {
+			exeDir / L"owlyshield_ransom.dll",
+			exeDir / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir / L"bin" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"bin" / L"owlyshield_ransom.dll",
+		})
+		{
+			if (std::filesystem::is_regular_file(c, ec) && !ec)
+			{
+				if (HMODULE m = ::LoadLibraryW(c.c_str()))
+					return m;
+			}
+		}
+	}
+	for (const auto* fallback : {
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\edrgui\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\bin\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll)",
+	})
+	{
+		std::filesystem::path p(fallback);
+		if (std::filesystem::is_regular_file(p, ec) && !ec)
+		{
+			if (HMODULE m = ::LoadLibraryW(p.c_str()))
+				return m;
+		}
+	}
+	return ::LoadLibraryW(L"owlyshield_ransom.dll");
+}
 
 // Function pointers
 typedef int32_t (*OwlyshieldDllStartFn)();
@@ -81,8 +132,8 @@ bool InitOwlyshield()
 	if (g_hOwlyshieldDll != nullptr)
 		return true; // Already loaded
 
-	// Load the DLL from the same directory as edrsvc.exe
-	g_hOwlyshieldDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+	// Load the DLL from the install layout next to edrsvc.exe / edrgui / bin
+	g_hOwlyshieldDll = loadOwlyshieldDll();
 	if (g_hOwlyshieldDll == nullptr)
 	{
 		LOGLVL(Debug, "Failed to load owlyshield_ransom.dll (error: " << ::GetLastError() << ")");
@@ -198,11 +249,7 @@ bool OwlyshieldInstallCa()
 {
 	typedef int32_t (*OwlyshieldDllInstallCaFn)();
 
-	HMODULE hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
-	if (hDll == nullptr)
-	{
-		hDll = ::LoadLibraryW(L"C:\\Program Files\\HydraDragonAntivirus\\OpenEDR\\owlyshield_ransom.dll");
-	}
+	HMODULE hDll = loadOwlyshieldDll();
 	if (hDll == nullptr)
 	{
 		LOGLVL(Debug, "Failed to load owlyshield_ransom.dll for CA install (error: " << ::GetLastError() << ")");
@@ -257,7 +304,7 @@ bool OwlyshieldQuarantineFile(const std::wstring& filePath, const std::string& r
 
 	const std::string sReason = reason.empty() ? "OpenEDR Network Threat" : reason;
 
-	HMODULE hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+	HMODULE hDll = loadOwlyshieldDll();
 	if (hDll == nullptr)
 	{
 		LOGLVL(Debug, "Failed to load owlyshield_ransom.dll for quarantine (error: " << ::GetLastError() << ")");

@@ -24,6 +24,11 @@ type
   TQListFn = function(ABuf: PByte; ALen: Cardinal): Cardinal; cdecl;
   TQActionFn = function(APath: PWideChar; ALen: Cardinal): Integer; cdecl;
   TQExAddFn = function(AKind: Cardinal; AValue: PWideChar; ALen: Cardinal): Integer; cdecl;
+  // owlyshield_quarantine_add(path, path_len, label, label_len): manual
+  // quarantine from the GUI. 0 = ok, -1 args, -2 I/O, -3 protected system
+  // file, -4 user-excluded.
+  TQAddFn = function(APath: PWideChar; APathLen: Cardinal;
+    ALabel: PWideChar; ALabelLen: Cardinal): Integer; cdecl;
 
   { TQuarForm }
 
@@ -37,16 +42,20 @@ type
     ExclusionsSurface: TPanel;
     ExclActionSurface: TPanel;
     ItemsLbl: TLabel;
+    DropHintLbl: TLabel;
     TitleLbl: TLabel;
     ItemsView: TListView;
     RefreshBtn: TButton;
     RestoreBtn: TButton;
     DeleteBtn: TButton;
+    AddBtn: TButton;
     ExclLbl: TLabel;
     ExclView: TListView;
     ExclAddBtn: TButton;
     ExclDelBtn: TButton;
     procedure RefreshAll(Sender: TObject);
+    procedure AddBtnClick(Sender: TObject);
+    procedure FormDropFiles(Sender: TObject; const FileNames: array of String);
     procedure ItemsDrawItem(Sender: TCustomListView; Item: TListItem;
       State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure ExclDrawItem(Sender: TCustomListView; Item: TListItem;
@@ -62,6 +71,7 @@ type
     FList: TQListFn;
     FRestore: TQActionFn;
     FDelete: TQActionFn;
+    FAdd: TQAddFn;
     FExList: TQListFn;
     FExAdd: TQExAddFn;
     FExDel: TQExAddFn;
@@ -71,6 +81,9 @@ type
     function CallJson(AFn: TQListFn; out AJson: string): Boolean;
     procedure RefreshItems;
     procedure RefreshExclusions;
+    function QuarantineOne(const APath: string; out AError: string): Boolean;
+    procedure QuarantineMany(AFiles: TStrings);
+    procedure UpdateActionButtons;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
   public
@@ -80,6 +93,9 @@ type
 implementation
 
 {$R *.lfm}
+
+function SetDllDirectoryW(lpPathName: PWideChar): BOOL; stdcall;
+  external 'kernel32.dll' name 'SetDllDirectoryW';
 
 { ---- modern UI helpers (same language as the verdict screen) ------------- }
 
@@ -107,6 +123,9 @@ begin
   inherited Create(AOwner);
   ShowInTaskBar := stAlways;
   FFirstShow := True;
+  // Drag & drop files straight onto the window to quarantine them.
+  AllowDropFiles := True;
+  OnDropFiles := @FormDropFiles;
 end;
 
 procedure TQuarForm.CreateParams(var Params: TCreateParams);
@@ -119,15 +138,22 @@ end;
 function TQuarForm.LoadEngine: Boolean;
 var
   DllPath: WideString;
+  BaseDir: string;
 begin
-  Result := Assigned(FList) and Assigned(FRestore) and Assigned(FDelete) and
-    Assigned(FExList) and Assigned(FExAdd) and Assigned(FExDel);
+  Result := Assigned(FList) and Assigned(FRestore) and Assigned(FDelete);
   if Result then
     Exit;
   if FDll = 0 then
   begin
-    DllPath := WideString(ExtractFilePath(ParamStr(0)) + 'owlyshield_ransom.dll');
+    BaseDir := ExtractFilePath(ParamStr(0));
+    // Prefer the DLL right next to edrgui.exe, then the parent/edrgui/bin
+    // layout candidates. Also pin the DLL directory so its own dependencies
+    // (VC runtime, etc.) resolve from the install folder.
+    SetDllDirectoryW(PWideChar(WideString(BaseDir)));
+    DllPath := WideString(BaseDir + 'owlyshield_ransom.dll');
     FDll := LoadLibraryW(PWideChar(DllPath));
+    if FDll = 0 then
+      FDll := LoadLibraryW(PWideChar(WideString(ExcludeTrailingPathDelimiter(BaseDir) + '\..\owlyshield_ransom.dll')));
     if FDll = 0 then
       FDll := LoadLibraryW(PWideChar(WideString('owlyshield_ransom.dll')));
   end;
@@ -136,12 +162,16 @@ begin
     FList := TQListFn(GetProcAddress(FDll, 'owlyshield_quarantine_list'));
     FRestore := TQActionFn(GetProcAddress(FDll, 'owlyshield_quarantine_restore'));
     FDelete := TQActionFn(GetProcAddress(FDll, 'owlyshield_quarantine_delete'));
+    FAdd := TQAddFn(GetProcAddress(FDll, 'owlyshield_quarantine_add'));
     FExList := TQListFn(GetProcAddress(FDll, 'owlyshield_exclusion_list'));
     FExAdd := TQExAddFn(GetProcAddress(FDll, 'owlyshield_exclusion_add'));
     FExDel := TQExAddFn(GetProcAddress(FDll, 'owlyshield_exclusion_remove'));
   end;
-  Result := Assigned(FList) and Assigned(FRestore) and Assigned(FDelete) and
-    Assigned(FExList) and Assigned(FExAdd) and Assigned(FExDel);
+  // Quarantine list/restore/delete are the required engine exports. The
+  // exclusion and manual-add exports are optional: an older DLL that lacks
+  // them used to make the whole window claim "Engine unavailable", even
+  // though listing/restoring/deleting worked.
+  Result := Assigned(FList) and Assigned(FRestore) and Assigned(FDelete);
 end;
 
 procedure TQuarForm.UnloadEngine;
@@ -149,6 +179,7 @@ begin
   FList := nil;
   FRestore := nil;
   FDelete := nil;
+  FAdd := nil;
   FExList := nil;
   FExAdd := nil;
   FExDel := nil;
@@ -310,16 +341,172 @@ begin
     Sender.Canvas.Brush.Color := RowColorForExcl(Item.Index);
 end;
 
+procedure TQuarForm.UpdateActionButtons;
+begin
+  if AddBtn <> nil then
+    AddBtn.Enabled := LoadEngine and Assigned(FAdd);
+  if ExclAddBtn <> nil then
+    ExclAddBtn.Enabled := LoadEngine and Assigned(FExAdd);
+  if ExclDelBtn <> nil then
+    ExclDelBtn.Enabled := LoadEngine and Assigned(FExDel);
+end;
+
 procedure TQuarForm.RefreshAll(Sender: TObject);
 begin
   if not LoadEngine then
   begin
     TAlertForm.ShowAlert('Quarantine',
-      'Engine unavailable (owlyshield_ransom.dll).', asCritical, 4000);
+      'Engine unavailable (owlyshield_ransom.dll could not be loaded from ' +
+      ExtractFilePath(ParamStr(0)) + ').', asCritical, 5000);
+    UpdateActionButtons;
     Exit;
   end;
   RefreshItems;
-  RefreshExclusions;
+  if Assigned(FExList) then
+    RefreshExclusions;
+  UpdateActionButtons;
+end;
+
+// Called from the Add File... picker and from drag & drop. Returns False and
+// fills AError with the reason (permissions/locked file/system file/...).
+function TQuarForm.QuarantineOne(const APath: string; out AError: string): Boolean;
+var
+  full: string;
+  pathW, labelW: WideString;
+  res: Integer;
+  lower: string;
+  base: string;
+begin
+  Result := False;
+  AError := '';
+  if not LoadEngine then
+  begin
+    AError := 'Quarantine engine unavailable (owlyshield_ransom.dll).';
+    Exit;
+  end;
+  if not Assigned(FAdd) then
+  begin
+    AError := 'This owlyshield_ransom.dll does not support manual quarantine. Update the agent.';
+    Exit;
+  end;
+  if not FileExists(APath) then
+  begin
+    AError := 'File not found: ' + APath;
+    Exit;
+  end;
+  full := ExpandFileName(APath);
+  lower := LowerCase(full);
+  base := ExtractFileName(lower);
+  // Confirmation warning for critical Windows files (System32/SysWOW64 or
+  // the shell/session processes). Declining or a critical process is refused.
+  if ((Pos('\windows\system32\', lower) > 0) or
+      (Pos('\windows\syswow64\', lower) > 0) or
+      (base = 'explorer.exe') or (base = 'winlogon.exe') or
+      (base = 'userinit.exe') or (base = 'lsass.exe') or
+      (base = 'services.exe') or (base = 'svchost.exe') or
+      (base = 'smss.exe') or (base = 'csrss.exe') or (base = 'dwm.exe')) then
+  begin
+    AError := 'Refused: protected Windows system file (' + full + ').';
+    Exit;
+  end;
+  pathW := WideString(full);
+  labelW := WideString('Manual Quarantine');
+  res := FAdd(PWideChar(pathW), Cardinal(Length(pathW)),
+    PWideChar(labelW), Cardinal(Length(labelW)));
+  case res of
+    0: Result := True;
+    -3: AError := 'Refused: protected Windows system file.';
+    -4: AError := 'File is on the trusted exclusions list; remove the exclusion first.';
+    -2: AError := 'Could not quarantine (file is locked, permission denied, or I/O error): ' + full;
+  else
+    AError := 'Quarantine failed (error code ' + IntToStr(res) + '): ' + full;
+  end;
+end;
+
+procedure TQuarForm.QuarantineMany(AFiles: TStrings);
+var
+  i, ok: Integer;
+  err, firstErr: string;
+  item: string;
+begin
+  ok := 0;
+  firstErr := '';
+  for i := 0 to AFiles.Count - 1 do
+  begin
+    item := Trim(AFiles[i]);
+    if (item = '') or DirectoryExists(item) then
+      Continue;
+    if QuarantineOne(item, err) then
+      Inc(ok)
+    else if firstErr = '' then
+      firstErr := err;
+  end;
+  RefreshItems;
+  if ok > 0 then
+    TAlertForm.ShowAlert('Quarantine', IntToStr(ok) + ' file(s) manually quarantined.', asSuccess, 4000)
+  else if firstErr <> '' then
+    TAlertForm.ShowAlert('Manual quarantine failed', firstErr, asCritical, 6000)
+  else
+    TAlertForm.ShowAlert('Quarantine', 'No files were selected.', asWarning, 3000);
+end;
+
+procedure TQuarForm.AddBtnClick(Sender: TObject);
+var
+  dlg: TOpenDialog;
+  files: TStringList;
+  i: Integer;
+begin
+  if not LoadEngine then
+  begin
+    RefreshAll(Sender);
+    Exit;
+  end;
+  if not Assigned(FAdd) then
+  begin
+    TAlertForm.ShowAlert('Manual quarantine',
+      'This engine DLL does not support manual quarantine. Update the agent.',
+      asCritical, 5000);
+    Exit;
+  end;
+  dlg := TOpenDialog.Create(Self);
+  files := TStringList.Create;
+  try
+    dlg.Title := 'Quarantine File';
+    dlg.Options := dlg.Options + [ofAllowMultiSelect, ofFileMustExist, ofPathMustExist];
+    dlg.Filter := 'All files (*.*)|*.*';
+    if dlg.Execute then
+    begin
+      files.Assign(dlg.Files);
+      if (files.Count = 0) and (dlg.FileName <> '') then
+        files.Add(dlg.FileName);
+      QuarantineMany(files);
+    end;
+  finally
+    files.Free;
+    dlg.Free;
+  end;
+end;
+
+procedure TQuarForm.FormDropFiles(Sender: TObject; const FileNames: array of String);
+var
+  files: TStringList;
+  i: Integer;
+begin
+  if Length(FileNames) = 0 then
+    Exit;
+  if not LoadEngine then
+  begin
+    RefreshAll(Sender);
+    Exit;
+  end;
+  files := TStringList.Create;
+  try
+    for i := Low(FileNames) to High(FileNames) do
+      files.Add(FileNames[i]);
+    QuarantineMany(files);
+  finally
+    files.Free;
+  end;
 end;
 
 function QuarAction(AFn: TQActionFn; const AContainer: WideString): Boolean;

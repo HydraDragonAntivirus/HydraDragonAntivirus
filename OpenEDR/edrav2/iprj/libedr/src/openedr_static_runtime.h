@@ -196,18 +196,32 @@ namespace cmd::openedr_static
 			{
 				exePath.resize(exeLength);
 				const auto exeDir = std::filesystem::path(exePath).parent_path();
-				for (const auto* dllName : { L"openedr_cloud.dll", L"openedr_static.dll" })
+				// The shipped layout keeps the static/cloud DLLs next to edrsvc.exe,
+				// in edrgui\ or bin\ (the UI/portable folders). Without the subfolder
+				// probes LoadLibrary failed with win32=126 (ERROR_MOD_NOT_FOUND) and
+				// file scanning stayed disabled.
+				for (const auto& dir : {
+					exeDir,
+					exeDir / L"edrgui",
+					exeDir / L"bin",
+					exeDir.parent_path(),
+					exeDir.parent_path() / L"edrgui",
+					exeDir.parent_path() / L"bin",
+				})
 				{
-					HMODULE module = tryPath((exeDir / dllName).wstring());
-					if (module)
+					for (const auto* dllName : { L"openedr_cloud.dll", L"openedr_static.dll" })
 					{
-						if (errorOut)
-							*errorOut = ERROR_SUCCESS;
-						wchar_t modulePath[MAX_PATH] = {};
-						DWORD length = ::GetModuleFileNameW(module, modulePath, MAX_PATH);
-						WriteLog("load", std::string(caller) + " loaded: " +
-							(length > 0 && length < MAX_PATH ? ToUtf8(modulePath) : "<path unavailable>"));
-						return module;
+						HMODULE module = tryPath((dir / dllName).wstring());
+						if (module)
+						{
+							if (errorOut)
+								*errorOut = ERROR_SUCCESS;
+							wchar_t modulePath[MAX_PATH] = {};
+							DWORD length = ::GetModuleFileNameW(module, modulePath, MAX_PATH);
+							WriteLog("load", std::string(caller) + " loaded: " +
+								(length > 0 && length < MAX_PATH ? ToUtf8(modulePath) : "<path unavailable>"));
+							return module;
+						}
 					}
 				}
 			}
@@ -219,18 +233,21 @@ namespace cmd::openedr_static
 			if (pfLength > 0 && pfLength < MAX_PATH)
 			{
 				const auto root = std::filesystem::path(programFiles) / L"HydraDragonAntivirus" / L"OpenEDR";
-				for (const auto* dllName : { L"openedr_cloud.dll", L"openedr_static.dll" })
+				for (const auto& dir : { root, root / L"edrgui", root / L"bin" })
 				{
-					HMODULE module = tryPath((root / dllName).wstring());
-					if (module)
+					for (const auto* dllName : { L"openedr_cloud.dll", L"openedr_static.dll" })
 					{
-						if (errorOut)
-							*errorOut = ERROR_SUCCESS;
-						wchar_t modulePath[MAX_PATH] = {};
-						DWORD length = ::GetModuleFileNameW(module, modulePath, MAX_PATH);
-						WriteLog("load", std::string(caller) + " loaded: " +
-							(length > 0 && length < MAX_PATH ? ToUtf8(modulePath) : "<path unavailable>"));
-						return module;
+						HMODULE module = tryPath((dir / dllName).wstring());
+						if (module)
+						{
+							if (errorOut)
+								*errorOut = ERROR_SUCCESS;
+							wchar_t modulePath[MAX_PATH] = {};
+							DWORD length = ::GetModuleFileNameW(module, modulePath, MAX_PATH);
+							WriteLog("load", std::string(caller) + " loaded: " +
+								(length > 0 && length < MAX_PATH ? ToUtf8(modulePath) : "<path unavailable>"));
+							return module;
+						}
 					}
 				}
 			}

@@ -38,6 +38,52 @@
 #pragma comment(lib, "ole32.lib")
 
 namespace cmd {
+// Locate owlyshield_ransom.dll across the real install layout (exe dir, edrgui/,
+// bin/, one level up, Program Files). Static so it does not clash with the copy
+// in detectionnotifier.cpp (same namespace).
+static HMODULE loadOwlyshieldEnv()
+{
+	HMODULE h = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+	if (h != nullptr)
+		return h;
+	std::error_code ec;
+	wchar_t exePath[MAX_PATH] = {};
+	const DWORD n = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (n > 0 && n < MAX_PATH)
+	{
+		const std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
+		for (const auto& c : {
+			exeDir / L"owlyshield_ransom.dll",
+			exeDir / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir / L"bin" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"bin" / L"owlyshield_ransom.dll",
+		})
+		{
+			if (std::filesystem::is_regular_file(c, ec) && !ec)
+			{
+				if (HMODULE m = ::LoadLibraryW(c.c_str()))
+					return m;
+			}
+		}
+	}
+	for (const auto* fallback : {
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\edrgui\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\bin\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll)",
+	})
+	{
+		std::filesystem::path p(fallback);
+		if (std::filesystem::is_regular_file(p, ec) && !ec)
+		{
+			if (HMODULE m = ::LoadLibraryW(p.c_str()))
+				return m;
+		}
+	}
+	return ::LoadLibraryW(L"owlyshield_ransom.dll");
+}
+
 
 #undef CMD_COMPONENT
 #define CMD_COMPONENT "enricher"
@@ -2504,7 +2550,7 @@ namespace {
 			return cached;
 		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
 		if (!hDll)
-			hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+			hDll = loadOwlyshieldEnv();
 		if (hDll)
 		{
 			auto fn = reinterpret_cast<LosslessTelemetrySubmitFn>(
@@ -2560,7 +2606,7 @@ namespace {
 		static KillchainSubmitFn s_fnSubmit = []() -> KillchainSubmitFn {
 			HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
 			if (!hDll)
-				hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+				hDll = loadOwlyshieldEnv();
 			return hDll ? reinterpret_cast<KillchainSubmitFn>(::GetProcAddress(hDll, "owlyshield_killchain_submit")) : nullptr;
 		}();
 		if (s_fnSubmit != nullptr && !IsTrainingSaveToFileEnabled())
@@ -2688,7 +2734,7 @@ namespace {
 	void RegisterOwlyshieldCloudVerdictProvider()
 	{
 		HMODULE hOwly = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-		if (!hOwly) hOwly = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		if (!hOwly) hOwly = loadOwlyshieldEnv();
 		if (!hOwly)
 			return;
 		typedef int32_t (*CloudVerdictProviderFn)(const wchar_t*, char*, uint32_t);
@@ -4423,7 +4469,7 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 
 		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
 		if (!hDll)
-			hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+			hDll = loadOwlyshieldEnv();
 		if (hDll)
 		{
 			typedef int32_t (*QuarantineWithReasonFn)(const uint8_t*, uint32_t, const uint8_t*, uint32_t);
@@ -5353,7 +5399,7 @@ static bool ShouldDumpFileViaOwlyshield(const std::string& sPath, std::string& s
 
 	std::call_once(s_initFlag, []() {
 		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-		if (!hDll) hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		if (!hDll) hDll = loadOwlyshieldEnv();
 		if (!hDll)
 		{
 			wchar_t szMod[MAX_PATH] = {};
@@ -5462,7 +5508,7 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 
 	std::call_once(s_initFlag, []() {
 		s_hOwlyDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-		if (!s_hOwlyDll) s_hOwlyDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		if (!s_hOwlyDll) s_hOwlyDll = loadOwlyshieldEnv();
 		if (!s_hOwlyDll)
 		{
 			wchar_t szMod[MAX_PATH] = {};

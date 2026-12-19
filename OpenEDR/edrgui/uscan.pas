@@ -699,15 +699,15 @@ var
   idx: Integer;
   n: Integer;
   it: TListItem;
-  label: string;
+  lblText: string;
 begin
   if FSeen.Find(AKey, idx) then
   begin
     it := TListItem(FSeen.Objects[idx]);
     n := PtrInt(it.Data) + 1;
     it.Data := Pointer(PtrInt(n));
-    label := ' x' + IntToStr(n);
-    it.Caption := ATime + label;
+    lblText := ' x' + IntToStr(n);
+    it.Caption := ATime + lblText;
     // Keep the newest occurrence in view without growing the list.
     if idx > 0 then
       ResultsView.Items.Move(it, 0);

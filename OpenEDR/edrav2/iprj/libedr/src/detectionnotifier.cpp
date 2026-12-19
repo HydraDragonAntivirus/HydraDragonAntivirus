@@ -46,6 +46,94 @@
 
 namespace cmd {
 
+// Locate (and load) owlyshield_ransom.dll from the install layout. The RPC
+// handlers used GetModuleHandleW only, which returned NULL whenever the
+// firewall bridge had not loaded it yet (DLL in edrgui\ or a different
+// folder) — every MITM/Cloud toggle then silently failed.
+static HMODULE getOwlyshieldModule()
+{
+	HMODULE h = getOwlyshieldModule();
+	if (h != nullptr)
+		return h;
+
+	std::vector<std::wstring> candidates;
+	wchar_t exePath[MAX_PATH] = {};
+	const DWORD n = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (n > 0 && n < MAX_PATH)
+	{
+		const std::filesystem::path exeDir = std::filesystem::path(exePath).parent_path();
+		std::error_code ec;
+		for (const auto& c : {
+			exeDir / L"owlyshield_ransom.dll",
+			exeDir / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir / L"bin" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"bin" / L"owlyshield_ransom.dll",
+			std::filesystem::path(LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\edrgui\owlyshield_ransom.dll)"),
+			std::filesystem::path(LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\bin\owlyshield_ransom.dll)"),
+			std::filesystem::path(LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll)"),
+		})
+		{
+			if (std::filesystem::is_regular_file(c, ec) && !ec)
+				candidates.emplace_back(c.wstring());
+		}
+	}
+	for (const auto& p : candidates)
+	{
+		HMODULE m = ::LoadLibraryW(p.c_str());
+		if (m != nullptr)
+			return m;
+	}
+	return ::LoadLibraryW(L"owlyshield_ransom.dll");
+}
+
+// Core Windows processes an antivirus must never terminate/quarantine from a
+// behavioral verdict: the explorer.exe MLE_PSW_STEALER false positive kept
+// closing File Explorer because the reaction blindly trusted the event.
+static bool isProtectedSystemProcessPath(const std::string& sPath)
+{
+	if (sPath.empty())
+		return false;
+	std::string s = sPath;
+	std::replace(s.begin(), s.end(), '/', '\\');
+	for (char& ch : s)
+		ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+	if (s.find("\\windows\\") == std::string::npos)
+		return false;
+	const size_t pos = s.rfind('\\');
+	const std::string base = (pos == std::string::npos) ? s : s.substr(pos + 1);
+	static const char* const kAlways[] = {
+		"explorer.exe", "winlogon.exe", "userinit.exe", "lsass.exe", "services.exe",
+		"smss.exe", "csrss.exe", "wininit.exe", "svchost.exe", "dwm.exe",
+		"logonui.exe", "consent.exe"
+	};
+	for (const char* name : kAlways)
+	{
+		if (base == name)
+			return true;
+	}
+	const bool inSystemDir =
+		s.find("\\windows\\system32\\") != std::string::npos ||
+		s.find("\\windows\\syswow64\\") != std::string::npos ||
+		s.find("\\windows\\winsxs\\") != std::string::npos;
+	static const char* const kSys[] = {
+		"taskhostw.exe", "sihost.exe", "searchhost.exe", "shellexperiencehost.exe",
+		"startmenuexperiencehost.exe", "runtimebroker.exe", "ctfmon.exe", "spoolsv.exe",
+		"audiodg.exe", "fontdrvhost.exe", "securityhealthservice.exe", "msmpeng.exe",
+		"msiexec.exe", "wuauclt.exe"
+	};
+	if (inSystemDir)
+	{
+		for (const char* name : kSys)
+		{
+			if (base == name)
+				return true;
+		}
+	}
+	return false;
+}
+
 void warmUpStaticEngine()
 {
 	// Only the first call starts a thread; EnsureInitialized() is itself one-shot
@@ -1195,8 +1283,8 @@ static bool queryCloudPumVerdict(const std::string& sKeyPath, const std::string&
 	const std::string& sValueData, std::string& sThreatNameOut)
 {
 	sThreatNameOut.clear();
-	HMODULE hOwly = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-	if (!hOwly) hOwly = ::LoadLibraryW(L"owlyshield_ransom.dll");
+	HMODULE hOwly = getOwlyshieldModule();
+	if (!hOwly) hOwly = getOwlyshieldModule();
 	if (!hOwly)
 	{
 		LOGLVL(Critical, "detnotif: PUM cloud check: owlyshield_ransom.dll not loaded");
@@ -3183,8 +3271,8 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			// Sync process verdict to OwlyShield Rust engine
 			if (nGid > 0 && nVerdict > 0)
 			{
-				HMODULE hOwly = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-				if (!hOwly) hOwly = ::LoadLibraryW(L"owlyshield_ransom.dll");
+				HMODULE hOwly = getOwlyshieldModule();
+				if (!hOwly) hOwly = getOwlyshieldModule();
 				if (hOwly)
 				{
 					typedef int32_t (*UpdateVerdictFn)(uint32_t, uint8_t);
@@ -3293,6 +3381,19 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			// Update vEvent so quarantineTarget is explicitly populated in the event JSON dictionary
 			if (!sPath.empty())
 				vEvent.put("quarantineTarget", sPath);
+
+			// Safety gate: never kill/quarantine a core Windows process. A
+			// behavioral heuristic (e.g. MLE_PSW_STEALER firing on explorer.exe
+			// reading a browser profile) must not terminate the user's shell or
+			// a session/security process. The alert/telemetry still flows, only
+			// the destructive reaction is suppressed.
+			if (!sPath.empty() && isProtectedSystemProcessPath(sPath))
+			{
+				LOGLVL(Critical, FMT("detnotif: SKIPPING kill/quarantine for protected Windows system process <" << sPath << "> (detection=" << vEvent.get("type", "?") << ")"));
+				sPath.clear();
+				nGid = 0;
+				nRootMalwarePid = 0;
+			}
 
 		if (!sPath.empty())
 			sTitle += (sTitle.empty() ? "" : ": ") + sPath;
@@ -3604,7 +3705,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 								sQuarantineReason = "OpenEDR Threat Detection";
 						}
 
-						HMODULE hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+						HMODULE hDll = getOwlyshieldModule();
 						if (hDll != nullptr)
 						{
 							typedef int32_t (*QuarantineWithReasonFn)(const uint8_t*, uint32_t, const uint8_t*, uint32_t);
@@ -3713,8 +3814,8 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 		// detection on its own thread; this call only hands the JSON over.
 		try
 		{
-			HMODULE hOwly = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-			if (!hOwly) hOwly = ::LoadLibraryW(L"owlyshield_ransom.dll");
+			HMODULE hOwly = getOwlyshieldModule();
+			if (!hOwly) hOwly = getOwlyshieldModule();
 			if (hOwly)
 			{
 				typedef int32_t (*StreamDetectionFn)(const uint8_t*, uint32_t);
@@ -3770,7 +3871,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 
 		s_fProtectionPaused.store(fPaused);
 
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			if (fPaused)
@@ -3799,7 +3900,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 	if (vCommand == "getMitmStatus")
 	{
 		bool fEnabled = false;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*GetMitmFn)();
@@ -3816,7 +3917,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			fEnabled = vParams.get("enabled", true);
 
 		int nResult = 0;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*SetMitmFn)(uint8_t);
@@ -3841,7 +3942,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			sHost = vParams.get("host", std::string());
 
 		int nResult = 0;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*AddBypassHostFn)(const char*);
@@ -3863,7 +3964,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			fEnabled = vParams.get("enabled", true);
 
 		int nResult = 0;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*SetIgnoreBypassFn)(uint8_t);
@@ -3878,7 +3979,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 	if (vCommand == "getIgnoreMitmBypassHosts")
 	{
 		bool fEnabled = false;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*GetIgnoreBypassFn)();
@@ -3891,7 +3992,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 	if (vCommand == "getCloudWaitStatus" || vCommand == "getRiskyModeStatus")
 	{
 		bool fEnabled = true;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*GetCloudWaitFn)();
@@ -3911,7 +4012,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			fEnabled = vParams.get("enabled", true);
 
 		int nResult = 0;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*SetCloudWaitFn)(uint8_t);
@@ -4177,9 +4278,9 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 	if (vCommand == "createAnalysisReport")
 	{
 		typedef int32_t (*CreateAnalysisReportFn)(char*, uint32_t);
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
 		if (!hDll)
-			hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+			hDll = getOwlyshieldModule();
 		if (!hDll)
 		{
 			return Dictionary({
@@ -4228,8 +4329,8 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			return Dictionary({ {"success", false}, {"error", "empty path"} });
 		std::string sHash = sha256HexOfFileUtf8(sPath);
 		int nResult = -1;
-		HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-		if (!hDll) hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
+		HMODULE hDll = getOwlyshieldModule();
+		if (!hDll) hDll = getOwlyshieldModule();
 		if (hDll)
 		{
 			typedef int32_t (*QuarantineWithReasonFn)(const uint8_t*, uint32_t, const uint8_t*, uint32_t);
@@ -4432,8 +4533,8 @@ void startSigmaScanTimer(unsigned nIntervalMs)
 						static FnStreamSigmaReport s_fnStreamSigma = nullptr;
 						static std::once_flag s_onceSigma;
 						std::call_once(s_onceSigma, []() {
-							HMODULE hOwly = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-							if (!hOwly) hOwly = ::LoadLibraryW(L"owlyshield_ransom.dll");
+							HMODULE hOwly = getOwlyshieldModule();
+							if (!hOwly) hOwly = getOwlyshieldModule();
 							if (hOwly)
 								s_fnStreamSigma = (FnStreamSigmaReport)::GetProcAddress(hOwly, "owlyshield_stream_sigma_report");
 						});

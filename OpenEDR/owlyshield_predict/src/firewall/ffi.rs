@@ -110,6 +110,13 @@ pub extern "system" fn owlyshield_firewall_set_mitm_enabled(enabled: u8) -> i32 
             .as_millis() as u64
     }
 
+    // The tray toggle used to fail whenever the firewall engine had not been
+    // started yet (service started without the bridge DLL found, or the user
+    // enabled MITM before the first bridged connection). Bring the in-process
+    // engine up on demand, then apply the flag.
+    if super::headless::engine().is_none() {
+        let _ = HydraDragonFirewall_Start();
+    }
     let Some(engine) = super::headless::engine() else {
         set_last_error("Firewall engine is not running");
         return 0;

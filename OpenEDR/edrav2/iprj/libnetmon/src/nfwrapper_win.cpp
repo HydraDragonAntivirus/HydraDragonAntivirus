@@ -170,7 +170,42 @@ std::vector<std::filesystem::path> getFirewallBridgeCandidates(const std::wstrin
 	if (!sExplicitPath.empty())
 		result.emplace_back(sExplicitPath);
 
-	result.emplace_back(LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll)");
+	// The bridge DLL can live next to edrsvc.exe, in the edrgui folder
+	// (where the tray/Scanner/Quarantine UI keeps its copy) or one level up
+	// in the install root. The old single hard-coded OpenEDR path missed the
+	// shipped layout (<install>\OpenEDR\edrgui\owlyshield_ransom.dll), so the
+	// firewall engine never started and the MITM toggle always failed with
+	// "engine did not apply the change".
+	std::error_code ec;
+	wchar_t exePath[MAX_PATH] = {};
+	const DWORD exeLen = ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (exeLen > 0 && exeLen < MAX_PATH)
+	{
+		const auto exeDir = std::filesystem::path(exePath).parent_path();
+		for (const auto& candidate : {
+			exeDir / L"owlyshield_ransom.dll",
+			exeDir / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir / L"bin" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"edrgui" / L"owlyshield_ransom.dll",
+			exeDir.parent_path() / L"bin" / L"owlyshield_ransom.dll",
+		})
+		{
+			if (!candidate.empty() && std::filesystem::exists(candidate, ec) && !ec)
+				result.emplace_back(candidate);
+		}
+	}
+
+	for (const auto* fallback : {
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\edrgui\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\bin\owlyshield_ransom.dll)",
+		LR"(C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll)",
+	})
+	{
+		std::filesystem::path p(fallback);
+		if (std::filesystem::exists(p, ec) && !ec)
+			result.emplace_back(std::move(p));
+	}
 
 	return result;
 }

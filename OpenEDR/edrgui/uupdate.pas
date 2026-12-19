@@ -82,6 +82,14 @@ const
   HTTP_QUERY_STATUS_CODE = 19;
   HTTP_QUERY_FLAG_NUMBER = $20000000;
 
+  // WinHTTP (fallback when WinINet/SChannel fails with e.g. 0x80090305
+  // SEC_E_SECPKG_NOT_FOUND on some VMs / hardened installs)
+  WINHTTP_ACCESS_TYPE_NO_PROXY = 1;
+  WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY = 4;
+  WINHTTP_FLAG_SECURE = $00800000;
+  WINHTTP_QUERY_STATUS_CODE = 19;
+  WINHTTP_QUERY_FLAG_NUMBER = $20000000;
+
   // ShellExecuteEx: finish starting the process before returning.
   SEE_MASK_NOASYNC = $00000100;
 
@@ -112,6 +120,30 @@ function HttpQueryInfoW(hRequest: HINTERNET; dwInfoLevel: DWORD; lpBuffer: Point
   var lpdwBufferLength: DWORD; lpdwIndex: PDWORD): BOOL;
   stdcall; external 'wininet.dll';
 
+function WinHttpOpen(pszAgent: PWideChar; dwAccessType: DWORD;
+  pszProxyW, pszProxyBypassW: PWideChar; dwFlags: DWORD): Pointer;
+  stdcall; external 'winhttp.dll';
+function WinHttpConnect(hSession: Pointer; pszServerName: PWideChar;
+  nServerPort: Word; dwReserved: DWORD): Pointer;
+  stdcall; external 'winhttp.dll';
+function WinHttpOpenRequest(hConnect: Pointer; pszVerb, pszObjectName,
+  pszVersion, pszReferrer: PWideChar; ppwszAcceptTypes: Pointer;
+  dwFlags: DWORD): Pointer; stdcall; external 'winhttp.dll';
+function WinHttpSendRequest(hRequest: Pointer; lpszHeaders: PWideChar;
+  dwHeadersLength: DWORD; lpOptional: Pointer; dwOptionalLength: DWORD;
+  dwTotalLength: DWORD; dwContext: PtrUInt): BOOL;
+  stdcall; external 'winhttp.dll';
+function WinHttpReceiveResponse(hRequest: Pointer; lpReserved: Pointer): BOOL;
+  stdcall; external 'winhttp.dll';
+function WinHttpQueryHeaders(hRequest: Pointer; dwInfoLevel: DWORD;
+  pwszName: PWideChar; lpBuffer: Pointer; var lpdwBufferLength: DWORD;
+  lpdwIndex: PDWORD): BOOL; stdcall; external 'winhttp.dll';
+function WinHttpReadData(hRequest: Pointer; lpBuffer: Pointer;
+  dwNumberOfBytesToRead: DWORD; var lpdwNumberOfBytesRead: DWORD): BOOL;
+  stdcall; external 'winhttp.dll';
+function WinHttpCloseHandle(hInternet: Pointer): BOOL;
+  stdcall; external 'winhttp.dll';
+
 function MsiQueryProductStateW(szProduct: PWideChar): Integer;
   stdcall; external 'msi.dll';
 function MsiGetProductInfoW(szProduct, szAttribute, lpValueBuf: PWideChar;
@@ -127,8 +159,8 @@ function MsiCloseHandle(hAny: MSIHANDLE): UINT; stdcall; external 'msi.dll';
 
 { --- HTTP ---------------------------------------------------------------- }
 
-{ GETs AUrl into AOut (a memory or file stream). Raises on failure. }
-procedure HttpGet(const AUrl, AHeaders: UnicodeString; AOut: TStream);
+{ GETs AUrl into AOut via WinINet. Raises on failure. }
+procedure HttpGetWinInet(const AUrl, AHeaders: UnicodeString; AOut: TStream);
 var
   hNet, hUrl: HINTERNET;
   Buf: array[0..65535] of Byte;
@@ -162,6 +194,136 @@ begin
     end;
   finally
     InternetCloseHandle(hNet);
+  end;
+end;
+
+{ GETs AUrl into AOut via WinHTTP. Used as a fallback when WinINet fails to
+  negotiate TLS (0x80090305 SEC_E_SECPKG_NOT_FOUND) — WinHTTP uses its own
+  SChannel setup and handles GitHub's TLS on VMs where WinINet's security
+  package is missing. Raises on failure. }
+procedure HttpGetWinHttp(const AUrl, AHeaders: UnicodeString; AOut: TStream);
+var
+  Url, Rest, Host, Path, Headers: UnicodeString;
+  Idx, Colon: Integer;
+  Port: Word;
+  Flags: DWORD;
+  hSession, hConnect, hRequest: Pointer;
+  Status, Len, Got: DWORD;
+  Buf: array[0..65535] of Byte;
+  Ok: BOOL;
+begin
+  Url := AUrl;
+  if Pos('https://', LowerCase(Url)) = 1 then
+  begin
+    Idx := 9;
+    Flags := WINHTTP_FLAG_SECURE;
+    Port := 443;
+  end
+  else if Pos('http://', LowerCase(Url)) = 1 then
+  begin
+    Idx := 8;
+    Flags := 0;
+    Port := 80;
+  end
+  else
+    raise Exception.CreateFmt('unsupported URL: %s', [string(AUrl)]);
+
+  Rest := Copy(Url, Idx, MaxInt);
+  Idx := Pos('/', Rest);
+  if Idx = 0 then
+  begin
+    Host := Rest;
+    Path := '/';
+  end
+  else
+  begin
+    Host := Copy(Rest, 1, Idx - 1);
+    Path := Copy(Rest, Idx, MaxInt);
+  end;
+  Colon := Pos(':', Host);
+  if Colon > 0 then
+  begin
+    Port := Word(StrToIntDef(Copy(Host, Colon + 1, MaxInt), Port));
+    Host := Copy(Host, 1, Colon - 1);
+  end;
+
+  hSession := WinHttpOpen(PWideChar(UnicodeString(HttpUserAgent)),
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0);
+  if hSession = nil then
+    hSession := WinHttpOpen(PWideChar(UnicodeString(HttpUserAgent)),
+      WINHTTP_ACCESS_TYPE_NO_PROXY, nil, nil, 0);
+  if hSession = nil then
+    raise Exception.CreateFmt('WinHttpOpen failed (%d)', [GetLastError]);
+  hConnect := nil;
+  hRequest := nil;
+  try
+    hConnect := WinHttpConnect(hSession, PWideChar(Host), Port, 0);
+    if hConnect = nil then
+      raise Exception.CreateFmt('cannot resolve %s (%d)', [string(Host), GetLastError]);
+    hRequest := WinHttpOpenRequest(hConnect, 'GET', PWideChar(Path),
+      nil, nil, nil, Flags);
+    if hRequest = nil then
+      raise Exception.CreateFmt('WinHttpOpenRequest failed (%d)', [GetLastError]);
+
+    Headers := AHeaders;
+    if Pos('user-agent:', LowerCase(Headers)) = 0 then
+      Headers := Headers + 'User-Agent: ' + HttpUserAgent + #13#10;
+    if Pos('accept:', LowerCase(Headers)) = 0 then
+      Headers := Headers + 'Accept: application/json'#13#10;
+
+    Ok := WinHttpSendRequest(hRequest, PWideChar(Headers), DWORD(Length(Headers)),
+      nil, 0, 0, 0);
+    if not Ok then
+      raise Exception.CreateFmt('WinHttpSendRequest failed (%d)', [GetLastError]);
+    if not WinHttpReceiveResponse(hRequest, nil) then
+      raise Exception.CreateFmt('WinHttpReceiveResponse failed (%d)', [GetLastError]);
+
+    Status := 0;
+    Len := SizeOf(Status);
+    if WinHttpQueryHeaders(hRequest,
+      WINHTTP_QUERY_STATUS_CODE or WINHTTP_QUERY_FLAG_NUMBER, nil,
+      @Status, Len, nil) and (Status <> 200) then
+      raise Exception.CreateFmt('HTTP %d from %s', [Status, string(AUrl)]);
+
+    repeat
+      Got := 0;
+      if not WinHttpReadData(hRequest, @Buf[0], SizeOf(Buf), Got) then
+        raise Exception.CreateFmt('download interrupted (%d)', [GetLastError]);
+      if Got > 0 then
+        AOut.WriteBuffer(Buf[0], Got);
+    until Got = 0;
+  finally
+    if hRequest <> nil then
+      WinHttpCloseHandle(hRequest);
+    if hConnect <> nil then
+      WinHttpCloseHandle(hConnect);
+    WinHttpCloseHandle(hSession);
+  end;
+end;
+
+{ GETs AUrl into AOut: WinINet first, WinHTTP when WinINet cannot set up TLS
+  (the reported 0x80090305 / SEC_E_SECPKG_NOT_FOUND update-check failure). }
+procedure HttpGet(const AUrl, AHeaders: UnicodeString; AOut: TStream);
+var
+  FirstError: string;
+begin
+  try
+    HttpGetWinInet(AUrl, AHeaders, AOut);
+  except
+    on E: Exception do
+    begin
+      FirstError := E.Message;
+      // Rewind the output so the fallback writes a clean body.
+      AOut.Size := 0;
+      AOut.Position := 0;
+      try
+        HttpGetWinHttp(AUrl, AHeaders, AOut);
+      except
+        on E2: Exception do
+          raise Exception.CreateFmt('%s (WinHTTP fallback: %s)',
+            [FirstError, E2.Message]);
+      end;
+    end;
   end;
 end;
 
