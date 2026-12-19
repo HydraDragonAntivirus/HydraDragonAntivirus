@@ -4587,9 +4587,12 @@ struct LiteralHints {
 }
 
 impl LiteralHints {
-    /// Past this many occurrences `find_all_at` would fall back to `find_all`
-    /// anyway (its probe budget), so the list is not kept.
-    const MAX: usize = 16_384;
+    /// Past this many occurrences the list is dropped and the caller falls back to
+    /// a full scan. `find_all_at` no longer has a probe-count fallback (it streams
+    /// the hint windows and prunes candidates with the constant prefix bytes), so
+    /// this only bounds the memory a single pathological literal (e.g. `9090`
+    /// padding) can pin per buffer: 262_144 offsets = 1 MB.
+    const MAX: usize = 262_144;
 
     fn get(&self, data: &[u8], lit: Vec<u8>) -> Option<std::sync::Arc<[u32]>> {
         if let Some(known) = self.found.lock().ok()?.get(&lit) {

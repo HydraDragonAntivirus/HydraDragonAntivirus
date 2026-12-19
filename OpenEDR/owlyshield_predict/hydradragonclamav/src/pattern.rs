@@ -1294,14 +1294,167 @@ impl Pattern {
                     .filter_map(|&h| (h as usize).checked_sub(min_prefix)),
             );
         }
-        // When the literal sits behind an open/wide gap the start set explodes; a
-        // full scan with its own anchor is then better. Bound the top-level probes.
-        const MAX_PROBES: usize = 16_384;
-        if hints.len().saturating_mul(span.saturating_add(1)) > MAX_PROBES {
-            return self.find_all(data, ranges, limit);
+        // Literal sits behind a bounded variable-width element (the polymorphic
+        // Virut shape `e8??000000{-50}8a01…{−15}8801{-50}ffe3`). The hint positions
+        // are the literal's occurrences; each implies a start window
+        // `[hint - max_prefix, hint - min_prefix]`. Earlier versions bailed out to
+        // `find_all` (a whole-buffer scan anchored on the common leading `e8`)
+        // whenever `hints * (span+1)` exceeded 16k, which on x86 code was the
+        // normal case — 20–470ms per signature. Instead stream the windows and
+        // prune each candidate start with the pattern's constant-offset prefix
+        // bytes (`e8`, `000000`) via a `memchr` anchor inside the window: only
+        // starts that already satisfy the prefix ever reach `match_rec`.
+        self.find_all_at_windows(data, ranges, limit, hints, min_prefix, max_prefix)
+    }
+
+    /// Constant-offset required prefix bytes (`CLI_MATCH_CHAR` only) from the
+    /// pattern start up to the first variable-width special. Each `(offset, byte)`
+    /// must hold at every valid match start, so it is a cheap rejection test for
+    /// candidate starts produced by a variable-width prefix window. Returns at most
+    /// 32 checks (the patterns this is used for have a handful).
+    fn constant_prefix_checks(&self) -> Vec<(usize, u8)> {
+        let mut out: Vec<(usize, u8)> = Vec::new();
+        let mut off = 0usize;
+        let mut sidx = 0usize;
+        for i in 0..self.instructions.len() {
+            let inst = self.instructions.get_u16(i);
+            match inst & CLI_MATCH_METADATA {
+                CLI_MATCH_CHAR => {
+                    out.push((off, (inst & 0xff) as u8));
+                    off += 1;
+                }
+                CLI_MATCH_NOCASE
+                | CLI_MATCH_IGNORE
+                | CLI_MATCH_NIBBLE_HIGH
+                | CLI_MATCH_NIBBLE_LOW => {
+                    off += 1;
+                }
+                CLI_MATCH_SPECIAL => {
+                    let Some(sp) = self.specials.get(sidx) else {
+                        break;
+                    };
+                    match sp.fixed_width() {
+                        Some(w) => off += w,
+                        None => break,
+                    }
+                    sidx += 1;
+                }
+                _ => break,
+            }
+            if out.len() >= 32 {
+                break;
+            }
         }
-        let starts = self.collect_starts(hints.iter().map(|&h| h as usize), min_prefix, max_prefix);
-        self.verify_starts(data, ranges, limit, starts.into_iter())
+        out
+    }
+
+    /// Streamed verification of `find_all_at`'s variable-width prefix window: for
+    /// each hint, scan `[hint-max_prefix, hint-min_prefix]` anchored on the most
+    /// selective constant prefix byte (`memchr`), check the other prefix bytes,
+    /// then run `match_rec` on the survivors. `hints` are sorted ascending, so
+    /// overlapping windows are de-duplicated by `covered_until` without sorting or
+    /// allocating a starts vector; there is no probe-count fallback.
+    fn find_all_at_windows(
+        &self,
+        data: &[u8],
+        ranges: &[(usize, usize)],
+        limit: usize,
+        hints: &[u32],
+        min_prefix: usize,
+        max_prefix: usize,
+    ) -> Vec<MatchRange> {
+        let min_len = self.min_match_len().max(1);
+        let fuel = std::cell::Cell::new(SIG_FUEL_BUDGET);
+        let checks = self.constant_prefix_checks();
+        // Anchor byte inside the prefix window: the highest-weight check byte
+        // (rare opcode over zero padding), with its constant offset from start.
+        let anchor: Option<(usize, u8)> = checks
+            .iter()
+            .max_by_key(|&&(off, b)| (byte_weight(b, false), usize::MAX - off))
+            .copied();
+        let dlen = data.len();
+        let mut out: Vec<MatchRange> = Vec::new();
+        let mut covered_until: Option<usize> = None;
+        let mut last_start: Option<usize> = None;
+        for &h in hints {
+            if out.len() >= limit || fuel.get() == 0 {
+                break;
+            }
+            let q = h as usize;
+            let mut lo = q.saturating_sub(max_prefix);
+            let hi = q.saturating_sub(min_prefix);
+            if let Some(c) = covered_until {
+                lo = lo.max(c.saturating_add(1));
+            }
+            if lo > hi {
+                continue;
+            }
+            covered_until = Some(covered_until.map_or(hi, |c| c.max(hi)));
+            if lo >= dlen {
+                continue;
+            }
+            let hi = hi.min(dlen.saturating_sub(1));
+            if lo > hi {
+                continue;
+            }
+            let mut next_start = lo;
+            loop {
+                if next_start > hi || out.len() >= limit || fuel.get() == 0 {
+                    break;
+                }
+                // Find the next candidate start >= next_start: anchor on the
+                // constant prefix byte via memchr inside the window when present,
+                // otherwise walk every position.
+                let start = if let Some((aoff, abyte)) = anchor {
+                    let slo = next_start.saturating_add(aoff);
+                    let shi = hi.saturating_add(aoff);
+                    if slo >= dlen || slo > shi {
+                        break;
+                    }
+                    let shi = shi.min(dlen - 1);
+                    match memchr::memchr(abyte, &data[slo..=shi]) {
+                        Some(rel) => slo + rel - aoff,
+                        None => break,
+                    }
+                } else {
+                    next_start
+                };
+                next_start = start.saturating_add(1);
+                if start > hi {
+                    break;
+                }
+                if last_start == Some(start) {
+                    continue;
+                }
+                last_start = Some(start);
+                // Cheap prefix rejection before the costlier match_rec.
+                if checks
+                    .iter()
+                    .any(|&(off, b)| data.get(start + off).copied() != Some(b))
+                {
+                    continue;
+                }
+                if fuel.get() == 0 {
+                    break;
+                }
+                if let Some(match_end) = self.match_rec(data, start, 0, 0, &fuel) {
+                    if self.fullword && !is_fullword(data, start, match_end) {
+                        continue;
+                    }
+                    if !ranges.iter().any(|&(rs, re)| {
+                        let max_pos = re.saturating_sub(min_len).max(rs);
+                        start >= rs && start <= max_pos
+                    }) {
+                        continue;
+                    }
+                    out.push(MatchRange {
+                        start,
+                        end: match_end,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Find ANY fixed (CHAR or NOCASE) byte in the instruction stream, returning
@@ -1570,6 +1723,13 @@ impl Pattern {
                                     if fuel.get() == 0 {
                                         return None;
                                     }
+                                    // Charge one step per gap probe as well: windows
+                                    // under 4 KiB charge nothing via
+                                    // `charge_scan_bytes` (bytes >> 12 == 0), so a
+                                    // bounded gap like {-50} inside a scanned pattern
+                                    // could otherwise backtrack an unbounded number
+                                    // of times without the fuel stopping it.
+                                    fuel.set(fuel.get().saturating_sub(1));
                                     // Charge the bytes each SIMD scan covers (see
                                     // `charge_scan_bytes`): nested gap rescans
                                     // otherwise re-walk megabytes for free.
@@ -2508,5 +2668,64 @@ mod tests {
         // Negative test: invalid byte
         let invalid = &[0x36, 0x39, 0x36, 0x30, 0x99, 0x99, 0x36, 0x30, 0x37, 0x38];
         assert!(!pats.iter().any(|p| p.is_match(invalid)));
+    }
+
+    /// Virut-shaped pattern (`e8??000000{-50}8a01(...){-15}8801{-50}ffe3`) fed
+    /// thousands of `8a01` hints (far past the old 16k-probe fallback threshold)
+    /// must verify from the hint windows and find exactly the embedded matches.
+    #[test]
+    fn virut_style_hints_stream_without_fallback() {
+        let pat = one("e8??000000{-50}8a01(f9|fc|66|eb|89|87|f8|f5|90){-15}8801{-50}ffe3");
+        let (min_prefix, max_prefix) = pat.atom_prefix_range().expect("prefix range");
+        assert_eq!(max_prefix - min_prefix, 50);
+
+        let mut data = vec![0x41u8; 300_000];
+        // Pad with many common `8a01` bytes so hints.len() * (span+1) >> 16_384.
+        let mut p = 16usize;
+        while p + 2 < data.len() {
+            data[p] = 0x8a;
+            data[p + 1] = 0x01;
+            p += 32;
+        }
+        let body = [
+            0xe8u8, 0x11, 0, 0, 0, 0, // e8??000000
+            0x41, 0x41, 0x41, 0x41, 0x41, // gap 5
+            0x8a, 0x01, // post-gap literal
+            0x89, // alternation byte
+            0x41, 0x41, 0x41, // gap 3
+            0x88, 0x01, // 8801
+            0x41, 0x41, // gap 2
+            0xff, 0xe3, // ffe3
+        ];
+        let m1 = 40_000usize;
+        let m2 = 200_000usize;
+        for m in [m1, m2] {
+            data[m..m + body.len()].copy_from_slice(&body);
+        }
+
+        // All overlapping occurrences of the post-gap literal, sorted ascending.
+        let mut hints: Vec<u32> = Vec::new();
+        let mut i = 0usize;
+        while i + 2 <= data.len() {
+            if data[i] == 0x8a && data[i + 1] == 0x01 {
+                hints.push(i as u32);
+            }
+            i += 1;
+        }
+        assert!(hints.len() > 4_000, "need enough hints, got {}", hints.len());
+        assert!(hints.len() * (max_prefix - min_prefix + 1) > 16_384);
+
+        let ranges = [(0usize, data.len())];
+        let found = pat.find_all_at(&data, &ranges, 8, &hints);
+        let starts: Vec<usize> = found.iter().map(|m| m.start).collect();
+        assert_eq!(starts, vec![m1, m2]);
+
+        // Must agree with the full-scan path (parity, fuzzy/overlap semantics).
+        let full: Vec<usize> = pat
+            .find_all(&data, &ranges, 8)
+            .iter()
+            .map(|m| m.start)
+            .collect();
+        assert_eq!(starts, full);
     }
 }
