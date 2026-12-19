@@ -18,7 +18,9 @@ use crate::engine_adapter::EngineAdapter;
 use crate::events::EventLog;
 use crate::limits::LimitSettings;
 use crate::scan_server::ScanServer;
+use crate::similarity;
 use crate::string_wl;
+use crate::supervised_similarity;
 use crate::threat_intel::ThreatIntelStore;
 
 static DASHBOARD_HTML: &str = include_str!("dashboard.html");
@@ -499,6 +501,8 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/handoff/release", post(handle_handoff_release))
         .route("/api/keep-possible-clean", post(handle_keep_possible_clean))
         .route("/api/string-wl/rebuild", post(handle_string_wl_rebuild))
+        .route("/api/similarity/train", post(handle_similarity_train))
+        .route("/api/similarity/lookup", post(handle_similarity_lookup))
         .route(
             "/api/tlsh-blacklist-distance",
             post(handle_tlsh_blacklist_distance),
@@ -2208,6 +2212,67 @@ async fn handle_string_wl_rebuild(State(app): State<Arc<AppState>>) -> impl Into
         let _ = wl.sync(&desired, &|sha: &str| engine.read_kept_indexed(sha));
     });
     Json(serde_json::json!({ "ok": true, "rebuilding": true }))
+}
+
+/// Train the supervised similarity model from labeled pairs.
+/// Body: { pairs: [{sha1, sha2, similar}], feats: {sha: {...features}}, lr?: float }
+async fn handle_similarity_train(
+    State(_app): State<Arc<AppState>>,
+    Json(req): Json<supervised_similarity::SimTrainReq>,
+) -> impl IntoResponse {
+    let lr = req.lr.unwrap_or(0.1);
+    let mut m = supervised_similarity::model().write().unwrap();
+    supervised_similarity::train(&mut m, &req.pairs, &req.feats, lr);
+    Json(serde_json::json!({
+        "ok": true,
+        "pairs_seen": m.pairs_seen,
+        "buckets": m.buckets,
+    }))
+}
+
+/// Look up similar files for a feature hash.
+/// Body: { sha256, hash, feat: {...features}, limit }
+/// Returns similar files with verdicts from the local similarity index.
+async fn handle_similarity_lookup(
+    State(app): State<Arc<AppState>>,
+    Json(req): Json<supervised_similarity::SimLookupReq>,
+) -> impl IntoResponse {
+    let ti = &app.threat_intel;
+    let model = supervised_similarity::model().read().unwrap();
+    let hash = if req.hash != 0 {
+        req.hash
+    } else {
+        supervised_similarity::hash_features(&req.feat, &model)
+    };
+    drop(model);
+
+    // Look up similar files in the local TLSH similarity index.
+    let digest = req.feat.tlsh.as_deref().unwrap_or("");
+    let mut matches: Vec<serde_json::Value> = Vec::new();
+    if !digest.is_empty() {
+        let near = app.threat_intel.similarity.nearest(
+            digest,
+            similarity::SIMILAR_MAX_DIST,
+            req.limit,
+            &req.sha256,
+        );
+        for m in near {
+            let (verdict, source, threat) = ti.effective(&m.sha256);
+            matches.push(serde_json::json!({
+                "sha256": m.sha256,
+                "verdict": verdict,
+                "verdict_source": source,
+                "threat_name": threat,
+                "distance": m.distance,
+            }));
+        }
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "hash": hash,
+        "matches": matches,
+    }))
 }
 
 #[derive(Deserialize)]
