@@ -526,6 +526,13 @@ procedure TForm1.TrayIcon1DblClick(Sender: TObject);
 var
   StatusMsg: string;
 begin
+  // Double-click opens the unified dashboard; if the hub cannot be created
+  // (e.g. resource failure) fall back to the status toast.
+  try
+    MenuOpenHubClick(Sender);
+    Exit;
+  except
+  end;
   StatusMsg := 'Current status: ' + SvcStateToStr(FLastState);
   if FUpdatePending then
     StatusMsg := StatusMsg + LineEnding +

@@ -409,7 +409,7 @@ begin
     AError := 'Refused: protected Windows system file (' + full + ').';
     Exit;
   end;
-  pathW := WideString(full);
+  pathW := WideString(UTF8Decode(full));
   labelW := WideString('Manual Quarantine');
   res := FAdd(PWideChar(pathW), Cardinal(Length(pathW)),
     PWideChar(labelW), Cardinal(Length(labelW)));

@@ -236,13 +236,13 @@ end;
 
 procedure THubForm.Forward(Sender: TObject);
 var
-  tag: Integer;
+  id: Integer;
 begin
   if Sender is TComponent then
-    tag := TComponent(Sender).Tag
+    id := TComponent(Sender).Tag
   else
-    tag := 0;
-  case tag of
+    id := 0;
+  case id of
     1: if Assigned(OnOpenScanner) then OnOpenScanner(Self);
     2: if Assigned(OnOpenQuarantine) then OnOpenQuarantine(Self);
     3: if Assigned(OnOpenReputation) then OnOpenReputation(Self);

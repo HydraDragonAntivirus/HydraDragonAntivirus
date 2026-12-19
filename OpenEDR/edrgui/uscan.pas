@@ -60,7 +60,6 @@ type
     procedure ScanOneFile(const APath: WideString);
     function RpcCheckKnown(const APathUtf8: string; out AHash: string): Boolean;
     function RpcCheckCloudReputation(const APathUtf8: string; out AVerdict: Integer; out AName: string): Boolean;
-    procedure ScanRegTarget(const ATarget: WideString);
     procedure ScanRegKey(ARoot: HKEY; const AKey: WideString);
   protected
     procedure Execute; override;
@@ -130,6 +129,9 @@ type
   end;
 
 function EscapeJson(const S: string): string;
+
+function RpcLastId(out AId: Int64): Boolean;
+function EventSummary(Ev: TJSONData; out ATime, AKind, ADetail: string): Boolean;
 
 implementation
 
@@ -710,7 +712,7 @@ begin
     it.Caption := ATime + lblText;
     // Keep the newest occurrence in view without growing the list.
     if idx > 0 then
-      ResultsView.Items.Move(it, 0);
+      ResultsView.Items.Move(it.Index, 0);
     Result := False;
   end
   else

@@ -20,6 +20,8 @@
 #include <libcloud/inc/fls.hpp>
 
 #include <deque>
+#include <filesystem>
+#include <vector>
 #include <atomic>
 #include <cstring>
 #include <fstream>
@@ -1042,6 +1044,51 @@ void DetectionNotifier::loadScannerConfigFromCfg(const std::string& content)
 //
 //
 //
+// HydraDragonBackups holds RansomShield read-tee / pre-write copies created by
+// edrdrv. They accumulated (439 entries after one test session) and were never
+// pruned. Remove entries older than 48 hours at service start; detected_malware.db
+// and the Shortcuts backup folder stay.
+static void pruneOldBackupEntries()
+{
+	try
+	{
+		std::error_code ec;
+		const std::filesystem::path root(L"C:\\ProgramData\\HydraDragonBackups");
+		if (!std::filesystem::is_directory(root, ec) || ec)
+			return;
+		const auto now = std::filesystem::file_time_type::clock::now();
+		size_t nRemoved = 0;
+		for (const auto& entry : std::filesystem::directory_iterator(root, ec))
+		{
+			if (ec)
+				break;
+			const auto p = entry.path();
+			const std::wstring name = p.filename().wstring();
+			if (name == L"detected_malware.db" || name == L"Shortcuts")
+				continue;
+			std::error_code ec2;
+			const auto t = entry.last_write_time(ec2);
+			if (ec2 || now - t <= std::chrono::hours(48))
+				continue;
+			if (entry.is_directory(ec2) && !ec2)
+			{
+				std::filesystem::remove_all(p, ec2);
+				if (!ec2)
+					nRemoved++;
+			}
+			else if (!ec2)
+			{
+				std::filesystem::remove(p, ec2);
+				if (!ec2)
+					nRemoved++;
+			}
+		}
+		if (nRemoved > 0)
+			LOGLVL(Detailed, "detnotif: pruned " << nRemoved << " old HydraDragonBackups entries");
+	}
+	catch (...) {}
+}
+
 void DetectionNotifier::finalConstruct(Variant vConfig)
 {
 	TRACE_BEGIN;
@@ -1054,6 +1101,7 @@ void DetectionNotifier::finalConstruct(Variant vConfig)
 		m_nMaxSize = 1;
 
 	loadPersistentMalwareDb();
+	pruneOldBackupEntries();
 
 	// Load scanner config from edrsvc.cfg if present. Next to edrsvc.exe first: the
 	// service runs in system32, where the relative names never resolved. Read through
@@ -3389,7 +3437,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			// the destructive reaction is suppressed.
 			if (!sPath.empty() && isProtectedSystemProcessPath(sPath))
 			{
-				LOGLVL(Critical, FMT("detnotif: SKIPPING kill/quarantine for protected Windows system process <" << sPath << "> (detection=" << vEvent.get("type", "?") << ")"));
+				LOGLVL(Critical, FMT("detnotif: SKIPPING kill/quarantine for protected Windows system process <" << sPath << "> (detection=" << vEvent.get("type", std::string()) << ")"));
 				sPath.clear();
 				nGid = 0;
 				nRootMalwarePid = 0;
