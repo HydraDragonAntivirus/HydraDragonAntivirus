@@ -144,9 +144,9 @@ impl InsightDb {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
-        // A WAL left large by an earlier run is copied in and cut now, before the
-        // lookups start reading.
-        let _ = truncate_wal(&conn, Duration::from_secs(5));
+        // The WAL checkpoint used to run here and block startup for up to 5 s on a
+        // large WAL. It is a maintenance task: the warm background thread calls
+        // truncate_wal_now() after the server is answering requests.
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS insights (
                  sha        BLOB NOT NULL UNIQUE,
@@ -225,6 +225,13 @@ impl InsightDb {
             lookup: vec![Mutex::new(lookup)],
             last_truncate: Mutex::new(std::time::Instant::now()),
         })
+    }
+
+    /// Rounds up the WAL in the background (was a synchronous 5 s wait inside open()).
+    pub fn truncate_wal_now(&self) {
+        if let Ok(c) = self.writer() {
+            let _ = truncate_wal(&c, Duration::from_millis(500));
+        }
     }
 
     /// Creates any missing lookup indexes once (called after a seamless-update

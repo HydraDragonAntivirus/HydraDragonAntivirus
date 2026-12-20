@@ -423,6 +423,7 @@ impl ThreatIntelStore {
                     // Creating them once here (background, after ready) turns both
                     // into index scans.
                     let t = std::time::Instant::now();
+                    warm_db.truncate_wal_now();
                     warm_db.ensure_indexes();
                     eprintln!(
                         "[telemetry] indexes ready in {:.1} s",

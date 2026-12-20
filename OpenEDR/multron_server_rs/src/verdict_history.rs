@@ -116,27 +116,29 @@ fn open(p: &Path) -> rusqlite::Result<Connection> {
 /// background thread. Called once at start (the archive server too: its mirror
 /// appends to the files).
 pub fn start() {
-    let p = db_path();
-    let conn = match open(&p) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!(
-                "[history] opening SQLite {} failed: {e}; verdict history shows only this run's changes",
-                p.display()
-            );
-            return;
-        }
-    };
-    match open(&p) {
-        Ok(r) => *store().read.lock().unwrap() = Some(r),
-        Err(e) => eprintln!(
-            "[history] opening SQLite {} for reading failed: {e}",
-            p.display()
-        ),
-    }
+    // Open both SQLite connections inside the background thread: opening them on
+    // the main thread delayed server startup (pragmas + schema checks + WAL).
     let _ = std::thread::Builder::new()
         .name("verdict_history".into())
         .spawn(move || {
+            let p = db_path();
+            let conn = match open(&p) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!(
+                        "[history] opening SQLite {} failed: {e}; verdict history shows only this run's changes",
+                        p.display()
+                    );
+                    return;
+                }
+            };
+            match open(&p) {
+                Ok(r) => *store().read.lock().unwrap() = Some(r),
+                Err(e) => eprintln!(
+                    "[history] opening SQLite {} for reading failed: {e}",
+                    p.display()
+                ),
+            }
             let t = std::time::Instant::now();
             let n = import_all(&conn);
             if n > 0 {

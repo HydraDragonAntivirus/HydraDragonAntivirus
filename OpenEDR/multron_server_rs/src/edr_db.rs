@@ -265,7 +265,21 @@ impl EdrDb {
             "journal_size_limit",
             crate::insight_db::WAL_SIZE_LIMIT,
         )?;
-        let _ = crate::insight_db::truncate_wal(&conn, Duration::from_secs(5));
+        // WAL checkpoint is maintenance, not startup: do it on a background thread
+        // (used to block ScanServer::new for up to 5 s on a large WAL).
+        {
+            let bg_path = path.to_path_buf();
+            let _ = std::thread::Builder::new()
+                .name("edr-db-wal".into())
+                .spawn(move || {
+                    if let Ok(c) = Connection::open(&bg_path) {
+                        let _ = crate::insight_db::truncate_wal(
+                            &c,
+                            Duration::from_millis(500),
+                        );
+                    }
+                });
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS behaviors (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
