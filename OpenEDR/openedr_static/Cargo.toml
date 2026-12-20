@@ -41,8 +41,8 @@ hydradragonjsdeob = { path = "../../hydradragonjsdeob" }
 hydradragonunicorn = { path = "../../hydradragonunicorn" }
 hydradragondecompiler = { path = "../../hydradragondecompiler" }
 pefile-rs = { path = "../../pefile-rs" }
-hayabusa = { path = "../../hayabusa" }
-evtx = { git = "https://github.com/Yamato-Security/hayabusa-evtx.git", rev = "170c7a5f28fa4ef853e60e1b620dfacb19138c4f" }
+hayabusa = { git = "https://github.com/Yamato-Security/hayabusa.git" }
+evtx = { git = "https://github.com/Yamato-Security/hayabusa-evtx.git", features = ["fast-alloc"] }
 nested = "0.1"
 tokio = { version = "1", features = ["rt", "macros"] }
 compact_str = "0.10"
