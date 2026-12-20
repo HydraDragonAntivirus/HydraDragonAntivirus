@@ -323,6 +323,7 @@ impl EdrTelemetryStore {
     /// A store backed by the SQLite history at `path`: the newest records and the
     /// totals are read back from it. When it cannot be opened the store runs in
     /// memory only, as before, and says so.
+    #[cfg(test)]
     pub fn open(path: &std::path::Path) -> Self {
         Self::open_inner(path, false)
     }

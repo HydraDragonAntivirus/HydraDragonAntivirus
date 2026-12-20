@@ -154,6 +154,7 @@ impl InsightDb {
         Self::open_with(path, false)
     }
 
+    #[cfg(test)]
     pub fn open_upgraded(path: &Path) -> Res<Self> {
         Self::open_with(path, true)
     }
@@ -223,8 +224,11 @@ impl InsightDb {
             )
             .unwrap_or(false);
         if upgrade {
-            conn.execute_batch(INSIGHT_INDEXES)?;
-            upgrade_layout(&conn, path);
+            #[cfg(test)]
+            {
+                conn.execute_batch(INSIGHT_INDEXES)?;
+                upgrade_layout(&conn, path);
+            }
         } else if table_empty {
             conn.execute_batch(INSIGHT_INDEXES)?;
             conn.execute_batch(FAST_INDEXES)?;
@@ -594,6 +598,7 @@ fn ensure_fast_indexes(conn: &Connection) {
     let _ = conn.pragma_update(None, "cache_size", -WRITE_CACHE_KIB);
 }
 
+#[cfg(test)]
 fn upgrade_layout(conn: &Connection, path: &Path) {
     let without_rowid = conn
         .query_row(
