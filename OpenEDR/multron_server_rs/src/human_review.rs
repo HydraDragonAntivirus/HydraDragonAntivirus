@@ -12,12 +12,14 @@
 //! VirusKov naming convention (see `naming.rs`), so they work as hash signatures.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::sync::{Mutex, RwLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{Sha, parse_sha};
@@ -286,49 +288,183 @@ pub struct HumanReviewStore {
     /// Hashes an analyst removed from the queue (or whose review was deleted): the
     /// queue sync does not bring them back. A new real scan can still queue them.
     removed: RwLock<std::collections::HashSet<Sha>>,
-    file: Mutex<Option<File>>,
+    db: Mutex<Option<Connection>>,
+}
+
+fn open_review_db(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.pragma_update(None, "cache_size", -32768i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", 128i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS reviews (
+             sha     BLOB PRIMARY KEY,
+             deleted INTEGER NOT NULL,
+             data    TEXT NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(conn)
+}
+
+fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+        return;
+    }
+    let Ok(f) = File::open(jsonl_path) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut batch: Vec<(Sha, i64, String)> = Vec::with_capacity(5000);
+    let mut total = 0usize;
+    let flush = |batch: &mut Vec<(Sha, i64, String)>| -> rusqlite::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO reviews (sha, deleted, data) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(sha) DO UPDATE SET
+                     deleted = excluded.deleted,
+                     data = excluded.data",
+            )?;
+            for (sha, del, data) in batch.drain(..) {
+                st.execute(params![&sha[..], del, data])?;
+            }
+        }
+        tx.commit()
+    };
+    for line in BufReader::with_capacity(1 << 20, f)
+        .lines()
+        .map_while(Result::ok)
+    {
+        if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
+            if let Some(sha) = parse_sha(&r.sha256) {
+                batch.push((sha, r.deleted as i64, line));
+                total += 1;
+                if batch.len() >= 5000 {
+                    let _ = flush(&mut batch);
+                }
+            }
+        }
+    }
+    let _ = flush(&mut batch);
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    );
+    crate::insight_db::rename_migrated_jsonl(jsonl_path);
+    eprintln!(
+        "[review] migrated {total} line(s) from {} into SQLite in {:.1} s",
+        jsonl_path.display(),
+        started.elapsed().as_secs_f64()
+    );
 }
 
 impl HumanReviewStore {
     pub fn new(path: &Path) -> Self {
         let mut map = HashMap::new();
         let mut removed = std::collections::HashSet::new();
-        if let Ok(f) = File::open(path) {
-            for line in BufReader::new(f).lines().map_while(Result::ok) {
-                if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
-                    if let Some(sha) = parse_sha(&r.sha256) {
-                        if r.deleted {
-                            map.remove(&sha);
-                            removed.insert(sha);
-                        } else {
-                            removed.remove(&sha);
-                            map.insert(sha, r);
+        let db_path = path.with_extension("db");
+        let db = match open_review_db(&db_path) {
+            Ok(conn) => {
+                if !crate::config::is_archive() {
+                    migrate_reviews_jsonl(&conn, path);
+                }
+                if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
+                    if let Ok(mut rows) = st.query([]) {
+                        while let Ok(Some(r)) = rows.next() {
+                            let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
+                                continue;
+                            };
+                            let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
+                                continue;
+                            };
+                            let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
+                            if deleted {
+                                removed.insert(sha);
+                                continue;
+                            }
+                            if let Ok(data) = r.get::<_, String>(2) {
+                                if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
+                                    map.insert(sha, hr);
+                                }
+                            }
                         }
                     }
                 }
+                if crate::config::is_archive() {
+                    None
+                } else {
+                    Some(conn)
+                }
             }
-        }
+            Err(e) => {
+                eprintln!(
+                    "[review] cannot open SQLite {} ({e}); falling back to legacy JSONL read",
+                    db_path.display()
+                );
+                if let Ok(f) = File::open(path) {
+                    for line in BufReader::with_capacity(1 << 20, f)
+                        .lines()
+                        .map_while(Result::ok)
+                    {
+                        if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
+                            if let Some(sha) = parse_sha(&r.sha256) {
+                                if r.deleted {
+                                    map.remove(&sha);
+                                    removed.insert(sha);
+                                } else {
+                                    removed.remove(&sha);
+                                    map.insert(sha, r);
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            }
+        };
         let completed_clean: std::collections::HashSet<Sha> = map
             .iter()
             .filter(|(_, r)| r.is_completed() && r.verdict.as_deref() == Some("clean"))
             .map(|(sha, _)| *sha)
             .collect();
-        let file = if crate::config::is_archive() {
-            None
-        } else {
-            OpenOptions::new().create(true).append(true).open(path).ok()
-        };
-        if file.is_none() && !crate::config::is_archive() {
+        if db.is_none() && !crate::config::is_archive() {
             eprintln!(
                 "[review] cannot open {} for writing; reviews will not persist",
-                path.display()
+                db_path.display()
             );
         }
         Self {
             map: RwLock::new(map),
             completed_clean: RwLock::new(completed_clean),
             removed: RwLock::new(removed),
-            file: Mutex::new(file),
+            db: Mutex::new(db),
         }
     }
 
@@ -365,10 +501,20 @@ impl HumanReviewStore {
     }
 
     fn persist(&self, r: &HumanReview) {
-        if let Ok(line) = serde_json::to_string(r) {
-            if let Some(f) = self.file.lock().unwrap().as_mut() {
-                let _ = writeln!(f, "{line}");
-                let _ = f.flush();
+        let Some(sha) = parse_sha(&r.sha256) else {
+            return;
+        };
+        let Ok(line) = serde_json::to_string(r) else {
+            return;
+        };
+        if let Some(conn) = self.db.lock().unwrap().as_ref() {
+            if let Ok(mut st) = conn.prepare_cached(
+                "INSERT INTO reviews (sha, deleted, data) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(sha) DO UPDATE SET
+                     deleted = excluded.deleted,
+                     data = excluded.data",
+            ) {
+                let _ = st.execute(params![&sha[..], r.deleted as i64, line]);
             }
         }
     }

@@ -1,12 +1,13 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 pub type Sha = [u8; 32];
@@ -75,18 +76,22 @@ impl VerdictCache {
             invalidated_before: AtomicI64::new(0),
         };
         if let Some(path) = file {
+            let db_path = path.with_extension("db");
+            if let Ok(conn) = open_cache_db(&db_path) {
+                if !crate::config::is_archive() {
+                    migrate_cache_jsonl(&conn, &path);
+                }
+                c.load_db(&conn);
+                drop(conn);
+            } else {
+                // Fallback to legacy JSONL if SQLite cannot be opened.
+                c.load(&path);
+            }
             if crate::config::is_archive() {
                 // Read only; the archive follows the file with `archive_ingest`.
-                c.load(&path);
                 return c;
             }
-            let lines = c.load(&path);
-            // Rewrite the file when it is mostly stale or duplicate lines (standby waits until takeover).
-            let live = c.len();
-            if !crate::config::is_standby() && lines > live * 2 + 10_000 {
-                c.compact(&path);
-            }
-            c.writer = start_writer(path);
+            c.writer = start_writer(db_path);
         }
         c
     }
@@ -96,6 +101,50 @@ impl VerdictCache {
             self.unknown_ttl_secs
         } else {
             self.ttl_secs
+        }
+    }
+
+    fn load_db(&self, conn: &Connection) {
+        let now = now_secs();
+        let mut g = self.inner.lock().unwrap();
+        let Ok(mut st) =
+            conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache ORDER BY at")
+        else {
+            return;
+        };
+        let Ok(mut rows) = st.query([]) else { return };
+        while let Ok(Some(r)) = rows.next() {
+            let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
+                continue;
+            };
+            let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
+                continue;
+            };
+            let Ok(verdict) = r.get::<_, String>(1) else {
+                continue;
+            };
+            let threat: Option<String> = r.get(2).ok().flatten();
+            let detail: Option<String> = r.get(3).ok().flatten();
+            let score: f64 = r.get(4).unwrap_or(0.0);
+            let at: i64 = r.get(5).unwrap_or(0);
+            if now - at > self.ttl_for(&verdict) {
+                continue;
+            }
+            let v = CachedVerdict {
+                verdict,
+                threat,
+                detail,
+                score,
+                at,
+            };
+            if g.map.insert(sha, v).is_none() {
+                g.order.push_back(sha);
+            }
+            while g.order.len() > self.max {
+                if let Some(old) = g.order.pop_front() {
+                    g.map.remove(&old);
+                }
+            }
         }
     }
 
@@ -159,28 +208,7 @@ impl VerdictCache {
         }
     }
 
-    fn compact(&self, path: &Path) {
-        let tmp = path.with_extension("jsonl.tmp");
-        let ok = (|| -> std::io::Result<()> {
-            let mut w = BufWriter::new(File::create(&tmp)?);
-            let g = self.inner.lock().unwrap();
-            for sha in &g.order {
-                if let Some(v) = g.map.get(sha) {
-                    let line = Line {
-                        s: hex::encode_upper(sha),
-                        v: v.clone(),
-                    };
-                    writeln!(w, "{}", serde_json::to_string(&line).unwrap_or_default())?;
-                }
-            }
-            w.flush()
-        })();
-        if ok.is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        } else {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    }
+
 
     pub fn get(&self, sha: &Sha) -> Option<CachedVerdict> {
         let mut g = self.inner.lock().unwrap();
@@ -203,13 +231,7 @@ impl VerdictCache {
 
     pub fn put(&self, sha: Sha, v: CachedVerdict) {
         if let Some(w) = &self.writer {
-            let line = Line {
-                s: hex::encode_upper(sha),
-                v: v.clone(),
-            };
-            if let Ok(s) = serde_json::to_string(&line) {
-                let _ = w.send(CacheMsg::Line(s));
-            }
+            let _ = w.send(CacheMsg::Put(sha, v.clone()));
         }
         let mut g = self.inner.lock().unwrap();
         if g.map.insert(sha, v).is_none() {
@@ -223,8 +245,7 @@ impl VerdictCache {
     }
 
     /// Drops the verdicts of `shas`, so the next query of each scans the file again
-    /// instead of answering from the cache. An expired line goes after the old one in the
-    /// file, so a restart does not bring them back (`load` keeps the last line of a hash).
+    /// instead of answering from the cache.
     /// Returns how many were cached.
     pub fn forget(&self, shas: &std::collections::HashSet<Sha>) -> usize {
         let n = {
@@ -236,19 +257,7 @@ impl VerdictCache {
         };
         if let Some(w) = &self.writer {
             for sha in shas {
-                let v = CachedVerdict {
-                    verdict: "unknown".into(),
-                    threat: None,
-                    detail: None,
-                    score: 0.0,
-                    at: 0,
-                };
-                if let Ok(s) = serde_json::to_string(&Line {
-                    s: hex::encode_upper(sha),
-                    v,
-                }) {
-                    let _ = w.send(CacheMsg::Line(s));
-                }
+                let _ = w.send(CacheMsg::Delete(*sha));
             }
         }
         n
@@ -280,37 +289,183 @@ impl VerdictCache {
     }
 }
 
-/// Message to the cache writer: a line, or "flush now and tell me".
+fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.pragma_update(None, "cache_size", -16384i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS cache (
+             sha     BLOB PRIMARY KEY,
+             verdict TEXT NOT NULL,
+             threat  TEXT,
+             detail  TEXT,
+             score   REAL NOT NULL,
+             at      INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(conn)
+}
+
+fn migrate_cache_jsonl(conn: &Connection, jsonl_path: &Path) {
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+        return;
+    }
+    let Ok(f) = File::open(jsonl_path) else {
+        return;
+    };
+    let reader = BufReader::with_capacity(1 << 20, f);
+    let mut batch: Vec<(Sha, CachedVerdict)> = Vec::with_capacity(5000);
+    let mut total = 0usize;
+    let flush = |batch: &mut Vec<(Sha, CachedVerdict)>| -> rusqlite::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut up = tx.prepare_cached(
+                "INSERT INTO cache (sha, verdict, threat, detail, score, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(sha) DO UPDATE SET
+                     verdict = excluded.verdict,
+                     threat = excluded.threat,
+                     detail = excluded.detail,
+                     score = excluded.score,
+                     at = excluded.at",
+            )?;
+            let mut del = tx.prepare_cached("DELETE FROM cache WHERE sha = ?1")?;
+            for (sha, v) in batch.drain(..) {
+                if v.at <= 0 {
+                    del.execute([&sha[..]])?;
+                } else {
+                    up.execute(params![&sha[..], v.verdict, v.threat, v.detail, v.score, v.at])?;
+                }
+            }
+        }
+        tx.commit()
+    };
+    for line in reader.lines().map_while(Result::ok) {
+        let Ok(l) = serde_json::from_str::<Line>(&line) else {
+            continue;
+        };
+        let Some(sha) = parse_sha(&l.s) else { continue };
+        batch.push((sha, l.v));
+        total += 1;
+        if batch.len() >= 5000 {
+            let _ = flush(&mut batch);
+        }
+    }
+    let _ = flush(&mut batch);
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    );
+    crate::insight_db::rename_migrated_jsonl(jsonl_path);
+    eprintln!(
+        "[cache] migrated {total} line(s) from {} into SQLite",
+        jsonl_path.display()
+    );
+}
+
+/// Message to the cache writer: upsert, delete, or "flush now and tell me".
 enum CacheMsg {
-    Line(String),
+    Put(Sha, CachedVerdict),
+    Delete(Sha),
     Flush(mpsc::SyncSender<()>),
 }
 
-fn start_writer(path: PathBuf) -> Option<mpsc::Sender<CacheMsg>> {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok()?;
+fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
+    if batch.is_empty() {
+        return;
+    }
+    let Ok(tx) = conn.unchecked_transaction() else {
+        batch.clear();
+        return;
+    };
+    let up = tx.prepare_cached(
+        "INSERT INTO cache (sha, verdict, threat, detail, score, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(sha) DO UPDATE SET
+             verdict = excluded.verdict,
+             threat = excluded.threat,
+             detail = excluded.detail,
+             score = excluded.score,
+             at = excluded.at",
+    );
+    let del = tx.prepare_cached("DELETE FROM cache WHERE sha = ?1");
+    if let (Ok(mut up), Ok(mut del)) = (up, del) {
+        for msg in batch.drain(..) {
+            match msg {
+                CacheMsg::Put(sha, v) => {
+                    let _ = up.execute(params![
+                        &sha[..],
+                        v.verdict,
+                        v.threat,
+                        v.detail,
+                        v.score,
+                        v.at
+                    ]);
+                }
+                CacheMsg::Delete(sha) => {
+                    let _ = del.execute([&sha[..]]);
+                }
+                CacheMsg::Flush(_) => {}
+            }
+        }
+    } else {
+        batch.clear();
+    }
+    let _ = tx.commit();
+}
+
+fn start_writer(db_path: PathBuf) -> Option<mpsc::Sender<CacheMsg>> {
+    let conn = open_cache_db(&db_path).ok()?;
     let (tx, rx) = mpsc::channel::<CacheMsg>();
     std::thread::Builder::new()
         .name("cache-writer".into())
         .spawn(move || {
-            let mut w = BufWriter::new(file);
+            let mut batch: Vec<CacheMsg> = Vec::with_capacity(256);
             loop {
                 match rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(CacheMsg::Line(line)) => {
-                        let _ = writeln!(w, "{line}");
-                    }
                     Ok(CacheMsg::Flush(done)) => {
-                        let _ = w.flush();
+                        flush_cache_batch(&conn, &mut batch);
                         let _ = done.send(());
                     }
+                    Ok(msg) => {
+                        batch.push(msg);
+                        if batch.len() >= 256 {
+                            flush_cache_batch(&conn, &mut batch);
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let _ = w.flush();
+                        flush_cache_batch(&conn, &mut batch);
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        let _ = w.flush();
+                        flush_cache_batch(&conn, &mut batch);
                         break;
                     }
                 }
@@ -365,5 +520,8 @@ mod tests {
         assert_eq!(c.get(&b).unwrap().verdict, "malicious");
         drop(c);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db"));
+        let _ = std::fs::remove_file(format!("{}-wal", path.with_extension("db").display()));
+        let _ = std::fs::remove_file(format!("{}-shm", path.with_extension("db").display()));
     }
 }

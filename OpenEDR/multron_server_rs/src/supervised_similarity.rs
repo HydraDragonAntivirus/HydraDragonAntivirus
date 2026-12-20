@@ -1814,6 +1814,7 @@ fn migrate_jsonl_to_db(conn: &Connection, dir: &Path) {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [rejected.to_string()],
     );
+    crate::insight_db::rename_migrated_jsonl(&index_path);
     eprintln!(
         "[similarity] migrated {total} record(s) from {} into {} ({rejected} rejected)",
         index_path.display(),
@@ -2637,11 +2638,11 @@ mod tests {
         assert_eq!(stats.index_lines, 10); // 7 distinct entries + 3 relabels
         assert_eq!(stats.stale_lines, 0);
 
-        // Replay from JSONL: latest entry per SHA, same buckets.
+        // Reload from SQLite: deduplicated to latest entry per SHA, same buckets.
         let reloaded = SimilarityStore::load(dir.path().to_path_buf());
         let st = reloaded.stats();
         assert_eq!(st.entries, 7);
-        assert_eq!(st.index_lines, 10);
+        assert_eq!(st.index_lines, 7);
         assert_eq!(st.rejected_lines, 0);
         assert_eq!(st.stale_lines, 0);
         assert_eq!(reloaded.entry(&sha(30)).unwrap().verdict, "clean");
@@ -2659,7 +2660,7 @@ mod tests {
         reloaded.install_model(&new_model).unwrap();
         let st = reloaded.stats();
         assert_eq!(st.entries, 0);
-        assert!(st.stale_lines >= 10);
+        assert_eq!(st.stale_lines, 7);
         assert_eq!(
             reloaded
                 .lookup_feature_values(&q_high, None, 10)

@@ -464,7 +464,7 @@ pub struct SimilarityIndex {
     seen: RwLock<HashSet<String>>,
     known_malware: RwLock<KnownList>,
     analyst_sigs: RwLock<Vec<AnalystSig>>,
-    writer: Mutex<Option<std::fs::File>>,
+    writer: Mutex<Option<rusqlite::Connection>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -513,37 +513,149 @@ fn index_path() -> std::path::PathBuf {
     crate::config::app_dir().join("tlsh_index.jsonl")
 }
 
+fn index_db_path() -> std::path::PathBuf {
+    crate::config::app_dir().join("tlsh_index.db")
+}
+
+fn open_tlsh_db(path: &std::path::Path) -> rusqlite::Result<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    conn.pragma_update(None, "cache_size", -16384i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tlsh_index (
+             sha256 TEXT PRIMARY KEY,
+             tlsh   TEXT NOT NULL,
+             size   INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(conn)
+}
+
+fn migrate_tlsh_jsonl(conn: &rusqlite::Connection, jsonl_path: &std::path::Path) {
+    use rusqlite::OptionalExtension;
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+        return;
+    }
+    let Ok(f) = std::fs::File::open(jsonl_path) else {
+        return;
+    };
+    let mut batch: Vec<(String, String, i64)> = Vec::with_capacity(5000);
+    let mut total = 0usize;
+    let flush = |batch: &mut Vec<(String, String, i64)>| -> rusqlite::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT OR IGNORE INTO tlsh_index (sha256, tlsh, size) VALUES (?1, ?2, ?3)",
+            )?;
+            for (sha, t, sz) in batch.drain(..) {
+                st.execute(rusqlite::params![sha, t, sz])?;
+            }
+        }
+        tx.commit()
+    };
+    for line in BufReader::with_capacity(1 << 20, f)
+        .lines()
+        .map_while(Result::ok)
+    {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let (Some(sha), Some(t)) = (v["sha256"].as_str(), v["tlsh"].as_str()) else {
+            continue;
+        };
+        batch.push((
+            sha.to_ascii_lowercase(),
+            t.to_string(),
+            v["size"].as_u64().unwrap_or(0) as i64,
+        ));
+        total += 1;
+        if batch.len() >= 5000 {
+            let _ = flush(&mut batch);
+        }
+    }
+    let _ = flush(&mut batch);
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    );
+    crate::insight_db::rename_migrated_jsonl(jsonl_path);
+    eprintln!(
+        "[similarity] migrated {total} TLSH entry(s) from {} into SQLite",
+        jsonl_path.display()
+    );
+}
+
 impl SimilarityIndex {
     pub fn load() -> Self {
         let idx = SimilarityIndex::default();
-        if let Ok(f) = std::fs::File::open(index_path()) {
-            let mut files = idx.files.write().unwrap();
-            let mut seen = idx.seen.write().unwrap();
-            for line in BufReader::new(f).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                let (Some(sha), Some(t)) = (v["sha256"].as_str(), v["tlsh"].as_str()) else {
-                    continue;
-                };
-                let Ok(tlsh) = t.parse::<Tlsh>() else {
-                    continue;
-                };
-                if seen.insert(sha.to_ascii_lowercase()) {
-                    files.push(Entry {
-                        sha256: sha.to_ascii_lowercase(),
-                        tlsh,
-                        size: v["size"].as_u64().unwrap_or(0),
-                    });
+        let db_path = index_db_path();
+        match open_tlsh_db(&db_path) {
+            Ok(conn) => {
+                if !crate::config::is_archive() {
+                    migrate_tlsh_jsonl(&conn, &index_path());
+                }
+                {
+                    let mut files = idx.files.write().unwrap();
+                    let mut seen = idx.seen.write().unwrap();
+                    if let Ok(mut st) = conn.prepare("SELECT sha256, tlsh, size FROM tlsh_index") {
+                        if let Ok(mut rows) = st.query([]) {
+                            while let Ok(Some(r)) = rows.next() {
+                                let Ok(sha) = r.get::<_, String>(0) else {
+                                    continue;
+                                };
+                                let Ok(t) = r.get::<_, String>(1) else {
+                                    continue;
+                                };
+                                let size = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                                let Ok(tlsh) = t.parse::<Tlsh>() else {
+                                    continue;
+                                };
+                                if seen.insert(sha.clone()) {
+                                    files.push(Entry {
+                                        sha256: sha,
+                                        tlsh,
+                                        size,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                if !crate::config::is_archive() {
+                    *idx.writer.lock().unwrap() = Some(conn);
                 }
             }
-        }
-        if !crate::config::is_archive() {
-            *idx.writer.lock().unwrap() = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(index_path())
-                .ok();
+            Err(e) => {
+                eprintln!("[similarity] SQLite {} failed: {e}", db_path.display());
+            }
         }
         idx.reload_known_malware();
         idx.reload_corpus_refs();
@@ -874,13 +986,12 @@ impl SimilarityIndex {
         if !self.seen.write().unwrap().insert(sha.clone()) {
             return;
         }
-        if let Some(f) = self.writer.lock().unwrap().as_mut() {
-            let _ = writeln!(
-                f,
-                "{}",
-                serde_json::json!({ "sha256": sha, "tlsh": tlsh, "size": size })
-            );
-            let _ = f.flush();
+        if let Some(conn) = self.writer.lock().unwrap().as_ref() {
+            if let Ok(mut st) = conn.prepare_cached(
+                "INSERT OR IGNORE INTO tlsh_index (sha256, tlsh, size) VALUES (?1, ?2, ?3)",
+            ) {
+                let _ = st.execute(rusqlite::params![sha, tlsh, size as i64]);
+            }
         }
         self.files.write().unwrap().push(Entry {
             sha256: sha,

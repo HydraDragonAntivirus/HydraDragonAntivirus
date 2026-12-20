@@ -9,14 +9,17 @@
 //! host blocklist rule across Cloud Firewall, TLS Proxy, and `/api/v1/scan/url`.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "url_insights.jsonl";
+const DB_FILE: &str = "url_insights.db";
 const MAX_URL_INSIGHTS: usize = 200_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -350,11 +353,134 @@ fn path() -> PathBuf {
     crate::config::app_dir().join(FILE)
 }
 
+fn db_path() -> PathBuf {
+    crate::config::app_dir().join(DB_FILE)
+}
+
+fn open_url_db(p: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(p)?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    conn.pragma_update(None, "cache_size", -16384i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    )?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS urls (
+             url  TEXT PRIMARY KEY,
+             data TEXT NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
+    Ok(conn)
+}
+
+fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+        return;
+    }
+    let Ok(f) = std::fs::File::open(jsonl_path) else {
+        return;
+    };
+    let mut batch: Vec<(String, String)> = Vec::with_capacity(5000);
+    let mut total = 0usize;
+    let flush = |batch: &mut Vec<(String, String)>| -> rusqlite::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "INSERT INTO urls (url, data) VALUES (?1, ?2)
+                 ON CONFLICT(url) DO UPDATE SET data = excluded.data",
+            )?;
+            for (u, d) in batch.drain(..) {
+                st.execute(params![u, d])?;
+            }
+        }
+        tx.commit()
+    };
+    for line in BufReader::with_capacity(1 << 20, f)
+        .lines()
+        .map_while(Result::ok)
+    {
+        if let Ok(i) = serde_json::from_str::<UrlInsight>(&line) {
+            batch.push((i.url, line));
+            total += 1;
+            if batch.len() >= 5000 {
+                let _ = flush(&mut batch);
+            }
+        }
+    }
+    let _ = flush(&mut batch);
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    );
+    crate::insight_db::rename_migrated_jsonl(jsonl_path);
+    eprintln!(
+        "[url_intel] migrated {total} URL record(s) from {} into SQLite",
+        jsonl_path.display()
+    );
+}
+
+fn db() -> &'static Mutex<Option<Connection>> {
+    static DB: OnceLock<Mutex<Option<Connection>>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let p = db_path();
+        match open_url_db(&p) {
+            Ok(conn) => {
+                if !crate::config::is_archive() {
+                    migrate_url_jsonl(&conn, &path());
+                }
+                Mutex::new(Some(conn))
+            }
+            Err(e) => {
+                eprintln!("[url_intel] SQLite {} failed: {e}", p.display());
+                Mutex::new(None)
+            }
+        }
+    })
+}
+
 fn map() -> &'static RwLock<HashMap<String, UrlInsight>> {
     static MAP: OnceLock<RwLock<HashMap<String, UrlInsight>>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = HashMap::new();
-        if let Ok(f) = std::fs::File::open(path()) {
+        let guard = db().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = guard.as_ref() {
+            if let Ok(mut st) = conn.prepare("SELECT data FROM urls") {
+                if let Ok(mut rows) = st.query([]) {
+                    while let Ok(Some(r)) = rows.next() {
+                        if let Ok(data) = r.get::<_, String>(0) {
+                            if let Ok(i) = serde_json::from_str::<UrlInsight>(&data) {
+                                m.insert(i.url.clone(), i);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Ok(f) = std::fs::File::open(path()) {
             for line in BufReader::new(f).lines().map_while(Result::ok) {
                 if let Ok(i) = serde_json::from_str::<UrlInsight>(&line) {
                     m.insert(i.url.clone(), i);
@@ -1001,13 +1127,16 @@ pub fn record_from_telemetry(
 }
 
 fn append(entry: &UrlInsight) {
-    if let Ok(line) = serde_json::to_string(entry) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path())
-        {
-            let _ = writeln!(f, "{line}");
+    let Ok(line) = serde_json::to_string(entry) else {
+        return;
+    };
+    let guard = db().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(conn) = guard.as_ref() {
+        if let Ok(mut st) = conn.prepare_cached(
+            "INSERT INTO urls (url, data) VALUES (?1, ?2)
+             ON CONFLICT(url) DO UPDATE SET data = excluded.data",
+        ) {
+            let _ = st.execute(params![entry.url, line]);
         }
     }
 }

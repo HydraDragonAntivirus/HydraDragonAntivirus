@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
-use std::io::{BufWriter, Write};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -236,7 +236,7 @@ impl Event {
 pub struct EventLog {
     inner: Mutex<EventLogInner>,
     pub verbose: bool,
-    writer: Option<mpsc::SyncSender<String>>,
+    writer: Option<mpsc::SyncSender<EventWriteItem>>,
 }
 
 struct EventLogInner {
@@ -244,41 +244,107 @@ struct EventLogInner {
     events: Vec<Event>,
 }
 
-fn start_event_writer() -> Option<mpsc::SyncSender<String>> {
-    let (tx, rx) = mpsc::sync_channel::<String>(EVENT_WRITER_QUEUE);
+struct EventWriteItem {
+    at: String,
+    kind: String,
+    json: String,
+}
+
+fn open_events_db() -> Option<Connection> {
+    let name = if crate::config::is_archive() {
+        "multron_events.archive.db"
+    } else {
+        "multron_events.db"
+    };
+    let path = crate::config::app_dir().join(name);
+    let conn = Connection::open(&path).ok()?;
+    let _ = conn.busy_timeout(Duration::from_secs(30));
+    let _ = conn.pragma_update(None, "cache_size", -16384i64);
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    }
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let _ = conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    );
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS events (
+             id   INTEGER PRIMARY KEY AUTOINCREMENT,
+             at   TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             data TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS events_at ON events(at);
+         CREATE INDEX IF NOT EXISTS events_kind ON events(kind);",
+    )
+    .ok()?;
+    Some(conn)
+}
+
+fn flush_event_batch(conn: &Connection, batch: &mut Vec<EventWriteItem>) {
+    if batch.is_empty() {
+        return;
+    }
+    let Ok(tx) = conn.unchecked_transaction() else {
+        batch.clear();
+        return;
+    };
+    if let Ok(mut st) =
+        tx.prepare_cached("INSERT INTO events (at, kind, data) VALUES (?1, ?2, ?3)")
+    {
+        for item in batch.iter() {
+            let _ = st.execute(params![item.at, item.kind, item.json]);
+        }
+    }
+    let _ = tx.commit();
+    batch.clear();
+}
+
+fn start_event_writer() -> Option<mpsc::SyncSender<EventWriteItem>> {
+    let (tx, rx) = mpsc::sync_channel::<EventWriteItem>(EVENT_WRITER_QUEUE);
     std::thread::Builder::new()
         .name("event-log-writer".into())
         .spawn(move || {
-            let mut writer: Option<BufWriter<std::fs::File>> = None;
+            let mut db: Option<Connection> = None;
+            let mut batch: Vec<EventWriteItem> = Vec::with_capacity(256);
+            let mut last_truncate = std::time::Instant::now();
             loop {
                 match rx.recv_timeout(Duration::from_secs(2)) {
-                    Ok(line) => {
-                        if writer.is_none() {
-                            let name = if crate::config::is_archive() {
-                                // The main server's log is mirrored as multron_events.ecs.jsonl.
-                                "multron_events.archive.ecs.jsonl"
-                            } else {
-                                "multron_events.ecs.jsonl"
-                            };
-                            writer = std::fs::OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(crate::config::app_dir().join(name))
-                                .ok()
-                                .map(BufWriter::new);
+                    Ok(item) => {
+                        if db.is_none() {
+                            db = open_events_db();
                         }
-                        if let Some(w) = writer.as_mut() {
-                            let _ = writeln!(w, "{line}");
+                        batch.push(item);
+                        if batch.len() >= 256 {
+                            if let Some(conn) = db.as_ref() {
+                                flush_event_batch(conn, &mut batch);
+                            } else {
+                                batch.clear();
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if let Some(w) = writer.as_mut() {
-                            let _ = w.flush();
+                        if let Some(conn) = db.as_ref() {
+                            flush_event_batch(conn, &mut batch);
+                            if last_truncate.elapsed() >= Duration::from_secs(300) {
+                                if crate::insight_db::truncate_wal(conn, Duration::from_millis(200))
+                                    .unwrap_or(false)
+                                {
+                                    last_truncate = std::time::Instant::now();
+                                }
+                            }
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        if let Some(w) = writer.as_mut() {
-                            let _ = w.flush();
+                        if let Some(conn) = db.as_ref() {
+                            flush_event_batch(conn, &mut batch);
                         }
                         break;
                     }
@@ -330,10 +396,15 @@ impl EventLog {
             eprintln!("[{}] {}", event_kind, line);
         }
 
-        // Append to multron_events.ecs.jsonl (Elasticsearch ECS Lite format) off async threads.
+        // Append to multron_events.db (Elasticsearch ECS Lite JSON) off async threads.
         if let Some(w) = &self.writer {
             if let Ok(json_line) = serde_json::to_string(&ecs_json) {
-                let _ = w.try_send(json_line);
+                let at = ecs_json["@timestamp"].as_str().unwrap_or("").to_string();
+                let _ = w.try_send(EventWriteItem {
+                    at,
+                    kind: event_kind,
+                    json: json_line,
+                });
             }
         }
     }
