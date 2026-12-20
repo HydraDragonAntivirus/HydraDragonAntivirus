@@ -96,13 +96,23 @@ end;
 procedure TWidgetForm.CreateParams(var Params: TCreateParams);
 begin
   inherited CreateParams(Params);
+  Params.Style := (Params.Style and (not WS_OVERLAPPEDWINDOW)) or WS_POPUP;
   Params.ExStyle := (Params.ExStyle or WS_EX_TOOLWINDOW or WS_EX_TOPMOST or WS_EX_NOACTIVATE)
     and (not WS_EX_APPWINDOW);
+  if Application <> nil then
+    Params.WndParent := Application.Handle;
 end;
 
 procedure TWidgetForm.CreateHandle;
+var
+  ExStyle: LONG_PTR;
 begin
   inherited CreateHandle;
+  // Force Win32 shell to never display a taskbar button for the floating widget.
+  ExStyle := GetWindowLongPtr(Handle, GWL_EXSTYLE);
+  ExStyle := (ExStyle or WS_EX_TOOLWINDOW or WS_EX_TOPMOST or WS_EX_NOACTIVATE)
+    and (not WS_EX_APPWINDOW);
+  SetWindowLongPtr(Handle, GWL_EXSTYLE, ExStyle);
   ApplyRoundRegion;
 end;
 
@@ -130,9 +140,9 @@ begin
     HandleNeeded;
   ApplyRoundRegion;
   PositionTopRight;
+  // Show purely via Win32 SetWindowPos so LCL does not create a taskbar button.
   SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height,
-    SWP_NOACTIVATE or SWP_SHOWWINDOW);
-  Visible := True;
+    SWP_NOACTIVATE or SWP_SHOWWINDOW or SWP_FRAMECHANGED);
 end;
 
 procedure TWidgetForm.SetProtectionStatus(AState: Integer; const AHint: string);

@@ -242,15 +242,15 @@ end;
 function RowColorForVerdict(AVerdict, AIndex: Integer): TColor;
 begin
   case AVerdict of
-    2: Result := RGBToColor(255, 232, 229); // malicious
-    1: Result := RGBToColor(226, 246, 235); // safe
-    3: Result := RGBToColor(255, 244, 218); // suspicious
-    4: Result := RGBToColor(255, 244, 218); // lookup failed
+    2: Result := RGBToColor(46, 18, 24);  // malicious - dark crimson
+    1: Result := RGBToColor(14, 38, 30);  // safe - dark emerald
+    3: Result := RGBToColor(46, 34, 14);  // suspicious - dark amber
+    4: Result := RGBToColor(46, 34, 14);  // lookup failed - dark amber
   else
     if (AIndex mod 2) = 1 then
-      Result := RGBToColor(240, 244, 247)     // unknown - zebra stripe
+      Result := RGBToColor(20, 26, 36)    // unknown - dark zebra stripe
     else
-      Result := RGBToColor(250, 251, 252);
+      Result := RGBToColor(15, 20, 29);
   end;
 end;
 
@@ -258,17 +258,17 @@ procedure ApplySummaryStyle(Frm: TRepForm);
 begin
   if (Frm.FMali > 0) or (Frm.FLocal > 0) then
   begin
-    Frm.SummaryLbl.Font.Color := RGBToColor(187, 44, 48);
+    Frm.SummaryLbl.Font.Color := RGBToColor(248, 113, 113);
     Frm.SummaryLbl.Font.Style := [fsBold];
   end
   else if Frm.FUnk > 0 then
   begin
-    Frm.SummaryLbl.Font.Color := RGBToColor(95, 111, 121);
+    Frm.SummaryLbl.Font.Color := VkTextSec;
     Frm.SummaryLbl.Font.Style := [];
   end
   else
   begin
-    Frm.SummaryLbl.Font.Color := RGBToColor(0, 121, 88);
+    Frm.SummaryLbl.Font.Color := RGBToColor(52, 211, 153);
     Frm.SummaryLbl.Font.Style := [fsBold];
   end;
 end;
@@ -899,10 +899,13 @@ end;
 procedure TRepForm.ResultsDrawItem(Sender: TCustomListView; Item: TListItem;
   State: TCustomDrawState; var DefaultDraw: Boolean);
 begin
-  // Row tints from the user's own palette; keep system highlight selected.
+  // Row tints from the shared dark palette; keep light text legible.
   if (Item <> nil) and not (cdsSelected in State) and (Sender <> nil) and (Sender.Canvas <> nil) then
+  begin
     Sender.Canvas.Brush.Color :=
       RowColorForVerdict(PreferredVerdict(PtrUInt(Item.Data)), Item.Index);
+    Sender.Canvas.Font.Color := VkText;
+  end;
 end;
 
 procedure TRepForm.FinishScan(const AMsg: string);

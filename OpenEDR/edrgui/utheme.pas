@@ -259,11 +259,15 @@ begin
     end
     else if C is TRadioButton then
     begin
+      TRadioButton(C).Color := VkSurface;
+      TRadioButton(C).ParentColor := False;
       TRadioButton(C).Font.Color := VkText;
       TRadioButton(C).ParentFont := False;
     end
     else if C is TCheckBox then
     begin
+      TCheckBox(C).Color := VkSurface;
+      TCheckBox(C).ParentColor := False;
       TCheckBox(C).Font.Color := VkText;
       TCheckBox(C).ParentFont := False;
     end;

@@ -1,14 +1,16 @@
 unit UHub;
 
 { ---------------------------------------------------------------------------
-  UHub / THubForm - unified HydraDragon Antivirus dashboard window.
+  UHub / THubForm - HydraDragon / VirusKov Next-Gen Security Command Center.
 
-  Ultra-modern dark Windows 11-style security console built purely in LCL
-  (no .lfm, no external packages). Uses DWM dark title bar when available,
-  custom-painted rounded KPI cards, live protection shield hero banner,
-  hover-aware sidebar navigation, and sleek pill action buttons.
-
-  Public interface matches the original THubForm so Unit1 needs zero changes.
+  Pure LCL/Win32 high-craft dark cybersecurity dashboard featuring:
+  - Windows 11 DWM dark title bar + native rounded window corners
+  - Animated rotating radar sweep + breathing shield aura core (40ms tick)
+  - Custom vector geometric icons (zero ASCII glyphs, zero external deps)
+  - Live pulsing telemetry equalizer bar
+  - Hover-glow KPI cards with live semantic status pills
+  - Switch-style quick control toggle buttons
+  - Authentic VIRUSKOV wordmark integrated in the header
   --------------------------------------------------------------------------- }
 
 {$mode objfpc}{$H+}
@@ -16,22 +18,28 @@ unit UHub;
 interface
 
 uses
-  Windows, Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ExtCtrls, UTheme;
+  Windows, Classes, SysUtils, Math, Forms, Controls, Graphics, StdCtrls,
+  ExtCtrls, UTheme;
 
 type
-  { TModernBtn - custom-painted rounded button with hover and active states }
+  TNavIcon = (niNone, niScan, niQuar, niRep, niUpdate, niWeb);
+
+  { TModernBtn - custom-painted vector-icon nav item or switch control }
   TModernBtn = class(TCustomControl)
   private
     FHover: Boolean;
     FDown: Boolean;
-    FPrimary: Boolean;
     FSidebar: Boolean;
     FActive: Boolean;
-    FGlyph: string;
+    FIsToggle: Boolean;
+    FToggledOn: Boolean;
+    FIcon: TNavIcon;
     FSubText: string;
     FAccentColor: TColor;
     procedure SetAccentColor(AValue: TColor);
     procedure SetActive(AValue: Boolean);
+    procedure SetToggledOn(AValue: Boolean);
+    procedure DrawVectorIcon(C: TCanvas; Cx, Cy: Integer; AClr: TColor);
   protected
     procedure Paint; override;
     procedure MouseEnter; override;
@@ -40,38 +48,48 @@ type
     procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
   public
     constructor Create(AOwner: TComponent); override;
-    property Primary: Boolean read FPrimary write FPrimary;
     property Sidebar: Boolean read FSidebar write FSidebar;
     property Active: Boolean read FActive write SetActive;
-    property Glyph: string read FGlyph write FGlyph;
+    property IsToggle: Boolean read FIsToggle write FIsToggle;
+    property ToggledOn: Boolean read FToggledOn write SetToggledOn;
+    property Icon: TNavIcon read FIcon write FIcon;
     property SubText: string read FSubText write FSubText;
     property AccentColor: TColor read FAccentColor write SetAccentColor;
   end;
 
-  { TStatusCard - custom-painted rounded KPI card with status dot & accent }
+  { TStatusCard - glowing dark glass KPI card with hover border lift & pill }
   TStatusCard = class(TCustomControl)
   private
+    FHover: Boolean;
     FTitle: string;
     FValue: string;
-    FDotColor: TColor;
+    FPillText: string;
     FHintText: string;
+    FDotColor: TColor;
     procedure SetValue(const AValue: string);
+    procedure SetPillText(const AValue: string);
     procedure SetDotColor(AValue: TColor);
-    procedure SetHintText(const AValue: string);
   protected
     procedure Paint; override;
+    procedure MouseEnter; override;
+    procedure MouseLeave; override;
   public
     constructor Create(AOwner: TComponent); override;
     property Title: string read FTitle write FTitle;
     property Value: string read FValue write SetValue;
+    property PillText: string read FPillText write SetPillText;
+    property HintText: string read FHintText write FHintText;
     property DotColor: TColor read FDotColor write SetDotColor;
-    property HintText: string read FHintText write SetHintText;
   end;
 
   { THubForm }
   THubForm = class(TForm)
   private
     FHeroBox: TPaintBox;
+    FAnimTimer: TTimer;
+    FAnimPhase: Double;
+    FPulseSamples: array[0..35] of Single;
+    FPulseTick: Integer;
     FServiceCard: TStatusCard;
     FProtCard: TStatusCard;
     FMitmCard: TStatusCard;
@@ -90,14 +108,16 @@ type
     FCloudText: string;
     FHeroState: Integer; // 0 = checking, 1 = protected, 2 = paused, 3 = offline
     procedure Forward(Sender: TObject);
+    procedure AnimTick(Sender: TObject);
     procedure HeroPaint(Sender: TObject);
     procedure SidebarPaint(Sender: TObject);
-    procedure EnableDarkTitleBar;
+    procedure EnableWin11Effects;
     function StatusColor(const AText: string; APositiveIsGreen: Boolean): TColor;
-    function MakeNavBtn(AParent: TWinControl; const ACaption, AGlyph, ASub: string;
-      ATop, ATag: Integer; AActive: Boolean = False): TModernBtn;
-    function MakeActionBtn(AParent: TWinControl; const ACaption, AGlyph: string;
-      ALeft, ATop, AWidth, ATag: Integer; AAccent: TColor; APrimary: Boolean = False): TModernBtn;
+    function PillForStatus(const AText: string): string;
+    function MakeNavBtn(AParent: TWinControl; const ACaption, ASub: string;
+      AIcon: TNavIcon; ATop, ATag: Integer; AActive: Boolean = False): TModernBtn;
+    function MakeToggleBtn(AParent: TWinControl; const ACaption, ASub: string;
+      ALeft, ATop, AWidth, ATag: Integer; AAccent: TColor): TModernBtn;
     function MakeCard(AParent: TWinControl; const ATitle, AInitial, AHint: string;
       ALeft, ATop, AWidth: Integer; ADotColor: TColor): TStatusCard;
   protected
@@ -112,6 +132,7 @@ type
     OnToggleCloudWait: TNotifyEvent;
     OnOpenWebConsole: TNotifyEvent;
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
     procedure SetStatus(const AService, AProtection, AMitm, ACloud: string);
   end;
 
@@ -120,37 +141,58 @@ implementation
 const
   DWMWA_USE_IMMERSIVE_DARK_MODE_20 = 20;
   DWMWA_USE_IMMERSIVE_DARK_MODE_19 = 19;
+  DWMWA_WINDOW_CORNER_PREFERENCE   = 33;
+  DWMWCP_ROUND                     = 2;
 
 type
   TDwmSetWindowAttribute = function(hwnd: HWND; dwAttribute: DWORD;
     pvAttribute: Pointer; cbAttribute: DWORD): HRESULT; stdcall;
 
-function BgColor: TColor; inline; begin Result := RGBToColor(11, 17, 27); end;
-function SurfaceColor: TColor; inline; begin Result := RGBToColor(17, 25, 38); end;
-function SidebarColor: TColor; inline; begin Result := RGBToColor(13, 20, 31); end;
-function HoverColor: TColor; inline; begin Result := RGBToColor(26, 38, 56); end;
-function DownColor: TColor; inline; begin Result := RGBToColor(15, 22, 34); end;
-function BorderColor: TColor; inline; begin Result := RGBToColor(34, 48, 68); end;
-function BorderHiColor: TColor; inline; begin Result := RGBToColor(56, 78, 108); end;
-function TextPrimary: TColor; inline; begin Result := RGBToColor(241, 245, 249); end;
-function TextSecondary: TColor; inline; begin Result := RGBToColor(148, 163, 184); end;
-function TextMuted: TColor; inline; begin Result := RGBToColor(100, 116, 139); end;
-function AccentCyan: TColor; inline; begin Result := RGBToColor(14, 165, 233); end;
-function AccentGreen: TColor; inline; begin Result := RGBToColor(16, 185, 129); end;
-function AccentAmber: TColor; inline; begin Result := RGBToColor(245, 158, 11); end;
-function AccentRed: TColor; inline; begin Result := RGBToColor(239, 68, 68); end;
+function BgDeep: TColor; inline; begin Result := RGBToColor(7, 10, 16); end;
+function SidebarBg: TColor; inline; begin Result := RGBToColor(10, 14, 22); end;
+function CardBg: TColor; inline; begin Result := RGBToColor(14, 19, 30); end;
+function CardHoverBg: TColor; inline; begin Result := RGBToColor(19, 26, 40); end;
+function CardDownBg: TColor; inline; begin Result := RGBToColor(11, 15, 24); end;
+function LineClr: TColor; inline; begin Result := RGBToColor(28, 37, 54); end;
+function TxtMain: TColor; inline; begin Result := RGBToColor(244, 247, 252); end;
+function TxtSub: TColor; inline; begin Result := RGBToColor(148, 163, 184); end;
+function TxtDim: TColor; inline; begin Result := RGBToColor(92, 108, 132); end;
+function ClrCyan: TColor; inline; begin Result := RGBToColor(14, 165, 233); end;
+function ClrEmerald: TColor; inline; begin Result := RGBToColor(16, 185, 129); end;
+function ClrAmber: TColor; inline; begin Result := RGBToColor(245, 158, 11); end;
+function ClrCrimson: TColor; inline; begin Result := RGBToColor(255, 36, 56); end;
 
-function BlendColor(C1, C2: TColor; Alpha: Single): TColor;
+function Mix(C1, C2: TColor; T: Single): TColor;
 var
   R1, G1, B1, R2, G2, B2: Byte;
 begin
+  if T < 0 then T := 0;
+  if T > 1 then T := 1;
   RedGreenBlue(ColorToRGB(C1), R1, G1, B1);
   RedGreenBlue(ColorToRGB(C2), R2, G2, B2);
   Result := RGBToColor(
-    Round(R1 + (R2 - R1) * Alpha),
-    Round(G1 + (G2 - G1) * Alpha),
-    Round(B1 + (B2 - B1) * Alpha)
+    Round(R1 + (R2 - R1) * T),
+    Round(G1 + (G2 - G1) * T),
+    Round(B1 + (B2 - B1) * T)
   );
+end;
+
+procedure FillVGrad(C: TCanvas; const R: TRect; CTop, CBtm: TColor);
+var
+  Y, H: Integer;
+  T: Single;
+begin
+  H := R.Bottom - R.Top;
+  if H <= 1 then Exit;
+  C.Pen.Style := psSolid;
+  C.Pen.Width := 1;
+  for Y := 0 to H - 1 do
+  begin
+    T := Y / (H - 1);
+    C.Pen.Color := Mix(CTop, CBtm, T);
+    C.MoveTo(R.Left, R.Top + Y);
+    C.LineTo(R.Right, R.Top + Y);
+  end;
 end;
 
 { TModernBtn }
@@ -161,10 +203,9 @@ begin
   ControlStyle := ControlStyle + [csOpaque, csClickEvents, csDoubleClicks] - [csAcceptsControls];
   Cursor := crHandPoint;
   Width := 200;
-  Height := 40;
-  FAccentColor := AccentCyan;
-  Font.Name := 'Segoe UI';
-  Font.Height := -13;
+  Height := 48;
+  FAccentColor := ClrCyan;
+  FIcon := niNone;
   TabStop := False;
 end;
 
@@ -179,6 +220,13 @@ procedure TModernBtn.SetActive(AValue: Boolean);
 begin
   if FActive = AValue then Exit;
   FActive := AValue;
+  Invalidate;
+end;
+
+procedure TModernBtn.SetToggledOn(AValue: Boolean);
+begin
+  if FToggledOn = AValue then Exit;
+  FToggledOn := AValue;
   Invalidate;
 end;
 
@@ -217,142 +265,187 @@ begin
   end;
 end;
 
+procedure TModernBtn.DrawVectorIcon(C: TCanvas; Cx, Cy: Integer; AClr: TColor);
+var
+  Pts: array[0..5] of TPoint;
+begin
+  C.Pen.Color := AClr;
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  case FIcon of
+    niScan:
+      begin
+        // Radar scope target
+        C.Ellipse(Cx - 8, Cy - 8, Cx + 8, Cy + 8);
+        C.MoveTo(Cx, Cy);
+        C.LineTo(Cx + 5, Cy - 5);
+        C.Brush.Style := bsSolid;
+        C.Brush.Color := AClr;
+        C.Ellipse(Cx - 2, Cy - 2, Cx + 2, Cy + 2);
+      end;
+    niQuar:
+      begin
+        // Vault / shield cube
+        Pts[0] := Point(Cx, Cy - 8);
+        Pts[1] := Point(Cx + 7, Cy - 4);
+        Pts[2] := Point(Cx + 6, Cy + 3);
+        Pts[3] := Point(Cx, Cy + 8);
+        Pts[4] := Point(Cx - 6, Cy + 3);
+        Pts[5] := Point(Cx - 7, Cy - 4);
+        C.Polygon(Pts);
+        C.MoveTo(Cx, Cy - 3);
+        C.LineTo(Cx, Cy + 3);
+      end;
+    niRep:
+      begin
+        // Cloud reputation node
+        C.RoundRect(Cx - 8, Cy - 3, Cx + 8, Cy + 6, 6, 6);
+        C.Ellipse(Cx - 5, Cy - 7, Cx + 4, Cy + 2);
+      end;
+    niUpdate:
+      begin
+        // Sync ring + upward chevron
+        C.Ellipse(Cx - 7, Cy - 7, Cx + 7, Cy + 7);
+        C.MoveTo(Cx, Cy + 4);
+        C.LineTo(Cx, Cy - 3);
+        C.MoveTo(Cx - 3, Cy);
+        C.LineTo(Cx, Cy - 3);
+        C.LineTo(Cx + 3, Cy);
+      end;
+    niWeb:
+      begin
+        // Console window frame
+        C.RoundRect(Cx - 8, Cy - 6, Cx + 8, Cy + 6, 3, 3);
+        C.MoveTo(Cx - 8, Cy - 2);
+        C.LineTo(Cx + 8, Cy - 2);
+        C.MoveTo(Cx - 4, Cy + 2);
+        C.LineTo(Cx - 1, Cy + 2);
+      end;
+  else
+    ;
+  end;
+  C.Brush.Style := bsClear;
+end;
+
 procedure TModernBtn.Paint;
 var
-  R: TRect;
-  FillClr, EdgeClr, CapClr: TColor;
-  Tx, Ty, GlyW: Integer;
+  FillClr, EdgeClr, CapClr, IcClr, SwBg, SwKnob: TColor;
+  SwX, SwY, Ty: Integer;
 begin
-  R := ClientRect;
   Canvas.Brush.Style := bsSolid;
   if FSidebar then
-    Canvas.Brush.Color := SidebarColor
+    Canvas.Brush.Color := SidebarBg
   else
-    Canvas.Brush.Color := BgColor;
-  Canvas.FillRect(R);
+    Canvas.Brush.Color := BgDeep;
+  Canvas.FillRect(ClientRect);
 
-  if FPrimary then
+  if FSidebar then
   begin
-    if FDown then
-      FillClr := BlendColor(FAccentColor, clBlack, 0.25)
-    else if FHover then
-      FillClr := BlendColor(FAccentColor, clWhite, 0.12)
-    else
-      FillClr := FAccentColor;
-    EdgeClr := FillClr;
-    CapClr := clWhite;
-  end
-  else if FSidebar then
-  begin
-    if FDown then
-      FillClr := DownColor
-    else if FActive then
-      FillClr := BlendColor(SidebarColor, FAccentColor, 0.16)
-    else if FHover then
-      FillClr := HoverColor
-    else
-      FillClr := SidebarColor;
-    if FActive then
-      EdgeClr := BlendColor(SidebarColor, FAccentColor, 0.35)
-    else if FHover then
-      EdgeClr := BorderColor
-    else
-      EdgeClr := SidebarColor;
-    if FActive then
-      CapClr := TextPrimary
-    else if FHover then
-      CapClr := TextPrimary
-    else
-      CapClr := TextSecondary;
+    if FDown then FillClr := CardDownBg
+    else if FActive then FillClr := Mix(SidebarBg, FAccentColor, 0.14)
+    else if FHover then FillClr := CardHoverBg
+    else FillClr := SidebarBg;
+
+    if FActive then EdgeClr := Mix(LineClr, FAccentColor, 0.55)
+    else if FHover then EdgeClr := Mix(LineClr, FAccentColor, 0.25)
+    else EdgeClr := SidebarBg;
+
+    if FActive then begin CapClr := TxtMain; IcClr := FAccentColor; end
+    else if FHover then begin CapClr := TxtMain; IcClr := TxtMain; end
+    else begin CapClr := TxtSub; IcClr := TxtDim; end;
   end
   else
   begin
-    if FDown then
-      FillClr := DownColor
-    else if FHover then
-      FillClr := HoverColor
-    else
-      FillClr := SurfaceColor;
-    if FHover then
-      EdgeClr := BlendColor(BorderColor, FAccentColor, 0.55)
-    else
-      EdgeClr := BorderColor;
-    CapClr := TextPrimary;
+    if FDown then FillClr := CardDownBg
+    else if FHover then FillClr := CardHoverBg
+    else FillClr := CardBg;
+
+    if FHover then EdgeClr := Mix(LineClr, FAccentColor, 0.70)
+    else if FToggledOn then EdgeClr := Mix(LineClr, FAccentColor, 0.40)
+    else EdgeClr := LineClr;
+
+    CapClr := TxtMain;
+    IcClr := FAccentColor;
   end;
 
   Canvas.Brush.Color := FillClr;
   Canvas.Pen.Color := EdgeClr;
   Canvas.Pen.Width := 1;
-  Canvas.RoundRect(0, 0, Width - 1, Height - 1, 10, 10);
+  Canvas.RoundRect(0, 0, Width - 1, Height - 1, 11, 11);
 
-  // Active left indicator pill for sidebar buttons
   if FSidebar and FActive then
   begin
+    // Glowing active pill on left edge
     Canvas.Brush.Color := FAccentColor;
     Canvas.Pen.Color := FAccentColor;
-    Canvas.RoundRect(2, 10, 5, Height - 10, 3, 3);
+    Canvas.RoundRect(2, 11, 5, Height - 11, 3, 3);
   end;
 
-  // Optional subtle accent bar for action buttons
-  if (not FSidebar) and (not FPrimary) then
-  begin
-    Canvas.Brush.Color := FAccentColor;
-    Canvas.Pen.Color := FAccentColor;
-    Canvas.Ellipse(13, (Height - 8) div 2, 21, (Height + 8) div 2);
-  end;
+  if FSidebar and (FIcon <> niNone) then
+    DrawVectorIcon(Canvas, 26, Height div 2, IcClr);
 
   Canvas.Brush.Style := bsClear;
   Canvas.Font.Name := 'Segoe UI';
 
   if FSidebar then
   begin
-    Tx := 16;
-    if FGlyph <> '' then
-    begin
-      Canvas.Font.Height := -14;
-      Canvas.Font.Style := [];
-      if FActive then
-        Canvas.Font.Color := FAccentColor
-      else if FHover then
-        Canvas.Font.Color := TextPrimary
-      else
-        Canvas.Font.Color := TextMuted;
-      GlyW := 24;
-      Ty := (Height - Canvas.TextHeight(FGlyph)) div 2;
-      Canvas.TextOut(Tx, Ty, FGlyph);
-      Inc(Tx, GlyW);
-    end;
+    Canvas.Font.Height := -13;
+    if FActive then Canvas.Font.Style := [fsBold] else Canvas.Font.Style := [];
+    Canvas.Font.Color := CapClr;
+    Canvas.TextOut(46, 8, Caption);
     if FSubText <> '' then
     begin
-      Canvas.Font.Height := -13;
-      if FActive then Canvas.Font.Style := [fsBold] else Canvas.Font.Style := [];
-      Canvas.Font.Color := CapClr;
-      Canvas.TextOut(Tx, 6, Caption);
       Canvas.Font.Height := -10;
       Canvas.Font.Style := [];
-      Canvas.Font.Color := TextMuted;
-      Canvas.TextOut(Tx, 25, FSubText);
+      Canvas.Font.Color := TxtDim;
+      Canvas.TextOut(46, 27, FSubText);
+    end;
+  end
+  else if FIsToggle then
+  begin
+    Canvas.Font.Height := -12;
+    Canvas.Font.Style := [fsBold];
+    Canvas.Font.Color := CapClr;
+    Canvas.TextOut(14, 9, Caption);
+    if FSubText <> '' then
+    begin
+      Canvas.Font.Height := -10;
+      Canvas.Font.Style := [];
+      Canvas.Font.Color := TxtDim;
+      Canvas.TextOut(14, 27, FSubText);
+    end;
+
+    // Sleek iOS/Win11 pill toggle switch on the right
+    SwX := Width - 52;
+    SwY := (Height - 22) div 2;
+    if FToggledOn then
+    begin
+      SwBg := FAccentColor;
+      SwKnob := clWhite;
     end
     else
     begin
-      Canvas.Font.Height := -13;
-      if FActive then Canvas.Font.Style := [fsBold] else Canvas.Font.Style := [];
-      Canvas.Font.Color := CapClr;
-      Ty := (Height - Canvas.TextHeight(Caption)) div 2;
-      Canvas.TextOut(Tx, Ty, Caption);
+      SwBg := RGBToColor(30, 38, 54);
+      SwKnob := RGBToColor(148, 163, 184);
     end;
+    Canvas.Brush.Style := bsSolid;
+    Canvas.Brush.Color := SwBg;
+    Canvas.Pen.Color := Mix(SwBg, clWhite, 0.15);
+    Canvas.RoundRect(SwX, SwY, SwX + 38, SwY + 22, 11, 11);
+    Canvas.Brush.Color := SwKnob;
+    Canvas.Pen.Color := SwKnob;
+    if FToggledOn then
+      Canvas.Ellipse(SwX + 19, SwY + 3, SwX + 35, SwY + 19)
+    else
+      Canvas.Ellipse(SwX + 3, SwY + 3, SwX + 19, SwY + 19);
   end
   else
   begin
     Canvas.Font.Height := -12;
     Canvas.Font.Style := [fsBold];
     Canvas.Font.Color := CapClr;
-    if FPrimary then
-      Tx := (Width - Canvas.TextWidth(Caption)) div 2
-    else
-      Tx := 30;
     Ty := (Height - Canvas.TextHeight(Caption)) div 2;
-    Canvas.TextOut(Tx, Ty, Caption);
+    Canvas.TextOut((Width - Canvas.TextWidth(Caption)) div 2, Ty, Caption);
   end;
 end;
 
@@ -362,15 +455,23 @@ constructor TStatusCard.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   ControlStyle := ControlStyle + [csOpaque] - [csAcceptsControls];
-  Width := 250;
-  Height := 86;
-  FDotColor := AccentCyan;
+  Width := 286;
+  Height := 88;
+  FDotColor := ClrCyan;
+  FPillText := 'ONLINE';
 end;
 
 procedure TStatusCard.SetValue(const AValue: string);
 begin
   if FValue = AValue then Exit;
   FValue := AValue;
+  Invalidate;
+end;
+
+procedure TStatusCard.SetPillText(const AValue: string);
+begin
+  if FPillText = AValue then Exit;
+  FPillText := AValue;
   Invalidate;
 end;
 
@@ -381,97 +482,119 @@ begin
   Invalidate;
 end;
 
-procedure TStatusCard.SetHintText(const AValue: string);
+procedure TStatusCard.MouseEnter;
 begin
-  if FHintText = AValue then Exit;
-  FHintText := AValue;
+  inherited MouseEnter;
+  FHover := True;
+  Invalidate;
+end;
+
+procedure TStatusCard.MouseLeave;
+begin
+  inherited MouseLeave;
+  FHover := False;
   Invalidate;
 end;
 
 procedure TStatusCard.Paint;
 var
-  PillR: TRect;
-  DotFill: TColor;
+  Bg, Edge: TColor;
+  PillW: Integer;
 begin
   Canvas.Brush.Style := bsSolid;
-  Canvas.Brush.Color := BgColor;
+  Canvas.Brush.Color := BgDeep;
   Canvas.FillRect(ClientRect);
 
-  // Rounded card surface with hairline border
-  Canvas.Brush.Color := SurfaceColor;
-  Canvas.Pen.Color := BorderColor;
+  if FHover then
+  begin
+    Bg := CardHoverBg;
+    Edge := Mix(LineClr, FDotColor, 0.72);
+  end
+  else
+  begin
+    Bg := CardBg;
+    Edge := Mix(LineClr, FDotColor, 0.22);
+  end;
+
+  Canvas.Brush.Color := Bg;
+  Canvas.Pen.Color := Edge;
   Canvas.Pen.Width := 1;
-  Canvas.RoundRect(0, 0, Width - 1, Height - 1, 12, 12);
+  Canvas.RoundRect(0, 0, Width - 1, Height - 1, 13, 13);
 
-  // Top accent hairline
-  Canvas.Brush.Color := BlendColor(SurfaceColor, FDotColor, 0.75);
-  Canvas.Pen.Color := BlendColor(SurfaceColor, FDotColor, 0.75);
-  Canvas.RoundRect(16, 1, Width - 16, 3, 2, 2);
-
-  // Live glowing indicator dot badge
-  PillR := Classes.Rect(Width - 36, 12, Width - 14, 34);
-  DotFill := BlendColor(SurfaceColor, FDotColor, 0.22);
-  Canvas.Brush.Color := DotFill;
-  Canvas.Pen.Color := BlendColor(SurfaceColor, FDotColor, 0.45);
-  Canvas.Ellipse(PillR);
+  // Top glowing accent strip
   Canvas.Brush.Color := FDotColor;
   Canvas.Pen.Color := FDotColor;
-  Canvas.Ellipse(Width - 29, 19, Width - 21, 27);
+  Canvas.RoundRect(16, 1, 78, 3, 2, 2);
 
-  // Title (uppercase micro label)
+  // Uppercase micro title
   Canvas.Brush.Style := bsClear;
   Canvas.Font.Name := 'Segoe UI';
   Canvas.Font.Height := -10;
   Canvas.Font.Style := [fsBold];
-  Canvas.Font.Color := TextMuted;
-  Canvas.TextOut(16, 15, UpperCase(FTitle));
+  Canvas.Font.Color := TxtDim;
+  Canvas.TextOut(16, 14, UpperCase(FTitle));
 
-  // Value
-  Canvas.Font.Height := -17;
+  // Status pill badge on top-right
+  Canvas.Font.Height := -9;
   Canvas.Font.Style := [fsBold];
-  Canvas.Font.Color := TextPrimary;
+  PillW := Canvas.TextWidth(FPillText) + 18;
+  Canvas.Brush.Style := bsSolid;
+  Canvas.Brush.Color := Mix(Bg, FDotColor, 0.20);
+  Canvas.Pen.Color := Mix(Bg, FDotColor, 0.55);
+  Canvas.RoundRect(Width - PillW - 14, 12, Width - 14, 30, 9, 9);
+  Canvas.Brush.Color := FDotColor;
+  Canvas.Pen.Color := FDotColor;
+  Canvas.Ellipse(Width - PillW - 7, 18, Width - PillW - 1, 24);
+  Canvas.Brush.Style := bsClear;
+  Canvas.Font.Color := Mix(FDotColor, clWhite, 0.35);
+  Canvas.TextOut(Width - PillW + 2, 14, FPillText);
+
+  // Main value
+  Canvas.Font.Height := -18;
+  Canvas.Font.Style := [fsBold];
+  Canvas.Font.Color := TxtMain;
   Canvas.TextOut(16, 36, FValue);
 
-  // Sub-hint
+  // Hint footer
   if FHintText <> '' then
   begin
     Canvas.Font.Height := -10;
     Canvas.Font.Style := [];
-    Canvas.Font.Color := TextSecondary;
-    Canvas.TextOut(16, 62, FHintText);
+    Canvas.Font.Color := TxtSub;
+    Canvas.TextOut(16, 63, FHintText);
   end;
 end;
 
 { THubForm }
 
-procedure THubForm.EnableDarkTitleBar;
+procedure THubForm.EnableWin11Effects;
 var
   Lib: HMODULE;
   Fn: TDwmSetWindowAttribute;
-  DarkVal: BOOL;
+  DarkVal, RoundVal: DWORD;
 begin
-  if HandleAllocated then
-  begin
-    Lib := LoadLibrary('dwmapi.dll');
-    if Lib <> 0 then
-    try
-      Pointer(Fn) := GetProcAddress(Lib, 'DwmSetWindowAttribute');
-      if Assigned(Fn) then
-      begin
-        DarkVal := True;
-        if Failed(Fn(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_20, @DarkVal, SizeOf(DarkVal))) then
-          Fn(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_19, @DarkVal, SizeOf(DarkVal));
-      end;
-    finally
-      FreeLibrary(Lib);
+  if not HandleAllocated then Exit;
+  Lib := LoadLibrary('dwmapi.dll');
+  if Lib <> 0 then
+  try
+    Pointer(Fn) := GetProcAddress(Lib, 'DwmSetWindowAttribute');
+    if Assigned(Fn) then
+    begin
+      DarkVal := 1;
+      if Failed(Fn(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_20, @DarkVal, SizeOf(DarkVal))) then
+        Fn(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_19, @DarkVal, SizeOf(DarkVal));
+      RoundVal := DWMWCP_ROUND;
+      Fn(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, @RoundVal, SizeOf(RoundVal));
     end;
+  finally
+    FreeLibrary(Lib);
   end;
 end;
 
 procedure THubForm.CreateHandle;
 begin
   inherited CreateHandle;
-  EnableDarkTitleBar;
+  EnableWin11Effects;
 end;
 
 function THubForm.StatusColor(const AText: string; APositiveIsGreen: Boolean): TColor;
@@ -482,84 +605,132 @@ begin
   if (Pos('run', S) > 0) or (Pos('active', S) > 0) or (Pos('enable', S) > 0) or
      (Pos('protect', S) > 0) or (Pos('online', S) > 0) then
   begin
-    if APositiveIsGreen then Result := AccentGreen else Result := AccentCyan;
+    if APositiveIsGreen then Result := ClrEmerald else Result := ClrCyan;
   end
-  else if (Pos('pause', S) > 0) or (Pos('wait', S) > 0) or (Pos('check', S) > 0) or
-          (Pos('start', S) > 0) or (Pos('stopp', S) > 0) then
-    Result := AccentAmber
-  else if (Pos('off', S) > 0) or (Pos('error', S) > 0) or (Pos('not ', S) > 0) or
-          (Pos('disable', S) > 0) then
-    Result := TextMuted
+  else if (Pos('pause', S) > 0) or (Pos('wait', S) > 0) or (Pos('check', S) > 0) then
+    Result := ClrAmber
+  else if (Pos('off', S) > 0) or (Pos('stop', S) > 0) or (Pos('not ', S) > 0) or
+          (Pos('error', S) > 0) then
+    Result := ClrCrimson
+  else if (Pos('disable', S) > 0) then
+    Result := TxtDim
   else
-    Result := AccentCyan;
+    Result := ClrCyan;
+end;
+
+function THubForm.PillForStatus(const AText: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(AText);
+  if (Pos('run', S) > 0) or (Pos('active', S) > 0) or (Pos('enable', S) > 0) then
+    Result := 'ONLINE'
+  else if (Pos('pause', S) > 0) then
+    Result := 'PAUSED'
+  else if (Pos('stop', S) > 0) or (Pos('off', S) > 0) or (Pos('not ', S) > 0) then
+    Result := 'OFFLINE'
+  else if (Pos('disable', S) > 0) then
+    Result := 'OFF'
+  else
+    Result := 'SYNC';
+end;
+
+procedure THubForm.AnimTick(Sender: TObject);
+var
+  i: Integer;
+  Target: Single;
+begin
+  FAnimPhase := FAnimPhase + 0.09;
+  if FAnimPhase > Pi * 200 then
+    FAnimPhase := 0;
+
+  Inc(FPulseTick);
+  if (FPulseTick mod 3) = 0 then
+  begin
+    for i := Low(FPulseSamples) to High(FPulseSamples) - 1 do
+      FPulseSamples[i] := FPulseSamples[i + 1];
+    case FHeroState of
+      1: Target := 0.45 + 0.35 * Abs(Sin(FAnimPhase * 1.4)) + 0.18 * ((FPulseTick * 37 mod 10) / 10);
+      2: Target := 0.22 + 0.10 * Abs(Sin(FAnimPhase));
+      3: Target := 0.10 + 0.05 * Abs(Sin(FAnimPhase * 2));
+    else
+      Target := 0.30 + 0.25 * Abs(Sin(FAnimPhase * 2.1));
+    end;
+    FPulseSamples[High(FPulseSamples)] := Target;
+  end;
+
+  if FHeroBox <> nil then
+    FHeroBox.Invalidate;
 end;
 
 procedure THubForm.SidebarPaint(Sender: TObject);
 var
   PB: TPaintBox;
-  Pts: array[0..3] of TPoint;
+  Pts: array[0..5] of TPoint;
 begin
   PB := TPaintBox(Sender);
+  FillVGrad(PB.Canvas, PB.ClientRect, RGBToColor(11, 15, 24), RGBToColor(7, 9, 14));
+
+  // Geometric brand shield mark
   PB.Canvas.Brush.Style := bsSolid;
-  PB.Canvas.Brush.Color := SidebarColor;
-  PB.Canvas.FillRect(PB.ClientRect);
-
-  // Brand mark (geometric shield)
-  PB.Canvas.Brush.Color := BlendColor(SidebarColor, AccentCyan, 0.22);
-  PB.Canvas.Pen.Color := AccentCyan;
+  PB.Canvas.Brush.Color := Mix(SidebarBg, ClrCrimson, 0.22);
+  PB.Canvas.Pen.Color := ClrCrimson;
   PB.Canvas.Pen.Width := 2;
-  PB.Canvas.RoundRect(18, 20, 50, 52, 10, 10);
-
-  // Inner dragon/shield diamond
-  PB.Canvas.Brush.Color := AccentCyan;
-  PB.Canvas.Pen.Color := AccentCyan;
-  Pts[0] := Point(34, 27);
-  Pts[1] := Point(42, 34);
-  Pts[2] := Point(34, 45);
-  Pts[3] := Point(26, 34);
+  Pts[0] := Point(34, 18);
+  Pts[1] := Point(49, 25);
+  Pts[2] := Point(47, 41);
+  Pts[3] := Point(34, 51);
+  Pts[4] := Point(21, 41);
+  Pts[5] := Point(19, 25);
   PB.Canvas.Polygon(Pts);
+
+  // Inner blade slash inside emblem
+  PB.Canvas.Pen.Color := clWhite;
+  PB.Canvas.Pen.Width := 2;
+  PB.Canvas.MoveTo(28, 39);
+  PB.Canvas.LineTo(39, 28);
 
   PB.Canvas.Brush.Style := bsClear;
   PB.Canvas.Font.Name := 'Segoe UI';
   PB.Canvas.Font.Height := -15;
   PB.Canvas.Font.Style := [fsBold];
-  PB.Canvas.Font.Color := TextPrimary;
-  PB.Canvas.TextOut(60, 19, 'HydraDragon');
+  PB.Canvas.Font.Color := TxtMain;
+  PB.Canvas.TextOut(58, 18, 'HydraDragon');
 
-  PB.Canvas.Font.Height := -10;
-  PB.Canvas.Font.Style := [fsBold];
-  PB.Canvas.Font.Color := AccentCyan;
-  PB.Canvas.TextOut(60, 39, 'EDR SECURITY');
-
-  // Section divider
   PB.Canvas.Font.Height := -9;
   PB.Canvas.Font.Style := [fsBold];
-  PB.Canvas.Font.Color := TextMuted;
-  PB.Canvas.TextOut(20, 76, 'PROTECTION TOOLS');
+  PB.Canvas.Font.Color := ClrCrimson;
+  PB.Canvas.TextOut(58, 39, 'SECURITY CENTER');
 
-  // Right border hairline
+  // Navigation section label
+  PB.Canvas.Font.Height := -9;
+  PB.Canvas.Font.Style := [fsBold];
+  PB.Canvas.Font.Color := TxtDim;
+  PB.Canvas.TextOut(20, 82, 'COMMAND MODULES');
+
+  // Crisp right separator
   PB.Canvas.Pen.Width := 1;
-  PB.Canvas.Pen.Color := BorderColor;
+  PB.Canvas.Pen.Color := LineClr;
   PB.Canvas.MoveTo(PB.Width - 1, 0);
   PB.Canvas.LineTo(PB.Width - 1, PB.Height);
 
-  // Bottom footer pill
+  // Footer kernel self-protect card
   PB.Canvas.Brush.Style := bsSolid;
-  PB.Canvas.Brush.Color := SurfaceColor;
-  PB.Canvas.Pen.Color := BorderColor;
-  PB.Canvas.RoundRect(16, PB.Height - 62, PB.Width - 16, PB.Height - 16, 10, 10);
-  PB.Canvas.Brush.Color := AccentGreen;
-  PB.Canvas.Pen.Color := AccentGreen;
-  PB.Canvas.Ellipse(28, PB.Height - 44, 36, PB.Height - 36);
+  PB.Canvas.Brush.Color := CardBg;
+  PB.Canvas.Pen.Color := Mix(LineClr, ClrEmerald, 0.35);
+  PB.Canvas.RoundRect(16, PB.Height - 66, PB.Width - 16, PB.Height - 16, 11, 11);
+  PB.Canvas.Brush.Color := ClrEmerald;
+  PB.Canvas.Pen.Color := ClrEmerald;
+  PB.Canvas.Ellipse(28, PB.Height - 46, 36, PB.Height - 38);
   PB.Canvas.Brush.Style := bsClear;
-  PB.Canvas.Font.Height := -10;
+  PB.Canvas.Font.Height := -11;
   PB.Canvas.Font.Style := [fsBold];
-  PB.Canvas.Font.Color := TextPrimary;
-  PB.Canvas.TextOut(44, PB.Height - 50, 'Kernel Self-Protect');
+  PB.Canvas.Font.Color := TxtMain;
+  PB.Canvas.TextOut(44, PB.Height - 52, 'Kernel Self-Protect');
   PB.Canvas.Font.Height := -9;
   PB.Canvas.Font.Style := [];
-  PB.Canvas.Font.Color := TextMuted;
-  PB.Canvas.TextOut(44, PB.Height - 34, 'OwlyShield EDR Engine');
+  PB.Canvas.Font.Color := TxtDim;
+  PB.Canvas.TextOut(44, PB.Height - 35, 'OwlyShield Driver Armed');
 end;
 
 procedure THubForm.HeroPaint(Sender: TObject);
@@ -567,157 +738,212 @@ var
   PB: TPaintBox;
   RingClr: TColor;
   HeadText, SubText, PillText: string;
-  PillW: Integer;
+  Cx, Cy, i, PillW, Rad, BarX, BarW, BarH, BaseY: Integer;
+  Angle, Breath, X1, Y1, X2, Y2: Double;
   ShieldPts: array[0..5] of TPoint;
 begin
   PB := TPaintBox(Sender);
   PB.Canvas.Brush.Style := bsSolid;
-  PB.Canvas.Brush.Color := BgColor;
+  PB.Canvas.Brush.Color := BgDeep;
   PB.Canvas.FillRect(PB.ClientRect);
 
   case FHeroState of
     1: begin
-      RingClr := AccentGreen;
-      HeadText := 'Your device is protected';
-      SubText := 'Real-time kernel telemetry, cloud reputation, and ransomware guard are online.';
-      PillText := 'PROTECTED';
+      RingClr := ClrEmerald;
+      HeadText := 'System Actively Protected';
+      SubText := 'Kernel EDR, real-time behavioral shield, and cloud reputation are online.';
+      PillText := 'ALL SHIELDS ONLINE';
     end;
     2: begin
-      RingClr := AccentAmber;
-      HeadText := 'Protection is paused';
-      SubText := 'Real-time blocking is temporarily suspended. Resume protection when ready.';
-      PillText := 'PAUSED';
+      RingClr := ClrAmber;
+      HeadText := 'Protection Suspended';
+      SubText := 'Real-time threat blocking is paused. Resume protection to stay safe.';
+      PillText := 'PAUSED BY USER';
     end;
     3: begin
-      RingClr := AccentRed;
-      HeadText := 'EDR service offline';
-      SubText := 'Background protection service is not running. Start the service from the tray menu.';
-      PillText := 'ATTENTION';
+      RingClr := ClrCrimson;
+      HeadText := 'EDR Service Offline';
+      SubText := 'Background protection daemon is stopped. Start the service from tray menu.';
+      PillText := 'ACTION REQUIRED';
     end;
   else
-    RingClr := AccentCyan;
-    HeadText := 'Checking protection status...';
-    SubText := 'Connecting to the HydraDragon EDR service and security modules.';
-    PillText := 'CHECKING';
+    RingClr := ClrCyan;
+    HeadText := 'Initializing Security Core...';
+    SubText := 'Connecting to HydraDragon EDR agent and verifying active defense layers.';
+    PillText := 'CALIBRATING';
   end;
 
-  // Hero card container
-  PB.Canvas.Brush.Color := BlendColor(SurfaceColor, RingClr, 0.08);
-  PB.Canvas.Pen.Color := BlendColor(BorderColor, RingClr, 0.45);
+  // Main hero command card with soft inner glow
+  PB.Canvas.Brush.Color := Mix(CardBg, RingClr, 0.07);
+  PB.Canvas.Pen.Color := Mix(LineClr, RingClr, 0.50);
   PB.Canvas.Pen.Width := 1;
   PB.Canvas.RoundRect(0, 0, PB.Width - 1, PB.Height - 1, 16, 16);
 
-  // Subtle top glow bar
+  // Subtle top neon trim
   PB.Canvas.Brush.Color := RingClr;
   PB.Canvas.Pen.Color := RingClr;
-  PB.Canvas.RoundRect(24, 1, 140, 4, 2, 2);
+  PB.Canvas.RoundRect(26, 1, 180, 4, 2, 2);
 
-  // Outer halo circle
-  PB.Canvas.Brush.Color := BlendColor(SurfaceColor, RingClr, 0.18);
-  PB.Canvas.Pen.Color := BlendColor(SurfaceColor, RingClr, 0.55);
+  // Center of the animated radar core
+  Cx := 78;
+  Cy := PB.Height div 2;
+  Breath := 0.5 + 0.5 * Sin(FAnimPhase * 1.15);
+
+  // Outer breathing aura halo
+  Rad := Round(50 + Breath * 5);
+  PB.Canvas.Brush.Color := Mix(CardBg, RingClr, 0.09 + 0.08 * Breath);
+  PB.Canvas.Pen.Color := Mix(CardBg, RingClr, 0.35 + 0.25 * Breath);
+  PB.Canvas.Pen.Width := 1;
+  PB.Canvas.Ellipse(Cx - Rad, Cy - Rad, Cx + Rad, Cy + Rad);
+
+  // Orbital telemetry tick marks (24 notches around the radar)
+  for i := 0 to 23 do
+  begin
+    Angle := (i * Pi * 2) / 24 + FAnimPhase * 0.12;
+    X1 := Cx + Cos(Angle) * 43;
+    Y1 := Cy + Sin(Angle) * 43;
+    X2 := Cx + Cos(Angle) * (46 + Ord((i mod 6) = 0) * 3);
+    Y2 := Cy + Sin(Angle) * (46 + Ord((i mod 6) = 0) * 3);
+    if (i mod 6) = 0 then
+      PB.Canvas.Pen.Color := RingClr
+    else
+      PB.Canvas.Pen.Color := Mix(CardBg, RingClr, 0.45);
+    PB.Canvas.Pen.Width := 1;
+    PB.Canvas.MoveTo(Round(X1), Round(Y1));
+    PB.Canvas.LineTo(Round(X2), Round(Y2));
+  end;
+
+  // Rotating radar sweep beam line
+  Angle := FAnimPhase * 0.85;
+  PB.Canvas.Pen.Color := Mix(RingClr, clWhite, 0.35);
   PB.Canvas.Pen.Width := 2;
-  PB.Canvas.Ellipse(24, 24, 96, 96);
+  PB.Canvas.MoveTo(Cx, Cy);
+  PB.Canvas.LineTo(Round(Cx + Cos(Angle) * 41), Round(Cy + Sin(Angle) * 41));
 
-  // Inner solid shield badge
+  // Inner solid shield core
+  PB.Canvas.Brush.Color := Mix(CardBg, RingClr, 0.22);
+  PB.Canvas.Pen.Color := RingClr;
+  PB.Canvas.Pen.Width := 2;
+  PB.Canvas.Ellipse(Cx - 30, Cy - 30, Cx + 30, Cy + 30);
+
   PB.Canvas.Brush.Color := RingClr;
   PB.Canvas.Pen.Color := RingClr;
-  ShieldPts[0] := Point(60, 40);
-  ShieldPts[1] := Point(76, 47);
-  ShieldPts[2] := Point(74, 67);
-  ShieldPts[3] := Point(60, 80);
-  ShieldPts[4] := Point(46, 67);
-  ShieldPts[5] := Point(44, 47);
+  ShieldPts[0] := Point(Cx, Cy - 19);
+  ShieldPts[1] := Point(Cx + 15, Cy - 12);
+  ShieldPts[2] := Point(Cx + 13, Cy + 6);
+  ShieldPts[3] := Point(Cx, Cy + 18);
+  ShieldPts[4] := Point(Cx - 13, Cy + 6);
+  ShieldPts[5] := Point(Cx - 15, Cy - 12);
   PB.Canvas.Polygon(ShieldPts);
 
-  // White check / pause / alert glyph inside shield
+  // White check / pause / alert glyph
   PB.Canvas.Pen.Color := clWhite;
   PB.Canvas.Pen.Width := 3;
   if FHeroState = 1 then
   begin
-    PB.Canvas.MoveTo(52, 60);
-    PB.Canvas.LineTo(58, 66);
-    PB.Canvas.LineTo(69, 53);
+    PB.Canvas.MoveTo(Cx - 7, Cy + 1);
+    PB.Canvas.LineTo(Cx - 1, Cy + 7);
+    PB.Canvas.LineTo(Cx + 9, Cy - 6);
   end
   else if FHeroState = 2 then
   begin
-    PB.Canvas.MoveTo(56, 52);
-    PB.Canvas.LineTo(56, 68);
-    PB.Canvas.MoveTo(64, 52);
-    PB.Canvas.LineTo(64, 68);
+    PB.Canvas.MoveTo(Cx - 4, Cy - 7);
+    PB.Canvas.LineTo(Cx - 4, Cy + 7);
+    PB.Canvas.MoveTo(Cx + 4, Cy - 7);
+    PB.Canvas.LineTo(Cx + 4, Cy + 7);
   end
   else
   begin
-    PB.Canvas.MoveTo(60, 50);
-    PB.Canvas.LineTo(60, 62);
-    PB.Canvas.MoveTo(60, 67);
-    PB.Canvas.LineTo(60, 69);
+    PB.Canvas.MoveTo(Cx, Cy - 8);
+    PB.Canvas.LineTo(Cx, Cy + 2);
+    PB.Canvas.MoveTo(Cx, Cy + 7);
+    PB.Canvas.LineTo(Cx, Cy + 9);
   end;
 
-  // Status pill badge
+  // Status pill
   PB.Canvas.Brush.Style := bsSolid;
   PB.Canvas.Font.Name := 'Segoe UI';
   PB.Canvas.Font.Height := -9;
   PB.Canvas.Font.Style := [fsBold];
-  PillW := PB.Canvas.TextWidth(PillText) + 20;
-  PB.Canvas.Brush.Color := BlendColor(SurfaceColor, RingClr, 0.25);
-  PB.Canvas.Pen.Color := BlendColor(SurfaceColor, RingClr, 0.65);
+  PillW := PB.Canvas.TextWidth(PillText) + 22;
+  PB.Canvas.Brush.Color := Mix(CardBg, RingClr, 0.22);
+  PB.Canvas.Pen.Color := Mix(CardBg, RingClr, 0.60);
   PB.Canvas.Pen.Width := 1;
-  PB.Canvas.RoundRect(118, 22, 118 + PillW, 42, 10, 10);
+  PB.Canvas.RoundRect(150, 22, 150 + PillW, 42, 10, 10);
   PB.Canvas.Brush.Style := bsClear;
-  PB.Canvas.Font.Color := BlendColor(RingClr, clWhite, 0.35);
-  PB.Canvas.TextOut(128, 26, PillText);
+  PB.Canvas.Font.Color := Mix(RingClr, clWhite, 0.35);
+  PB.Canvas.TextOut(161, 25, PillText);
 
-  // Authentic VIRUSKOV logo at top-right (COMODO-style brand stamp)
+  // Headline & subtitle
+  PB.Canvas.Font.Height := -23;
+  PB.Canvas.Font.Style := [fsBold];
+  PB.Canvas.Font.Color := TxtMain;
+  PB.Canvas.TextOut(150, 48, HeadText);
+
+  PB.Canvas.Font.Height := -11;
+  PB.Canvas.Font.Style := [];
+  PB.Canvas.Font.Color := TxtSub;
+  PB.Canvas.TextOut(150, 80, SubText);
+
+  // Live animated telemetry equalizer bar at bottom-right of hero
+  BaseY := PB.Height - 16;
+  BarW := 6;
+  BarX := 150;
+  PB.Canvas.Brush.Style := bsSolid;
+  for i := Low(FPulseSamples) to High(FPulseSamples) do
+  begin
+    BarH := Round(4 + FPulseSamples[i] * 20);
+    PB.Canvas.Brush.Color := Mix(CardBg, RingClr, 0.35 + FPulseSamples[i] * 0.65);
+    PB.Canvas.Pen.Color := PB.Canvas.Brush.Color;
+    PB.Canvas.RoundRect(BarX + i * (BarW + 3), BaseY - BarH, BarX + i * (BarW + 3) + BarW, BaseY, 2, 2);
+  end;
+
+  PB.Canvas.Brush.Style := bsClear;
+  PB.Canvas.Font.Height := -9;
+  PB.Canvas.Font.Style := [fsBold];
+  PB.Canvas.Font.Color := TxtDim;
+  PB.Canvas.TextOut(BarX + 36 * (BarW + 3) + 8, BaseY - 14, 'LIVE TELEMETRY');
+
+  // Authentic VIRUSKOV logo at top-right
   DrawVirusKovLogo(
     PB.Canvas,
-    Classes.Rect(PB.Width - 144, 14, PB.Width - 18, 56),
-    BlendColor(SurfaceColor, RingClr, 0.08)
+    Classes.Rect(PB.Width - 146, 14, PB.Width - 18, 56),
+    Mix(CardBg, RingClr, 0.07)
   );
-
-  // Headline
-  PB.Canvas.Font.Height := -22;
-  PB.Canvas.Font.Style := [fsBold];
-  PB.Canvas.Font.Color := TextPrimary;
-  PB.Canvas.TextOut(118, 48, HeadText);
-
-  // Subtitle
-  PB.Canvas.Font.Height := -12;
-  PB.Canvas.Font.Style := [];
-  PB.Canvas.Font.Color := TextSecondary;
-  PB.Canvas.TextOut(118, 80, SubText);
 end;
 
-function THubForm.MakeNavBtn(AParent: TWinControl; const ACaption, AGlyph, ASub: string;
-  ATop, ATag: Integer; AActive: Boolean): TModernBtn;
+function THubForm.MakeNavBtn(AParent: TWinControl; const ACaption, ASub: string;
+  AIcon: TNavIcon; ATop, ATag: Integer; AActive: Boolean): TModernBtn;
 begin
   Result := TModernBtn.Create(Self);
   Result.Parent := AParent;
   Result.Left := 14;
   Result.Top := ATop;
-  Result.Width := 212;
-  Result.Height := 48;
+  Result.Width := 220;
+  Result.Height := 52;
   Result.Caption := ACaption;
-  Result.Glyph := AGlyph;
   Result.SubText := ASub;
+  Result.Icon := AIcon;
   Result.Sidebar := True;
   Result.Active := AActive;
-  Result.AccentColor := AccentCyan;
+  Result.AccentColor := ClrCrimson;
   Result.Tag := ATag;
   Result.OnClick := @Forward;
 end;
 
-function THubForm.MakeActionBtn(AParent: TWinControl; const ACaption, AGlyph: string;
-  ALeft, ATop, AWidth, ATag: Integer; AAccent: TColor; APrimary: Boolean): TModernBtn;
+function THubForm.MakeToggleBtn(AParent: TWinControl; const ACaption, ASub: string;
+  ALeft, ATop, AWidth, ATag: Integer; AAccent: TColor): TModernBtn;
 begin
   Result := TModernBtn.Create(Self);
   Result.Parent := AParent;
   Result.Left := ALeft;
   Result.Top := ATop;
   Result.Width := AWidth;
-  Result.Height := 38;
+  Result.Height := 50;
   Result.Caption := ACaption;
-  Result.Glyph := AGlyph;
-  Result.Primary := APrimary;
+  Result.SubText := ASub;
+  Result.IsToggle := True;
+  Result.FToggledOn := False;
   Result.AccentColor := AAccent;
   Result.Tag := ATag;
   Result.OnClick := @Forward;
@@ -731,11 +957,12 @@ begin
   Result.Left := ALeft;
   Result.Top := ATop;
   Result.Width := AWidth;
-  Result.Height := 86;
+  Result.Height := 88;
   Result.Title := ATitle;
   Result.Value := AInitial;
   Result.HintText := AHint;
   Result.DotColor := ADotColor;
+  Result.PillText := PillForStatus(AInitial);
 end;
 
 constructor THubForm.Create(AOwner: TComponent);
@@ -743,18 +970,19 @@ var
   SidePnl, MainPnl: TPanel;
   SidePaint: TPaintBox;
   SecLbl, FooterLbl: TLabel;
+  i: Integer;
 begin
   inherited CreateNew(AOwner);
   Caption := 'HydraDragon Antivirus';
-  Width := 880;
-  Height := 560;
+  Width := 920;
+  Height := 580;
   Position := poScreenCenter;
-  Constraints.MinWidth := 820;
-  Constraints.MinHeight := 520;
-  Color := BgColor;
+  Constraints.MinWidth := 880;
+  Constraints.MinHeight := 540;
+  Color := BgDeep;
   Font.Name := 'Segoe UI';
   Font.Height := -12;
-  Font.Color := TextPrimary;
+  Font.Color := TxtMain;
   ShowInTaskBar := stAlways;
   BorderStyle := bsSingle;
   DoubleBuffered := True;
@@ -764,14 +992,18 @@ begin
   FMitmText := 'Disabled';
   FCloudText := 'Enabled';
   FHeroState := 0;
+  FAnimPhase := 0;
+  FPulseTick := 0;
+  for i := Low(FPulseSamples) to High(FPulseSamples) do
+    FPulseSamples[i] := 0.25 + 0.15 * Abs(Sin(i * 0.4));
 
-  // Left navigation sidebar
+  // Left sleek glass navigation rail
   SidePnl := TPanel.Create(Self);
   SidePnl.Parent := Self;
   SidePnl.Align := alLeft;
-  SidePnl.Width := 240;
+  SidePnl.Width := 248;
   SidePnl.BevelOuter := bvNone;
-  SidePnl.Color := SidebarColor;
+  SidePnl.Color := SidebarBg;
   SidePnl.ParentColor := False;
   SidePnl.DoubleBuffered := True;
 
@@ -780,76 +1012,90 @@ begin
   SidePaint.Align := alClient;
   SidePaint.OnPaint := @SidebarPaint;
 
-  FBtnScan := MakeNavBtn(SidePnl, 'Scanner', '>', 'On-demand file & registry scan', 98, 1, True);
-  FBtnQuar := MakeNavBtn(SidePnl, 'Quarantine', '#', 'Isolated samples & exclusions', 152, 2);
-  FBtnRep := MakeNavBtn(SidePnl, 'File Reputation', '*', 'Bulk cloud & local verdict lookup', 206, 3);
-  FBtnUpdates := MakeNavBtn(SidePnl, 'Check Updates', '^', 'Keep engine & signatures current', 260, 4);
-  FBtnWeb := MakeNavBtn(SidePnl, 'Web Console', '@', 'Open dashboard in browser', 314, 5);
+  FBtnScan := MakeNavBtn(SidePnl, 'Scanner', 'Deep file & registry scan', niScan, 102, 1, True);
+  FBtnQuar := MakeNavBtn(SidePnl, 'Quarantine', 'Isolated threats & exclusions', niQuar, 160, 2);
+  FBtnRep := MakeNavBtn(SidePnl, 'File Reputation', 'Cloud & local verdict engine', niRep, 218, 3);
+  FBtnUpdates := MakeNavBtn(SidePnl, 'Update Center', 'Engine & rule definitions', niUpdate, 276, 4);
+  FBtnWeb := MakeNavBtn(SidePnl, 'Web Console', 'SOC analytics in browser', niWeb, 334, 5);
 
-  // Main workspace area
+  // Main command center surface
   MainPnl := TPanel.Create(Self);
   MainPnl.Parent := Self;
   MainPnl.Align := alClient;
   MainPnl.BevelOuter := bvNone;
-  MainPnl.Color := BgColor;
+  MainPnl.Color := BgDeep;
   MainPnl.ParentColor := False;
   MainPnl.DoubleBuffered := True;
 
-  // Hero status banner
+  // Animated Radar Core Hero
   FHeroBox := TPaintBox.Create(Self);
   FHeroBox.Parent := MainPnl;
   FHeroBox.Left := 24;
   FHeroBox.Top := 24;
-  FHeroBox.Width := 590;
-  FHeroBox.Height := 120;
+  FHeroBox.Width := 624;
+  FHeroBox.Height := 146;
   FHeroBox.OnPaint := @HeroPaint;
 
-  // Status KPI grid (2x2)
-  FServiceCard := MakeCard(MainPnl, 'EDR Service', FServiceText, 'Background agent daemon', 24, 162, 286, AccentCyan);
-  FProtCard := MakeCard(MainPnl, 'Real-Time Protection', FProtText, 'Behavioral & file shield', 328, 162, 286, AccentGreen);
-  FMitmCard := MakeCard(MainPnl, 'MITM All Traffic', FMitmText, 'TLS inspection proxy', 24, 262, 286, TextMuted);
-  FCloudCard := MakeCard(MainPnl, 'Cloud Wait Mode', FCloudText, 'Hold briefly for cloud verdict', 328, 262, 286, AccentCyan);
+  // 2x2 glowing KPI grid
+  FServiceCard := MakeCard(MainPnl, 'EDR Service', FServiceText, 'Core telemetry daemon', 24, 188, 302, ClrCyan);
+  FProtCard := MakeCard(MainPnl, 'Real-Time Shield', FProtText, 'Behavioral & file guard', 346, 188, 302, ClrEmerald);
+  FMitmCard := MakeCard(MainPnl, 'MITM Inspection', FMitmText, 'HTTPS traffic scanner', 24, 290, 302, TxtDim);
+  FCloudCard := MakeCard(MainPnl, 'Cloud Wait Mode', FCloudText, 'Pre-allow cloud verdict hold', 346, 290, 302, ClrCyan);
 
-  // Quick actions header
+  // Quick protection switch controls
   SecLbl := TLabel.Create(Self);
   SecLbl.Parent := MainPnl;
   SecLbl.Left := 24;
-  SecLbl.Top := 366;
-  SecLbl.Caption := 'QUICK CONTROLS';
+  SecLbl.Top := 398;
+  SecLbl.Caption := 'DEFENSE SWITCHES';
   SecLbl.Font.Name := 'Segoe UI';
   SecLbl.Font.Height := -9;
   SecLbl.Font.Style := [fsBold];
-  SecLbl.Font.Color := TextMuted;
+  SecLbl.Font.Color := TxtDim;
   SecLbl.ParentColor := False;
   SecLbl.ParentFont := False;
 
-  FBtnPause := MakeActionBtn(MainPnl, 'Pause / Resume Protection', '', 24, 386, 200, 6, AccentAmber);
-  FBtnMitm := MakeActionBtn(MainPnl, 'Toggle MITM Proxy', '', 234, 386, 178, 7, AccentCyan);
-  FBtnCloud := MakeActionBtn(MainPnl, 'Toggle Cloud Wait', '', 422, 386, 192, 8, AccentGreen);
+  FBtnPause := MakeToggleBtn(MainPnl, 'Protection', 'Real-time blocking', 24, 418, 198, 6, ClrEmerald);
+  FBtnPause.ToggledOn := True;
+  FBtnMitm := MakeToggleBtn(MainPnl, 'MITM Proxy', 'All traffic TLS', 236, 418, 198, 7, ClrCyan);
+  FBtnCloud := MakeToggleBtn(MainPnl, 'Cloud Wait', 'Hold for verdict', 448, 418, 200, 8, ClrEmerald);
+  FBtnCloud.ToggledOn := True;
 
-  // Subtle info bar at bottom
+  // Subtle tip footer
   FooterLbl := TLabel.Create(Self);
   FooterLbl.Parent := MainPnl;
   FooterLbl.Left := 24;
-  FooterLbl.Top := 446;
-  FooterLbl.Width := 590;
-  FooterLbl.Height := 58;
+  FooterLbl.Top := 486;
+  FooterLbl.Width := 624;
+  FooterLbl.Height := 48;
   FooterLbl.WordWrap := True;
   FooterLbl.AutoSize := False;
   FooterLbl.Caption :=
-    'Tip: Drag files into the Quarantine window to isolate them manually. ' +
-    'Critical Windows system files are protected and never quarantined automatically.' + LineEnding +
-    'Kernel self-protection is actively enforced by the HydraDragon EDR driver.';
+    'Drag suspicious files straight into Quarantine to isolate them. ' +
+    'Critical Windows binaries are always protected from automatic removal.';
   FooterLbl.Font.Name := 'Segoe UI';
   FooterLbl.Font.Height := -11;
-  FooterLbl.Font.Color := TextMuted;
+  FooterLbl.Font.Color := TxtDim;
   FooterLbl.ParentColor := False;
   FooterLbl.ParentFont := False;
+
+  // Smooth 40ms animation loop (radar sweep + breathing halo + telemetry bars)
+  FAnimTimer := TTimer.Create(Self);
+  FAnimTimer.Interval := 40;
+  FAnimTimer.OnTimer := @AnimTick;
+  FAnimTimer.Enabled := True;
+end;
+
+destructor THubForm.Destroy;
+begin
+  if FAnimTimer <> nil then
+    FAnimTimer.Enabled := False;
+  inherited Destroy;
 end;
 
 procedure THubForm.SetStatus(const AService, AProtection, AMitm, ACloud: string);
 var
-  SLow, PLow: string;
+  SLow, PLow, MLow, CLow: string;
 begin
   FServiceText := AService;
   FProtText := AProtection;
@@ -860,26 +1106,40 @@ begin
   begin
     FServiceCard.Value := AService;
     FServiceCard.DotColor := StatusColor(AService, True);
+    FServiceCard.PillText := PillForStatus(AService);
   end;
   if FProtCard <> nil then
   begin
     FProtCard.Value := AProtection;
     FProtCard.DotColor := StatusColor(AProtection, True);
+    FProtCard.PillText := PillForStatus(AProtection);
   end;
   if FMitmCard <> nil then
   begin
     FMitmCard.Value := AMitm;
     FMitmCard.DotColor := StatusColor(AMitm, False);
+    FMitmCard.PillText := PillForStatus(AMitm);
   end;
   if FCloudCard <> nil then
   begin
     FCloudCard.Value := ACloud;
     FCloudCard.DotColor := StatusColor(ACloud, True);
+    FCloudCard.PillText := PillForStatus(ACloud);
   end;
 
   SLow := LowerCase(AService);
   PLow := LowerCase(AProtection);
-  if (Pos('pause', PLow) > 0) then
+  MLow := LowerCase(AMitm);
+  CLow := LowerCase(ACloud);
+
+  if FBtnPause <> nil then
+    FBtnPause.ToggledOn := Pos('pause', PLow) = 0;
+  if FBtnMitm <> nil then
+    FBtnMitm.ToggledOn := Pos('enable', MLow) > 0;
+  if FBtnCloud <> nil then
+    FBtnCloud.ToggledOn := Pos('enable', CLow) > 0;
+
+  if Pos('pause', PLow) > 0 then
     FHeroState := 2
   else if (Pos('stop', SLow) > 0) or (Pos('off', SLow) > 0) or (Pos('not ', SLow) > 0) then
     FHeroState := 3

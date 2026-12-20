@@ -352,16 +352,22 @@ end;
 procedure TQuarForm.ItemsDrawItem(Sender: TCustomListView; Item: TListItem;
   State: TCustomDrawState; var DefaultDraw: Boolean);
 begin
-  // Row tints from the shared palette; keep system highlight selected.
+  // Row tints from the shared dark palette; keep light text legible.
   if (Item <> nil) and not (cdsSelected in State) then
+  begin
     Sender.Canvas.Brush.Color := RowColorForQuar(Item.Index);
+    Sender.Canvas.Font.Color := VkText;
+  end;
 end;
 
 procedure TQuarForm.ExclDrawItem(Sender: TCustomListView; Item: TListItem;
   State: TCustomDrawState; var DefaultDraw: Boolean);
 begin
   if (Item <> nil) and not (cdsSelected in State) then
+  begin
     Sender.Canvas.Brush.Color := RowColorForExcl(Item.Index);
+    Sender.Canvas.Font.Color := VkText;
+  end;
 end;
 
 procedure TQuarForm.UpdateActionButtons;

@@ -749,10 +749,13 @@ procedure TScanForm.ResultsDrawItem(Sender: TCustomListView; Item: TListItem;
   State: TCustomDrawState; var DefaultDraw: Boolean);
 begin
   if (Item <> nil) and not (cdsSelected in State) then
+  begin
     if (Item.Index mod 2) = 0 then
-      Sender.Canvas.Brush.Color := RGBToColor(240, 244, 247)
+      Sender.Canvas.Brush.Color := RGBToColor(20, 26, 36)
     else
-      Sender.Canvas.Brush.Color := RGBToColor(250, 251, 252);
+      Sender.Canvas.Brush.Color := RGBToColor(15, 20, 29);
+    Sender.Canvas.Font.Color := VkText;
+  end;
 end;
 
 procedure TScanForm.BrowseBtnClick(Sender: TObject);
