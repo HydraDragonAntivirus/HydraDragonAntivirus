@@ -1300,7 +1300,8 @@ impl SimilarityStore {
         let buckets = state.buckets.len();
         *self.model.write().unwrap() = model.clone();
         *self.state.write().unwrap() = state;
-        self.loading.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.loading
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(m) = model {
             eprintln!(
                 "[similarity] model {} with {} mapping(s), {entries} labelled sample(s) in {buckets} bucket(s)",
