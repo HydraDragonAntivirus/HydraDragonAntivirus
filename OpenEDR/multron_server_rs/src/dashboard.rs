@@ -42,6 +42,8 @@ pub struct AppState {
     pub listener_handle: Mutex<Option<ListenerControl>>,
     pub listen_err: RwLock<String>,
     pub started_at: RwLock<Option<chrono::DateTime<Utc>>>,
+    /// TTL cache for the dashboard header counters (threat intel + review stats).
+    pub all_time_cache: std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
 }
 
 pub struct ListenerControl {
@@ -197,6 +199,7 @@ impl AppState {
             listener_handle: Mutex::new(None),
             listen_err: RwLock::new(String::new()),
             started_at: RwLock::new(None),
+            all_time_cache: std::sync::Mutex::new(None),
         })
     }
 
@@ -892,11 +895,17 @@ async fn handle_state(
     // telemetry writer and queries SQLite for human-review overrides, and
     // `reviews.stats()` walks every review: both run on a blocking worker, and the
     // TTL cache keeps the once-a-second poll from repeating that work.
-    let ti = Arc::clone(&app.threat_intel);
+    let app_core = Arc::clone(&app);
     let all_time_core = tokio::task::spawn_blocking(move || {
-        let tstats = ti.stats_cached(std::time::Duration::from_secs(2));
+        if let Some((t, v)) = app_core.all_time_cache.lock().unwrap().as_ref() {
+            if t.elapsed() < std::time::Duration::from_secs(5) {
+                return v.clone();
+            }
+        }
+        let ti = &app_core.threat_intel;
+        let tstats = ti.stats_cached(std::time::Duration::from_secs(5));
         let rstats = ti.reviews.stats();
-        serde_json::json!({
+        let v = serde_json::json!({
             "hashes": tstats.total_unique_hashes,
             "sightings": tstats.total_sightings,
             "malicious": tstats.malicious_count,
@@ -906,7 +915,9 @@ async fn handle_state(
             "unknown": tstats.unknown_count,
             "humanVerdicts": rstats.completed,
             "humanQueue": rstats.pending,
-        })
+        });
+        *app_core.all_time_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        v
     })
     .await
     .unwrap_or_else(|_| serde_json::json!({}));
@@ -3097,7 +3108,7 @@ async fn handle_dashboard_insights_stats(State(app): State<Arc<AppState>>) -> im
     let srv = Arc::clone(&app.scan_server);
     let ti = Arc::clone(&app.threat_intel);
     let computed = tokio::task::spawn_blocking(move || {
-        let stats = ti.stats_cached(std::time::Duration::from_secs(2));
+        let stats = ti.stats_cached(std::time::Duration::from_secs(5));
         let types = crate::scan_server::cached_type_stats(&srv);
         serde_json::json!({
             "ok": true,
@@ -3339,19 +3350,18 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         kept_memo.borrow_mut().insert(key, k);
         k
     };
-    // The queue sync + prune walk the whole pending list; running them on every
-    // filter/page poll made `/api/reviews` slow. Throttle to once per 5 s (the
-    // first page / all=1 still always syncs).
-    let sync_now = if q.all.as_deref().is_some_and(|v| v == "1" || v == "true")
-        || q.offset.unwrap_or(0) == 0 && q.limit.is_none()
-    {
+    // The queue sync + prune + coverage scan the whole verdict index in SQLite
+    // (hundreds of thousands of rows). The dashboard polls `/api/reviews` every
+    // 10 s with no parameters, which used to re-run all three every time. Throttle
+    // to once per 30 s; `all=1` (explicit "load all") still syncs immediately.
+    let sync_now = if q.all.as_deref().is_some_and(|v| v == "1" || v == "true") {
         true
     } else {
         static LAST_SYNC: std::sync::Mutex<Option<std::time::Instant>> =
             std::sync::Mutex::new(None);
         let mut g = LAST_SYNC.lock().unwrap();
         match *g {
-            Some(t) if t.elapsed() < std::time::Duration::from_secs(5) => false,
+            Some(t) if t.elapsed() < std::time::Duration::from_secs(30) => false,
             _ => {
                 *g = Some(std::time::Instant::now());
                 true
@@ -3485,6 +3495,12 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         } else {
             (r.recent_completed(200), 200)
         };
+        // One batched SQLite read for the recent rows (one `get` per row was 200
+        // `apply_pending` round-trips and 200 SQL queries per `/api/reviews` poll).
+        let pool_shas: Vec<String> = pool.iter().map(|rv| rv.sha256.to_ascii_lowercase()).collect();
+        let mut recent_ins = app.threat_intel.get_many(
+            &pool_shas.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         for rv in pool {
             if rverdict.as_ref().is_some_and(|v| {
                 rv.verdict.as_deref().map(str::to_lowercase).as_deref() != Some(v.as_str())
@@ -3497,7 +3513,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
             {
                 continue;
             }
-            let ins = app.threat_intel.get(&rv.sha256);
+            let ins = recent_ins.remove(&rv.sha256.to_ascii_lowercase());
             if let Some(e) = &rengine {
                 let cur = ins
                     .as_ref()
@@ -3540,7 +3556,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
         "stats": r.stats(),
-        "coverage": app.threat_intel.queue_coverage(),
+        "coverage": app.threat_intel.queue_coverage_cached(std::time::Duration::from_secs(30)),
         // Paging: `matched` pending files pass the filters; this page starts at
         // `offset`; `next_offset` is null on the last page.
         "matched": matched,

@@ -385,6 +385,8 @@ pub struct ThreatIntelStore {
     /// human-review overrides. Two seconds of staleness is invisible in the header
     /// and keeps the poll off the writer queue and SQLite.
     stats_cache: Mutex<Option<(std::time::Instant, ThreatIntelStats)>>,
+    /// TTL cache for `queue_coverage()` (a full scan of the verdict index).
+    coverage_cache: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
 }
 
 impl ThreatIntelStore {
@@ -468,6 +470,7 @@ impl ThreatIntelStore {
             similarity: LazySimilarity::new(),
             similarity_hash: crate::supervised_similarity::SimilarityStore::load_default(),
             stats_cache: Mutex::new(None),
+            coverage_cache: Mutex::new(None),
         })
     }
 
@@ -489,7 +492,9 @@ impl ThreatIntelStore {
         let Some(w) = &self.writer else { return };
         let (tx, rx) = mpsc::sync_channel(1);
         if w.send(WriterMsg::ApplyPending(tx)).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(30));
+            // Bounded: a huge telemetry burst must not hold a dashboard request for
+            // tens of seconds. Normally the writer answers in microseconds.
+            let _ = rx.recv_timeout(Duration::from_secs(1));
         }
     }
 
@@ -1101,6 +1106,17 @@ impl ThreatIntelStore {
     /// Why engine-flagged files are or are not in the human queue, per engine verdict:
     /// {verdict: {total, pending, done, removed, missing}}. `missing` should be 0 after
     /// `sync_review_queue`; anything else there is a bug or a full queue.
+    pub fn queue_coverage_cached(&self, ttl: Duration) -> serde_json::Value {
+        if let Some((t, v)) = self.coverage_cache.lock().unwrap().as_ref() {
+            if t.elapsed() < ttl {
+                return v.clone();
+            }
+        }
+        let v = self.queue_coverage();
+        *self.coverage_cache.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
+        v
+    }
+
     pub fn queue_coverage(&self) -> serde_json::Value {
         let mut acc: HashMap<String, [u64; 5]> = crate::human_review::AUTO_QUEUE_VERDICTS
             .iter()
@@ -2170,10 +2186,21 @@ fn start_batch_writer(
                 if let Some(m) = first {
                     handle(m);
                 }
-                while let Ok(m) = rx.try_recv() {
-                    handle(m);
+                // Bounded drain: a telemetry flood must not delay ApplyPending/Flush
+                // waiters (dashboard reads) behind an unbounded op queue. Control
+                // messages are FIFO, so any waiter handled in this batch only depends
+                // on ops that were already applied above.
+                let mut drained = 1usize;
+                while drained < 2048 {
+                    match rx.try_recv() {
+                        Ok(m) => {
+                            handle(m);
+                            drained += 1;
+                        }
+                        Err(_) => break,
+                    }
                 }
-                for done in apply_waiters {
+                for done in apply_waiters.drain(..) {
                     let _ = done.send(());
                 }
                 if (!flush_waiters.is_empty() || last_flush.elapsed() >= Duration::from_secs(2))
@@ -2186,7 +2213,7 @@ fn start_batch_writer(
                     flush(&db, &hot);
                     last_flush = std::time::Instant::now();
                 }
-                for done in flush_waiters {
+                for done in flush_waiters.drain(..) {
                     let _ = done.send(());
                 }
             }

@@ -2690,7 +2690,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       }
     } catch (_) {}
   };
-  every(3000, updateInsightsStats);
+  every(10000, updateInsightsStats);
   updateInsightsStats();
 
   // Private sample: the public API (/api/v1/...) gives its verdict only — no strings,
@@ -3410,7 +3410,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   fetch("/api/folder-wl/status", { cache: "no-store" }).then(r => r.json()).then(st => { if (st.path) $("hfPath").value = st.path; hfShow(st); }).catch(() => {});
 
   haLoad();
-  every(10000, () => { if (!document.hidden) return haLoad(); });
+  every(10000, () => { if (!document.hidden && !$("haTabQueue").hidden) return haLoad(); });
 
   // ---------------- Signature room ----------------
   let nbCurrent = "";
