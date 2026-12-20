@@ -3294,6 +3294,12 @@ fn handle_url_report(
     let threat_out = sighting.threat.clone();
     let host_out = sighting.host.clone();
     crate::url_intel::record_detailed(sighting);
+    let reported_name = msg.name.trim();
+    let event_file = if reported_name.is_empty() {
+        url_out.clone()
+    } else {
+        reported_name.to_string()
+    };
     server.events.add(Event {
         seq: 0,
         time: Utc::now(),
@@ -3301,15 +3307,17 @@ fn handle_url_report(
         session: Some(session.id),
         client: Some(session.address.clone()),
         verdict: Some(verdict_out.clone()),
-        file: Some(url_out.clone()),
+        file: Some(event_file),
         size: None,
         ms: None,
         items: None,
         threat: threat_out.clone(),
         detail: Some(format!(
-            "Download Manager reported {verdict_out} download: {} ({})",
-            msg.name.trim(),
-            host_out
+            "Download Manager reported {verdict_out} download: {} (SHA-256 {}) from {} — {}",
+            if reported_name.is_empty() { "(unnamed)" } else { reported_name },
+            sha,
+            host_out,
+            url_out
         )),
         sha256: Some(sha.clone()),
         message: Some(format!("Download address of threat: {url_out}")),

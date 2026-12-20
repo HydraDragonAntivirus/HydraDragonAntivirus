@@ -2583,7 +2583,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           i.process_name ? `<span class="hint mono">${uiEsc(i.process_name)}</span>` : "",
           (i.sources && i.sources.length) ? i.sources.map(s => `<span class="hint">[${uiEsc(s)}]</span>`).join(" ") : "",
         ].filter(Boolean).join(" ");
-        return `<tr class="it" data-url="${uiEsc(i.url)}" title="${uiEsc(i.human_note || i.reason)}"><td class="file mono" style="word-break:break-all"><div>${uiEsc(i.url)}</div>${subChips ? `<div style="margin-top:3px;font-family:inherit">${subChips}</div>` : ""}</td><td><span class="tag ${tag(v)}">${uiEsc(v)}</span>${who}${scopeBadge}</td><td>${uiEsc(i.human_threat || i.threat || "")}</td><td>${uiEsc(i.human_note || i.reason || "")}</td><td>${uiEsc(i.analyst || "")}</td><td class="num">${i.seen_count.toLocaleString()}</td><td>${uiEsc(new Date(i.last_seen).toLocaleString())}</td></tr>`;
+        return `<tr class="it" data-url="${uiEsc(i.url)}" data-sha="${uiEsc((i.payload_sha256 || "").toLowerCase())}" data-name="${uiEsc(i.file_name || "")}" title="${uiEsc(i.human_note || i.reason)}"><td class="file mono" style="word-break:break-all"><div>${uiEsc(i.url)}</div>${subChips ? `<div style="margin-top:3px;font-family:inherit">${subChips}</div>` : ""}</td><td><span class="tag ${tag(v)}">${uiEsc(v)}</span>${who}${scopeBadge}</td><td>${uiEsc(i.human_threat || i.threat || "")}</td><td>${uiEsc(i.human_note || i.reason || "")}</td><td>${uiEsc(i.analyst || "")}</td><td class="num">${i.seen_count.toLocaleString()}</td><td>${uiEsc(new Date(i.last_seen).toLocaleString())}</td></tr>`;
       }).join("")
         || `<tr><td colspan="7" class="hint">No URLs${d.matched === 0 && d.total ? " match" : " yet"}.</td></tr>`;
       if (d.matched > d.items.length) $("uiRows").insertAdjacentHTML("beforeend", `<tr><td colspan="7" class="hint">${d.items.length} of ${d.matched.toLocaleString()} shown; search to narrow.</td></tr>`);
@@ -4816,8 +4816,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         );
       }
     } else {
-      items.push(["hd", `${name ? esc(name) + " · " : ""}<span style="font-family:Consolas,monospace">${esc(sha.slice(0, 16))}…</span>`]);
+      items.push(["hd", `${name ? esc(name) + " · " : ""}<span style="font-family:Consolas,monospace">${hasSha ? esc(sha.slice(0, 16)) + "…" : esc(ctx.url || "")}</span>`]);
     }
+    if (ctx.url) items.push(["copyurl", "&#128279;", "Copy URL"]);
     if (hasSha) {
       items.push(...buildFileItems(name, inQueue, folders, !edr));
     }
@@ -4836,6 +4837,10 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const act = ev.target.closest(".mi")?.dataset.act;
       if (!act) return;
       close();
+      if (act === "copyurl") {
+        if (ctx.url) copy(ctx.url, "URL");
+        return;
+      }
       if (edr) {
         if (act === "edr-inspect") {
           if (typeof window.edrInspectRow === "function") window.edrInspectRow(edr.kind, edr.idx);
@@ -5017,6 +5022,20 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           path: edrTr.dataset.path || "",
           name: edrTr.dataset.name || "",
         },
+      });
+      return;
+    }
+    const urlTr = e.target.closest("#uiRows tr[data-url]");
+    if (urlTr) {
+      e.preventDefault();
+      const sha = (urlTr.dataset.sha || "").toLowerCase();
+      show(e.clientX, e.clientY, {
+        sha: /^[0-9a-f]{64}$/.test(sha) ? sha : "",
+        name: urlTr.dataset.name || "",
+        inQueue: false,
+        folders: [],
+        edr: null,
+        url: urlTr.dataset.url || "",
       });
       return;
     }
