@@ -73,13 +73,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $branch = "auto-update-owlyshield-predict"
-          $open = gh pr list --head $branch --state open --json number | ConvertFrom-Json
-          if (-not $open -or $open.Count -eq 0) {
-            git ls-remote --exit-code --heads origin $branch | Out-Null
-            if ($LASTEXITCODE -eq 0) {
+          $refs = git ls-remote --heads origin $branch
+          if ($refs) {
+            $open = gh pr list --head $branch --state open --json number | ConvertFrom-Json
+            if (-not $open -or $open.Count -eq 0) {
               git push origin --delete $branch
             }
           }
+          exit 0
       - name: Create Pull Request with owlyshield_ransom.dll
         if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'auto-update-')
         uses: peter-evans/create-pull-request@v8
