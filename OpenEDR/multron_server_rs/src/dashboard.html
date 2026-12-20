@@ -2538,7 +2538,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       uiRowHtml("File Name / Ext", (i.file_name || i.file_extension) ? `<span class="mono">${uiEsc(i.file_name || "—")}${i.file_extension ? " (" + uiEsc(i.file_extension) + ")" : ""}</span>` : ""),
       uiRowHtml("Payload Magic / Size", (i.payload_magic || i.payload_size != null) ? `${uiEsc(i.payload_magic || "—")}${i.payload_size != null ? " · " + uiFmtBytes(i.payload_size) : ""}` : ""),
       uiRowHtml("Payload Verdict", (i.payload_verdict || i.payload_threat) ? `<span class="tag ${i.payload_verdict && i.payload_verdict.toLowerCase() === "suspicious" ? "t-suspicious" : "t-malicious"}">${uiEsc(i.payload_verdict || "malicious")}</span> ${uiEsc(i.payload_threat || "")}` : ""),
-      uiRowHtml("SHA-256", i.payload_sha256 ? `<span class="mono">${uiEsc(i.payload_sha256)}</span> <button type="button" class="ghost ui-copy" data-copy-val="${uiEsc(i.payload_sha256)}" style="padding:1px 6px;font-size:11px">Copy</button>` : ""),
+      uiRowHtml("SHA-256", i.payload_sha256 ? `<span class="mono ui-sha-ctx" data-sha="${uiEsc(i.payload_sha256.toLowerCase())}" data-name="${uiEsc(i.file_name || "")}" data-url="${uiEsc(i.url || "")}" style="cursor:context-menu" title="Right-click for hash actions">${uiEsc(i.payload_sha256)}</span> <button type="button" class="ghost ui-copy" data-copy-val="${uiEsc(i.payload_sha256)}" style="padding:1px 6px;font-size:11px">Copy</button>` : ""),
       uiRowHtml("File Detections", (i.payload_detections && i.payload_detections.length) ? i.payload_detections.map(d => `<span class="tag t-malicious">${uiEsc(d)}</span>`).join(" ") : ""),
     ]);
     const secProc = uiSecHtml("Endpoint Process", [
@@ -5024,6 +5024,22 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         },
       });
       return;
+    }
+    const shaEl = e.target.closest(".ui-sha-ctx[data-sha]");
+    if (shaEl) {
+      const sha = (shaEl.dataset.sha || "").toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(sha)) {
+        e.preventDefault();
+        show(e.clientX, e.clientY, {
+          sha,
+          name: shaEl.dataset.name || "",
+          inQueue: false,
+          folders: [],
+          edr: null,
+          url: shaEl.dataset.url || "",
+        });
+        return;
+      }
     }
     const urlTr = e.target.closest("#uiRows tr[data-url]");
     if (urlTr) {

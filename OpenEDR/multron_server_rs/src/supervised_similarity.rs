@@ -28,15 +28,17 @@
 //! Without a model everything here is a no-op on the scan path.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use openedr_static::ml::similarity_features::{
     SIMILARITY_FEATURE_COUNT, SimilarityFeatureGroup, extract_similarity_features,
     similarity_feature_names,
 };
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -44,6 +46,7 @@ pub const SIMILARITY_MODEL_FORMAT: &str = "hydradragon-similarity-hash-v1";
 pub const SIMILARITY_DIR_NAME: &str = "similarity_hash";
 pub const SIMILARITY_MODEL_FILE: &str = "model.json";
 pub const SIMILARITY_INDEX_FILE: &str = "index.jsonl";
+pub const SIMILARITY_DB_FILE: &str = "index.db";
 pub const DEFAULT_BITS: usize = 32;
 pub const DEFAULT_EPOCHS: usize = 12;
 pub const DEFAULT_LR: f64 = 0.02;
@@ -1173,17 +1176,20 @@ impl StoreState {
     }
 }
 
-/// Supervised similarity model + append-only bucket index (`similarity_hash/` next to
-/// the server executable). Without a model every method is a no-op / unmatched: the
-/// scan path is exactly what it was before the model was trained.
+/// Supervised similarity model + SQLite bucket index (`similarity_hash/index.db`
+/// next to the server executable, with one-time auto-import from legacy `index.jsonl`).
+/// Without a model every method is a no-op / unmatched: the scan path is exactly what
+/// it was before the model was trained.
 pub struct SimilarityStore {
     dir: PathBuf,
     model: RwLock<Option<Arc<SimilarityModel>>>,
     state: RwLock<StoreState>,
-    /// True while the background replay of `index.jsonl` is still running (the
-    /// dashboard can show "loading" instead of an empty index).
+    /// True while the background load of `index.db` is still running (the dashboard
+    /// can show "loading" instead of an empty index).
     loading: std::sync::atomic::AtomicBool,
-    /// Serializes JSONL appends and the matching in-memory update.
+    /// Persistent SQLite writer connection (opened on `reload()`).
+    db: Mutex<Option<Connection>>,
+    /// Serializes SQLite writes and the matching in-memory update.
     write_lock: Mutex<()>,
 }
 
@@ -1201,13 +1207,15 @@ fn model_id_of(model: &SimilarityModel) -> String {
 }
 
 impl SimilarityStore {
-    /// Loads `dir/model.json` (when present) and replays `dir/index.jsonl`.
+    /// Loads `dir/model.json` (when present) and loads `dir/index.db` (auto-importing
+    /// legacy `dir/index.jsonl` once if present).
     pub fn load(dir: PathBuf) -> Arc<Self> {
         let store = Arc::new(Self {
             dir,
             model: RwLock::new(None),
             state: RwLock::new(StoreState::default()),
             loading: std::sync::atomic::AtomicBool::new(false),
+            db: Mutex::new(None),
             write_lock: Mutex::new(()),
         });
         store.reload();
@@ -1216,18 +1224,18 @@ impl SimilarityStore {
 
     /// The deployed location: `similarity_hash/` next to the server executable.
     ///
-    /// The store starts empty and replays `index.jsonl` on a background thread:
-    /// on a large trained index that replay is seconds of blocking file parsing and
-    /// nothing on the server's startup path (scanning, dashboard, health) needs it
-    /// before the first request. `has_model()` / `stats()` simply read the empty
-    /// state until the replay finishes; `reload()` (or `install_model`) is the
-    /// synchronous path when a caller needs the data right now.
+    /// The store starts empty and loads `index.db` on a background thread: nothing on
+    /// the server's startup path (scanning, dashboard, health) needs it before the
+    /// first request. `has_model()` / `stats()` simply read the empty state until the
+    /// load finishes; `reload()` (or `install_model`) is the synchronous path when a
+    /// caller needs the data right now.
     pub fn load_default() -> Arc<Self> {
         let store = Arc::new(Self {
             dir: crate::config::app_dir().join(SIMILARITY_DIR_NAME),
             model: RwLock::new(None),
             state: RwLock::new(StoreState::default()),
             loading: std::sync::atomic::AtomicBool::new(true),
+            db: Mutex::new(None),
             write_lock: Mutex::new(()),
         });
         let bg = Arc::clone(&store);
@@ -1266,38 +1274,25 @@ impl SimilarityStore {
             None
         };
         let mut state = StoreState::default();
+        let mut opened_db = None;
         if let Some(m) = model.as_ref() {
-            let index_path = self.dir.join(SIMILARITY_INDEX_FILE);
-            if index_path.is_file() {
-                match fs::File::open(&index_path) {
-                    Ok(f) => {
-                        let reader = BufReader::new(f);
-                        for line in reader.lines() {
-                            let Ok(line) = line else { break };
-                            if line.trim().is_empty() {
-                                continue;
-                            }
-                            state.index_lines += 1;
-                            let entry: SimilarityIndexEntry = match serde_json::from_str(&line) {
-                                Ok(e) => e,
-                                Err(_) => {
-                                    state.rejected_lines += 1;
-                                    continue;
-                                }
-                            };
-                            match replay_entry(&m, entry) {
-                                Replayed::Insert(entry) => state.insert_entry(entry),
-                                Replayed::Stale => state.stale_lines += 1,
-                                Replayed::Invalid => state.rejected_lines += 1,
-                            }
-                        }
+            match open_sim_db(&self.dir) {
+                Ok(conn) => {
+                    migrate_jsonl_to_db(&conn, &self.dir);
+                    if let Err(e) = load_state_from_db(&conn, m, &mut state) {
+                        eprintln!(
+                            "[similarity] cannot load {}: {e}",
+                            self.dir.join(SIMILARITY_DB_FILE).display()
+                        );
                     }
-                    Err(e) => eprintln!("[similarity] cannot read {}: {e}", index_path.display()),
+                    opened_db = Some(conn);
                 }
+                Err(e) => eprintln!("[similarity] cannot open SQLite index: {e}"),
             }
         }
         let entries = state.entries.len();
         let buckets = state.buckets.len();
+        *self.db.lock().unwrap() = opened_db;
         *self.model.write().unwrap() = model.clone();
         *self.state.write().unwrap() = state;
         self.loading
@@ -1447,7 +1442,15 @@ impl SimilarityStore {
                 return Ok(state.entries.get(&sha).cloned());
             }
         }
-        append_index_line(&self.dir, &entry)?;
+        {
+            let mut db_guard = self.db.lock().unwrap();
+            if db_guard.is_none() {
+                *db_guard = Some(open_sim_db(&self.dir)?);
+            }
+            if let Some(conn) = db_guard.as_ref() {
+                upsert_sim_entry(conn, &entry)?;
+            }
+        }
         let mut state = self.state.write().unwrap();
         state.index_lines += 1;
         state.insert_entry(entry.clone());
@@ -1649,20 +1652,251 @@ fn replay_entry(model: &SimilarityModel, mut entry: SimilarityIndexEntry) -> Rep
     Replayed::Insert(entry)
 }
 
-fn append_index_line(dir: &Path, entry: &SimilarityIndexEntry) -> Result<(), String> {
+fn open_sim_db(dir: &Path) -> Result<Connection, String> {
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let line = serde_json::to_string(entry)
-        .map_err(|e| format!("cannot serialize similarity index entry: {e}"))?;
-    let path = dir.join(SIMILARITY_INDEX_FILE);
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    f.write_all(line.as_bytes())
-        .and_then(|_| f.write_all(b"\n"))
-        .and_then(|_| f.flush())
-        .map_err(|e| format!("cannot append {}: {e}", path.display()))
+    let path = dir.join(SIMILARITY_DB_FILE);
+    let conn =
+        Connection::open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let _ = conn.busy_timeout(Duration::from_secs(30));
+    let _ = conn.pragma_update(None, "cache_size", -16384i64);
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    }
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let _ = conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::insight_db::WAL_SIZE_LIMIT,
+    );
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS entries (
+             sha         TEXT PRIMARY KEY,
+             model_id    TEXT NOT NULL,
+             verdict     TEXT NOT NULL,
+             threat_name TEXT,
+             size        INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS hashes (
+             sha     TEXT NOT NULL,
+             mapping TEXT NOT NULL,
+             hash    INTEGER NOT NULL,
+             PRIMARY KEY (sha, mapping)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS hashes_bucket ON hashes(mapping, hash);
+         CREATE TABLE IF NOT EXISTS meta (
+             key   TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );",
+    )
+    .map_err(|e| format!("cannot initialize {}: {e}", path.display()))?;
+    Ok(conn)
+}
+
+fn upsert_sim_entry(conn: &Connection, entry: &SimilarityIndexEntry) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("cannot start similarity tx: {e}"))?;
+    write_sim_entry_tx(&tx, entry)?;
+    tx.commit()
+        .map_err(|e| format!("cannot commit similarity tx: {e}"))
+}
+
+fn write_sim_entry_tx(tx: &Connection, entry: &SimilarityIndexEntry) -> Result<(), String> {
+    tx.prepare_cached(
+        "INSERT INTO entries (sha, model_id, verdict, threat_name, size)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(sha) DO UPDATE SET
+             model_id = excluded.model_id,
+             verdict = excluded.verdict,
+             threat_name = excluded.threat_name,
+             size = excluded.size",
+    )
+    .and_then(|mut st| {
+        st.execute(params![
+            entry.sha256,
+            entry.model_id,
+            entry.verdict,
+            entry.threat_name,
+            entry.size as i64
+        ])
+    })
+    .map_err(|e| format!("cannot upsert similarity entry: {e}"))?;
+    tx.prepare_cached("DELETE FROM hashes WHERE sha = ?1")
+        .and_then(|mut st| st.execute(params![entry.sha256]))
+        .map_err(|e| format!("cannot clear similarity hashes: {e}"))?;
+    let mut ins_hash = tx
+        .prepare_cached("INSERT INTO hashes (sha, mapping, hash) VALUES (?1, ?2, ?3)")
+        .map_err(|e| format!("cannot prepare similarity hash insert: {e}"))?;
+    for (mapping, hash) in &entry.hashes {
+        ins_hash
+            .execute(params![entry.sha256, mapping, *hash as i64])
+            .map_err(|e| format!("cannot insert similarity hash: {e}"))?;
+    }
+    Ok(())
+}
+
+fn migrate_jsonl_to_db(conn: &Connection, dir: &Path) {
+    let already: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if already.as_deref() == Some("1") {
+        return;
+    }
+    let index_path = dir.join(SIMILARITY_INDEX_FILE);
+    if !index_path.is_file() {
+        return;
+    }
+    let Ok(f) = fs::File::open(&index_path) else {
+        return;
+    };
+    let reader = BufReader::with_capacity(1 << 20, f);
+    let mut total = 0usize;
+    let mut rejected = 0usize;
+    let mut batch: Vec<SimilarityIndexEntry> = Vec::with_capacity(5000);
+    let flush = |batch: &mut Vec<SimilarityIndexEntry>| -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| format!("cannot start similarity migration tx: {e}"))?;
+        for e in batch.drain(..) {
+            write_sim_entry_tx(&tx, &e)?;
+        }
+        tx.commit()
+            .map_err(|e| format!("cannot commit similarity migration tx: {e}"))
+    };
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(mut entry) = serde_json::from_str::<SimilarityIndexEntry>(&line) else {
+            rejected += 1;
+            continue;
+        };
+        let Some(sha) = normalize_sha(&entry.sha256) else {
+            rejected += 1;
+            continue;
+        };
+        entry.sha256 = sha;
+        batch.push(entry);
+        total += 1;
+        if batch.len() >= 5000 {
+            if let Err(e) = flush(&mut batch) {
+                eprintln!("[similarity] migration batch failed: {e}");
+                return;
+            }
+        }
+    }
+    if let Err(e) = flush(&mut batch) {
+        eprintln!("[similarity] migration final batch failed: {e}");
+        return;
+    }
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    );
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('rejected_lines', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [rejected.to_string()],
+    );
+    eprintln!(
+        "[similarity] migrated {total} record(s) from {} into {} ({rejected} rejected)",
+        index_path.display(),
+        dir.join(SIMILARITY_DB_FILE).display()
+    );
+}
+
+fn load_state_from_db(
+    conn: &Connection,
+    model: &SimilarityModel,
+    state: &mut StoreState,
+) -> Result<(), String> {
+    let rejected: usize = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'rejected_lines'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    state.rejected_lines = rejected;
+
+    let mut entries_map: HashMap<String, SimilarityIndexEntry> = HashMap::new();
+    {
+        let mut st = conn
+            .prepare("SELECT sha, model_id, verdict, threat_name, size FROM entries")
+            .map_err(|e| format!("cannot query similarity entries: {e}"))?;
+        let mut rows = st
+            .query([])
+            .map_err(|e| format!("cannot read similarity entries: {e}"))?;
+        while let Some(r) = rows
+            .next()
+            .map_err(|e| format!("cannot step similarity entries: {e}"))?
+        {
+            let sha: String = r.get(0).map_err(|e| e.to_string())?;
+            let model_id: String = r.get(1).map_err(|e| e.to_string())?;
+            let verdict: String = r.get(2).map_err(|e| e.to_string())?;
+            let threat_name: Option<String> = r.get(3).map_err(|e| e.to_string())?;
+            let size: i64 = r.get(4).map_err(|e| e.to_string())?;
+            entries_map.insert(
+                sha.clone(),
+                SimilarityIndexEntry {
+                    model_id,
+                    sha256: sha,
+                    verdict,
+                    threat_name,
+                    hashes: BTreeMap::new(),
+                    size: size.max(0) as u64,
+                },
+            );
+        }
+    }
+    {
+        let mut st = conn
+            .prepare("SELECT sha, mapping, hash FROM hashes")
+            .map_err(|e| format!("cannot query similarity hashes: {e}"))?;
+        let mut rows = st
+            .query([])
+            .map_err(|e| format!("cannot read similarity hashes: {e}"))?;
+        while let Some(r) = rows
+            .next()
+            .map_err(|e| format!("cannot step similarity hashes: {e}"))?
+        {
+            let sha: String = r.get(0).map_err(|e| e.to_string())?;
+            let mapping: String = r.get(1).map_err(|e| e.to_string())?;
+            let hash: i64 = r.get(2).map_err(|e| e.to_string())?;
+            if let Some(entry) = entries_map.get_mut(&sha) {
+                entry.hashes.insert(mapping, hash as u64);
+            }
+        }
+    }
+    for (_, entry) in entries_map {
+        state.index_lines += 1;
+        match replay_entry(model, entry) {
+            Replayed::Insert(entry) => state.insert_entry(entry),
+            Replayed::Stale => state.stale_lines += 1,
+            Replayed::Invalid => state.rejected_lines += 1,
+        }
+    }
+    Ok(())
 }
 
 // --------------------------------------------------------------------------- API types
