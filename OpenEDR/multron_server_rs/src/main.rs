@@ -156,6 +156,40 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
+    // Start the engine load FIRST: a --handoff spawn must not sit idle waiting for the
+    // old server's /api/handoff/begin reply before it begins loading; the handoff
+    // negotiation now runs in parallel with the slow engine load.
+    let events = Arc::new(EventLog::new(args.verbose));
+
+    let work_dir = if args.memory_only {
+        None
+    } else if args.work_dir.is_empty() {
+        Some(app_dir().join("multron_incoming"))
+    } else {
+        Some(PathBuf::from(&args.work_dir))
+    };
+
+    let engine = EngineAdapter::new(
+        work_dir,
+        !args.no_hash_whitelist,
+        !args.no_keep_unknown,
+        args.keep_unknown_gb,
+        args.keep_threats(),
+        args.keep_clean,
+        args.keep_clean_gb,
+        args.compress_low_disk_flag().unwrap_or(false),
+        args.low_disk_gb,
+    );
+    let custom_rules = if args.rules.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(&args.rules))
+    };
+    // The archive serves stored data only and never scans: no rules, no models, no RAM for them.
+    if !args.archive {
+        engine.start_loading(custom_rules);
+    }
+
     // Seamless update (`--handoff`, started by Multron Updater next to the running
     // server): load everything while the running server keeps scanning, then take over.
     let mut handoff_from: Option<u32> = None;
@@ -198,36 +232,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let events = Arc::new(EventLog::new(args.verbose));
-
-    let work_dir = if args.memory_only {
-        None
-    } else if args.work_dir.is_empty() {
-        Some(app_dir().join("multron_incoming"))
-    } else {
-        Some(PathBuf::from(&args.work_dir))
-    };
-
-    let engine = EngineAdapter::new(
-        work_dir,
-        !args.no_hash_whitelist,
-        !args.no_keep_unknown,
-        args.keep_unknown_gb,
-        args.keep_threats(),
-        args.keep_clean,
-        args.keep_clean_gb,
-        args.compress_low_disk_flag().unwrap_or(false),
-        args.low_disk_gb,
-    );
-    let custom_rules = if args.rules.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(&args.rules))
-    };
-    // The archive serves stored data only and never scans: no rules, no models, no RAM for them.
-    if !args.archive {
-        engine.start_loading(custom_rules);
-    }
     let standby_dataset = if standby && !args.archive {
         engine.start_dataset_standby()
     } else {
@@ -555,7 +559,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `Os { code: 10048, kind: AddrInUse }`.
     let dash_listener = match early_dashboard {
         Some(l) => l,
-        None => match handoff::bind_when_free(ui_addr, Duration::from_secs(30)).await {
+        None => match handoff::bind_when_free(ui_addr, Duration::from_secs(900)).await {
             Ok(l) => l,
             Err(e) => {
                 eprintln!("dashboard: {e}; another server may still be running on {ui_addr}");
