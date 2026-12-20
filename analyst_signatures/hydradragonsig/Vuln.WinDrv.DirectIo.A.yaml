@@ -1,0 +1,33 @@
+rules:
+- id: VK-VULN-DIRECTIO-A
+  title: PassMark DirectIO Vulnerable Kernel Driver (Vuln.WinDrv.DirectIo.A)
+  description: >-
+    Detects PassMark Software DirectIo32.sys / DirectIo64.sys kernel driver (BYOVD) allowing
+    arbitrary physical memory mapping and raw I/O port access.
+  severity: high
+  verdict: pua
+  confidence: 95
+  score: 65
+  family: Vuln.WinDrv.DirectIo.A
+  tags: [analyst, vulndriver, byovd, directio, windrv]
+  logic: all
+  conditions:
+  - type: pe_subsystem
+    values: [native]
+  - type: import_all
+    names:
+    - MmMapIoSpace
+    - ZwOpenSection
+    - READ_PORT_ULONG
+    - WRITE_PORT_ULONG
+  - type: string_set
+    min: 3
+    ascii: true
+    wide: true
+    values:
+    - "Could not map physical address via MmMapIoSpace"
+    - "DIRECTIO ERROR: IoCreateDevice"
+    - "DIRECTIO ERROR: IoDeleteSymbolicLink"
+    - "DIRECTIO ERROR: SpanOfController INVALID"
+    - "DIRECTIO ERROR: Unknown IRP_MJ_DEVICE_CONTROL"
+    - 'C:\Passmark\Software\DirectIO\'

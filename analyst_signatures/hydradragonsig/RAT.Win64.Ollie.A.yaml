@@ -1,0 +1,24 @@
+rules:
+- id: VK-RAT-OLLIE-A
+  title: Ollie Win64 RAT / Stealer / RandomX Miner (RAT.Win64.Ollie.A)
+  description: >-
+    Detects the Ollie multi-purpose RAT featuring browser Login Data and MetaMask
+    theft, keylogging, webcam/screen capture, plugin loading, and RandomX mining.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: RAT.Win64.Ollie.A
+  tags: [analyst, rat, stealer, miner, ollie]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 3
+    values:
+    - "/.config/ollie/rat.conf"
+    - "/tmp/.rat.sock"
+    - "\\AppData\\Roaming\\ollie\\rat.log"
+    - "olliE-rx0-seed-2026-paris-intakelight"
+    - "rat_plugin_command"
+    - "ollie_cam.bmp"
+    - "ollie_task.log"

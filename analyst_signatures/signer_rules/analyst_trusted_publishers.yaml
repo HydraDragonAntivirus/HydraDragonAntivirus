@@ -1,0 +1,894 @@
+name: Analyst Trusted Publisher Signer Rules (Gemini AI)
+version: '1'
+rules:
+- id: gemini-trusted-net
+  title: 'Trusted publisher: .NET'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: '.NET'
+    nocase: true
+- id: gemini-trusted-microsoft-3rd-party-application-component
+  title: 'Trusted publisher: Microsoft 3rd Party Application Component'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Microsoft 3rd Party Application Component'
+    nocase: true
+- id: gemini-trusted-microsoft-windows-hardware-compatibility-publisher
+  title: 'Trusted publisher: Microsoft Windows Hardware Compatibility Publisher'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Microsoft Windows Hardware Compatibility Publisher'
+    nocase: true
+- id: gemini-trusted-adobe-inc
+  title: 'Trusted publisher: Adobe Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Adobe Inc.'
+    nocase: true
+- id: gemini-trusted-blackmagic-design-pty-ltd
+  title: 'Trusted publisher: Blackmagic Design Pty Ltd'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Blackmagic Design Pty Ltd'
+    nocase: true
+- id: gemini-trusted-magix-software-gmbh
+  title: 'Trusted publisher: MAGIX Software GmbH'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'MAGIX Software GmbH'
+    nocase: true
+- id: gemini-trusted-videolan
+  title: 'Trusted publisher: VideoLAN'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'VideoLAN'
+    nocase: true
+- id: gemini-trusted-movavi-software-limited
+  title: 'Trusted publisher: Movavi Software Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Movavi Software Limited'
+    nocase: true
+- id: gemini-trusted-advanced-micro-devices
+  title: 'Trusted publisher: Advanced Micro Devices'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Advanced Micro Devices'
+    nocase: true
+- id: gemini-trusted-advanced-micro-devices-inc
+  title: 'Trusted publisher: Advanced Micro Devices Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Advanced Micro Devices Inc.'
+    nocase: true
+- id: gemini-trusted-dell-technologies-inc
+  title: 'Trusted publisher: Dell Technologies Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Dell Technologies Inc.'
+    nocase: true
+- id: gemini-trusted-hp-inc
+  title: 'Trusted publisher: HP Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'HP Inc.'
+    nocase: true
+- id: gemini-trusted-razer-usa-ltd
+  title: 'Trusted publisher: Razer USA Ltd.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Razer USA Ltd.'
+    nocase: true
+- id: gemini-trusted-corsair-memory-inc
+  title: 'Trusted publisher: Corsair Memory, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Corsair Memory, Inc.'
+    nocase: true
+- id: gemini-trusted-seiko-epson-corporation
+  title: 'Trusted publisher: SEIKO EPSON CORPORATION'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'SEIKO EPSON CORPORATION'
+    nocase: true
+- id: gemini-trusted-realtek-semiconductor-corp
+  title: 'Trusted publisher: Realtek Semiconductor Corp.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Realtek Semiconductor Corp.'
+    nocase: true
+- id: gemini-trusted-google-llc
+  title: 'Trusted publisher: Google LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Google LLC'
+    nocase: true
+- id: gemini-trusted-broadcom-inc
+  title: 'Trusted publisher: Broadcom Inc'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Broadcom Inc'
+    nocase: true
+- id: gemini-trusted-the-qt-company-oy
+  title: 'Trusted publisher: The Qt Company Oy'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'The Qt Company Oy'
+    nocase: true
+- id: gemini-trusted-unity-technologies-sf
+  title: 'Trusted publisher: Unity Technologies SF'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Unity Technologies SF'
+    nocase: true
+- id: gemini-trusted-python-software-foundation
+  title: 'Trusted publisher: Python Software Foundation'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Python Software Foundation'
+    nocase: true
+- id: gemini-trusted-discord-inc
+  title: 'Trusted publisher: Discord Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Discord Inc.'
+    nocase: true
+- id: gemini-trusted-brave-software-inc
+  title: 'Trusted publisher: Brave Software, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Brave Software, Inc.'
+    nocase: true
+- id: gemini-trusted-duck-duck-go-inc
+  title: 'Trusted publisher: Duck Duck Go, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Duck Duck Go, Inc.'
+    nocase: true
+- id: gemini-trusted-zoom-communications-inc
+  title: 'Trusted publisher: Zoom Communications, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Zoom Communications, Inc.'
+    nocase: true
+- id: gemini-trusted-zoom-video-communications-inc
+  title: 'Trusted publisher: Zoom Video Communications, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Zoom Video Communications, Inc.'
+    nocase: true
+- id: gemini-trusted-grammarly-inc
+  title: 'Trusted publisher: Grammarly, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Grammarly, Inc.'
+    nocase: true
+- id: gemini-trusted-viber-media-s-a-r-l
+  title: 'Trusted publisher: Viber Media S.a r.l.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Viber Media S.a r.l.'
+    nocase: true
+- id: gemini-trusted-line-corporation
+  title: 'Trusted publisher: LINE Corporation'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'LINE Corporation'
+    nocase: true
+- id: gemini-trusted-ly-corporation
+  title: 'Trusted publisher: LY Corporation'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'LY Corporation'
+    nocase: true
+- id: gemini-trusted-overwolf-ltd
+  title: 'Trusted publisher: Overwolf Ltd'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Overwolf Ltd'
+    nocase: true
+- id: gemini-trusted-wps-software-pte-ltd
+  title: 'Trusted publisher: WPS SOFTWARE PTE. LTD.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'WPS SOFTWARE PTE. LTD.'
+    nocase: true
+- id: gemini-trusted-ascensio-system-sia
+  title: 'Trusted publisher: Ascensio System SIA'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Ascensio System SIA'
+    nocase: true
+- id: gemini-trusted-cype-ingenieros-s-a
+  title: 'Trusted publisher: CYPE Ingenieros S.A.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'CYPE Ingenieros S.A.'
+    nocase: true
+- id: gemini-trusted-malwarebytes-inc
+  title: 'Trusted publisher: Malwarebytes Inc'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Malwarebytes Inc'
+    nocase: true
+- id: gemini-trusted-aomei-international-network-limited
+  title: 'Trusted publisher: AOMEI International Network Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'AOMEI International Network Limited'
+    nocase: true
+- id: gemini-trusted-nordvpn-s-a
+  title: 'Trusted publisher: nordvpn s.a.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'nordvpn s.a.'
+    nocase: true
+- id: gemini-trusted-surfshark-b-v
+  title: 'Trusted publisher: Surfshark B.V.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Surfshark B.V.'
+    nocase: true
+- id: gemini-trusted-proton-ag
+  title: 'Trusted publisher: Proton AG'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Proton AG'
+    nocase: true
+- id: gemini-trusted-adguard-software-limited
+  title: 'Trusted publisher: Adguard Software Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Adguard Software Limited'
+    nocase: true
+- id: gemini-trusted-beijing-qihu-technology-co-ltd
+  title: 'Trusted publisher: Beijing Qihu Technology Co., Ltd.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Beijing Qihu Technology Co., Ltd.'
+    nocase: true
+- id: gemini-trusted-k-desktop-environment-e-v
+  title: 'Trusted publisher: K Desktop Environment e.V.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'K Desktop Environment e.V.'
+    nocase: true
+- id: gemini-trusted-k-desktop-environment-e-v-2
+  title: 'Trusted publisher: K Desktop Environment e. V.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'K Desktop Environment e. V.'
+    nocase: true
+- id: gemini-trusted-the-freecad-project-association-aisbl
+  title: 'Trusted publisher: The FreeCAD project association AISBL'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'The FreeCAD project association AISBL'
+    nocase: true
+- id: gemini-trusted-kovid-goyal
+  title: 'Trusted publisher: Kovid Goyal'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Kovid Goyal'
+    nocase: true
+- id: gemini-trusted-jernej-simon-i
+  title: 'Trusted publisher: Jernej Simončič'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Jernej Simončič'
+    nocase: true
+- id: gemini-trusted-micro-star-international-co-ltd
+  title: 'Trusted publisher: MICRO-STAR INTERNATIONAL CO., LTD.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'MICRO-STAR INTERNATIONAL CO., LTD.'
+    nocase: true
+- id: gemini-trusted-wireshark-foundation
+  title: 'Trusted publisher: Wireshark Foundation'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Wireshark Foundation'
+    nocase: true
+- id: gemini-trusted-foxit-software-inc
+  title: 'Trusted publisher: FOXIT SOFTWARE INC.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'FOXIT SOFTWARE INC.'
+    nocase: true
+- id: gemini-trusted-docker-inc
+  title: 'Trusted publisher: Docker Inc'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Docker Inc'
+    nocase: true
+- id: gemini-trusted-opera-norway-as
+  title: 'Trusted publisher: Opera Norway AS'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Opera Norway AS'
+    nocase: true
+- id: gemini-trusted-dolby-laboratories-inc
+  title: 'Trusted publisher: Dolby Laboratories, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Dolby Laboratories, Inc.'
+    nocase: true
+- id: gemini-trusted-finalwire-kft
+  title: 'Trusted publisher: FinalWire Kft.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'FinalWire Kft.'
+    nocase: true
+- id: gemini-trusted-tracker-software-products-canada-limited
+  title: 'Trusted publisher: TRACKER SOFTWARE PRODUCTS (CANADA) LIMITED'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'TRACKER SOFTWARE PRODUCTS (CANADA) LIMITED'
+    nocase: true
+- id: gemini-trusted-waves-inc
+  title: 'Trusted publisher: Waves Inc'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Waves Inc'
+    nocase: true
+- id: gemini-trusted-intel-r-embedded-subsystems-and-ip-blocks-group
+  title: 'Trusted publisher: Intel(R) Embedded Subsystems and IP Blocks Group'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Intel(R) Embedded Subsystems and IP Blocks Group'
+    nocase: true
+- id: gemini-trusted-intel-r-rapid-storage-technology
+  title: 'Trusted publisher: Intel(R) Rapid Storage Technology'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Intel(R) Rapid Storage Technology'
+    nocase: true
+- id: gemini-trusted-cd-projekt-s-a
+  title: 'Trusted publisher: CD PROJEKT S.A.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'CD PROJEKT S.A.'
+    nocase: true
+- id: gemini-trusted-mcafee-llc
+  title: 'Trusted publisher: McAfee, LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'McAfee, LLC'
+    nocase: true
+- id: gemini-trusted-autodesk-asia-pte-ltd
+  title: 'Trusted publisher: Autodesk Asia PTE Ltd.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Autodesk Asia PTE Ltd.'
+    nocase: true
+- id: gemini-trusted-obs-project-llc
+  title: 'Trusted publisher: OBS Project, LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'OBS Project, LLC'
+    nocase: true
+- id: gemini-trusted-sia-ascensio-system
+  title: 'Trusted publisher: SIA "Ascensio System"'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'SIA "Ascensio System"'
+    nocase: true
+- id: gemini-trusted-digiarty-software-inc
+  title: 'Trusted publisher: Digiarty Software, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Digiarty Software, Inc.'
+    nocase: true
+- id: gemini-trusted-medal-b-v
+  title: 'Trusted publisher: Medal B.V.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Medal B.V.'
+    nocase: true
+- id: gemini-trusted-geek-software-gmbh
+  title: 'Trusted publisher: Geek Software GmbH'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Geek Software GmbH'
+    nocase: true
+- id: gemini-trusted-gn-hearing-a-s
+  title: 'Trusted publisher: GN Hearing A/S'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'GN Hearing A/S'
+    nocase: true
+- id: gemini-trusted-unity-technologies-aps
+  title: 'Trusted publisher: Unity Technologies ApS'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Unity Technologies ApS'
+    nocase: true
+- id: gemini-trusted-spotify-ab
+  title: 'Trusted publisher: Spotify AB'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Spotify AB'
+    nocase: true
+- id: gemini-trusted-openai-opco-llc
+  title: 'Trusted publisher: OpenAI OpCo, LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'OpenAI OpCo, LLC'
+    nocase: true
+- id: gemini-trusted-fortinet-inc
+  title: 'Trusted publisher: Fortinet, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Fortinet, Inc.'
+    nocase: true
+- id: gemini-trusted-fortinet-technologies-canada-inc
+  title: 'Trusted publisher: Fortinet Technologies (Canada) Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Fortinet Technologies (Canada) Inc.'
+    nocase: true
+- id: gemini-trusted-easyanticheat-oy
+  title: 'Trusted publisher: EasyAntiCheat Oy'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'EasyAntiCheat Oy'
+    nocase: true
+- id: gemini-trusted-figma-inc
+  title: 'Trusted publisher: Figma, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Figma, Inc.'
+    nocase: true
+- id: gemini-trusted-pulse-secure-llc
+  title: 'Trusted publisher: Pulse Secure, LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Pulse Secure, LLC'
+    nocase: true
+- id: gemini-trusted-seagull-scientific-inc
+  title: 'Trusted publisher: Seagull Scientific Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Seagull Scientific Inc.'
+    nocase: true
+- id: gemini-trusted-nv-access-limited
+  title: 'Trusted publisher: NV Access Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'NV Access Limited'
+    nocase: true
+- id: gemini-trusted-open-media-llc
+  title: 'Trusted publisher: Open Media LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Open Media LLC'
+    nocase: true
+- id: gemini-trusted-zhejiang-dahua-technology-co-ltd
+  title: 'Trusted publisher: Zhejiang Dahua Technology Co., Ltd.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Zhejiang Dahua Technology Co., Ltd.'
+    nocase: true
+- id: gemini-trusted-geovision-inc
+  title: 'Trusted publisher: GEOVISION INC.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'GEOVISION INC.'
+    nocase: true
+- id: gemini-trusted-elecom-co-ltd
+  title: 'Trusted publisher: ELECOM CO.,LTD.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'ELECOM CO.,LTD.'
+    nocase: true
+- id: gemini-trusted-lian-li-industrial-co-ltd
+  title: 'Trusted publisher: LIAN LI INDUSTRIAL CO., LTD.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'LIAN LI INDUSTRIAL CO., LTD.'
+    nocase: true
+- id: gemini-trusted-universal-audio-inc
+  title: 'Trusted publisher: Universal Audio, Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Universal Audio, Inc.'
+    nocase: true
+- id: gemini-trusted-automattic-inc
+  title: 'Trusted publisher: Automattic Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Automattic Inc.'
+    nocase: true
+- id: gemini-trusted-cockos-incorporated
+  title: 'Trusted publisher: Cockos Incorporated'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Cockos Incorporated'
+    nocase: true
+- id: gemini-trusted-nikon-corporation
+  title: 'Trusted publisher: NIKON CORPORATION'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'NIKON CORPORATION'
+    nocase: true
+- id: gemini-trusted-intel-r-pgfx
+  title: 'Trusted publisher: Intel(R) pGFX'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Intel(R) pGFX'
+    nocase: true
+- id: gemini-trusted-reactive-extensions-for-net-net-foundation
+  title: 'Trusted publisher: Reactive Extensions for .NET (.NET Foundation)'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Reactive Extensions for .NET (.NET Foundation)'
+    nocase: true
+- id: gemini-trusted-alcormicro-corp
+  title: 'Trusted publisher: AlcorMicro, Corp.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'AlcorMicro, Corp.'
+    nocase: true
+- id: gemini-trusted-tencent-technology-shenzhen-company-limited
+  title: 'Trusted publisher: Tencent Technology (Shenzhen) Company Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Tencent Technology (Shenzhen) Company Limited'
+    nocase: true
+- id: gemini-trusted-taobao-china-software-co-ltd
+  title: 'Trusted publisher: TAOBAO (CHINA) SOFTWARE CO.,LTD.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'TAOBAO (CHINA) SOFTWARE CO.,LTD.'
+    nocase: true
+- id: gemini-trusted-industrial-and-commercial-bank-of-china-limited
+  title: 'Trusted publisher: Industrial and Commercial Bank of China Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Industrial and Commercial Bank of China Limited'
+    nocase: true
+- id: gemini-trusted-rayshare-co-ltd
+  title: 'Trusted publisher: RayShare Co., Ltd'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'RayShare Co., Ltd'
+    nocase: true
+- id: gemini-trusted-senary-technology-limited
+  title: 'Trusted publisher: Senary Technology Limited'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Senary Technology Limited'
+    nocase: true
+- id: gemini-trusted-rare-ideas-llc
+  title: 'Trusted publisher: RARE IDEAS, LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'RARE IDEAS, LLC'
+    nocase: true
+- id: gemini-trusted-digital-wave-ltd
+  title: 'Trusted publisher: Digital Wave Ltd'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Digital Wave Ltd'
+    nocase: true
+- id: gemini-trusted-i3d-technology-inc
+  title: 'Trusted publisher: I3D Technology Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'I3D Technology Inc.'
+    nocase: true
+- id: gemini-trusted-orbweb-taiwan-inc
+  title: 'Trusted publisher: Orbweb Taiwan Inc.'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Orbweb Taiwan Inc.'
+    nocase: true
+- id: gemini-trusted-simply-llc
+  title: 'Trusted publisher: Simply LLC'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'Simply LLC'
+    nocase: true
+- id: gemini-trusted-bytehub-technology-inc
+  title: 'Trusted publisher: ByteHub Technology Inc'
+  description: 'Verified legitimate publisher from threat_insights.db unknown triage (CA-verified)'
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: 'ByteHub Technology Inc'
+    nocase: true

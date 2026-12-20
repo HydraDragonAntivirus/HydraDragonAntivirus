@@ -89,3 +89,15 @@ Win.Exploit.Adlice-10056428-0
 # 2026-10-24 16:24 UTC | analyst: Claude | sample: fc3ac6076b678b409b1d48788efc755a9463c330f86b10c4c090cafa19dee4cd usbipd.exe
 # reason: FP: new sig, only hits usbipd.exe (GearUP signed) and Blast.Service.exe, both 0 detections on VirusTotal (confirmed by Emirhan)
 Win.Malware.Aotera-10060486-0
+
+# 2026-11-06 12:25 UTC | analyst: Emirhan Uçan | sample: b5b74e404a4de5cdad8bc71514dc2554f910076a93d27f5b9f721f57530a19ae tsWorker.js
+# reason: File distributed by Microsoft Known distributor Known distributors is a collection of known software producers ingested from multiple data sources to provide information about a file's origin and its distribution. Learn more .  Distributors Microsoft Filenames 167D5FFDBB0BAAD7F42E9008DB30502726E4BE77CC57DA0E58B80E4B458BF69B00.blob Data sources Microsoft Corporation  Reanalyze b5b74e404a4de5cdad8bc71514dc2554f910076a93d27f5b9f721f57530a19ae tsWorker.js
+Html.Exploit.CVE_2016_3288-5614789-0
+
+# 2026-11-07 14:18 UTC | analyst: Emirhan Uçan | sample: f246a19938f49c7ed04c9b34ef26f79334b7fc0747fffdfc518281aee2e38f56 avformat-57.dll
+# reason: False positive also valid signed with 0 detections
+Img.Exploit.CVE_2017_2902-6422542-0
+
+# 2026-12-18 21:24 UTC | analyst: Emirhan Uçan | sample: f8224d214ac2ce7d93b302c01640ee05c79c45da7840b288fd2b0ecc46673760 rawdump_4EF0000.dll
+# reason: MegaDumper cause this false positive and no detections on Virustotal because of clamav timeout
+Win.Dropper.Razy-6913017-0

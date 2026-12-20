@@ -1,0 +1,20 @@
+rules:
+- id: VK-LOADER-MSIL-DIRECTSYSCALL-A
+  title: .NET Reflective Direct-Syscall PE Loader (Loader.MSIL.DirectSyscall.A)
+  description: >-
+    Detects CC .NET reflective PE loader binary (Loader.pdb) combining manual PE import
+    table resolution with embedded payload hash constant.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Loader.MSIL.DirectSyscall.A
+  tags: [analyst, loader, msil, reflective-pe, syscall]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 2
+    values:
+    - "C:\\Users\\dave\\Desktop\\CC\\Loader\\obj\\x64\\Debug\\Loader.pdb"
+    - "<BuildImportTable>b__36_0"
+    - "3DFC8909D00537113758FD77A10BF9B89A5394B9BDEB7F651A751036F7AE25AD"

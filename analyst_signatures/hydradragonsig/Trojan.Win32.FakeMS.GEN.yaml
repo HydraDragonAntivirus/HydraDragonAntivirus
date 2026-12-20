@@ -4,6 +4,7 @@
 # Legitimate Windows binaries signed via embedded PKCS#7 or Windows Catalog
 # (`CatRoot`) are already cleared before this layer; any remaining clean
 # unknowns are handled by the post-smart-whitelist (`possible_clean`) gate.
+# Note: VK-FAKEMS-TAMPERED-CERT omitted until multron_server supports authenticode.tampered
 rules:
 - id: VK-FAKEMS-PEEXE
   title: 'Helper: PE executable (non-DLL, non-resource-only)'
@@ -19,22 +20,6 @@ rules:
   - type: feature_gte
     name: pe_import_count
     value: 1
-  family: Trojan.Win32.FakeMS.GEN
-  tags:
-  - analyst
-  - helper
-
-- id: VK-FAKEMS-MS-IDENTITY
-  title: 'Helper: Microsoft identity in Authenticode subject or CompanyName'
-  severity: info
-  private: true
-  logic: any
-  conditions:
-  - type: authenticode
-    subject_glob: '*Microsoft*'
-  - type: version_info
-    fields:
-      CompanyName: '*Microsoft*'
   family: Trojan.Win32.FakeMS.GEN
   tags:
   - analyst
@@ -318,35 +303,6 @@ rules:
   tags:
   - analyst
   - helper
-
-- id: VK-FAKEMS-TAMPERED-CERT
-  title: 'FakeMS: PE EXE claiming Microsoft identity with tampered Authenticode signature'
-  description: 'Detects PE EXEs with a Microsoft Authenticode subject or CompanyName whose intact PKCS#7 certificate digest does not match the file bytes (stolen or tampered signature).'
-  severity: critical
-  verdict: malware
-  confidence: 98
-  score: 95
-  family: Trojan.Win32.FakeMS.GEN
-  tags:
-  - analyst
-  - fakems
-  - masquerading
-  - tampered-signature
-  mitre:
-  - id: T1036.001
-    name: 'Masquerading: Invalid Code Signature'
-    tactic: Defense Evasion
-  - id: T1553.002
-    name: 'Subvert Trust Controls: Code Signing'
-    tactic: Defense Evasion
-  logic: all
-  conditions:
-  - type: rule_match
-    ids:
-    - VK-FAKEMS-PEEXE
-    - VK-FAKEMS-MS-IDENTITY
-  - type: authenticode
-    tampered: true
 
 - id: VK-FAKEMS-UNSIGNED-ANOMALY
   title: 'FakeMS: unsigned PE EXE impersonating Microsoft with structural or malware anomaly'

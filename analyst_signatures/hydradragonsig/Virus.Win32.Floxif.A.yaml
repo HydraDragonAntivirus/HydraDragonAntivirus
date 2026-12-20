@@ -1,0 +1,31 @@
+rules:
+- id: VK-VIRUS-FLOXIF-A
+  title: Win32 Floxif EPO File Infector (Virus.Win32.Floxif.A)
+  description: >-
+    Detects PE32 binaries infected by the Win32.Floxif entry-point-obscuring file infector:
+    contains an injected PEB/kernel32 BaseDllName-length + GetProcAddress API resolver stub
+    using anti-signature return-address padding alongside a high-entropy appended section.
+  severity: critical
+  verdict: malware
+  confidence: 95
+  score: 100
+  family: Virus.Win32.Floxif.A
+  tags: [analyst, virus, infector, floxif, epo, win32]
+  logic: all
+  conditions:
+  - type: file_type
+    values: [pe32]
+  - type: pe_section
+    select: last
+    has_entry: false
+    entropy_min: 7.5
+    raw_size_min: 131072
+  - type: native_signature
+    expression: "PE32 and $peb_k32 and $getproc and @peb_k32 < @getproc and @peb_k32[128] > @getproc"
+    atoms:
+    - id: peb_k32
+      kind: bytes
+      value: "{ 64 A1 30 00 00 00 8B 40 0C 8B 70 1C AD 80 78 1C 18 74 02 96 AD 8B 40 08 50 E8 ?? ?? FF FF [4] 8B F8 8B 47 3C 8B 54 07 78 03 D7 8B 4A 18 8B 5A 20 03 DF }"
+    - id: getproc
+      kind: bytes
+      value: "{ 49 8B 34 8B 03 F7 B8 47 65 74 50 39 06 75 F1 B8 72 6F 63 41 39 46 04 75 E7 }"

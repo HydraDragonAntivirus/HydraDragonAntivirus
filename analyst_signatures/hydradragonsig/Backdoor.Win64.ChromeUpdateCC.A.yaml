@@ -1,0 +1,23 @@
+rules:
+- id: VK-BACKDOOR-CHROMEUPDATECC-A
+  title: Win64 ChromeUpdateCC Backdoor (Backdoor.Win64.ChromeUpdateCC.A)
+  description: >-
+    Detects unsigned ChromeUpdate (ccv2) PE64 backdoor/loader that creates a ChromeUpdate
+    Windows Firewall rule, deploys chrome_update components into AppData\Local\Chrome\Application,
+    and connects to its hardcoded C2 endpoint.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Backdoor.Win64.ChromeUpdateCC.A
+  tags: [analyst, backdoor, ccv2, chrome-masquerade, win64]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 3
+    values:
+    - "C:\\Users\\User\\Desktop\\ccv2\\cc\\x64\\Release\\cc.pdb"
+    - "netsh advfirewall firewall add rule name=\"ChromeUpdate\""
+    - "http://bm67ikx3zu/"
+    - "chrome_update.exe"
+    - "chrome_update.dll"

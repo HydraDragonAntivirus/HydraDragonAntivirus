@@ -1,0 +1,24 @@
+rules:
+- id: VK-DOWNLOADER-PY-EYSANDROPPER-A
+  title: Python EysanDropper Remote RuntimeBroker Downloader (Downloader.Python.EysanDropper.A)
+  description: >-
+    Detects Python downloader variants (EYSAN / eysan2) that add Windows Defender
+    exclusions via Add-MpPreference and download/execute RuntimeBroker.exe from
+    the Eowkai0101 GitHub repository.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Downloader.Python.EysanDropper.A
+  tags: [analyst, downloader, python, eysan, defender-exclusion]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 3
+    values:
+    - "Eowkai0101/sea/raw/refs/heads/main/RuntimeBroker.exe"
+    - "Eowkai0101/sea/refs/heads/main/RuntimeBroker.exe"
+    - "Add-MpPreference"
+    - "https://pyobfuscate.com/pyd"
+    - "RuntimeBroker.exe"
+    - "ExclusionExtension"

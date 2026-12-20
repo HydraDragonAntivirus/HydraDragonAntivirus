@@ -135,9 +135,6 @@
 					<RegistryValue Name="TRAINING_WATCH_DLL_DIR" Value="" Type="string" KeyPath="no" />
 				</RegistryKey>
 			</Component>
-			<!-- signer_rules: single source is the openedr_static portable bundle
-			     (staged to $(var.SourceBinDir)signer_rules\ by the wixproj and
-			     installed via the wildcard below) — no edrdata duplicate. -->
 			<Files Include="$(var.SourceBinDir)**">
 				<Exclude Files="$(var.SourceBinDir)**\*.pdb" />
 				<Exclude Files="$(var.SourceBinDir)*.pdb" />

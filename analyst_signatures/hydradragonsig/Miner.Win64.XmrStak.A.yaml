@@ -1,0 +1,26 @@
+rules:
+- id: VK-MINER-XMRSTAK-A
+  title: Win64 XMR-Stak OpenCL Cryptominer Backend (Miner.Win64.XmrStak.A)
+  description: >-
+    Detects XMR-Stak Monero/CryptoNight OpenCL GPU miner backend DLLs carrying embedded
+    CryptoNight OpenCL kernel templates, precompiled cache paths, and miner identifiers.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Miner.Win64.XmrStak.A
+  tags: [analyst, miner, cryptominer, xmrstak, opencl, win64]
+  logic: all
+  conditions:
+  - type: file_type
+    values: [pe]
+  - type: string_set
+    min: 4
+    values:
+    - "xmrstak_start_backend"
+    - "XMRSTAK_INCLUDE_WOLF_AES"
+    - "XMRSTAK_INCLUDE_BLAKE256"
+    - "XMRSTAK_INCLUDE_GROESTL256"
+    - "XMR-Stak-Miner"
+    - "Error %s when calling clCreateProgramWithSource on the OpenCL miner code"
+    - "cn1_monero"

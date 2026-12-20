@@ -893,3 +893,15 @@ DebuggerCheck__PEB
 # 2026-11-12 15:19 UTC | analyst: Emirhan Uçan | sample: bcfc1251e935a0c31afc5f42c4a4628c2ad3a838bca5f01a32e56e988d29963a BCFC1251E935A0C31AFC5F42C4A4628C2AD3A838BCA5F01A32E56E988D29963A_modernexecserver.dll
 # reason: causes false positive
 Detect_IsDebuggerPresent
+
+# 2026-11-17 16:44 UTC | analyst: Emirhan Uçan | sample: 6e62b0c23d6dd9dc1e7de4c3d8040a989e5dc1d6a663608e2bc129048b446aa5 BEncode Editor.exe
+# reason: autoit is not a virus
+AutoIT_Script
+
+# 2026-11-19 09:39 UTC | analyst: Emirhan Uçan | sample: 99e274894af7c3b01622a74775a9960b5857b35951888414e733f8c2ec683f26 ad_astra-forge-1.20.1-1.15.20.jar
+# reason: not a virus signature
+GSM_toast_ulaw_u2s__16_big_512_
+
+# 2026-12-05 19:20 UTC | analyst: Emirhan Uçan | sample: 139ba94b8122a1c0fc4d75d625a0e0cb84fc5da4d2b03688a54d2839a173ebec OverwolfUpdater.exe
+# reason: This was known false positive and only has one detection from virustotal
+Njrat

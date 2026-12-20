@@ -1,0 +1,24 @@
+rules:
+- id: VK-LOADER-APCSHELLCODE-A
+  title: Win64 APC Shellcode HTTPS Stager (Loader.Win64.ApcShellcode.A)
+  description: >-
+    Detects Win64 HTTPS shellcode stager that resolves APIs via PEB/ROR hashing,
+    downloads a payload over WinINet, allocates RW->RWX memory, and executes shellcode
+    via NtQueueApcThread in an alertable SleepEx thread.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Loader.Win64.ApcShellcode.A
+  tags: [analyst, loader, apc, shellcode, stager]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 3
+    values:
+    - "[ OK ] ApcRoutine firing shellcode @ %p"
+    - "[ .. ] ThreadEntry: entering alertable SleepEx"
+    - "[FAIL] NtQueueApcThread failed: 0x%08X"
+    - "[ .. ] Downloaded %lu bytes, allocating RW->RWX"
+    - "[ OK ] Stager ready (%lu bytes)"
+    - "loader_https"

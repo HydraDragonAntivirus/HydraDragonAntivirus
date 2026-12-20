@@ -1,0 +1,26 @@
+rules:
+- id: VK-TROJAN-DANGERATA-A
+  title: Win32 Danger.ATA Overlay Trojan (Trojan.Win32.DangerATA.A)
+  description: >-
+    Detects Pelles C compiled Win32 Trojan.Danger.ATA dropper/backdoor carrying distinctive
+    service/network-share API imports, hardcoded marker strings, and a large encrypted overlay.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Trojan.Win32.DangerATA.A
+  tags: [analyst, trojan, dangerata, win32]
+  logic: all
+  conditions:
+  - type: file_type
+    values: [pe32]
+  - type: string_set
+    min: 5
+    values:
+    - "thisisapassword!"
+    - "hodf49f1r2iixjlclyrzti1ru4jv7wk98bq07zxyanu6o"
+    - "37zxjd0ni7r0y6mtzlsw8adr94crp575hszxb7e9ywgw2"
+    - "%ik%ii%ir%i"
+    - '_:\*.*'
+    - "mwpi9qozirw59"
+    - "hjyngu8hpok4"

@@ -1,0 +1,25 @@
+rules:
+- id: VK-STEALER-LUNAGRABBER-PY-A
+  title: Python Luna Grabber Stealer (Stealer.Python.LunaGrabber.A)
+  description: >-
+    Detects Python Luna Grabber infostealer (including trojanized Nitro/checker lures)
+    that harvests browser credentials via CryptUnprotectData, Discord tokens, Wi-Fi keys,
+    and backup codes into Luna-Logged-<user>.zip and exfiltrates via Discord webhook.
+  severity: high
+  verdict: malware
+  confidence: 95
+  score: 95
+  family: Stealer.Python.LunaGrabber.A
+  tags: [analyst, stealer, python, luna-grabber, discord, credential-theft]
+  logic: all
+  conditions:
+  - type: string_set
+    min: 5
+    values:
+    - "Luna-Logged-"
+    - "def Luna(webhook"
+    - "discord.com/api/webhooks/"
+    - "CryptUnprotectData"
+    - "__CONFIG__"
+    - "backupcodes"
+    - "disable_defender"

@@ -1,3 +1,23 @@
 # 2026-10-14 19:46 UTC | analyst: Emirhan Uçan | sample: 352396c8a3d9b31b157a4820abd3b9347fc934a2314cdda8a4f566a5570163e4 yara-4.5.5-2368-win64.zip
 # reason: FP: Matches YARA distribution (contains ransomware rule text)
 RANSOM_0001
+
+# 2026-10-27 18:56 UTC | analyst: Emirhan Uçan | sample: cf6cb8a9e9e8d71a2f2d7df46299672276e39a8cddca5c5ac42e6512be589b26 Zoom.msi
+# reason: Short string with false positive alarms only acceptable as registry rule
+PUA_REG_1113
+
+# 2026-11-10 12:48 UTC | analyst: Emirhan Uçan | sample: ddd87a220eda4f1ce069a07a0f9928de1371931d4af2744ed38552f795ca3c00 Qt5CoreKso.dll
+# reason: Flags known executables as malware
+SUSP-NET-LISTED-MALWARE-HOST
+
+# 2026-11-10 12:48 UTC | analyst: Emirhan Uçan | sample: cde0ceceaaa37948e9f1811ca3eeb167f44b8ecefc0cf7cdb40ba6f2b1168154 url_predictor.dll
+# reason: Flags known executables as suspicious
+SUSP-NET-LISTED-PHISHING-HOST
+
+# 2026-11-12 15:58 UTC | analyst: Emirhan Uçan | sample: 63e9e26dea01206ea2a9f659a752cb5e0dda56b19c61f569b72c2bba31d8597d 63E9E26DEA01206EA2A9F659A752CB5E0DDA56B19C61F569B72C2BBA31D8597D_OperaGXSetup.exe
+# reason: causes fp on opera
+MALW-WIN64-FIXED-EPILOGUE
+
+# 2026-12-05 20:58 UTC | analyst: Emirhan Uçan | sample: 3473056aeabd6ef120f913ec55d26091a817f4ffedb66aaf4dbebb29c92ed1b9 rawdump_7FFE89B00000.dll
+# reason: not really suspicious
+HDS-GEN-UNPACKED-SUSP-001

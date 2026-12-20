@@ -1,0 +1,31 @@
+# Automatically migrated from legacy company signer lists into signer_rules/*.yaml.
+name: Migrated Company Signer Rules
+version: '1'
+rules:
+- id: migrated-trusted-acronis-international-gmbh
+  title: 'Trusted company: Acronis International GmbH'
+  description: Company list entry
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: Acronis International GmbH
+    nocase: true
+- id: migrated-trusted-beijing-huorong-network-technology-co-ltd
+  title: 'Trusted company: Beijing Huorong Network Technology Co., Ltd.'
+  description: Saved from company lists
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: Beijing Huorong Network Technology Co., Ltd.
+    nocase: true
+- id: migrated-trusted-gen-digital-inc
+  title: 'Trusted company: Gen Digital Inc.'
+  description: Saved from company lists
+  verdict: trusted
+  severity: info
+  conditions:
+  - type: signature_signer_equals
+    value: Gen Digital Inc.
+    nocase: true

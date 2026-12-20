@@ -1,0 +1,28 @@
+rules:
+- id: VK-VULN-ASWARPOT-A
+  title: Avast aswArPot Vulnerable Anti-Rootkit Driver (Vuln.WinDrv.AswArPot.A)
+  description: >-
+    Detects vulnerable versions (<= 21.4) of Avast aswArPot.sys kernel driver (BYOVD) abused
+    to terminate protected processes from user mode.
+  severity: high
+  verdict: pua
+  confidence: 90
+  score: 65
+  family: Vuln.WinDrv.AswArPot.A
+  tags: [analyst, vulndriver, byovd, aswarpot, windrv]
+  logic: all
+  conditions:
+  - type: pe_subsystem
+    values: [native]
+  - type: authenticode
+    signed: true
+    subject_glob: "*AVAST*"
+  - type: version_info
+    fields:
+      OriginalFilename: "aswArPot.sys"
+    file_version_max: "21.4.65535.65535"
+  - type: string_set
+    min: 1
+    nocase: true
+    values:
+    - "aswArPot.pdb"
