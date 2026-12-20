@@ -98,6 +98,20 @@ jobs:
             hydradragon/Sanctum/AppData/sanctum_ppl_runner.exe
             Sanctum/Cargo.lock
             Sanctum
+      - name: Remove stale automation branch
+        if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'auto-update-')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $branch = "auto-update-sanctum-ppl-runner"
+          $open = gh pr list --head $branch --state open --json number | ConvertFrom-Json
+          if (-not $open -or $open.Count -eq 0) {
+            git ls-remote --exit-code --heads origin $branch | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              git push origin --delete $branch
+            }
+          }
       - name: Create PR
         if: steps.check_changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8

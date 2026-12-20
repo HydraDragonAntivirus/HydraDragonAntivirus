@@ -93,6 +93,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Remove stale automation branch
+        if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'auto-update-')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $branch = "auto-update-multron-server"
+          $open = gh pr list --head $branch --state open --json number | ConvertFrom-Json
+          if (-not $open -or $open.Count -eq 0) {
+            git ls-remote --exit-code --heads origin $branch | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              git push origin --delete $branch
+            }
+          }
       - name: Create Pull Request with multron_server.exe
         if: github.event_name != 'pull_request' && !startsWith(github.ref_name, 'auto-update-')
         uses: peter-evans/create-pull-request@v8
