@@ -248,18 +248,39 @@ impl DatasetPaths {
             .collect()
     }
 
-    /// Every configured folder with its platform, label and source (a folder listed
-    /// twice under the same key is walked once).
+    /// Configured folders of ANY platform/label that lie inside `dir`. A clean
+    /// parent folder must not absorb a nested malware folder (and vice versa):
+    /// walking the parent would otherwise tag those files with both labels, the
+    /// same physical path appearing under Malware and Clean (the "label
+    /// conflict" whose paths were repeated).
+    pub fn nested_any_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for (_, _, _, p) in self.folders() {
+            if is_inside(&p, dir) && !out.iter().any(|q| path_key(q) == path_key(&p)) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Every configured folder with its platform, label and source.
+    ///
+    /// A path listed twice (same key, or the same physical folder configured under
+    /// another platform/label, e.g. `data2` in both `windows_clean` and
+    /// `android_clean`) is walked once: indexing the same files again duplicated
+    /// every `Entry`, inflated `indexed_files` and printed conflict reports with
+    /// the same path four times.
     pub fn folders(&self) -> Vec<(Platform, Label, Source, PathBuf)> {
         let mut out: Vec<(Platform, Label, Source, PathBuf)> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for platform in Platform::ALL {
             for label in Label::ALL {
                 for (p, source) in &self.list(platform, label).0 {
-                    if p.as_os_str().is_empty()
-                        || out
-                            .iter()
-                            .any(|f| f.0 == platform && f.1 == label && f.3 == *p)
-                    {
+                    if p.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let key = path_key(p);
+                    if !seen.insert(key) {
                         continue;
                     }
                     out.push((platform, label, *source, p.clone()));
@@ -1002,7 +1023,7 @@ impl Dataset {
             .map(|(platform, label, source, dir)| {
                 // A configured folder inside this one is walked on its own (its source
                 // and name win), so its files are not counted twice.
-                let nested = self.paths.nested_in(platform, label, &dir);
+                let nested = self.paths.nested_any_in(&dir);
                 let group: Option<Arc<str>> =
                     self.paths.name_of(platform, label, &dir).map(Arc::from);
                 let nested_keys: Vec<String> = nested.iter().map(|n| path_key(n)).collect();
@@ -1306,7 +1327,13 @@ impl Dataset {
             );
         }
         // Conflicts already in the data: the same content under both labels.
+        // These can be numerous on a mixed dataset and used to print one line per
+        // conflict on every index build (hundreds of lines of log spam). Count
+        // them, keep the detailed records in dataset_conflicts.jsonl, and print
+        // one summary line with a couple of examples instead.
         self.prune_conflicts();
+        let mut existing_conflicts = 0usize;
+        let mut conflict_samples: Vec<String> = Vec::new();
         for (sha, entries) in &map {
             for platform in Platform::ALL {
                 let mal: Vec<&Entry> = entries
@@ -1318,14 +1345,30 @@ impl Dataset {
                     .filter(|e| e.platform == platform && e.label == Label::Clean)
                     .collect();
                 if !mal.is_empty() && !cln.is_empty() {
-                    let paths: Vec<PathBuf> = mal
+                    let mut paths: Vec<PathBuf> = mal
                         .iter()
                         .chain(cln.iter())
                         .map(|e| e.path.clone())
                         .collect();
+                    paths.sort();
+                    paths.dedup();
+                    if conflict_samples.len() < 3 {
+                        conflict_samples.push(format!(
+                            "{} ({})",
+                            sha.chars().take(12).collect::<String>(),
+                            platform.key()
+                        ));
+                    }
+                    existing_conflicts += 1;
                     self.record_conflict("existing", sha, platform, None, "dataset index", &paths);
                 }
             }
+        }
+        if existing_conflicts > 0 {
+            eprintln!(
+                "[dataset] {existing_conflicts} label conflict(s): same content under clean and malware folders (details: dataset_conflicts.jsonl; e.g. {})",
+                conflict_samples.join(", ")
+            );
         }
         let total = self.indexed_files.load(Ordering::Relaxed);
         *self.index.lock().unwrap() = map;
@@ -1769,6 +1812,15 @@ impl Dataset {
         paths: &[PathBuf],
     ) {
         self.conflicts.fetch_add(1, Ordering::Relaxed);
+        // Never print the same path twice (a duplicate config entry used to show
+        // the path four times in the conflict line).
+        let mut file_list: Vec<String> = Vec::new();
+        for p in paths {
+            let text = p.display().to_string();
+            if !file_list.contains(&text) {
+                file_list.push(text);
+            }
+        }
         let line = serde_json::json!({
             "time": chrono::Utc::now().to_rfc3339(),
             "kind": kind,
@@ -1776,9 +1828,13 @@ impl Dataset {
             "platform": platform,
             "wanted_label": wanted,
             "source": source,
-            "files": paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+            "files": file_list,
         });
-        eprintln!("[dataset] label conflict ({kind}) {sha}: {}", line["files"]);
+        // Per-conflict "existing" lines were hundreds of log lines per build; the
+        // caller prints one summary instead. Human-verdict conflicts still log.
+        if kind != "existing" {
+            eprintln!("[dataset] label conflict ({kind}) {sha}: {}", line["files"]);
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
