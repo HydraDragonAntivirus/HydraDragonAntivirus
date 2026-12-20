@@ -7,7 +7,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider=%ManufacturerName%
-DriverVer = 11/26/2026,0.11.34.400
+DriverVer = 12/20/2026,3.20.44.374
 CatalogFile=RedDbgDrv.cat
 PnpLockdown=1
 
