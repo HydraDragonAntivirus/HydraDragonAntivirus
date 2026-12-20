@@ -175,12 +175,12 @@ impl EngineAdapter {
             // not leftovers; they are removed after the takeover.
             kept = remove_leftover_uploads(dir, !crate::config::is_standby());
         }
+        // The ML dataset is loaded by main() after the --handoff negotiation, when
+        // standby vs normal mode is known. Loading it here ran a writable normal
+        // index build on a handoff standby (moving files while the old server was
+        // still responsible for them) because the engine load now starts before
+        // handoff::begin().
         let dataset = OnceLock::new();
-        if !crate::config::is_standby() {
-            if let Some(d) = crate::dataset::Dataset::load() {
-                let _ = dataset.set(d);
-            }
-        }
 
         let adapter = Arc::new(Self {
             engine: OnceLock::new(),

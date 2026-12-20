@@ -237,6 +237,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    if !standby && !args.archive {
+        if let Some(d) = crate::dataset::Dataset::load() {
+            let _ = engine.dataset.set(d);
+        }
+    }
     let standby_archived = if standby && !args.archive {
         archived::start_standby()
     } else {
