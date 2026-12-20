@@ -1003,7 +1003,36 @@ impl Pattern {
                 return;
             }
             let span = max - min;
-            let score = Self::literal_run_score(&self.instructions, start, rlen);
+            // Same scoring rules as `literal_run_score`, read through the
+            // `Instructions` store (which may be inline/pure/complex).
+            let mut seen = [false; 256];
+            let mut distinct = 0i32;
+            let mut all_zero = true;
+            let mut all_ff = true;
+            let first = (self.instructions.get_u16(start) & 0xff) as u8;
+            let mut all_same = true;
+            for k in 0..rlen {
+                let b = (self.instructions.get_u16(start + k) & 0xff) as u8;
+                if !seen[b as usize] {
+                    seen[b as usize] = true;
+                    distinct += 1;
+                }
+                if b != 0x00 {
+                    all_zero = false;
+                }
+                if b != 0xff {
+                    all_ff = false;
+                }
+                if b != first {
+                    all_same = false;
+                }
+            }
+            let mut score = rlen as i32 * 6 + (distinct - 1) * 3;
+            if all_zero || all_ff {
+                score -= 1000;
+            } else if all_same {
+                score -= 500;
+            }
             let cand = (score, span, start, min, max);
             let better = match best {
                 None => true,

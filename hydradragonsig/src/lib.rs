@@ -317,8 +317,9 @@ fn scan_archive_members_from_bytes(
         // scan of the other members (and of the archive itself).
         let entry_name = archive
             .name_for_index(index)
-            .unwrap_or("")
-            .replace('\\', "/");
+            .and_then(|r| r.ok())
+            .map(|n| n.replace('\\', "/"))
+            .unwrap_or_default();
         let mut member = match archive.by_index(index) {
             Ok(m) => m,
             Err(_) => {
@@ -338,7 +339,10 @@ fn scan_archive_members_from_bytes(
             continue;
         }
 
-        let name = member.name().replace('\\', "/");
+        let name = member
+            .name()
+            .map(|n| n.replace('\\', "/"))
+            .unwrap_or_default();
         let virtual_path = format!("archive://{}!{}", parent_path.display(), name);
         let size = member.size();
         let member_limit = member_limit(options);

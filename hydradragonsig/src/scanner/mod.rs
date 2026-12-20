@@ -142,7 +142,7 @@ impl HydraScanner {
                 continue;
             }
 
-            let name = member.name().to_string();
+            let name = member.name().map(|n| n.to_string()).unwrap_or_default();
             let size = member.size();
             let mut scratch = Vec::new();
             let result_code = if size > config.max_archive_size {

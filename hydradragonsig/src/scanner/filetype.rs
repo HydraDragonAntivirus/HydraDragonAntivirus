@@ -722,7 +722,7 @@ fn inspect_apk_bytes(data: &[u8]) -> FormatValidation {
         let Ok(file) = archive.by_index(index) else {
             return unreadable();
         };
-        let lower = file.name().to_ascii_lowercase();
+        let lower = file.name().map(|n| n.to_ascii_lowercase()).unwrap_or_default();
         if lower == "androidmanifest.xml" {
             has_android_manifest = true;
         } else if lower.ends_with(".dex") || (lower.starts_with("lib/") && lower.ends_with(".so")) {
@@ -752,8 +752,7 @@ fn inspect_zip_entries(data: &[u8], info: &mut FileTypeInfo) {
         let Ok(file) = archive.by_index(index) else {
             continue;
         };
-        let name = file.name();
-        let lower = name.to_ascii_lowercase();
+        let lower = file.name().map(|n| n.to_ascii_lowercase()).unwrap_or_default();
         if lower == "meta-inf/manifest.mf" {
             has_manifest = true;
         }
