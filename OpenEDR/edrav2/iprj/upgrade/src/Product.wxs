@@ -93,6 +93,17 @@
                     <File Id="ElamInstallerFileX64" Source="..\..\..\..\..\hydradragon\Sanctum\elam_installer.exe" KeyPath="yes" />
                     <ServiceInstall Id="ElamInstallerServiceInstallX64" Name="elam_installer" DisplayName="Sanctum ELAM Installer" Description="Runs elam_installer.exe automatically at boot to register sanctum_elam." Type="ownProcess" Start="auto" ErrorControl="normal" Vital="no" />
                 </Component>
+                <!-- Explorer context menu: right-click a file -> quarantine it via the
+                     same --quarantine CLI path the tray UI uses (manual quarantine). -->
+                <Component Id="ExplorerQuarantineContextMenuX64" Guid="{B8E52D3F-0C4E-4F7B-9D26-3E8C0F1A5B72}" Directory="INSTALLDIR_PLATFORM">
+                    <RegistryKey Root="HKCR" Key="*\shell\HydraDragonQuarantine">
+                        <RegistryValue Type="string" Value="Quarantine with HydraDragon" KeyPath="yes" />
+                        <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLDIR_PLATFORM]edrgui.exe&quot;,0" />
+                    </RegistryKey>
+                    <RegistryKey Root="HKCR" Key="*\shell\HydraDragonQuarantine\command">
+                        <RegistryValue Type="string" Value="&quot;[INSTALLDIR_PLATFORM]edrgui.exe&quot; --quarantine &quot;%1&quot;" />
+                    </RegistryKey>
+                </Component>
                 <Component Id="PreparingX64" Guid="{4BEB1048-A6EB-4021-ADAA-74A75EDA5EAE}">
                     <CopyFile Id="CopyingDefaultCfgX64" SourceDirectory="TARGETDIR" SourceName="*.cfg" DestinationDirectory="INSTALLDIR_PLATFORM" />
                     <CopyFile Id="CopyingCacertPemX64" SourceDirectory="TARGETDIR" SourceName="cacert.pem" DestinationDirectory="INSTALLDIR_PLATFORM" />

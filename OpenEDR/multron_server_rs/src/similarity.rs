@@ -144,29 +144,62 @@ impl CorpusIndex {
 
     /// Corpus references within `max_dist` of `q`. Returns how many references were
     /// actually compared (for the trace log).
+    ///
+    /// TLSH `compare` is CPU-bound and independent per reference: on the 1.7M-entry
+    /// whitelist index a single-threaded scan took ~15–21 s per candidate. Chunk the
+    /// candidate list across up to 4 threads when it is large.
     fn near<'a>(&'a self, q: &Tlsh, max_dist: u32, out: &mut Vec<(u32, &'a CorpusRef)>) -> usize {
         let reach = (max_dist / 12).max(1) as i32;
+        let mut cand: Vec<u32> = Vec::new();
         if self.by_length.is_empty() || reach >= 64 {
-            for r in self.all.iter() {
-                let d = q.compare(&r.tlsh);
-                if d <= max_dist {
-                    out.push((d, r));
-                }
+            cand.extend(0..self.all.len() as u32);
+        } else {
+            let l = q.length().value();
+            for k in -reach..=reach {
+                cand.extend_from_slice(&self.by_length[l.wrapping_add(k as u8) as usize]);
             }
-            return self.all.len();
         }
-        let l = q.length().value();
-        let mut compared = 0usize;
-        for k in -reach..=reach {
-            let bucket = self.by_length[l.wrapping_add(k as u8) as usize].as_slice();
-            compared += bucket.len();
-            for &i in bucket {
-                let r = &self.all[i as usize];
-                let d = q.compare(&r.tlsh);
+        let compared = cand.len();
+        let mut hits: Vec<(u32, u32)> = Vec::new(); // (distance, index)
+        let threads = if compared >= 4096 {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, 4)
+        } else {
+            1
+        };
+        if threads <= 1 {
+            for &i in &cand {
+                let d = q.compare(&self.all[i as usize].tlsh);
                 if d <= max_dist {
-                    out.push((d, r));
+                    hits.push((d, i));
                 }
             }
+        } else {
+            let chunk = compared.div_ceil(threads);
+            let collected = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|s| {
+                for part in cand.chunks(chunk) {
+                    let collected = &collected;
+                    s.spawn(move || {
+                        let mut local: Vec<(u32, u32)> = Vec::new();
+                        for &i in part {
+                            let d = q.compare(&self.all[i as usize].tlsh);
+                            if d <= max_dist {
+                                local.push((d, i));
+                            }
+                        }
+                        if let Ok(mut g) = collected.lock() {
+                            g.extend(local);
+                        }
+                    });
+                }
+            });
+            hits = collected.into_inner().unwrap_or_default();
+        }
+        for (d, i) in hits {
+            out.push((d, &self.all[i as usize]));
         }
         compared
     }
@@ -358,28 +391,59 @@ impl FileIndex {
             return Vec::new();
         }
         let reach = (max_dist / 12).max(1) as i32;
+        let mut cand: Vec<u32> = Vec::new();
         if reach >= 64 {
-            return self
-                .all
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| {
-                    let d = q.compare(&e.tlsh);
-                    (d <= max_dist).then_some((i as u32, e, d))
-                })
-                .collect();
+            cand.extend(0..self.all.len() as u32);
+        } else {
+            let l = q.length().value();
+            for k in -reach..=reach {
+                cand.extend_from_slice(&self.by_length[l.wrapping_add(k as u8) as usize]);
+            }
         }
-        let l = q.length().value();
-        let mut out: Vec<(u32, &Entry, u32)> = (-reach..=reach)
-            .flat_map(|k| self.by_length[l.wrapping_add(k as u8) as usize].iter())
-            .filter_map(|&i| {
-                let e = &self.all[i as usize];
-                let d = q.compare(&e.tlsh);
-                (d <= max_dist).then_some((i, e, d))
-            })
-            .collect();
-        out.sort_unstable_by_key(|x| x.0);
-        out
+        // Same CPU-bound TLSH compare as CorpusIndex::near: parallelise when the
+        // candidate set is large (the 1.7M-file whitelist scan dominated scans).
+        let threads = if cand.len() >= 4096 {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, 4)
+        } else {
+            1
+        };
+        let mut hits: Vec<(u32, u32)> = Vec::new(); // (index, distance)
+        if threads <= 1 {
+            for &i in &cand {
+                let d = q.compare(&self.all[i as usize].tlsh);
+                if d <= max_dist {
+                    hits.push((i, d));
+                }
+            }
+        } else {
+            let chunk = cand.len().div_ceil(threads);
+            let collected = std::sync::Mutex::new(Vec::new());
+            std::thread::scope(|s| {
+                for part in cand.chunks(chunk) {
+                    let collected = &collected;
+                    s.spawn(move || {
+                        let mut local: Vec<(u32, u32)> = Vec::new();
+                        for &i in part {
+                            let d = q.compare(&self.all[i as usize].tlsh);
+                            if d <= max_dist {
+                                local.push((i, d));
+                            }
+                        }
+                        if let Ok(mut g) = collected.lock() {
+                            g.extend(local);
+                        }
+                    });
+                }
+            });
+            hits = collected.into_inner().unwrap_or_default();
+        }
+        hits.sort_unstable_by_key(|x| x.0);
+        hits.into_iter()
+            .map(|(i, d)| (i, &self.all[i as usize], d))
+            .collect()
     }
 }
 

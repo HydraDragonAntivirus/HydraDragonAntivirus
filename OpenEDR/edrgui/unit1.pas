@@ -94,6 +94,7 @@ type
     FZeroTrustEnabled: Boolean;
     FEnableCloudEnabled: Boolean;
     FCloudFirstEnabled: Boolean;
+    FStartupQuarantine: string;
     FHubForm: THubForm;
     FQuarForm: TQuarForm;
     FScanForm: TScanForm;
@@ -176,8 +177,20 @@ begin
     TrayIcon1.Icon.Assign(Application.Icon);
   TrayIcon1.Show;
 
+  // Explorer context menu: edrgui.exe --quarantine "<path>"
+  FStartupQuarantine := '';
+  if (ParamCount >= 2) and (LowerCase(ParamStr(1)) = '--quarantine') then
+  begin
+    FStartupQuarantine := ParamStr(2);
+    ShowInTaskBar := stAlways;
+    Visible := True;
+  end;
+
   RefreshStatus(False);
-  Timer1.Interval := 4000;
+  if FStartupQuarantine <> '' then
+    Timer1.Interval := 300
+  else
+    Timer1.Interval := 4000;
   Timer1.Enabled := True;
 
   // Unified dashboard entry: one window that shows status and opens the
@@ -518,7 +531,23 @@ begin
 end;
 
 procedure TForm1.Timer1Timer(Sender: TObject);
+var
+  pending: string;
 begin
+  if FStartupQuarantine <> '' then
+  begin
+    pending := FStartupQuarantine;
+    FStartupQuarantine := '';
+    MenuQuarantineClick(nil);
+    if FQuarForm <> nil then
+    begin
+      FQuarForm.Show;
+      FQuarForm.BringToFront;
+      FQuarForm.QuarantineExternal(pending);
+    end;
+  end;
+  if Timer1.Interval <> 4000 then
+    Timer1.Interval := 4000;
   RefreshStatus(True);
 end;
 

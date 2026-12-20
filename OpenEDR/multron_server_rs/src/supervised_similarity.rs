@@ -1180,6 +1180,9 @@ pub struct SimilarityStore {
     dir: PathBuf,
     model: RwLock<Option<Arc<SimilarityModel>>>,
     state: RwLock<StoreState>,
+    /// True while the background replay of `index.jsonl` is still running (the
+    /// dashboard can show "loading" instead of an empty index).
+    loading: std::sync::atomic::AtomicBool,
     /// Serializes JSONL appends and the matching in-memory update.
     write_lock: Mutex<()>,
 }
@@ -1204,6 +1207,7 @@ impl SimilarityStore {
             dir,
             model: RwLock::new(None),
             state: RwLock::new(StoreState::default()),
+            loading: std::sync::atomic::AtomicBool::new(false),
             write_lock: Mutex::new(()),
         });
         store.reload();
@@ -1223,6 +1227,7 @@ impl SimilarityStore {
             dir: crate::config::app_dir().join(SIMILARITY_DIR_NAME),
             model: RwLock::new(None),
             state: RwLock::new(StoreState::default()),
+            loading: std::sync::atomic::AtomicBool::new(true),
             write_lock: Mutex::new(()),
         });
         let bg = Arc::clone(&store);
@@ -1230,6 +1235,11 @@ impl SimilarityStore {
             .name("similarity-hash-load".into())
             .spawn(move || bg.reload());
         store
+    }
+
+    /// True while the background index replay is still running.
+    pub fn is_loading(&self) -> bool {
+        self.loading.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn has_model(&self) -> bool {
@@ -1290,6 +1300,7 @@ impl SimilarityStore {
         let buckets = state.buckets.len();
         *self.model.write().unwrap() = model.clone();
         *self.state.write().unwrap() = state;
+        self.loading.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Some(m) = model {
             eprintln!(
                 "[similarity] model {} with {} mapping(s), {entries} labelled sample(s) in {buckets} bucket(s)",

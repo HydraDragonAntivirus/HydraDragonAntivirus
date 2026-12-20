@@ -112,8 +112,15 @@ void ProcessMonitorController::finalConstruct(Variant vConfig)
 	if (!std::filesystem::exists(m_sSystemDir / c_sInjDll64) ||
 		!std::filesystem::exists(m_sSyswowDir / c_sInjDll32))
 	{
-		LOGWRN("Injection DLLs not found in system directory. Use default directory.");
-		m_sSystemDir = getCatalogData("app.imagePath", ".");
+		// The injection DLLs ship with the install (app.imagePath), not the
+		// system directory. Only warn when neither place has them.
+		const auto imageDir = std::filesystem::path(getCatalogData("app.imagePath", "."));
+		if (std::filesystem::exists(imageDir / c_sInjDll64) ||
+			std::filesystem::exists(imageDir / c_sInjDll32))
+			LOGINF("Injection DLLs loaded from install directory: " << imageDir.string());
+		else
+			LOGWRN("Injection DLLs not found in system directory. Use default directory.");
+		m_sSystemDir = imageDir;
 		m_sSyswowDir = m_sSystemDir;
 	}
 #else

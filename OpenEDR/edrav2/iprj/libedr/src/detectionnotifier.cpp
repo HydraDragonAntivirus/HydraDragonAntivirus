@@ -1048,7 +1048,7 @@ void DetectionNotifier::loadScannerConfigFromCfg(const std::string& content)
 // edrdrv. They accumulated (439 entries after one test session) and were never
 // pruned. Remove entries older than 48 hours at service start; detected_malware.db
 // and the Shortcuts backup folder stay.
-static void pruneOldBackupEntries()
+static void pruneOldBackupEntries(std::chrono::hours maxAge = std::chrono::hours(48))
 {
 	try
 	{
@@ -1068,7 +1068,7 @@ static void pruneOldBackupEntries()
 				continue;
 			std::error_code ec2;
 			const auto t = entry.last_write_time(ec2);
-			if (ec2 || now - t <= std::chrono::hours(48))
+			if (ec2 || now - t <= maxAge)
 				continue;
 			if (entry.is_directory(ec2) && !ec2)
 			{
@@ -1102,6 +1102,23 @@ void DetectionNotifier::finalConstruct(Variant vConfig)
 
 	loadPersistentMalwareDb();
 	pruneOldBackupEntries();
+	// RansomShield (edrdrv) keeps writing read-tee/pre-write copies while the
+	// service runs; prune hourly after startup too so the folder cannot grow to
+	// hundreds of entries again within a day.
+	{
+		static std::atomic<bool> s_prunerStarted{ false };
+		if (!s_prunerStarted.exchange(true))
+		{
+			std::thread([]()
+			{
+				for (;;)
+				{
+					std::this_thread::sleep_for(std::chrono::hours(1));
+					pruneOldBackupEntries(std::chrono::hours(12));
+				}
+			}).detach();
+		}
+	}
 
 	// Load scanner config from edrsvc.cfg if present. Next to edrsvc.exe first: the
 	// service runs in system32, where the relative names never resolved. Read through

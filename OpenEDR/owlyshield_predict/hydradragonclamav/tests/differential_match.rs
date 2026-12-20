@@ -209,13 +209,18 @@ fn differential_find_all_matches_bruteforce() {
             // 2) find_all_at (prefilter-threaded) must equal brute force, given hints =
             //    all occurrences of the indexed atom (exact best_literal, or the
             //    lowercased nocase run — found in the lowercased buffer), capped at 16.
-            let atom_info: Option<(Vec<u8>, bool)> = p
-                .required_atom()
-                .map(|a| (a.into_iter().take(16).collect::<Vec<u8>>(), false))
-                .or_else(|| {
-                    p.required_atom_nocase()
-                        .map(|a| (a.into_iter().take(16).collect::<Vec<u8>>(), true))
-                });
+            let atom_info: Option<(Vec<u8>, bool)> = if let Some(lit) = p.post_gap_literal() {
+                // Variable-width prefix path: the scanner threads hints from
+                // `post_gap_literal` (see Pattern::hint_literal_variable).
+                Some((lit, false))
+            } else {
+                p.required_atom()
+                    .map(|a| (a.into_iter().take(16).collect::<Vec<u8>>(), false))
+                    .or_else(|| {
+                        p.required_atom_nocase()
+                            .map(|a| (a.into_iter().take(16).collect::<Vec<u8>>(), true))
+                    })
+            };
             if let Some((atom, nocase)) = atom_info {
                 if atom.len() >= 2 {
                     with_atom += 1;

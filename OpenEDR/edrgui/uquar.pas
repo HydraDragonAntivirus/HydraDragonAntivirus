@@ -88,6 +88,9 @@ type
     procedure CreateParams(var Params: TCreateParams); override;
   public
     constructor Create(AOwner: TComponent); override;
+    // Entry used by the Explorer context menu / --quarantine <path>:
+    // quarantines one path with the same validation and feedback as the UI.
+    procedure QuarantineExternal(const APath: string);
   end;
 
 implementation
@@ -117,6 +120,24 @@ begin
 end;
 
 { TQuarForm }
+
+procedure TQuarForm.QuarantineExternal(const APath: string);
+var
+  files: TStringList;
+begin
+  if not LoadEngine then
+  begin
+    RefreshAll(nil);
+    Exit;
+  end;
+  files := TStringList.Create;
+  try
+    files.Add(APath);
+    QuarantineMany(files);
+  finally
+    files.Free;
+  end;
+end;
 
 constructor TQuarForm.Create(AOwner: TComponent);
 begin

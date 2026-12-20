@@ -2578,6 +2578,7 @@ async fn handle_similarity_status(State(app): State<Arc<AppState>>) -> impl Into
     let v = tokio::task::spawn_blocking(move || {
         serde_json::json!({
             "ok": true,
+            "loading": ti.similarity_hash.is_loading(),
             "store": ti.similarity_hash.stats(),
         })
     })
@@ -3338,9 +3339,31 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         kept_memo.borrow_mut().insert(key, k);
         k
     };
-    app.threat_intel.sync_review_queue(&is_kept);
-    if app.engine.work_dir().is_some() {
-        app.threat_intel.prune_queue_without_file(&is_kept);
+    // The queue sync + prune walk the whole pending list; running them on every
+    // filter/page poll made `/api/reviews` slow. Throttle to once per 5 s (the
+    // first page / all=1 still always syncs).
+    let sync_now = if q.all.as_deref().is_some_and(|v| v == "1" || v == "true")
+        || q.offset.unwrap_or(0) == 0
+        && q.limit.is_none()
+    {
+        true
+    } else {
+        static LAST_SYNC: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        let mut g = LAST_SYNC.lock().unwrap();
+        match *g {
+            Some(t) if t.elapsed() < std::time::Duration::from_secs(5) => false,
+            _ => {
+                *g = Some(std::time::Instant::now());
+                true
+            }
+        }
+    };
+    if sync_now {
+        app.threat_intel.sync_review_queue(&is_kept);
+        if app.engine.work_dir().is_some() {
+            app.threat_intel.prune_queue_without_file(&is_kept);
+        }
     }
     let r = &app.threat_intel.reviews;
     let all = q.all.as_deref().is_some_and(|v| v == "1" || v == "true");

@@ -970,11 +970,7 @@ impl Pattern {
     /// occurrences probes a few windows. `None` when the literal has a constant
     /// offset (`find_all` already anchors on it) or an open gap precedes it.
     pub fn post_gap_literal(&self) -> Option<Vec<u8>> {
-        let (off, len) = self.best_literal()?;
-        let (min, max) = self.prefix_range_to(off)?;
-        if min == max || max - min > 4096 {
-            return None;
-        }
+        let (off, len, _min, _max) = self.hint_literal_variable()?;
         Some(
             (off..off + len)
                 .map(|i| (self.instructions.get_u16(i) & 0xff) as u8)
@@ -982,7 +978,82 @@ impl Pattern {
         )
     }
 
+    /// Best fixed-byte literal that sits behind a bounded variable-width prefix
+    /// (`{-50}` gap, unequal alternation) — the literal the hint path anchors on.
+    /// Unlike `best_literal` (which maximises raw selectivity and is what the
+    /// prefilter atom uses), this scores only runs whose prefix distance is a
+    /// bounded interval (`min < max`, span <= 4096) and prefers the highest
+    /// selectivity score with the narrowest span on ties. That lets a pattern
+    /// whose `best_literal` is a common leading run behind no gap still pick a
+    /// more selective post-gap run for hint anchoring.
+    fn hint_literal_variable(&self) -> Option<(usize, usize, usize, usize)> {
+        let mut best: Option<(i32, usize, usize, usize, usize)> = None;
+        let mut run_start = 0usize;
+        let mut run_len = 0usize;
+        let mut in_run = false;
+        let len = self.instructions.len();
+        let consider = |start: usize, rlen: usize, best: &mut Option<(i32, usize, usize, usize, usize)>| {
+            if rlen < 2 {
+                return;
+            }
+            let Some((min, max)) = self.prefix_range_to(start) else {
+                return;
+            };
+            if min >= max || max - min > 4096 {
+                return;
+            }
+            let span = max - min;
+            let score = Self::literal_run_score(&self.instructions, start, rlen);
+            let cand = (score, span, start, min, max);
+            let better = match best {
+                None => true,
+                Some((bs, bspan, bstart, _, _)) => {
+                    score > *bs
+                        || (score == *bs && (span < *bspan || (span == *bspan && start < *bstart)))
+                }
+            };
+            if better {
+                *best = Some(cand);
+            }
+        };
+        for i in 0..len {
+            let meta = self.instructions.get_u16(i) & CLI_MATCH_METADATA;
+            if meta == CLI_MATCH_CHAR {
+                if !in_run {
+                    run_start = i;
+                    run_len = 0;
+                    in_run = true;
+                }
+                run_len += 1;
+            } else if in_run {
+                consider(run_start, run_len, &mut best);
+                in_run = false;
+            }
+        }
+        if in_run {
+            consider(run_start, run_len, &mut best);
+        }
+        best.map(|(_, _, start, min, max)| (start, self.run_len_at(start), min, max))
+    }
+
+    /// Length of the CHAR run starting at instruction `start` (used to recover
+    /// the literal length for the winning hint run).
+    fn run_len_at(&self, start: usize) -> usize {
+        let mut n = 0usize;
+        let mut i = start;
+        while i < self.instructions.len()
+            && (self.instructions.get_u16(i) & CLI_MATCH_METADATA) == CLI_MATCH_CHAR
+        {
+            n += 1;
+            i += 1;
+        }
+        n
+    }
+
     fn atom_prefix_range(&self) -> Option<(usize, usize)> {
+        if let Some((_, _, min, max)) = self.hint_literal_variable() {
+            return Some((min, max));
+        }
         let off = match self.best_literal() {
             Some((o, _)) => o,
             None => self.nocase_run()?.0,

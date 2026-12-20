@@ -134,10 +134,21 @@ inline void refreshModulesLocked()
 	driverModulesStamp() = now;
 
 	HMODULE hPsapi = loadPsapi();
-	if (hPsapi == nullptr)
-		return;
-	auto fnEnum = (EnumDeviceDriversFn)::GetProcAddress(hPsapi, "EnumDeviceDrivers");
-	auto fnName = (GetDeviceDriverBaseNameWFn)::GetProcAddress(hPsapi, "GetDeviceDriverBaseNameW");
+	// Windows 11 can block/rename psapi.dll in hardened setups (win32=126 log
+	// line). The same functions are exported by kernel32 as K32* (Win7+), so
+	// fall back to that instead of giving up on kernel-stack symbol resolution.
+	auto fnEnum = hPsapi ? (EnumDeviceDriversFn)::GetProcAddress(hPsapi, "EnumDeviceDrivers") : nullptr;
+	auto fnName = hPsapi ? (GetDeviceDriverBaseNameWFn)::GetProcAddress(hPsapi, "GetDeviceDriverBaseNameW") : nullptr;
+	if (fnEnum == nullptr || fnName == nullptr)
+	{
+		if (HMODULE hKernel = ::GetModuleHandleW(L"kernel32.dll"))
+		{
+			if (fnEnum == nullptr)
+				fnEnum = (EnumDeviceDriversFn)::GetProcAddress(hKernel, "K32EnumDeviceDrivers");
+			if (fnName == nullptr)
+				fnName = (GetDeviceDriverBaseNameWFn)::GetProcAddress(hKernel, "K32GetDeviceDriverBaseNameW");
+		}
+	}
 	if (fnEnum == nullptr || fnName == nullptr)
 		return;
 

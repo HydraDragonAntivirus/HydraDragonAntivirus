@@ -1734,7 +1734,33 @@
 			"*\\NordPass\\*.exe",
 			"*\\Enpass\\*.exe",
 			"*\\KeePass*.exe",
-			"*\\KeePassXC\\*.exe"
+			"*\\KeePassXC\\*.exe",
+			// Windows shell / search / session components legitimately read
+			// browser profiles (thumbnails, indexing, sync, crash reporting). The
+			// explorer.exe MLE_PSW_STEALER false positive fired because the shell
+			// is not under System32 (only System32 is in trustedSecurityCallers).
+			// Exact paths only: untrustedSecurityCallers (cmd/powershell/certutil...)
+			// stay untrusted.
+			"*\\Windows\\explorer.exe",
+			"*\\Windows\\SystemApps\\*",
+			"*\\Windows\\ImmersiveControlPanel\\*",
+			"*\\Windows\\System32\\SearchIndexer.exe",
+			"*\\Windows\\System32\\SearchProtocolHost.exe",
+			"*\\Windows\\System32\\SearchFilterHost.exe",
+			"*\\Windows\\System32\\SearchApp.exe",
+			"*\\Windows\\System32\\RuntimeBroker.exe",
+			"*\\Windows\\System32\\backgroundTaskHost.exe",
+			"*\\Windows\\System32\\taskhostw.exe",
+			"*\\Windows\\System32\\sihost.exe",
+			"*\\Windows\\System32\\dllhost.exe",
+			"*\\Windows\\System32\\SettingSyncHost.exe",
+			"*\\Windows\\System32\\WerFault.exe",
+			"*\\Windows\\System32\\smartscreen.exe",
+			"*\\Windows\\System32\\svchost.exe",
+			"*\\Windows\\System32\\CompPkgSrv.exe",
+			"*\\Windows\\System32\\WWAHost.exe",
+			"*\\Windows\\SysWOW64\\explorer.exe",
+			"*\\Windows\\SysWOW64\\svchost.exe"
 		],
 		// System and browser cache paths excluded from ransomware tripping (FP reduction)
 		"ransomSystemExclusions": [

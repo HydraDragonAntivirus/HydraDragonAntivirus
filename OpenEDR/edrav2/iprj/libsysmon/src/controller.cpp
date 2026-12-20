@@ -452,8 +452,12 @@ void SystemMonitorController::finalConstruct(Variant vConfig)
 		else
 		{
 #if defined(FEATURE_ENABLE_MADCHOOK)
-			LOGWRN("Injection DLLs not found in system directory. Use default directory.");
 			std::wstring sImageDir(getCatalogData("app.imagePath"));
+			if (std::filesystem::exists(std::filesystem::path(sImageDir) / c_sInjDll64) ||
+				std::filesystem::exists(std::filesystem::path(sImageDir) / c_sInjDll32))
+				LOGINF("Injection DLLs loaded from install directory: " << sImageDir);
+			else
+				LOGWRN("Injection DLLs not found in system directory. Use default directory.");
 			sqDllName.push_back(sImageDir + L"\\" + c_sInjDll64);
 			sqDllName.push_back(sImageDir + L"\\" + c_sInjDll32);
 #else

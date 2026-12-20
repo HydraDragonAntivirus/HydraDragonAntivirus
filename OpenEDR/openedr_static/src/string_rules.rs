@@ -376,7 +376,10 @@ impl PeStringRules {
         };
         let options = RuleEvalOptions {
             profile_rules: false,
-            parallel_rules: false,
+            // HydraSig rule evaluation over up to 50k strings was single-threaded
+            // (6.7 s on a 676 KB DLL in the SLOW-SCAN log). The ruleset is read-only
+            // and the evaluator supports sharding rules across cores.
+            parallel_rules: true,
             stop_on_detection: false,
             // The strings are supplied above; decoding / extraction only for
             // conditions that ask for them.

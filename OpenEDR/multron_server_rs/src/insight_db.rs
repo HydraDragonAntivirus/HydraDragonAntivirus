@@ -230,9 +230,21 @@ impl InsightDb {
     /// Creates any missing lookup indexes once (called after a seamless-update
     /// takeover, since standby skips schema writes while the old server runs).
     pub fn ensure_indexes(&self) {
-        if let Ok(c) = self.writer() {
+        // Build on a dedicated connection so the batched writer mutex is not held
+        // for the (possibly long, one-time) CREATE INDEX. Incoming telemetry writes
+        // queue in the writer channel instead of blocking, and dashboard lookups
+        // use the separate read-only connections.
+        let built = Connection::open(&self.path).ok().map(|c| {
+            let _ = tune(&c, UPGRADE_CACHE_KIB);
+            let _ = c.busy_timeout(Duration::from_secs(120));
             widen_verdict_index(&c);
             ensure_fast_indexes(&c);
+        });
+        if built.is_none() {
+            if let Ok(c) = self.writer() {
+                widen_verdict_index(&c);
+                ensure_fast_indexes(&c);
+            }
         }
     }
 
