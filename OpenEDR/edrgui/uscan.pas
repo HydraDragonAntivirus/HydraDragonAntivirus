@@ -23,7 +23,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ComCtrls, Dialogs,
   ExtCtrls, Menus, Windows, LCLType, Registry, fpjson, jsonparser, UGuiNotify,
-  UAlert;
+  UAlert, UTheme;
 
 type
   TScanForm = class; // forward: worker thread references the form
@@ -688,6 +688,8 @@ begin
   FSeen.Sorted := True;
   FSeen.Duplicates := dupIgnore;
   FSeen.CaseSensitive := False;
+  ApplyDarkTheme(Self, HeaderPnl, HeaderAccent);
+  AttachVirusKovLogo(HeaderPnl);
 end;
 
 // Repeated detections of the SAME threat (same kind + same path) must not

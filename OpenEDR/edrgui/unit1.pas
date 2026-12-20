@@ -17,7 +17,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Menus, LCLIntf,
   Windows, fpjson, jsonparser,
-  USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UScan, UHub, UUpdate;
+  USvcControl, UAlert, UGuiNotify, UHipPipe, UQuar, URep, UScan, UHub, UWidget, UUpdate;
 
 type
 
@@ -96,6 +96,7 @@ type
     FCloudFirstEnabled: Boolean;
     FStartupQuarantine: string;
     FHubForm: THubForm;
+    FWidgetForm: TWidgetForm;
     FQuarForm: TQuarForm;
     FScanForm: TScanForm;
     FRepForm: TRepForm;
@@ -320,11 +321,23 @@ begin
 
   FNotifier := TGuiNotifierThread.Create(@OnNotifierDetections);
   FHiPPipe := THipPipeListener.Create(@OnHipMessage);
+
+  // COMODO-style floating VIRUSKOV widget at top-right of the desktop
+  FWidgetForm := TWidgetForm.Create(Self);
+  FWidgetForm.PopupMenu := PopupMenu1;
+  FWidgetForm.OnOpenHub := @MenuOpenHubClick;
+  FWidgetForm.ShowNoActivate;
+  UpdateHubStatus(FLastState);
 end;
 
 procedure TForm1.FormDestroy(Sender: TObject);
 begin
   // An update check still running must not call back into this freed form.
+  if FWidgetForm <> nil then
+  begin
+    FWidgetForm.Free;
+    FWidgetForm := nil;
+  end;
   if FHubForm <> nil then
   begin
     FHubForm.OnClose := nil;
@@ -512,9 +525,8 @@ end;
 procedure TForm1.UpdateHubStatus(AState: TSvcState);
 var
   sProt, sMitm, sCloud: string;
+  wState: Integer;
 begin
-  if FHubForm = nil then
-    Exit;
   if ReadProtectionPaused then
     sProt := 'PAUSED'
   else
@@ -527,7 +539,23 @@ begin
     sCloud := 'ENABLED'
   else
     sCloud := 'Disabled';
-  FHubForm.SetStatus(SvcStateToStr(AState), sProt, sMitm, sCloud);
+  if FWidgetForm <> nil then
+  begin
+    if sProt = 'PAUSED' then
+      wState := 2
+    else if (AState = ssStopped) or (AState = ssNotInstalled) then
+      wState := 3
+    else if AState = ssRunning then
+      wState := 1
+    else
+      wState := 0;
+    FWidgetForm.SetProtectionStatus(
+      wState,
+      'HydraDragon EDR - ' + SvcStateToStr(AState) + ' (' + sProt + ')'
+    );
+  end;
+  if FHubForm <> nil then
+    FHubForm.SetStatus(SvcStateToStr(AState), sProt, sMitm, sCloud);
 end;
 
 procedure TForm1.Timer1Timer(Sender: TObject);

@@ -25,7 +25,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ComCtrls, Dialogs,
   ExtCtrls, Menus, Windows, LCLType, Clipbrd, LCLIntf, fpjson, jsonparser,
-  UGuiNotify, UAlert;
+  UGuiNotify, UAlert, UTheme;
 
 type
   TRepForm = class; // forward: worker thread references the form
@@ -532,6 +532,10 @@ begin
   FSeen.CaseSensitive := False;
   FActed := TStringList.Create;
   FActed.Sorted := True;
+  ApplyDarkTheme(Self, HeaderPnl, HeaderAccent);
+  if WebLink <> nil then
+    WebLink.Visible := False;
+  AttachVirusKovLogo(HeaderPnl);
   FActed.Duplicates := dupIgnore;
   FActed.CaseSensitive := False;
   FStagedActions := TStringList.Create;

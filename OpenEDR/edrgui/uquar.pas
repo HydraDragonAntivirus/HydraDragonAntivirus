@@ -18,7 +18,7 @@ interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, StdCtrls, ComCtrls, Dialogs,
-  ExtCtrls, Windows, LCLType, DateUtils, fpjson, jsonparser, UGuiNotify, UAlert;
+  ExtCtrls, Windows, LCLType, DateUtils, fpjson, jsonparser, UGuiNotify, UAlert, UTheme;
 
 type
   TQListFn = function(ABuf: PByte; ALen: Cardinal): Cardinal; cdecl;
@@ -104,19 +104,19 @@ function SetDllDirectoryW(lpPathName: PWideChar): BOOL; stdcall;
 
 function RowColorForQuar(AIndex: Integer): TColor;
 begin
-  // Keep quarantine records distinct from trusted exclusions.
+  // Dark crimson tint keeps quarantined records distinct and readable on dark theme.
   if (AIndex mod 2) = 1 then
-    Result := RGBToColor(255, 240, 237)
+    Result := RGBToColor(38, 19, 24)
   else
-    Result := RGBToColor(252, 231, 227);
+    Result := RGBToColor(30, 16, 20);
 end;
 
 function RowColorForExcl(AIndex: Integer): TColor;
 begin
   if (AIndex mod 2) = 1 then
-    Result := RGBToColor(240, 244, 247)
+    Result := RGBToColor(20, 26, 36)
   else
-    Result := RGBToColor(250, 251, 252);
+    Result := RGBToColor(15, 20, 29);
 end;
 
 { TQuarForm }
@@ -147,6 +147,8 @@ begin
   // Drag & drop files straight onto the window to quarantine them.
   AllowDropFiles := True;
   OnDropFiles := @FormDropFiles;
+  ApplyDarkTheme(Self, HeaderPnl, HeaderAccent);
+  AttachVirusKovLogo(HeaderPnl);
 end;
 
 procedure TQuarForm.CreateParams(var Params: TCreateParams);
