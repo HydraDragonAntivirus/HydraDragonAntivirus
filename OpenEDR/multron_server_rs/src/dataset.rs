@@ -982,6 +982,7 @@ impl Dataset {
             return;
         };
         let t = std::time::Instant::now();
+        eprintln!("[dataset] migrating {} into SQLite (once)...", jsonl.display());
         let mut batch: Vec<CacheLine> = Vec::with_capacity(20_000);
         let mut total = 0usize;
         let flush = |batch: &mut Vec<CacheLine>| -> rusqlite::Result<()> {
@@ -1007,6 +1008,12 @@ impl Dataset {
             if let Ok(c) = serde_json::from_str::<CacheLine>(&line) {
                 batch.push(c);
                 total += 1;
+                if total % 100_000 == 0 {
+                    eprintln!(
+                        "[dataset] migrating... {total} lines ({:.1}s)",
+                        t.elapsed().as_secs_f64()
+                    );
+                }
                 if batch.len() >= 20_000 {
                     let _ = flush(&mut batch);
                 }
@@ -1083,7 +1090,7 @@ impl Dataset {
         let mut fresh: Vec<CacheLine> = Vec::new();
         match self.open_cache_db() {
             Ok(conn) => {
-                if !crate::config::is_archive() {
+                if !crate::config::is_archive() && !crate::config::is_standby() {
                     self.migrate_cache_jsonl(&conn);
                 }
                 if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)) {

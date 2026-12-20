@@ -337,6 +337,7 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
         return;
     };
     let started = std::time::Instant::now();
+    eprintln!("[review] migrating {} into SQLite (once)...", jsonl_path.display());
     let mut batch: Vec<(Sha, i64, String)> = Vec::with_capacity(5000);
     let mut total = 0usize;
     let flush = |batch: &mut Vec<(Sha, i64, String)>| -> rusqlite::Result<()> {
@@ -365,6 +366,12 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
             if let Some(sha) = parse_sha(&r.sha256) {
                 batch.push((sha, r.deleted as i64, line));
                 total += 1;
+                if total % 100_000 == 0 {
+                    eprintln!(
+                        "[review] migrating... {total} lines ({:.1}s)",
+                        started.elapsed().as_secs_f64()
+                    );
+                }
                 if batch.len() >= 5000 {
                     let _ = flush(&mut batch);
                 }
@@ -392,9 +399,10 @@ impl HumanReviewStore {
         let db_path = path.with_extension("db");
         let db = match open_review_db(&db_path) {
             Ok(conn) => {
-                if !crate::config::is_archive() {
+                if !crate::config::is_archive() && !crate::config::is_standby() {
                     migrate_reviews_jsonl(&conn, path);
                 }
+                let mut loaded_any = false;
                 if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
                     if let Ok(mut rows) = st.query([]) {
                         while let Ok(Some(r)) = rows.next() {
@@ -404,6 +412,7 @@ impl HumanReviewStore {
                             let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
                                 continue;
                             };
+                            loaded_any = true;
                             let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
                             if deleted {
                                 removed.insert(sha);
@@ -412,6 +421,26 @@ impl HumanReviewStore {
                             if let Ok(data) = r.get::<_, String>(2) {
                                 if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
                                     map.insert(sha, hr);
+                                }
+                            }
+                        }
+                    }
+                }
+                if !loaded_any && crate::config::is_standby() {
+                    if let Ok(f) = File::open(path) {
+                        for line in BufReader::with_capacity(1 << 20, f)
+                            .lines()
+                            .map_while(Result::ok)
+                        {
+                            if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
+                                if let Some(sha) = parse_sha(&r.sha256) {
+                                    if r.deleted {
+                                        map.remove(&sha);
+                                        removed.insert(sha);
+                                    } else {
+                                        removed.remove(&sha);
+                                        map.insert(sha, r);
+                                    }
                                 }
                             }
                         }

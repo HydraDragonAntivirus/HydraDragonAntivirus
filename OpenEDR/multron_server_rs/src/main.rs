@@ -249,16 +249,26 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let lengths = standby.then(handoff::lengths);
+    let t_ti = std::time::Instant::now();
+    eprintln!("[startup] loading threat_intel (insight_db + human_verdicts)...");
     let threat_intel = openedr_static::memtrack::measure(
         "server:threat_intel",
         openedr_static::memtrack::Kind::Load,
         0,
         || threat_intel::ThreatIntelStore::new(None),
     );
+    eprintln!("[startup] threat_intel ready in {:.2}s", t_ti.elapsed().as_secs_f64());
     if !standby {
         verdict_history::start();
     }
+    let t_cache = std::time::Instant::now();
+    eprintln!("[startup] loading verdict cache...");
     let preloaded_cache = ScanServer::load_cache(&args);
+    eprintln!(
+        "[startup] verdict cache ready ({} entries) in {:.2}s",
+        preloaded_cache.len(),
+        t_cache.elapsed().as_secs_f64()
+    );
 
     // Standby: wait for the engine and all read-only preloads (calling the running server
     // every few seconds and following what it writes), then ask it to hand over and take
@@ -302,17 +312,32 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
             let eng = Arc::clone(&engine);
             if let Err(e) = tokio::task::spawn_blocking(move || {
+                let t = std::time::Instant::now();
+                eprintln!("[startup] ensure_kept_index...");
                 eng.ensure_kept_index();
+                eprintln!("[startup] ensure_kept_index done in {:.2}s", t.elapsed().as_secs_f64());
                 if let Some(h) = standby_dataset {
+                    let t = std::time::Instant::now();
                     let _ = h.join();
+                    eprintln!("[startup] standby_dataset joined in {:.2}s", t.elapsed().as_secs_f64());
                 }
                 if let Some(h) = standby_archived {
+                    let t = std::time::Instant::now();
                     let _ = h.join();
+                    eprintln!("[startup] standby_archived joined in {:.2}s", t.elapsed().as_secs_f64());
                 }
+                let t = std::time::Instant::now();
                 string_wl::preload_readonly();
+                eprintln!("[startup] string_wl preload in {:.2}s", t.elapsed().as_secs_f64());
+                let t = std::time::Instant::now();
                 firewall_rules::preload();
+                eprintln!("[startup] firewall_rules preload in {:.2}s", t.elapsed().as_secs_f64());
+                let t = std::time::Instant::now();
                 kc_hips::preload();
+                eprintln!("[startup] kc_hips preload in {:.2}s", t.elapsed().as_secs_f64());
+                let t = std::time::Instant::now();
                 yara_classes::apply();
+                eprintln!("[startup] yara_classes apply in {:.2}s", t.elapsed().as_secs_f64());
             })
             .await
             {
@@ -426,6 +451,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         // the dashboard Strings page (POST /api/string-wl/rebuild).
         // string_wl::start(Arc::clone(&engine), Arc::clone(&threat_intel));
     }
+    let t_srv = std::time::Instant::now();
+    eprintln!("[startup] initializing ScanServer (edr_telemetry)...");
     let scan_server = ScanServer::new(
         args.clone(),
         Arc::clone(&engine),
@@ -433,6 +460,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&threat_intel),
         Some(preloaded_cache),
     );
+    eprintln!("[startup] ScanServer ready in {:.2}s", t_srv.elapsed().as_secs_f64());
     memwatch::spawn(Arc::clone(&scan_server));
     // Website statistics computed now, in the background, not by the first visitor.
     crate::scan_server::warm_public_stats(&scan_server);
