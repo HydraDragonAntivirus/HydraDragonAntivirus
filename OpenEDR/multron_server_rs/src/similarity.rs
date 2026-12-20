@@ -606,7 +606,6 @@ fn migrate_tlsh_jsonl(conn: &rusqlite::Connection, jsonl_path: &std::path::Path)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [],
     );
-    crate::insight_db::rename_migrated_jsonl(jsonl_path);
     eprintln!(
         "[similarity] migrated {total} TLSH entry(s) from {} into SQLite",
         jsonl_path.display()

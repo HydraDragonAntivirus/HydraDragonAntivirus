@@ -93,23 +93,6 @@ fn ensure_wal_mode(conn: &Connection) -> Res<()> {
     Ok(())
 }
 
-/// Renames a legacy `.jsonl` file to `.jsonl.old` after a one-time SQLite migration.
-/// Never overwrites an existing `.old` backup.
-pub(crate) fn rename_migrated_jsonl(path: &Path) {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".old");
-    let old = PathBuf::from(name);
-    if !old.exists() {
-        if let Err(e) = std::fs::rename(path, &old) {
-            eprintln!(
-                "[migrate] could not rename {} to {}: {e}",
-                path.display(),
-                old.display()
-            );
-        }
-    }
-}
-
 fn has_index(conn: &Connection, name: &str) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",

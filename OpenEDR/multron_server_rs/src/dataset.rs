@@ -1025,7 +1025,6 @@ impl Dataset {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [],
         );
-        crate::insight_db::rename_migrated_jsonl(&jsonl);
         eprintln!(
             "[dataset] migrated {total} digest(s) from {} into SQLite in {:.1}s",
             jsonl.display(),

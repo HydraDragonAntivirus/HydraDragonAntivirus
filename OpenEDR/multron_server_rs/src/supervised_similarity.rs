@@ -1814,7 +1814,6 @@ fn migrate_jsonl_to_db(conn: &Connection, dir: &Path) {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [rejected.to_string()],
     );
-    crate::insight_db::rename_migrated_jsonl(&index_path);
     eprintln!(
         "[similarity] migrated {total} record(s) from {} into {} ({rejected} rejected)",
         index_path.display(),

@@ -437,7 +437,6 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [],
     );
-    crate::insight_db::rename_migrated_jsonl(jsonl_path);
     eprintln!(
         "[url_intel] migrated {total} URL record(s) from {} into SQLite",
         jsonl_path.display()

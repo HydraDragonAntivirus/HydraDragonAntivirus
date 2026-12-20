@@ -384,7 +384,6 @@ fn migrate_cache_jsonl(conn: &Connection, jsonl_path: &Path) {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [],
     );
-    crate::insight_db::rename_migrated_jsonl(jsonl_path);
     eprintln!(
         "[cache] migrated {total} line(s) from {} into SQLite",
         jsonl_path.display()

@@ -384,7 +384,6 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [],
     );
-    crate::insight_db::rename_migrated_jsonl(jsonl_path);
     eprintln!(
         "[review] migrated {total} line(s) from {} into SQLite in {:.1} s",
         jsonl_path.display(),
