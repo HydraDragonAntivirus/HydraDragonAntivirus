@@ -1655,11 +1655,11 @@ fn db_path_for(jsonl_path: &Path, archive: bool) -> PathBuf {
 
 fn open_db(jsonl_path: &Path, archive: bool) -> Arc<crate::insight_db::InsightDb> {
     let p = db_path_for(jsonl_path, archive);
-    let opened = if crate::config::is_standby() {
-        crate::insight_db::InsightDb::open(&p)
-    } else {
-        crate::insight_db::InsightDb::open_upgraded(&p)
-    };
+    // Always use non-blocking open() on startup: open_upgraded() can run a synchronous
+    // multi-minute/30-min VACUUM, WITHOUT ROWID table copy, or CREATE INDEX before
+    // the server accepts requests. Missing indexes are built on the background
+    // `telemetry-warm` thread via `ensure_indexes()`.
+    let opened = crate::insight_db::InsightDb::open(&p);
     match opened {
         Ok(db) => Arc::new(db),
         Err(e) => {
@@ -1768,6 +1768,9 @@ fn fill_stale_columns(db: &crate::insight_db::InsightDb) {
 
 /// True when the DB's highest seq is still the one the stored snapshot was taken at.
 fn snapshot_seq_matches(db: &crate::insight_db::InsightDb) -> bool {
+    if !db.has_seq_index() {
+        return false;
+    }
     let Some(seq) = db.meta("counts_seq").and_then(|s| s.parse::<i64>().ok()) else {
         return false;
     };

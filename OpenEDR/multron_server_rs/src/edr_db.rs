@@ -41,8 +41,26 @@ pub struct KillchainRow {
     pub search: String,
 }
 
-const WRITE_CACHE_KIB: i64 = 16 * 1024;
-const READ_CACHE_KIB: i64 = 8 * 1024;
+const WRITE_CACHE_KIB: i64 = 64 * 1024;
+const READ_CACHE_KIB: i64 = 32 * 1024;
+const INDEX_CACHE_KIB: i64 = 256 * 1024;
+const MMAP_SIZE_BYTES: i64 = 256 * 1024 * 1024;
+const WAL_CHECKPOINT_PAGES: i64 = 10_000;
+
+const KILLCHAIN_INDEXES: &str =
+    "CREATE INDEX IF NOT EXISTS killchain_machines_machine ON killchain_machines(machine);
+     CREATE INDEX IF NOT EXISTS killchain_events_first_seen_key ON killchain_events(first_seen, key);
+     CREATE INDEX IF NOT EXISTS killchain_events_last_seen_key ON killchain_events(last_seen DESC, key DESC);
+     CREATE INDEX IF NOT EXISTS killchain_events_type_last ON killchain_events(event_type, last_seen DESC);
+     CREATE INDEX IF NOT EXISTS killchain_events_count ON killchain_events(count);
+     CREATE INDEX IF NOT EXISTS killchain_machines_summary ON killchain_machines(machine, count, first_seen, last_seen);
+     CREATE INDEX IF NOT EXISTS killchain_machines_order ON killchain_machines(machine, event_date, event_time, key);";
+
+const CORE_INDEXES: &str =
+    "CREATE INDEX IF NOT EXISTS behaviors_verdict ON behaviors(verdict, id);
+     CREATE INDEX IF NOT EXISTS edr_events_type_id ON edr_events(event_type, id DESC);
+     CREATE INDEX IF NOT EXISTS edr_events_machine_id ON edr_events(machine_id, id DESC);
+     CREATE INDEX IF NOT EXISTS system_reports_machine_id ON system_reports(machine_id, id DESC);";
 
 pub struct EdrDb {
     path: PathBuf,
@@ -54,7 +72,29 @@ fn tune(conn: &Connection, cache_kib: i64) -> Res<()> {
     conn.busy_timeout(Duration::from_secs(30))?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", MMAP_SIZE_BYTES);
     Ok(())
+}
+
+fn ensure_wal_mode(conn: &Connection) -> Res<()> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    Ok(())
+}
+
+fn missing_any_index(conn: &Connection, names: &[&str]) -> bool {
+    let sql = format!(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ({})",
+        names.iter().map(|_| "?").collect::<Vec<_>>().join(",")
+    );
+    let present: i64 = conn
+        .query_row(&sql, params_from_iter(names.iter()), |r| r.get(0))
+        .unwrap_or(names.len() as i64);
+    present < names.len() as i64
 }
 
 fn to_json<T: Serialize>(v: &T) -> Res<String> {
@@ -258,8 +298,9 @@ impl EdrDb {
     pub fn open(path: &Path) -> Res<Self> {
         let conn = Connection::open(path)?;
         tune(&conn, WRITE_CACHE_KIB)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        ensure_wal_mode(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_PAGES)?;
         conn.pragma_update(
             None,
             "journal_size_limit",
@@ -287,7 +328,6 @@ impl EdrDb {
                  search TEXT NOT NULL,
                  data TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS behaviors_verdict ON behaviors(verdict, id);
              CREATE TABLE IF NOT EXISTS flows (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  search TEXT NOT NULL,
@@ -324,15 +364,12 @@ impl EdrDb {
                  search TEXT NOT NULL,
                  data TEXT NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS edr_events_type_id ON edr_events(event_type, id DESC);
-             CREATE INDEX IF NOT EXISTS edr_events_machine_id ON edr_events(machine_id, id DESC);
              CREATE TABLE IF NOT EXISTS system_reports (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  machine_id TEXT NOT NULL,
                  time_iso TEXT NOT NULL,
                  data TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS system_reports_machine_id ON system_reports(machine_id, id DESC);",
+             );",
         )?;
         // Per machine: how often it saw the event, when it uploaded it, and the
         // machine's own time of its first occurrence (the order of its kill
@@ -370,15 +407,57 @@ impl EdrDb {
                 ))?;
             }
         }
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS killchain_machines_machine ON killchain_machines(machine);
-             CREATE INDEX IF NOT EXISTS killchain_events_first_seen_key ON killchain_events(first_seen, key);
-             CREATE INDEX IF NOT EXISTS killchain_events_last_seen_key ON killchain_events(last_seen DESC, key DESC);
-             CREATE INDEX IF NOT EXISTS killchain_events_type_last ON killchain_events(event_type, last_seen DESC);
-             CREATE INDEX IF NOT EXISTS killchain_events_count ON killchain_events(count);
-             CREATE INDEX IF NOT EXISTS killchain_machines_summary ON killchain_machines(machine, count, first_seen, last_seen);
-             CREATE INDEX IF NOT EXISTS killchain_machines_order ON killchain_machines(machine, event_date, event_time, key);",
-        )?;
+        let need_indexes = missing_any_index(
+            &conn,
+            &[
+                "behaviors_verdict",
+                "edr_events_type_id",
+                "edr_events_machine_id",
+                "system_reports_machine_id",
+                "killchain_machines_machine",
+                "killchain_events_first_seen_key",
+                "killchain_events_last_seen_key",
+                "killchain_events_type_last",
+                "killchain_events_count",
+                "killchain_machines_summary",
+                "killchain_machines_order",
+            ],
+        );
+        if need_indexes {
+            let db_empty = conn
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM edr_events LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM killchain_events LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM behaviors LIMIT 1)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
+            if db_empty {
+                conn.execute_batch(CORE_INDEXES)?;
+                conn.execute_batch(KILLCHAIN_INDEXES)?;
+            } else {
+                // Build missing secondary indexes on a background connection so a large
+                // existing EDR database never blocks server startup.
+                let bg_path = path.to_path_buf();
+                let _ = std::thread::Builder::new()
+                    .name("edr-db-indexes".into())
+                    .spawn(move || {
+                        if let Ok(c) = Connection::open(&bg_path) {
+                            let _ = tune(&c, INDEX_CACHE_KIB);
+                            let _ = c.busy_timeout(Duration::from_secs(120));
+                            let t = std::time::Instant::now();
+                            eprintln!("[EDR] building missing telemetry indexes (once)...");
+                            let _ = c.execute_batch(CORE_INDEXES);
+                            let _ = c.execute_batch(KILLCHAIN_INDEXES);
+                            eprintln!(
+                                "[EDR] telemetry indexes ready in {:.1} s",
+                                t.elapsed().as_secs_f64()
+                            );
+                        }
+                    });
+            }
+        }
         let read = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -916,7 +995,7 @@ impl EdrDb {
         let suspicious_behaviors = count("suspicious")?;
         let total_sysops = conn
             .query_row(
-                "SELECT COUNT(*) FROM edr_events WHERE event_type GLOB 'AGENT_*'",
+                "SELECT COUNT(*) FROM edr_events WHERE event_type >= 'AGENT_' AND event_type < 'AGENT`'",
                 [],
                 |r| r.get::<_, i64>(0),
             )

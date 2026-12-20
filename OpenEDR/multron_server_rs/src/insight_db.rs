@@ -25,6 +25,7 @@ const WRITE_CACHE_KIB: i64 = 64 * 1024;
 const LOOKUP_CACHE_KIB: i64 = 16 * 1024;
 const LOOKUP_CONNECTIONS: usize = 8;
 const SCAN_CACHE_KIB: i64 = 8 * 1024;
+const MMAP_SIZE_BYTES: i64 = 256 * 1024 * 1024;
 const WAL_CHECKPOINT_PAGES: i64 = 10_000;
 /// Size the `-wal` file is cut back to after a checkpoint has copied it into the
 /// database. Without it the file never shrinks: it stays as large as its biggest
@@ -77,7 +78,28 @@ type Res<T> = rusqlite::Result<T>;
 fn tune(conn: &Connection, cache_kib: i64) -> Res<()> {
     conn.busy_timeout(Duration::from_secs(30))?;
     conn.pragma_update(None, "cache_size", -cache_kib)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", MMAP_SIZE_BYTES);
     Ok(())
+}
+
+fn ensure_wal_mode(conn: &Connection) -> Res<()> {
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    Ok(())
+}
+
+fn has_index(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+        [name],
+        |r| r.get::<_, bool>(0),
+    )
+    .unwrap_or(false)
 }
 
 fn open_read(path: &Path, cache_kib: i64) -> Res<Connection> {
@@ -139,8 +161,14 @@ impl InsightDb {
     fn open_with(path: &Path, upgrade: bool) -> Res<Self> {
         let conn = Connection::open(path)?;
         tune(&conn, WRITE_CACHE_KIB)?;
-        conn.pragma_update(None, "page_size", PAGE_SIZE)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let is_new = conn
+            .query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0)
+            == 0;
+        if is_new {
+            conn.pragma_update(None, "page_size", PAGE_SIZE)?;
+        }
+        ensure_wal_mode(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "wal_autocheckpoint", WAL_CHECKPOINT_PAGES)?;
         conn.pragma_update(None, "journal_size_limit", WAL_SIZE_LIMIT)?;
@@ -160,7 +188,6 @@ impl InsightDb {
                  not_scanned INTEGER,
                  cols_seq   INTEGER
              );
-             CREATE INDEX IF NOT EXISTS insights_seq ON insights(seq);
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS sightings (
                  sha        BLOB NOT NULL,
@@ -188,17 +215,18 @@ impl InsightDb {
                 conn.execute_batch(&format!("ALTER TABLE insights ADD COLUMN {col} {ty}"))?;
             }
         }
-        conn.execute_batch(INSIGHT_INDEXES)?;
-        if upgrade {
-            upgrade_layout(&conn, path);
-        } else if conn
+        let table_empty = conn
             .query_row(
                 "SELECT NOT EXISTS(SELECT 1 FROM insights LIMIT 1)",
                 [],
                 |r| r.get::<_, bool>(0),
             )
-            .unwrap_or(false)
-        {
+            .unwrap_or(false);
+        if upgrade {
+            conn.execute_batch(INSIGHT_INDEXES)?;
+            upgrade_layout(&conn, path);
+        } else if table_empty {
+            conn.execute_batch(INSIGHT_INDEXES)?;
             conn.execute_batch(FAST_INDEXES)?;
         }
         let n = std::thread::available_parallelism()
@@ -244,15 +272,24 @@ impl InsightDb {
         let built = Connection::open(&self.path).ok().map(|c| {
             let _ = tune(&c, UPGRADE_CACHE_KIB);
             let _ = c.busy_timeout(Duration::from_secs(120));
+            ensure_base_indexes(&c);
             widen_verdict_index(&c);
             ensure_fast_indexes(&c);
         });
         if built.is_none() {
             if let Ok(c) = self.writer() {
+                ensure_base_indexes(&c);
                 widen_verdict_index(&c);
                 ensure_fast_indexes(&c);
             }
         }
+    }
+
+    /// True when the `insights_seq` index exists, so `max_seq()` is an O(log N) lookup
+    /// rather than a full table scan.
+    pub fn has_seq_index(&self) -> bool {
+        self.lookup(|c| Ok(has_index(c, "insights_seq")))
+            .unwrap_or(false)
     }
 
     /// After a write: at most once a minute, the WAL is copied into the database and
@@ -483,6 +520,29 @@ impl InsightDb {
             let rows = st.query_map(params![seq, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect()
         })
+    }
+}
+
+fn ensure_base_indexes(conn: &Connection) {
+    let present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('insights_seq', 'insights_verdict', 'insights_first_seen')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(3);
+    if present >= 3 {
+        return;
+    }
+    let started = std::time::Instant::now();
+    eprintln!("[telemetry] building base lookup indexes (once)...");
+    if let Err(e) = conn.execute_batch(INSIGHT_INDEXES) {
+        eprintln!("[telemetry] base lookup indexes failed: {e}");
+    } else {
+        eprintln!(
+            "[telemetry] base lookup indexes ready in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
     }
 }
 

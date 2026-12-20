@@ -324,6 +324,63 @@ impl EdrTelemetryStore {
     /// totals are read back from it. When it cannot be opened the store runs in
     /// memory only, as before, and says so.
     pub fn open(path: &std::path::Path) -> Self {
+        Self::open_inner(path, false)
+    }
+
+    /// Like [`open`], but defers the full-table aggregations (`stats`,
+    /// `killchain_totals`, `killchain_machines`) to a background thread so server
+    /// startup is not blocked by a large `edr_telemetry.db`.
+    pub fn open_deferred(path: &std::path::Path) -> Arc<Self> {
+        let store = Arc::new(Self::open_inner(path, true));
+        if store.db.is_some() {
+            let weak = Arc::downgrade(&store);
+            let _ = std::thread::Builder::new()
+                .name("edr-db-warm".into())
+                .spawn(move || {
+                    let Some(s) = weak.upgrade() else { return };
+                    let Some(ref db) = s.db else { return };
+                    let t = Instant::now();
+                    if let Ok(stats) = db.stats() {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        g.stats.total_behaviors =
+                            g.stats.total_behaviors.max(stats.total_behaviors);
+                        g.stats.malicious_behaviors =
+                            g.stats.malicious_behaviors.max(stats.malicious_behaviors);
+                        g.stats.suspicious_behaviors =
+                            g.stats.suspicious_behaviors.max(stats.suspicious_behaviors);
+                        g.stats.clean_behaviors = g.stats.total_behaviors.saturating_sub(
+                            g.stats.malicious_behaviors + g.stats.suspicious_behaviors,
+                        );
+                        g.stats.total_flows = g.stats.total_flows.max(stats.total_flows);
+                        g.stats.total_threats = g.stats.total_threats.max(stats.total_threats);
+                        g.stats.total_events = g.stats.total_events.max(stats.total_events);
+                        g.stats.total_sysops = g.stats.total_sysops.max(stats.total_sysops);
+                        g.stats.total_system_reports =
+                            g.stats.total_system_reports.max(stats.total_system_reports);
+                    }
+                    let totals = db.killchain_totals().ok();
+                    let machines = db.killchain_machines().ok();
+                    {
+                        let mut kc = s.killchain_cache.write().unwrap_or_else(|e| e.into_inner());
+                        if let Some((shapes, events)) = totals {
+                            kc.shapes = kc.shapes.max(shapes);
+                            kc.events = kc.events.max(events);
+                        }
+                        if let Some(rows) = machines {
+                            kc.machines = format_killchain_machines(rows);
+                        }
+                        kc.refreshed_at = Some(Instant::now());
+                    }
+                    eprintln!(
+                        "[EDR] telemetry totals warmed in {:.1} s",
+                        t.elapsed().as_secs_f64()
+                    );
+                });
+        }
+        store
+    }
+
+    fn open_inner(path: &std::path::Path, defer_stats: bool) -> Self {
         let db = match crate::edr_db::EdrDb::open(path) {
             Ok(db) => db,
             Err(e) => {
@@ -335,9 +392,11 @@ impl EdrTelemetryStore {
             }
         };
         let mut inner = EdrStoreInner::default();
-        match db.stats() {
-            Ok(stats) => inner.stats = stats,
-            Err(e) => eprintln!("[EDR] could not count the telemetry history: {e}"),
+        if !defer_stats {
+            match db.stats() {
+                Ok(stats) => inner.stats = stats,
+                Err(e) => eprintln!("[EDR] could not count the telemetry history: {e}"),
+            }
         }
         match db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
             Ok(rows) => inner.behaviors = rows.into(),
@@ -373,18 +432,20 @@ impl EdrTelemetryStore {
         .max()
         .unwrap_or(0);
         let mut kc_cache = KillchainCache::default();
-        match db.killchain_totals() {
-            Ok((shapes, events)) => {
-                kc_cache.shapes = shapes;
-                kc_cache.events = events;
+        if !defer_stats {
+            match db.killchain_totals() {
+                Ok((shapes, events)) => {
+                    kc_cache.shapes = shapes;
+                    kc_cache.events = events;
+                }
+                Err(e) => eprintln!("[EDR] could not count kill chain totals: {e}"),
             }
-            Err(e) => eprintln!("[EDR] could not count kill chain totals: {e}"),
+            match db.killchain_machines() {
+                Ok(rows) => kc_cache.machines = format_killchain_machines(rows),
+                Err(e) => eprintln!("[EDR] could not read kill chain machines: {e}"),
+            }
+            kc_cache.refreshed_at = Some(Instant::now());
         }
-        match db.killchain_machines() {
-            Ok(rows) => kc_cache.machines = format_killchain_machines(rows),
-            Err(e) => eprintln!("[EDR] could not read kill chain machines: {e}"),
-        }
-        kc_cache.refreshed_at = Some(Instant::now());
         Self {
             inner: RwLock::new(inner),
             killchain_cache: RwLock::new(kc_cache),

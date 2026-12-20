@@ -89,8 +89,15 @@ fn store() -> &'static Store {
 fn open(p: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(p)?;
     conn.busy_timeout(Duration::from_secs(30))?;
-    conn.pragma_update(None, "cache_size", -4096)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "cache_size", -16384)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    let _ = conn.pragma_update(None, "mmap_size", 64i64 * 1024 * 1024);
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(
         None,
