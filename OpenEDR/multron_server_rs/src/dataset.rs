@@ -1326,7 +1326,23 @@ impl Dataset {
                 "[dataset] {removed} duplicate files removed (same content, same platform and label; dataset_moves.jsonl)"
             );
         }
-        // Conflicts already in the data: the same content under both labels.
+        // Auto-resolve label conflicts: when the same content sits in both a
+        // malware-labelled and a clean-labelled folder of one platform, keep the
+        // malware copy and move the conflicting clean copy out to the backup
+        // folder (same mechanism as duplicate removal). Conservative for AV
+        // training and stops the conflict from being reported on every build.
+        let resolved_conflicts = if self.remove_dups.load(Ordering::Relaxed) {
+            self.resolve_label_conflicts(&mut map)
+        } else {
+            0
+        };
+        if resolved_conflicts > 0 {
+            eprintln!(
+                "[dataset] {resolved_conflicts} clean copy(ies) moved out: same content is malware-labelled (dataset_moves.jsonl)"
+            );
+        }
+        // Conflicts that are left (unreachable/offline copies, or resolution off):
+        // the same content under both labels.
         // These can be numerous on a mixed dataset and used to print one line per
         // conflict on every index build (hundreds of lines of log spam). Count
         // them, keep the detailed records in dataset_conflicts.jsonl, and print
@@ -1618,6 +1634,83 @@ impl Dataset {
     /// `<SHA256>.<ext>` copy this server wrote, then the oldest. Each removal is a
     /// "duplicate_removed" line in `dataset_moves.jsonl`. Same content under two labels
     /// is a conflict, not a duplicate: left alone (a human verdict settles it).
+    /// Same content under Malware and Clean for one platform: keep the malware
+    /// entry(ies) and move the clean-labelled copies to the backup folder (never
+    /// deleted outright). Unreachable/offline entries are left alone so a
+    /// remembered folder is never modified. Returns how many files moved.
+    fn resolve_label_conflicts(&self, map: &mut HashMap<String, Vec<Entry>>) -> usize {
+        let mut moved = 0usize;
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.moves_file())
+            .ok();
+        for (sha, entries) in map.iter_mut() {
+            for platform in Platform::ALL {
+                let mal_path = entries
+                    .iter()
+                    .find(|e| e.platform == platform && e.label == Label::Malware)
+                    .map(|e| e.path.clone());
+                let Some(mal_path) = mal_path else { continue };
+                if !entries
+                    .iter()
+                    .any(|e| e.platform == platform && e.label == Label::Clean)
+                {
+                    continue;
+                }
+                let mut gone: Vec<usize> = Vec::new();
+                for i in 0..entries.len() {
+                    let e = &entries[i];
+                    if e.platform != platform || e.label != Label::Clean || e.offline {
+                        continue;
+                    }
+                    let dup = e.path.clone();
+                    match self.to_backup(platform, Label::Clean, &dup, sha) {
+                        Ok(backup) => {
+                            if let Some(f) = log.as_mut() {
+                                let line = serde_json::json!({
+                                    "time": chrono::Utc::now().to_rfc3339(),
+                                    "action": "label_conflict_removed",
+                                    "sha256": sha,
+                                    "platform": platform,
+                                    "from_label": "clean",
+                                    "to_label": "malware",
+                                    "from": dup.display().to_string(),
+                                    "backup": backup.display().to_string(),
+                                    "duplicate_of": mal_path.display().to_string(),
+                                    "reason": "same content in clean and malware folders",
+                                });
+                                let _ = writeln!(f, "{line}");
+                            }
+                            gone.push(i);
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "[dataset] could not move conflicting clean copy {} to the backup folder: {err}",
+                                dup.display()
+                            );
+                        }
+                    }
+                }
+                if !gone.is_empty() {
+                    gone.sort_unstable_by(|a, b| b.cmp(a));
+                    let n = gone.len();
+                    for i in gone {
+                        entries.remove(i);
+                    }
+                    moved += n;
+                }
+            }
+        }
+        if moved > 0 {
+            self.duplicates_removed
+                .fetch_add(moved as u64, Ordering::Relaxed);
+            self.indexed_files
+                .fetch_sub(moved as u64, Ordering::Relaxed);
+        }
+        moved
+    }
+
     fn remove_duplicates(&self, map: &mut HashMap<String, Vec<Entry>>) -> usize {
         let mut removed = 0;
         let mut log = std::fs::OpenOptions::new()
