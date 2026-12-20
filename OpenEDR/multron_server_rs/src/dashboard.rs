@@ -3343,8 +3343,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     // filter/page poll made `/api/reviews` slow. Throttle to once per 5 s (the
     // first page / all=1 still always syncs).
     let sync_now = if q.all.as_deref().is_some_and(|v| v == "1" || v == "true")
-        || q.offset.unwrap_or(0) == 0
-        && q.limit.is_none()
+        || q.offset.unwrap_or(0) == 0 && q.limit.is_none()
     {
         true
     } else {
