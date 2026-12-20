@@ -57,3 +57,14 @@ error/
 rest/
 compsave/
 resolved/
+
+# Lazarus build intermediates and IDE session files (not source)
+lib/
+*.compiled
+*.o
+*.ppu
+*.a
+*.lps
+*.or
+*.rst
+backup/
