@@ -134,8 +134,8 @@
                      (staged to $(var.SourceBinDir64)signer_rules\ by the wixproj and
                      installed via the wildcard below) — no edrdata duplicate. -->
                 <Files Include="$(var.SourceBinDir64)**">
-                	<Exclude Files="$(var.SourceBinDir)**\*.pdb" />
-				    <Exclude Files="$(var.SourceBinDir)*.pdb" />
+                	<Exclude Files="$(var.SourceBinDir64)**\*.pdb" />
+				    <Exclude Files="$(var.SourceBinDir64)*.pdb" />
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\sanctum.sys" />
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\AppData\sanctum.sys" />
                     <Exclude Files="$(var.SourceBinDir64)Sanctum\sanctum.dll" />
