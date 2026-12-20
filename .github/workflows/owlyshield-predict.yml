@@ -51,7 +51,6 @@ jobs:
           rustup component add rustfmt
           cargo fmt --manifest-path OpenEDR/owlyshield_predict/Cargo.toml --all
           cargo fmt --manifest-path OpenEDR/owlyshield_predict/hydradragonclamav/Cargo.toml --all
-          cargo fmt --manifest-path OpenEDR/owlyshield_predict/hydradragon_ml_trainer/Cargo.toml --all
           cargo fmt --manifest-path OpenEDR/owlyshield_predict/slc-paths/Cargo.toml --all
 
       - name: Cargo check
@@ -97,7 +96,6 @@ jobs:
             OpenEDR/owlyshield_predict/hydradragonclamav/src
             OpenEDR/owlyshield_predict/hydradragonclamav/examples
             OpenEDR/owlyshield_predict/hydradragonclamav/tests
-            OpenEDR/owlyshield_predict/hydradragon_ml_trainer/src
             OpenEDR/owlyshield_predict/slc-paths/src
             OpenEDR/owlyshield_predict/slc-paths/benches
             OpenEDR/owlyshield_predict/slc-paths/tests
