@@ -923,9 +923,107 @@ impl Dataset {
         self.state_dir.join("dataset_conflicts.jsonl")
     }
 
-    /// `dataset_index.jsonl`: digest cache (path, size, mtime, SHA-256).
+    /// `dataset_index.jsonl`: legacy digest cache (migrated once to `dataset_index.db`).
     fn cache_file(&self) -> PathBuf {
         self.state_dir.join("dataset_index.jsonl")
+    }
+
+    /// `dataset_index.db`: SQLite digest cache (path, size, mtime, SHA-256).
+    fn cache_db_file(&self) -> PathBuf {
+        self.state_dir.join("dataset_index.db")
+    }
+
+    fn open_cache_db(&self) -> rusqlite::Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open(self.cache_db_file())?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))?;
+        conn.pragma_update(None, "cache_size", -65536i64)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        let _ = conn.pragma_update(None, "mmap_size", 256i64 * 1024 * 1024);
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap_or_default();
+        if !mode.eq_ignore_ascii_case("wal") {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(
+            None,
+            "journal_size_limit",
+            crate::insight_db::WAL_SIZE_LIMIT,
+        )?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS files (
+                 p TEXT PRIMARY KEY,
+                 s INTEGER NOT NULL,
+                 m INTEGER NOT NULL,
+                 h TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+        )?;
+        Ok(conn)
+    }
+
+    fn migrate_cache_jsonl(&self, conn: &rusqlite::Connection) {
+        use rusqlite::OptionalExtension;
+        let already: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        let jsonl = self.cache_file();
+        if already.as_deref() == Some("1") || !jsonl.is_file() {
+            return;
+        }
+        let Ok(f) = std::fs::File::open(&jsonl) else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        let mut batch: Vec<CacheLine> = Vec::with_capacity(20_000);
+        let mut total = 0usize;
+        let flush = |batch: &mut Vec<CacheLine>| -> rusqlite::Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let tx = conn.unchecked_transaction()?;
+            {
+                let mut st = tx.prepare_cached(
+                    "INSERT INTO files (p, s, m, h) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(p) DO UPDATE SET s = excluded.s, m = excluded.m, h = excluded.h",
+                )?;
+                for c in batch.drain(..) {
+                    st.execute(rusqlite::params![c.p, c.s as i64, c.m as i64, c.h])?;
+                }
+            }
+            tx.commit()
+        };
+        for line in BufReader::with_capacity(1 << 20, f)
+            .lines()
+            .map_while(Result::ok)
+        {
+            if let Ok(c) = serde_json::from_str::<CacheLine>(&line) {
+                batch.push(c);
+                total += 1;
+                if batch.len() >= 20_000 {
+                    let _ = flush(&mut batch);
+                }
+            }
+        }
+        let _ = flush(&mut batch);
+        let _ = conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        );
+        crate::insight_db::rename_migrated_jsonl(&jsonl);
+        eprintln!(
+            "[dataset] migrated {total} digest(s) from {} into SQLite in {:.1}s",
+            jsonl.display(),
+            t.elapsed().as_secs_f64()
+        );
     }
 
     /// The last `limit` conflicts (newest first) for the dashboard.
@@ -983,17 +1081,43 @@ impl Dataset {
     fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64) {
         let mut cache: HashMap<String, (u64, u64, String)> = HashMap::new();
         let mut fresh: Vec<CacheLine> = Vec::new();
-        if let Ok(f) = std::fs::File::open(self.cache_file()) {
-            // Rough pre-size from the file size (~140 bytes per line) so the map does
-            // not rehash through a multi-million-line cache.
-            if let Ok(md) = f.metadata() {
-                let guess = (md.len() / 140).min(50_000_000) as usize;
-                cache.reserve(guess);
-                fresh.reserve(guess);
+        match self.open_cache_db() {
+            Ok(conn) => {
+                if !crate::config::is_archive() {
+                    self.migrate_cache_jsonl(&conn);
+                }
+                if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)) {
+                    let guess = (cnt.max(0) as usize).min(50_000_000);
+                    cache.reserve(guess);
+                    fresh.reserve(guess);
+                }
+                if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
+                    if let Ok(mut rows) = st.query([]) {
+                        while let Ok(Some(r)) = rows.next() {
+                            let Ok(p) = r.get::<_, String>(0) else { continue };
+                            let s = r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                            let m = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                            let Ok(h) = r.get::<_, String>(3) else { continue };
+                            cache.insert(p, (s, m, h));
+                        }
+                    }
+                }
             }
-            for line in BufReader::new(f).lines().map_while(Result::ok) {
-                if let Ok(c) = serde_json::from_str::<CacheLine>(&line) {
-                    cache.insert(c.p, (c.s, c.m, c.h));
+            Err(_) => {
+                if let Ok(f) = std::fs::File::open(self.cache_file()) {
+                    if let Ok(md) = f.metadata() {
+                        let guess = (md.len() / 140).min(50_000_000) as usize;
+                        cache.reserve(guess);
+                        fresh.reserve(guess);
+                    }
+                    for line in BufReader::with_capacity(1 << 20, f)
+                        .lines()
+                        .map_while(Result::ok)
+                    {
+                        if let Ok(c) = serde_json::from_str::<CacheLine>(&line) {
+                            cache.insert(c.p, (c.s, c.m, c.h));
+                        }
+                    }
                 }
             }
         }
@@ -1305,16 +1429,24 @@ impl Dataset {
                 }
             }
         }
-        // Rewrite the cache with what exists now (drops deleted files). Buffered:
-        // an unbuffered `writeln!` per line made this a syscall per record.
-        if let Ok(f) = std::fs::File::create(self.cache_file()) {
-            let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-            for c in fresh {
-                if let Ok(s) = serde_json::to_string(c) {
-                    let _ = writeln!(w, "{s}");
+        // Rewrite the SQLite cache with what exists now (drops deleted files).
+        if let Ok(conn) = self.open_cache_db() {
+            if let Ok(tx) = conn.unchecked_transaction() {
+                let _ = tx.execute("DELETE FROM files", []);
+                if let Ok(mut st) =
+                    tx.prepare_cached("INSERT INTO files (p, s, m, h) VALUES (?1, ?2, ?3, ?4)")
+                {
+                    for c in fresh {
+                        let _ = st.execute(rusqlite::params![c.p, c.s as i64, c.m as i64, c.h]);
+                    }
                 }
+                let _ = tx.execute(
+                    "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [],
+                );
+                let _ = tx.commit();
             }
-            let _ = std::io::Write::flush(&mut w);
         }
         let removed = if self.remove_dups.load(Ordering::Relaxed) {
             self.remove_duplicates(&mut map)
@@ -1595,21 +1727,15 @@ impl Dataset {
             {
                 let _ = writeln!(f, "{line}");
             }
-            if let (Ok(meta), Ok(mut f)) = (
-                std::fs::metadata(&target),
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.cache_file()),
-            ) {
-                let c = CacheLine {
-                    p: target.to_string_lossy().into_owned(),
-                    s: meta.len(),
-                    m: unix_secs(meta.modified().ok()),
-                    h: sha.clone(),
-                };
-                if let Ok(s) = serde_json::to_string(&c) {
-                    let _ = writeln!(f, "{s}");
+            if let (Ok(meta), Ok(conn)) = (std::fs::metadata(&target), self.open_cache_db()) {
+                let p = target.to_string_lossy().into_owned();
+                let s = meta.len() as i64;
+                let m = unix_secs(meta.modified().ok()) as i64;
+                if let Ok(mut st) = conn.prepare_cached(
+                    "INSERT INTO files (p, s, m, h) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(p) DO UPDATE SET s = excluded.s, m = excluded.m, h = excluded.h",
+                ) {
+                    let _ = st.execute(rusqlite::params![p, s, m, sha]);
                 }
             }
             e.ours = is_ours(&target, &sha);
