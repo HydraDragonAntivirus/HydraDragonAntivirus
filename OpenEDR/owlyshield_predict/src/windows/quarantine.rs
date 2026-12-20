@@ -224,13 +224,13 @@ pub fn incident_alert(key: &str, message: &str) {
 /// SeTakeOwnershipPrivilege for taking ownership. Missing privileges (a normal
 /// user) are ignored; the subsequent operation just fails as before.
 fn enable_file_privileges() {
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
     use windows::Win32::Security::{
-        AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
         TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
     };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::PCWSTR;
     unsafe {
         let mut token = HANDLE::default();
         if !OpenProcessToken(
