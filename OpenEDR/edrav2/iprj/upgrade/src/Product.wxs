@@ -94,7 +94,7 @@
                     <ServiceInstall Id="ElamInstallerServiceInstallX64" Name="elam_installer" DisplayName="Sanctum ELAM Installer" Description="Runs elam_installer.exe automatically at boot to register sanctum_elam." Type="ownProcess" Start="auto" ErrorControl="normal" Vital="no" />
                 </Component>
                 <!-- Explorer context menu: right-click a file -> quarantine it via the
-                     same --quarantine CLI path the tray UI uses (manual quarantine). -->
+                     same quarantine CLI switch the tray UI uses (manual quarantine). -->
                 <Component Id="ExplorerQuarantineContextMenuX64" Guid="{B8E52D3F-0C4E-4F7B-9D26-3E8C0F1A5B72}" Directory="INSTALLDIR_PLATFORM">
                     <RegistryKey Root="HKCR" Key="*\shell\HydraDragonQuarantine">
                         <RegistryValue Type="string" Value="Quarantine with HydraDragon" KeyPath="yes" />
