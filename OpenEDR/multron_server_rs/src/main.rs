@@ -219,6 +219,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let standby = handoff_from.is_some();
+    engine.start_kept_scan(!standby);
     if !standby {
         uptime::start();
         if !args.archive {

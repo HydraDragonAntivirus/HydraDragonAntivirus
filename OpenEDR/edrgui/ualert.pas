@@ -19,7 +19,7 @@ unit UAlert;
 interface
 
 uses
-  Classes, SysUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Windows;
+  Classes, SysUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Windows, UTheme;
 
 type
   TAlertSeverity = (asInfo, asSuccess, asWarning, asCritical);
@@ -289,9 +289,9 @@ begin
   BorderStyle := bsNone;
   FormStyle := fsStayOnTop;
   Position := poDesigned;
-  Color := RGBToColor(248, 250, 251);
+  Color := VkSurface;
   Font.Name := 'Segoe UI';
-  Font.Color := RGBToColor(39, 50, 58);
+  Font.Color := VkText;
   LblTitle.Caption := '';
   LblTitle.Anchors := [akTop, akLeft, akRight];
   LblTitle.SetBounds(62, 16, ClientWidth - 92, 24);
@@ -463,6 +463,13 @@ begin
   BtnUpdateLater.Anchors := [akRight, akBottom];
   BtnUpdateLater.Visible := False;
   BtnUpdateLater.OnClick := @BtnUpdateLaterClick;
+
+  ApplyDarkTheme(Self, nil, PanelAccent);
+  Color := VkSurface;
+  LblTitle.Font.Color := VkText;
+  LblTitle.Font.Style := [fsBold];
+  LblMessage.Font.Color := VkTextSec;
+  LblCount.Font.Color := VkTextMuted;
 end;
 
 procedure TAlertForm.FormDestroy(Sender: TObject);

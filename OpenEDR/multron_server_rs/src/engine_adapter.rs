@@ -168,18 +168,18 @@ impl EngineAdapter {
         compress_low_disk: bool,
         low_disk_gb: u64,
     ) -> Arc<Self> {
-        let mut kept = (0u64, 0i64, 0u64);
         if let Some(ref dir) = work_dir {
             let _ = std::fs::create_dir_all(dir);
-            // Standby (seamless update): the running server's uploads in progress are
-            // not leftovers; they are removed after the takeover.
-            kept = remove_leftover_uploads(dir, !crate::config::is_standby());
+            for cat in KeptFile::CATEGORIES {
+                let _ = std::fs::create_dir_all(dir.join(cat));
+            }
         }
-        // The ML dataset is loaded by main() after the --handoff negotiation, when
-        // standby vs normal mode is known. Loading it here ran a writable normal
-        // index build on a handoff standby (moving files while the old server was
-        // still responsible for them) because the engine load now starts before
-        // handoff::begin().
+        // The ML dataset and leftover-upload / kept-file scan are started by main()
+        // after the --handoff negotiation, when standby vs normal mode is known.
+        // Doing either here blocked startup at ~1.8 MB RAM with zero output (before
+        // engine.start_loading() could even begin) and risked deleting the old
+        // server's in-flight uploads during a handoff standby.
+        let kept = (0u64, 0i64, 0u64);
         let dataset = OnceLock::new();
 
         let adapter = Arc::new(Self {
@@ -325,9 +325,47 @@ impl EngineAdapter {
         }
     }
 
-    /// Seamless update, after takeover: finishes the deferred ML dataset writes in the
-    /// background without blocking the scan listener.
+    /// Counts kept files (and optionally deletes leftover temp uploads) in the
+    /// background so startup never blocks silently before `engine.start_loading()`.
+    pub fn start_kept_scan(self: &Arc<Self>, remove_leftovers: bool) {
+        let Some(dir) = self.work_dir.clone() else {
+            return;
+        };
+        let adapter = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("kept-scan".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let kept = remove_leftover_uploads(&dir, remove_leftovers);
+                if kept.0 > 0 {
+                    adapter.kept_bytes.fetch_add(kept.0, Ordering::Relaxed);
+                }
+                if kept.1 > 0 {
+                    adapter.kept_files.fetch_add(kept.1, Ordering::Relaxed);
+                }
+                if kept.2 > 0 {
+                    adapter
+                        .kept_clean_bytes
+                        .fetch_add(kept.2, Ordering::Relaxed);
+                }
+                eprintln!(
+                    "[startup] kept files counted: {} files ({:.1} MB, clean {:.1} MB) in {:.2}s",
+                    kept.1,
+                    kept.0 as f64 / (1024.0 * 1024.0),
+                    kept.2 as f64 / (1024.0 * 1024.0),
+                    t.elapsed().as_secs_f64()
+                );
+            });
+    }
+
+    /// Seamless update, after takeover: finishes the deferred ML dataset writes and
+    /// cleans leftover temp uploads in the background without blocking the scan listener.
     pub fn after_takeover(&self) {
+        if let Some(dir) = self.work_dir.clone() {
+            let _ = std::thread::Builder::new()
+                .name("leftover-clean".into())
+                .spawn(move || delete_leftover_temp_files(&dir));
+        }
         if let Some(d) = self.dataset.get() {
             d.finalize_takeover();
         } else if let Some(d) = crate::dataset::Dataset::load() {
