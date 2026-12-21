@@ -386,6 +386,12 @@ fn open_url_db(p: &Path) -> rusqlite::Result<Connection> {
 }
 
 fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
+    if !jsonl_path.is_file() {
+        return;
+    }
+    let existing_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM urls", [], |r| r.get(0))
+        .unwrap_or(0);
     let already: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
@@ -395,7 +401,7 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
         .optional()
         .ok()
         .flatten();
-    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+    if already.as_deref() == Some("1") && existing_rows > 0 {
         return;
     }
     let Ok(f) = std::fs::File::open(jsonl_path) else {
@@ -403,6 +409,8 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
     };
     let mut batch: Vec<(String, String)> = Vec::with_capacity(5000);
     let mut total = 0usize;
+    let mut skipped = 0usize;
+    let mut flush_ok = true;
     let flush = |batch: &mut Vec<(String, String)>| -> rusqlite::Result<()> {
         if batch.is_empty() {
             return Ok(());
@@ -423,22 +431,40 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
         .lines()
         .map_while(Result::ok)
     {
-        if let Ok(i) = serde_json::from_str::<UrlInsight>(&line) {
-            batch.push((i.url, line));
-            total += 1;
-            if batch.len() >= 5000 {
-                let _ = flush(&mut batch);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<UrlInsight>(trimmed) {
+            Ok(i) => {
+                batch.push((i.url, trimmed.to_string()));
+                total += 1;
+                if batch.len() >= 5000 {
+                    if let Err(e) = flush(&mut batch) {
+                        eprintln!("[url_intel] migrate flush error: {e}");
+                        flush_ok = false;
+                    }
+                }
+            }
+            Err(_) => {
+                skipped += 1;
             }
         }
     }
-    let _ = flush(&mut batch);
-    let _ = conn.execute(
-        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [],
-    );
+    if let Err(e) = flush(&mut batch) {
+        eprintln!("[url_intel] final migrate flush error: {e}");
+        flush_ok = false;
+    }
+    if flush_ok && total > 0 {
+        let _ = conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        );
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
     eprintln!(
-        "[url_intel] migrated {total} URL record(s) from {} into SQLite",
+        "[url_intel] migrated {total} URL record(s) (skipped {skipped}, ok={flush_ok}) from {} into SQLite",
         jsonl_path.display()
     );
 }

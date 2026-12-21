@@ -28,6 +28,7 @@ mod insight_db;
 mod ip_bans;
 mod istr;
 mod kc_hips;
+mod kv_db;
 mod limits;
 mod liveness;
 mod memwatch;

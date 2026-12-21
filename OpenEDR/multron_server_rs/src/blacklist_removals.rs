@@ -8,7 +8,7 @@
 //! as removed here is immediately bypassed in memory by `engine_adapter`.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{OnceLock, RwLock};
 
@@ -30,6 +30,10 @@ pub struct BlacklistRemoval {
 
 fn default_true() -> bool {
     true
+}
+
+fn db_path() -> std::path::PathBuf {
+    crate::human_review::analyst_dir().join("blacklist_removals.db")
 }
 
 fn path() -> std::path::PathBuf {
@@ -57,19 +61,34 @@ pub fn classify_hash(h: &str) -> Option<&'static str> {
 
 fn load() -> HashMap<String, BlacklistRemoval> {
     let mut m = HashMap::new();
-    if let Ok(f) = std::fs::File::open(path()) {
-        for line in BufReader::new(f).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            let Some(hash) = v["hash"].as_str().map(str::to_ascii_lowercase) else {
-                continue;
-            };
-            if v["removed"].as_bool() == Some(false) {
-                m.remove(&hash);
-            } else if let Ok(mut r) = serde_json::from_value::<BlacklistRemoval>(v) {
-                r.hash = hash.clone();
-                m.insert(hash, r);
+    let db = db_path();
+    if crate::kv_db::is_empty(&db) {
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let Some(hash) = v["hash"].as_str().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                if v["removed"].as_bool() == Some(false) {
+                    m.remove(&hash);
+                } else if let Ok(mut r) = serde_json::from_value::<BlacklistRemoval>(v) {
+                    r.hash = hash.clone();
+                    m.insert(hash, r);
+                }
+            }
+        }
+        let batch: Vec<(String, String)> = m
+            .iter()
+            .filter_map(|(k, r)| serde_json::to_string(r).ok().map(|j| (k.clone(), j)))
+            .collect();
+        let _ = crate::kv_db::put_batch(&db, &batch);
+    } else {
+        for (k, v) in crate::kv_db::load_all(&db) {
+            if let Ok(mut r) = serde_json::from_str::<BlacklistRemoval>(&v) {
+                r.hash = k.clone();
+                m.insert(k, r);
             }
         }
     }
@@ -77,14 +96,6 @@ fn load() -> HashMap<String, BlacklistRemoval> {
         eprintln!("[blacklist] {} hash override removals active", m.len());
     }
     m
-}
-
-fn append(v: &serde_json::Value) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path())?;
-    writeln!(f, "{v}")
 }
 
 /// Unix seconds of the last remove / restore since start (0: none). Verdicts cached
@@ -138,26 +149,21 @@ pub fn remove_hash(hash: &str, analyst: &str, reason: &str) -> std::io::Result<b
         removed_at: chrono::Utc::now().to_rfc3339(),
         removed: true,
     };
-    append(&serde_json::to_value(&r).unwrap_or_default())?;
+    let json = serde_json::to_string(&r).unwrap_or_default();
+    crate::kv_db::put(&db_path(), &h, &json)?;
     g.insert(h, r);
     CHANGED_AT.store(crate::cache::now_secs(), Ordering::Relaxed);
     Ok(true)
 }
 
 /// Restores a hash to the blacklist by unsetting its removal override.
-pub fn restore_hash(hash: &str, analyst: &str) -> std::io::Result<bool> {
+pub fn restore_hash(hash: &str, _analyst: &str) -> std::io::Result<bool> {
     let h = hash.trim().to_ascii_lowercase();
     let mut g = removals().write().unwrap();
     if g.remove(&h).is_none() {
         return Ok(false);
     }
-    append(&serde_json::json!({
-        "hash": h,
-        "removed": false,
-        "analyst": analyst,
-        "reason": "Restored to blacklist",
-        "removed_at": chrono::Utc::now().to_rfc3339()
-    }))?;
+    crate::kv_db::delete(&db_path(), &h)?;
     CHANGED_AT.store(crate::cache::now_secs(), Ordering::Relaxed);
     Ok(true)
 }

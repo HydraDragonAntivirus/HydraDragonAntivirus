@@ -14,7 +14,7 @@
 //! (append-only): hash, reason, analyst, time and what was removed.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, RwLock};
 
@@ -49,6 +49,10 @@ pub struct SampleDeletion {
     pub removed: Vec<String>,
 }
 
+fn db_path() -> std::path::PathBuf {
+    crate::human_review::analyst_dir().join("sample_deletions.db")
+}
+
 fn path() -> std::path::PathBuf {
     crate::human_review::analyst_dir().join("sample_deletions.jsonl")
 }
@@ -60,10 +64,24 @@ fn deletions() -> &'static RwLock<HashMap<String, SampleDeletion>> {
 
 fn load() -> HashMap<String, SampleDeletion> {
     let mut m = HashMap::new();
-    if let Ok(f) = std::fs::File::open(path()) {
-        for line in BufReader::new(f).lines().map_while(Result::ok) {
-            if let Ok(d) = serde_json::from_str::<SampleDeletion>(&line) {
-                m.insert(d.sha256.to_ascii_lowercase(), d);
+    let db = db_path();
+    if crate::kv_db::is_empty(&db) {
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                if let Ok(d) = serde_json::from_str::<SampleDeletion>(&line) {
+                    m.insert(d.sha256.to_ascii_lowercase(), d);
+                }
+            }
+        }
+        let batch: Vec<(String, String)> = m
+            .iter()
+            .filter_map(|(k, d)| serde_json::to_string(d).ok().map(|j| (k.clone(), j)))
+            .collect();
+        let _ = crate::kv_db::put_batch(&db, &batch);
+    } else {
+        for (k, v) in crate::kv_db::load_all(&db) {
+            if let Ok(d) = serde_json::from_str::<SampleDeletion>(&v) {
+                m.insert(k, d);
             }
         }
     }
@@ -74,12 +92,8 @@ fn load() -> HashMap<String, SampleDeletion> {
 }
 
 fn append(d: &SampleDeletion) -> std::io::Result<()> {
-    let line = serde_json::to_string(d).map_err(std::io::Error::other)?;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path())?;
-    writeln!(f, "{line}")
+    let json = serde_json::to_string(d).map_err(std::io::Error::other)?;
+    crate::kv_db::put(&db_path(), &d.sha256.to_ascii_lowercase(), &json)
 }
 
 /// The archive folder (`archived_dirs.json`) that still holds a copy, if any: the

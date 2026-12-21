@@ -401,7 +401,6 @@ impl HumanReviewStore {
                 if !crate::config::is_archive() && !crate::config::is_standby() {
                     migrate_reviews_jsonl(&conn, path);
                 }
-                let mut loaded_any = false;
                 if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
                     if let Ok(mut rows) = st.query([]) {
                         while let Ok(Some(r)) = rows.next() {
@@ -411,7 +410,6 @@ impl HumanReviewStore {
                             let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
                                 continue;
                             };
-                            loaded_any = true;
                             let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
                             if deleted {
                                 removed.insert(sha);
@@ -420,26 +418,6 @@ impl HumanReviewStore {
                             if let Ok(data) = r.get::<_, String>(2) {
                                 if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
                                     map.insert(sha, hr);
-                                }
-                            }
-                        }
-                    }
-                }
-                if !loaded_any && crate::config::is_standby() {
-                    if let Ok(f) = File::open(path) {
-                        for line in BufReader::with_capacity(1 << 20, f)
-                            .lines()
-                            .map_while(Result::ok)
-                        {
-                            if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
-                                if let Some(sha) = parse_sha(&r.sha256) {
-                                    if r.deleted {
-                                        map.remove(&sha);
-                                        removed.insert(sha);
-                                    } else {
-                                        removed.remove(&sha);
-                                        map.insert(sha, r);
-                                    }
                                 }
                             }
                         }

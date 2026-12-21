@@ -449,8 +449,11 @@ impl ThreatIntelStore {
                 );
             });
 
+        let t_rev = std::time::Instant::now();
+        eprintln!("[startup] loading human_verdicts...");
         let reviews =
             HumanReviewStore::new(&crate::human_review::analyst_dir().join("human_verdicts.jsonl"));
+        eprintln!("[startup] human_verdicts ready in {:.2}s", t_rev.elapsed().as_secs_f64());
         let hot = Arc::new(RwLock::new(HashMap::new()));
         let takeover_synced = Arc::new(Mutex::new(!crate::config::is_standby()));
         let writer = Some(start_batch_writer(
@@ -460,6 +463,11 @@ impl ThreatIntelStore {
             Arc::clone(&takeover_synced),
         ));
 
+        let t_sim = std::time::Instant::now();
+        eprintln!("[startup] loading similarity_hash...");
+        let similarity_hash = crate::supervised_similarity::SimilarityStore::load_default();
+        eprintln!("[startup] similarity_hash ready in {:.2}s", t_sim.elapsed().as_secs_f64());
+
         Arc::new(Self {
             hot,
             counts,
@@ -468,7 +476,7 @@ impl ThreatIntelStore {
             takeover_synced,
             reviews,
             similarity: LazySimilarity::new(),
-            similarity_hash: crate::supervised_similarity::SimilarityStore::load_default(),
+            similarity_hash,
             stats_cache: Mutex::new(None),
             coverage_cache: Mutex::new(None),
         })

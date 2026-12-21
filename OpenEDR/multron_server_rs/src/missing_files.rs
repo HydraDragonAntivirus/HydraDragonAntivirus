@@ -7,7 +7,6 @@
 //! which one it was instead of a generic "not kept".
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +20,10 @@ pub struct Missing {
     pub at: String,
 }
 
+fn db_path() -> std::path::PathBuf {
+    crate::config::app_dir().join("kept_missing.db")
+}
+
 fn path() -> std::path::PathBuf {
     crate::config::app_dir().join("kept_missing.jsonl")
 }
@@ -29,10 +32,24 @@ fn map() -> &'static RwLock<HashMap<String, Missing>> {
     static MAP: OnceLock<RwLock<HashMap<String, Missing>>> = OnceLock::new();
     MAP.get_or_init(|| {
         let mut m = HashMap::new();
-        if let Ok(text) = std::fs::read_to_string(path()) {
-            for l in text.lines() {
-                if let Ok(x) = serde_json::from_str::<Missing>(l) {
-                    m.insert(x.sha256.clone(), x);
+        let db = db_path();
+        if crate::kv_db::is_empty(&db) {
+            if let Ok(text) = std::fs::read_to_string(path()) {
+                for l in text.lines() {
+                    if let Ok(x) = serde_json::from_str::<Missing>(l) {
+                        m.insert(x.sha256.clone(), x);
+                    }
+                }
+            }
+            let batch: Vec<(String, String)> = m
+                .iter()
+                .filter_map(|(k, x)| serde_json::to_string(x).ok().map(|j| (k.clone(), j)))
+                .collect();
+            let _ = crate::kv_db::put_batch(&db, &batch);
+        } else {
+            for (k, v) in crate::kv_db::load_all(&db) {
+                if let Ok(x) = serde_json::from_str::<Missing>(&v) {
+                    m.insert(k, x);
                 }
             }
         }
@@ -49,13 +66,7 @@ pub fn record(sha: &str, reason: &str, detail: String) {
         at: chrono::Utc::now().to_rfc3339(),
     };
     if let Ok(line) = serde_json::to_string(&x) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path())
-        {
-            let _ = writeln!(f, "{line}");
-        }
+        let _ = crate::kv_db::put(&db_path(), &x.sha256, &line);
     }
     map().write().unwrap().insert(x.sha256.clone(), x);
 }
@@ -65,8 +76,7 @@ pub fn clear(sha: &str) {
     let sha = sha.to_ascii_lowercase();
     let had = map().write().unwrap().remove(&sha).is_some();
     if had {
-        record(&sha, "kept", String::new());
-        map().write().unwrap().remove(&sha);
+        let _ = crate::kv_db::delete(&db_path(), &sha);
     }
 }
 
@@ -128,13 +138,7 @@ pub fn set_unknown(sha: &str) -> bool {
         m.clone()
     };
     if let Ok(line) = serde_json::to_string(&updated) {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path())
-        {
-            let _ = writeln!(f, "{line}");
-        }
+        let _ = crate::kv_db::put(&db_path(), &updated.sha256, &line);
     }
     true
 }

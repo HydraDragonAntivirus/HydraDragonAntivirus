@@ -14,7 +14,7 @@
 //! touches a file with a human clean verdict, like the TLSH blacklist.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,10 @@ pub struct ImphashSig {
     pub added: String,
 }
 
+fn db_path() -> std::path::PathBuf {
+    crate::human_review::analyst_dir().join("imphash_signatures.db")
+}
+
 fn path() -> std::path::PathBuf {
     crate::human_review::analyst_dir().join("imphash_signatures.jsonl")
 }
@@ -49,18 +53,32 @@ fn sigs() -> &'static RwLock<HashMap<String, ImphashSig>> {
 
 fn load() -> HashMap<String, ImphashSig> {
     let mut m = HashMap::new();
-    if let Ok(f) = std::fs::File::open(path()) {
-        for line in BufReader::new(f).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            let Some(h) = v["imphash"].as_str().map(str::to_ascii_lowercase) else {
-                continue;
-            };
-            if v["removed"].as_bool() == Some(true) {
-                m.remove(&h);
-            } else if let Ok(s) = serde_json::from_value::<ImphashSig>(v) {
-                m.insert(h, s);
+    let db = db_path();
+    if crate::kv_db::is_empty(&db) {
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let Some(h) = v["imphash"].as_str().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                if v["removed"].as_bool() == Some(true) {
+                    m.remove(&h);
+                } else if let Ok(s) = serde_json::from_value::<ImphashSig>(v) {
+                    m.insert(h, s);
+                }
+            }
+        }
+        let batch: Vec<(String, String)> = m
+            .iter()
+            .filter_map(|(k, s)| serde_json::to_string(s).ok().map(|j| (k.clone(), j)))
+            .collect();
+        let _ = crate::kv_db::put_batch(&db, &batch);
+    } else {
+        for (k, v) in crate::kv_db::load_all(&db) {
+            if let Ok(s) = serde_json::from_str::<ImphashSig>(&v) {
+                m.insert(k, s);
             }
         }
     }
@@ -68,14 +86,6 @@ fn load() -> HashMap<String, ImphashSig> {
         eprintln!("[imphash] {} analyst imphash signatures loaded", m.len());
     }
     m
-}
-
-fn append(v: &serde_json::Value) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path())?;
-    writeln!(f, "{v}")
 }
 
 pub fn any() -> bool {
@@ -103,7 +113,7 @@ pub fn remove(imphash: &str) -> std::io::Result<bool> {
     if g.remove(&h).is_none() {
         return Ok(false);
     }
-    append(&serde_json::json!({ "imphash": h, "removed": true }))?;
+    crate::kv_db::delete(&db_path(), &h)?;
     Ok(true)
 }
 
@@ -195,7 +205,8 @@ pub fn create(
         imports,
         added: chrono::Utc::now().to_rfc3339(),
     };
-    append(&serde_json::to_value(&sig).unwrap_or_default())
+    let json = serde_json::to_string(&sig).unwrap_or_default();
+    crate::kv_db::put(&db_path(), &imphash, &json)
         .map_err(|e| format!("could not save: {e}"))?;
     sigs().write().unwrap().insert(imphash, sig.clone());
     Ok(sig)

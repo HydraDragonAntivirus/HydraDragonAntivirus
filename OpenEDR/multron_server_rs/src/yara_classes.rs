@@ -6,7 +6,7 @@
 //! rule replaces the earlier one, `"removed": true` deletes it).
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::{OnceLock, RwLock};
 
 use openedr_static::yara::RuleClass;
@@ -24,6 +24,10 @@ pub struct RuleClassEntry {
     pub analyst: String,
     #[serde(default)]
     pub added: String,
+}
+
+fn db_path() -> std::path::PathBuf {
+    crate::human_review::analyst_dir().join("yara_rule_classes.db")
 }
 
 fn path() -> std::path::PathBuf {
@@ -46,19 +50,35 @@ fn parse_class(c: &str) -> Option<RuleClass> {
 
 fn load() -> HashMap<String, RuleClassEntry> {
     let mut m = HashMap::new();
-    if let Ok(f) = std::fs::File::open(path()) {
-        for line in BufReader::new(f).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            let Some(key) = v["rule"].as_str().map(|r| r.trim().to_ascii_lowercase()) else {
-                continue;
-            };
-            if v["removed"].as_bool() == Some(true) {
-                m.remove(&key);
-            } else if let Ok(e) = serde_json::from_value::<RuleClassEntry>(v) {
+    let db = db_path();
+    if crate::kv_db::is_empty(&db) {
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let Some(key) = v["rule"].as_str().map(|r| r.trim().to_ascii_lowercase()) else {
+                    continue;
+                };
+                if v["removed"].as_bool() == Some(true) {
+                    m.remove(&key);
+                } else if let Ok(e) = serde_json::from_value::<RuleClassEntry>(v) {
+                    if parse_class(&e.class).is_some() {
+                        m.insert(key, e);
+                    }
+                }
+            }
+        }
+        let batch: Vec<(String, String)> = m
+            .iter()
+            .filter_map(|(k, e)| serde_json::to_string(e).ok().map(|j| (k.clone(), j)))
+            .collect();
+        let _ = crate::kv_db::put_batch(&db, &batch);
+    } else {
+        for (k, v) in crate::kv_db::load_all(&db) {
+            if let Ok(e) = serde_json::from_str::<RuleClassEntry>(&v) {
                 if parse_class(&e.class).is_some() {
-                    m.insert(key, e);
+                    m.insert(k, e);
                 }
             }
         }
@@ -76,14 +96,6 @@ pub fn apply() {
     if !g.is_empty() {
         eprintln!("[yara] {} analyst rule classes in use", g.len());
     }
-}
-
-fn append(v: &serde_json::Value) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path())?;
-    writeln!(f, "{v}")
 }
 
 /// Newest first.
@@ -112,11 +124,10 @@ pub fn set(rule: &str, class: &str, note: &str, analyst: &str) -> Result<RuleCla
         analyst: analyst.to_string(),
         added: chrono::Utc::now().to_rfc3339(),
     };
-    append(&serde_json::to_value(&e).map_err(|x| x.to_string())?).map_err(|x| x.to_string())?;
-    entries()
-        .write()
-        .unwrap()
-        .insert(rule.to_ascii_lowercase(), e.clone());
+    let key = rule.to_ascii_lowercase();
+    let json = serde_json::to_string(&e).map_err(|x| x.to_string())?;
+    crate::kv_db::put(&db_path(), &key, &json).map_err(|x| x.to_string())?;
+    entries().write().unwrap().insert(key, e.clone());
     apply();
     Ok(e)
 }
@@ -126,7 +137,7 @@ pub fn remove(rule: &str) -> Result<bool, String> {
     if entries().write().unwrap().remove(&key).is_none() {
         return Ok(false);
     }
-    append(&serde_json::json!({ "rule": key, "removed": true })).map_err(|x| x.to_string())?;
+    crate::kv_db::delete(&db_path(), &key).map_err(|x| x.to_string())?;
     apply();
     Ok(true)
 }

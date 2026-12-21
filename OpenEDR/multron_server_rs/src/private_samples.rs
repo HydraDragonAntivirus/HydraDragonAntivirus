@@ -8,7 +8,7 @@
 //! the same hash replaces the earlier one, `"private": false` makes it public again).
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,10 @@ pub struct PrivateSample {
     pub added: String,
 }
 
+fn db_path() -> std::path::PathBuf {
+    crate::human_review::analyst_dir().join("private_samples.db")
+}
+
 fn path() -> std::path::PathBuf {
     crate::human_review::analyst_dir().join("private_samples.jsonl")
 }
@@ -35,18 +39,34 @@ fn samples() -> &'static RwLock<HashMap<String, PrivateSample>> {
 
 fn load() -> HashMap<String, PrivateSample> {
     let mut m = HashMap::new();
-    if let Ok(f) = std::fs::File::open(path()) {
-        for line in BufReader::new(f).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
-                continue;
-            };
-            let Some(sha) = v["sha256"].as_str().map(str::to_ascii_lowercase) else {
-                continue;
-            };
-            if v["private"].as_bool() == Some(false) {
-                m.remove(&sha);
-            } else if let Ok(s) = serde_json::from_value::<PrivateSample>(v) {
-                m.insert(sha, s);
+    let db = db_path();
+    if crate::kv_db::is_empty(&db) {
+        let mut batch = Vec::new();
+        if let Ok(f) = std::fs::File::open(path()) {
+            for line in BufReader::new(f).lines().map_while(Result::ok) {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let Some(sha) = v["sha256"].as_str().map(str::to_ascii_lowercase) else {
+                    continue;
+                };
+                if v["private"].as_bool() == Some(false) {
+                    m.remove(&sha);
+                } else if let Ok(s) = serde_json::from_value::<PrivateSample>(v) {
+                    m.insert(sha, s);
+                }
+            }
+        }
+        for (k, s) in &m {
+            if let Ok(j) = serde_json::to_string(s) {
+                batch.push((k.clone(), j));
+            }
+        }
+        let _ = crate::kv_db::put_batch(&db, &batch);
+    } else {
+        for (k, v) in crate::kv_db::load_all(&db) {
+            if let Ok(s) = serde_json::from_str::<PrivateSample>(&v) {
+                m.insert(k, s);
             }
         }
     }
@@ -57,14 +77,6 @@ fn load() -> HashMap<String, PrivateSample> {
         );
     }
     m
-}
-
-fn append(v: &serde_json::Value) -> std::io::Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path())?;
-    writeln!(f, "{v}")
 }
 
 pub fn is_private(sha256: &str) -> bool {
@@ -95,9 +107,7 @@ pub fn set(sha256: &str, private: bool, analyst: &str, note: &str) -> std::io::R
         if g.remove(&sha).is_none() {
             return Ok(false);
         }
-        append(
-            &serde_json::json!({ "sha256": sha, "private": false, "analyst": analyst, "added": chrono::Utc::now().to_rfc3339() }),
-        )?;
+        crate::kv_db::delete(&db_path(), &sha)?;
         return Ok(true);
     }
     let s = PrivateSample {
@@ -106,7 +116,8 @@ pub fn set(sha256: &str, private: bool, analyst: &str, note: &str) -> std::io::R
         note: note.trim().chars().take(500).collect(),
         added: chrono::Utc::now().to_rfc3339(),
     };
-    append(&serde_json::to_value(&s).unwrap_or_default())?;
+    let json = serde_json::to_string(&s).unwrap_or_default();
+    crate::kv_db::put(&db_path(), &sha, &json)?;
     g.insert(sha, s);
     Ok(true)
 }
