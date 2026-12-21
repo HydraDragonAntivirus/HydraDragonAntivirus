@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIRUSKOV — VirusKovAlyzer</title>
+  <meta name="description" content="VirusKovAlyzer: 100% client-side local file inspector (hex, strings, search, entropy, SHA-256). Files never leave your browser.">
+  <meta name="theme-color" content="#0a0b0d">
+  <link rel="icon" type="image/svg+xml" href="../viruskov-fav.svg?v=20261014">
+  <script src="../i18n.js?v=15"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Inter+Tight:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/vk.css?v=6">
+  <link rel="stylesheet" href="../assets/alyzer.css?v=1">
+  <script src="../assets/vk.js?v=5" defer></script>
+</head>
+<body>
+  <header class="vk-header">
+    <div class="vk-wrap vk-header-inner">
+      <a href="../index.html" class="vk-logo" aria-label="VIRUSKOV">
+        <img src="../assets/wordmark.svg?v=20261014" alt="VIRUSKOV" width="140" height="21">
+      </a>
+      <nav class="vk-nav" aria-label="Main">
+        <a href="../index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+        <a href="../scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+        <a href="index.html" class="is-active">VirusKovAlyzer</a>
+        <a href="../console/index.html" data-i18n="vk.nav.console">Yönetim Paneli</a>
+        <a href="../stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+        <a href="../wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+      </nav>
+      <div class="vk-actions">
+        <div class="vk-lang" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="tr">TR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="vk-btn vk-btn-primary" href="../scan/index.html#file" data-i18n="vk.cta.scan">Dosya tara</a>
+        <button type="button" class="vk-icon-btn vk-menu-btn" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="vk-drawer" aria-label="Mobile">
+    <a href="../index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+    <a href="../scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+    <a href="index.html">VirusKovAlyzer</a>
+    <a href="../console/index.html" data-i18n="vk.nav.console">Yönetim Paneli</a>
+    <a href="../stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+    <a href="../wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+  </div>
+
+  <section class="va-hero">
+    <div class="vk-wrap">
+      <div class="va-pill" data-va-i18n="pill">VIRUSKOVALYZER · %100 TARAYICI İÇİ · ZERO-UPLOAD</div>
+      <h1 class="va-title">VirusKovAlyzer</h1>
+      <p class="va-sub" data-va-i18n="sub">Yalnızca kendi seçtiğin dosyayı tarayıcının belleğinde inceler (hex/ASCII, strings, arama, entropi, SHA-256). Dosya sunucuya gönderilmez; başka hiç kimsenin dosyası veya PDF'i burada açılamaz.</p>
+    </div>
+  </section>
+
+  <main class="vk-wrap va-main">
+    <div class="va-card">
+      <div class="va-row">
+        <input id="vaFileInput" type="file" hidden>
+        <button type="button" class="va-btn va-btn-primary" id="vaPickBtn" data-va-i18n="btn_pick">Kendi Dosyanı Seç</button>
+        <input id="vaApiKeyInput" class="va-input" type="password" autocomplete="off" style="min-width:210px" data-va-ph="key_ph" placeholder="X-API-Key (bulut analizi için)">
+        <button type="button" class="va-btn va-btn-ok" id="vaUploadBtn" data-va-i18n="btn_upload" disabled>Buluta Yükle &amp; Motor Analizi</button>
+        <button type="button" class="va-btn va-btn-sm" id="vaClearBtn" data-va-i18n="btn_clear">Temizle</button>
+        <span class="va-status" id="vaStatus" style="margin-top:0" data-va-i18n="status_ready">Dosya seçilmedi — veriler cihazından çıkmaz.</span>
+      </div>
+    </div>
+
+    <div id="vaMeta" class="va-meta"></div>
+
+    <div class="va-card">
+      <div class="va-tabs" role="tablist">
+        <button type="button" class="va-tab is-active" data-vatab="hex" data-va-i18n="tab_hex">Hex / Bytes</button>
+        <button type="button" class="va-tab" data-vatab="strings" data-va-i18n="tab_strings">Strings</button>
+        <button type="button" class="va-tab" data-vatab="search" data-va-i18n="tab_search">Arama</button>
+        <button type="button" class="va-tab" data-vatab="entropy" data-va-i18n="tab_entropy">Entropi</button>
+        <button type="button" class="va-tab" data-vatab="disasm">Disasm</button>
+        <button type="button" class="va-tab" data-vatab="archive" data-va-i18n="tab_archive">Arşiv</button>
+        <button type="button" class="va-tab" data-vatab="decompile">Decompile</button>
+        <button type="button" class="va-tab" data-vatab="unpack">Unpack</button>
+        <button type="button" class="va-tab" data-vatab="devirt">Devirt</button>
+        <button type="button" class="va-tab" data-vatab="scan" data-va-i18n="tab_scan">Motor Tarama</button>
+      </div>
+
+      <div id="vaHexBar" class="va-row" style="margin-bottom:10px">
+        <label class="vc-muted" style="font-size:0.78rem" data-va-i18n="lbl_offset">Offset</label>
+        <input id="vaHexOff" class="va-input" type="number" min="0" value="0" style="width:120px">
+        <label class="vc-muted" style="font-size:0.78rem" data-va-i18n="lbl_len">Uzunluk</label>
+        <input id="vaHexLen" class="va-input" type="number" min="64" max="16384" value="1024" style="width:110px">
+        <button type="button" class="va-btn va-btn-sm" id="vaHexGoBtn" data-va-i18n="btn_show">Göster</button>
+      </div>
+
+      <div id="vaStrBar" class="va-row" style="margin-bottom:10px" hidden>
+        <label class="vc-muted" style="font-size:0.78rem" data-va-i18n="lbl_minlen">Min uzunluk</label>
+        <input id="vaStrMin" class="va-input" type="number" min="3" max="64" value="5" style="width:80px">
+        <input id="vaStrFilter" class="va-input" type="text" data-va-ph="str_ph" placeholder="Filtre (ör. http, powershell, CreateRemoteThread)" style="flex:1;min-width:200px">
+        <button type="button" class="va-btn va-btn-sm" id="vaStrGoBtn" data-va-i18n="btn_search">Ara</button>
+      </div>
+
+      <div id="vaSearchBar" class="va-row" style="margin-bottom:10px" hidden>
+        <input id="vaSearchInput" class="va-input" type="text" data-va-ph="search_ph" placeholder="ASCII veya hex (ör. 4D5A9000)" style="flex:1;min-width:220px">
+        <select id="vaSearchMode" class="va-select">
+          <option value="ascii">ASCII</option>
+          <option value="hex">Hex</option>
+        </select>
+        <button type="button" class="va-btn va-btn-sm" id="vaSearchGoBtn" data-va-i18n="btn_find">Bul</button>
+      </div>
+
+      <div id="vaOutput"><pre class="va-pre" data-va-i18n="placeholder_out">Kendi bilgisayarından bir dosya seçerek incelemeye başlayabilirsin.</pre></div>
+    </div>
+
+    <section id="api-key" class="va-card" style="margin-top:20px">
+      <div class="va-pill" data-va-i18n="plan_pill">API ERİŞİMİ &amp; PLANLAR</div>
+      <h2 style="font-family:var(--font-display,'Inter Tight',sans-serif);font-size:1.35rem;margin-bottom:6px" data-va-i18n="plan_title">API Key Al</h2>
+      <p class="va-sub" style="margin-bottom:16px" data-va-i18n="plan_sub">VirusKovAlyzer bulut motor sekmeleri (disasm, arşiv, decompile, unpack, devirt, motor tarama) yalnızca geçerli X-API-Key ile çalışır. Her anahtar kendi izole oturum token'ına ve limitlerine sahiptir.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px">
+        <div class="va-kpi" style="padding:14px">
+          <div class="va-kpi-l">FREE</div>
+          <div class="va-kpi-v" style="font-size:1rem;margin:6px 0">2 req/min · 10 MB</div>
+          <div style="font-size:0.8rem;color:#94a3b8;line-height:1.5" data-va-i18n="plan_free_desc">Disasm, arşiv, decompile ve motor tarama (unpack/devirt kapalı).</div>
+        </div>
+        <div class="va-kpi" style="padding:14px;border-color:rgba(14,165,233,0.5)">
+          <div class="va-kpi-l" style="color:#38bdf8">PRO</div>
+          <div class="va-kpi-v" style="font-size:1rem;margin:6px 0">10 req/min · 64 MB</div>
+          <div style="font-size:0.8rem;color:#94a3b8;line-height:1.5" data-va-i18n="plan_pro_desc">Tüm temel analiz + Unicorn PE Unpack erişimi.</div>
+        </div>
+        <div class="va-kpi" style="padding:14px;border-color:rgba(255,36,56,0.55)">
+          <div class="va-kpi-l" style="color:#ff4f62">ENTERPRISE</div>
+          <div class="va-kpi-v" style="font-size:1rem;margin:6px 0">60 req/min · 100 MB</div>
+          <div style="font-size:0.8rem;color:#94a3b8;line-height:1.5" data-va-i18n="plan_ent_desc">Tam erişim: Unpack + VM Devirt + özel yüksek limitler.</div>
+        </div>
+      </div>
+      <div class="va-row">
+        <a class="va-btn va-btn-primary" href="mailto:viruskov@viruskov.com?subject=[API-KEY]" data-va-i18n="plan_cta">API Key Talep Et</a>
+        <a class="va-btn" href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a>
+      </div>
+    </section>
+  </main>
+
+  <script src="../assets/alyzer.js?v=3"></script>
+</body>
+</html>

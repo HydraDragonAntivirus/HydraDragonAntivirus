@@ -747,6 +747,7 @@
         <button class="ghost" data-tab="Blacklist">&#128721; Blacklist overrides <span id="haBlCount"></span></button>
         <button class="ghost" data-tab="Sslbl">&#128274; SSL Blacklist (Abuse.ch) <span id="haSslCount"></span></button>
         <button class="ghost" data-tab="EdrTelemetry">EDR Telemetry <span id="haEdrCount"></span></button>
+        <button class="ghost" data-tab="ApiKeys">&#128273; API Keys</button>
       </div>
     </div>
 
@@ -942,6 +943,40 @@
         <table>
           <thead><tr><th>File</th><th>Verdict</th><th>Notes</th><th>Analyst</th><th class="num">Waited</th><th class="num">Analysis</th><th class="num">Total</th><th>Reviewed</th><th></th></tr></thead>
           <tbody id="haRecentRows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="ha-tab" id="haTabApiKeys" hidden>
+      <div class="hint" style="margin:-4px 0 10px">
+        <b>Paid API Keys (<code>sample_api_keys.txt</code> + <code>api_keys_meta.json</code>):</b> Choose a tier (<code>free</code> / <code>pro</code> / <code>enterprise</code>) and customize per-key limits (<code>uploads/min</code>, <code>max MB</code>, <code>unpack</code>, <code>devirt</code>). Full keys are shown <b>only once</b> on creation.
+      </div>
+      <div style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="akNote" type="text" placeholder="Customer / note (e.g. Acme SOC team)" style="font-size:12px;flex:1;min-width:180px">
+        <select id="akTier" style="font-size:12px">
+          <option value="free">Free (2/min, 10 MB)</option>
+          <option value="pro" selected>Pro (10/min, 64 MB, unpack)</option>
+          <option value="enterprise">Enterprise (60/min, 100 MB, all)</option>
+        </select>
+        <input id="akRate" type="number" min="1" max="600" value="10" title="Uploads per minute" style="width:70px;font-size:12px">
+        <input id="akMaxMb" type="number" min="1" max="100" value="64" title="Max file size (MB)" style="width:70px;font-size:12px">
+        <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input id="akUnpack" type="checkbox" checked> Unpack</label>
+        <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input id="akDevirt" type="checkbox"> Devirt</label>
+        <button class="primary" id="akCreateBtn" style="width:auto;padding:5px 14px;font-size:12.5px">+ Create API Key</button>
+        <button class="ghost" id="akRefreshBtn" style="width:auto;padding:5px 12px;font-size:12.5px">Refresh</button>
+      </div>
+      <div id="akNewBox" hidden style="background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.45);border-radius:8px;padding:12px 14px;margin-bottom:12px">
+        <div style="font-size:12px;color:#34d399;margin-bottom:6px"><b>Copy this key now — it will not be shown again:</b></div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <code id="akNewVal" style="font-size:12.5px;word-break:break-all;flex:1"></code>
+          <button class="ghost" id="akCopyBtn" style="width:auto;padding:4px 12px;font-size:12px">Copy</button>
+        </div>
+      </div>
+      <div id="akMsg" class="hint" style="margin:0 0 8px"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Key</th><th>Note</th><th>Tier</th><th>/min</th><th>Max MB</th><th>Unpack</th><th>Devirt</th><th>Active</th><th style="width:140px">Action</th></tr></thead>
+          <tbody id="akRows"><tr><td colspan="9" class="hint">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -2922,10 +2957,115 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   });
   haWhoami();
 
+  // API Keys management (local admin only -> sample_api_keys.txt + api_keys_meta.json)
+  const akPresets = {
+    free: { r: 2, m: 10, u: false, d: false },
+    pro: { r: 10, m: 64, u: true, d: false },
+    enterprise: { r: 60, m: 100, u: true, d: true },
+  };
+  if ($("akTier")) $("akTier").onchange = () => {
+    const p = akPresets[$("akTier").value] || akPresets.pro;
+    $("akRate").value = p.r; $("akMaxMb").value = p.m;
+    $("akUnpack").checked = p.u; $("akDevirt").checked = p.d;
+  };
+  window.akLoad = async function () {
+    const rows = $("akRows"), msg = $("akMsg");
+    if (!rows) return;
+    try {
+      const d = await (await fetch("/api/api-keys", { cache: "no-store" })).json();
+      if (!d.ok) throw new Error(d.error || "failed");
+      const list = d.keys || [];
+      if (!list.length) {
+        rows.innerHTML = '<tr><td colspan="9" class="hint">No API keys yet.</td></tr>';
+        msg.textContent = "0 active keys";
+        return;
+      }
+      msg.textContent = `${list.length} key(s)`;
+      rows.innerHTML = list.map(k => `<tr data-ak-id="${haEsc(k.id)}">
+        <td style="font-family:Consolas,monospace">${haEsc(k.masked)}</td>
+        <td>${haEsc(k.note || "—")}</td>
+        <td><select class="ak-tier" style="font-size:11.5px">
+          <option value="free"${k.tier==="free"?" selected":""}>free</option>
+          <option value="pro"${k.tier==="pro"?" selected":""}>pro</option>
+          <option value="enterprise"${k.tier==="enterprise"?" selected":""}>enterprise</option>
+        </select></td>
+        <td><input class="ak-rate" type="number" min="1" max="600" value="${k.uploads_per_min}" style="width:58px;font-size:11.5px"></td>
+        <td><input class="ak-mb" type="number" min="1" max="100" value="${Math.min(100, k.max_file_mb)}" style="width:58px;font-size:11.5px"></td>
+        <td><input class="ak-unpack" type="checkbox"${k.allow_unpack?" checked":""}></td>
+        <td><input class="ak-devirt" type="checkbox"${k.allow_devirt?" checked":""}></td>
+        <td><input class="ak-en" type="checkbox"${k.enabled?" checked":""}></td>
+        <td style="white-space:nowrap">
+          <button class="ghost" data-ak-save="${haEsc(k.id)}" style="padding:3px 8px;font-size:11.5px">Save</button>
+          <button class="ghost" data-ak-del="${haEsc(k.id)}" style="color:var(--red);padding:3px 8px;font-size:11.5px">Revoke</button>
+        </td>
+      </tr>`).join("");
+    } catch (e) {
+      rows.innerHTML = `<tr><td colspan="9" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
+    }
+  };
+  if ($("akRefreshBtn")) $("akRefreshBtn").onclick = () => window.akLoad();
+  if ($("akCreateBtn")) $("akCreateBtn").onclick = async () => {
+    const body = {
+      note: ($("akNote").value || "").trim(),
+      tier: $("akTier").value,
+      uploads_per_min: Number($("akRate").value || 10),
+      max_file_mb: Number($("akMaxMb").value || 64),
+      allow_unpack: $("akUnpack").checked,
+      allow_devirt: $("akDevirt").checked,
+    };
+    const r = await fetch("/api/api-keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) { $("akMsg").textContent = d.error || "Create failed"; return; }
+    $("akNote").value = "";
+    $("akNewVal").textContent = d.key;
+    $("akNewBox").hidden = false;
+    window.akLoad();
+  };
+  if ($("akCopyBtn")) $("akCopyBtn").onclick = async () => {
+    try { await navigator.clipboard.writeText($("akNewVal").textContent); $("akMsg").textContent = "Copied to clipboard"; } catch (_) {}
+  };
+  if ($("akRows")) $("akRows").onclick = async (e) => {
+    const sv = e.target.closest("[data-ak-save]");
+    if (sv) {
+      const tr = sv.closest("tr");
+      const r = await fetch("/api/api-keys/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: sv.dataset.akSave,
+          tier: tr.querySelector(".ak-tier").value,
+          uploads_per_min: Number(tr.querySelector(".ak-rate").value || 1),
+          max_file_mb: Number(tr.querySelector(".ak-mb").value || 1),
+          allow_unpack: tr.querySelector(".ak-unpack").checked,
+          allow_devirt: tr.querySelector(".ak-devirt").checked,
+          enabled: tr.querySelector(".ak-en").checked,
+        })
+      });
+      const d = await r.json();
+      $("akMsg").textContent = (!r.ok || !d.ok) ? (d.error || "Save failed") : "Saved API key limits";
+      return;
+    }
+    const b = e.target.closest("[data-ak-del]");
+    if (!b || !confirm("Revoke this API key?")) return;
+    const r = await fetch("/api/api-keys/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: b.dataset.akDel })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) { $("akMsg").textContent = d.error || "Revoke failed"; return; }
+    window.akLoad();
+  };
+
   // Tabs
   document.querySelectorAll("#haTabs button").forEach(b => b.onclick = () => {
     document.querySelectorAll("#haTabs button").forEach(x => x.classList.toggle("active", x === b));
-    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
+    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry", "ApiKeys"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
+    if (b.dataset.tab === "ApiKeys" && window.akLoad) window.akLoad();
   });
   const haShowTab = (t) => document.querySelector(`#haTabs button[data-tab="${t}"]`).click();
 

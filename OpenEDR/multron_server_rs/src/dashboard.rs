@@ -374,6 +374,10 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/memory", get(handle_memory))
         .route("/api/engine-time", get(handle_engine_time))
         .route("/api/alyzer/open", post(crate::alyzer::handle_open))
+        .route(
+            "/api/alyzer/upload",
+            post(crate::alyzer::handle_upload).route_layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
         .route("/api/alyzer/list", get(crate::alyzer::handle_list))
         .route("/api/alyzer/bytes", get(crate::alyzer::handle_bytes))
         .route("/api/alyzer/search", get(crate::alyzer::handle_search))
@@ -607,6 +611,18 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/blacklist/restore", post(handle_blacklist_restore))
         .route("/api/samples/deleted", get(handle_deleted_list))
         .route("/api/samples/delete", post(handle_sample_delete))
+        .route(
+            "/api/api-keys",
+            get(crate::alyzer::handle_api_keys_list).post(crate::alyzer::handle_api_keys_create),
+        )
+        .route(
+            "/api/api-keys/update",
+            post(crate::alyzer::handle_api_keys_update),
+        )
+        .route(
+            "/api/api-keys/delete",
+            post(crate::alyzer::handle_api_keys_delete),
+        )
         .route(
             "/api/yara-rule-classes",
             get(handle_yara_classes_list).post(handle_yara_class_set),

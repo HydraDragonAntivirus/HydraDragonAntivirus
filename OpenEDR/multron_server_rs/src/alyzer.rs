@@ -9,11 +9,11 @@
 //! used longest ago is dropped first, and opening a file again replaces its old copy.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -25,6 +25,8 @@ use crate::dashboard::AppState;
 const MAX_DOCS: usize = 16;
 /// Memory for open files together; the newest file always stays, whatever its size.
 const MAX_DOCS_BYTES: usize = 1024 * 1024 * 1024;
+const MAX_UPLOAD_MB: u64 = 100;
+const MAX_UPLOAD_BYTES: u64 = MAX_UPLOAD_MB * 1024 * 1024;
 /// Largest file opened (it is held in memory).
 pub const MAX_OPEN_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RANGE: usize = 1024 * 1024;
@@ -32,14 +34,194 @@ const MAX_STRINGS: usize = 50_000;
 
 struct Doc {
     token: String,
+    owner: String,
     name: String,
     source: String,
     data: Arc<Vec<u8>>,
 }
 
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn alyzer_api_keys() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(crate::config::app_dir().join("sample_api_keys.txt")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.len() >= 16 && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn is_proxied(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for") || headers.contains_key("cf-connecting-ip")
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+pub struct ApiKeyPolicy {
+    pub tier: String,
+    pub uploads_per_min: usize,
+    pub max_file_mb: u64,
+    pub allow_unpack: bool,
+    pub allow_devirt: bool,
+    pub enabled: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+impl ApiKeyPolicy {
+    fn from_tier(tier: &str, note: String) -> Self {
+        match tier.trim().to_ascii_lowercase().as_str() {
+            "enterprise" => Self {
+                tier: "enterprise".into(),
+                uploads_per_min: 60,
+                max_file_mb: MAX_UPLOAD_MB,
+                allow_unpack: true,
+                allow_devirt: true,
+                enabled: true,
+                note,
+            },
+            "pro" => Self {
+                tier: "pro".into(),
+                uploads_per_min: 10,
+                max_file_mb: 64,
+                allow_unpack: true,
+                allow_devirt: false,
+                enabled: true,
+                note,
+            },
+            _ => Self {
+                tier: "free".into(),
+                uploads_per_min: 2,
+                max_file_mb: 10,
+                allow_unpack: false,
+                allow_devirt: false,
+                enabled: true,
+                note,
+            },
+        }
+    }
+
+    fn local_admin() -> Self {
+        Self {
+            tier: "enterprise".into(),
+            uploads_per_min: usize::MAX,
+            max_file_mb: MAX_OPEN_BYTES / (1024 * 1024),
+            allow_unpack: true,
+            allow_devirt: true,
+            enabled: true,
+            note: "local".into(),
+        }
+    }
+}
+
+fn api_keys_meta_path() -> std::path::PathBuf {
+    crate::config::app_dir().join("api_keys_meta.json")
+}
+
+fn load_api_key_meta() -> std::collections::HashMap<String, ApiKeyPolicy> {
+    std::fs::read_to_string(api_keys_meta_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_api_key_meta(map: &std::collections::HashMap<String, ApiKeyPolicy>) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    std::fs::write(api_keys_meta_path(), json).map_err(|e| e.to_string())
+}
+
+fn policy_for_owner(owner: &str) -> ApiKeyPolicy {
+    if owner == "local" {
+        return ApiKeyPolicy::local_admin();
+    }
+    load_api_key_meta()
+        .remove(owner)
+        .unwrap_or_else(|| ApiKeyPolicy::from_tier("pro", String::new()))
+}
+
+/// Validates caller identity. Proxied requests (and `require_key = true` endpoints)
+/// strictly require a valid, enabled `X-API-Key` from `sample_api_keys.txt` and return
+/// its SHA-256 hex as the isolated `owner`. Pure local dashboard calls without proxy
+/// headers use `"local"`.
+fn caller_owner(headers: &HeaderMap, require_key: bool) -> Result<String, Response> {
+    let provided = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("");
+    if !provided.is_empty() {
+        let keys = alyzer_api_keys();
+        if keys.iter().any(|k| ct_eq(k.as_bytes(), provided.as_bytes())) {
+            let owner = sha256_hex(provided.as_bytes());
+            if !policy_for_owner(&owner).enabled {
+                return Err(err(StatusCode::FORBIDDEN, "this API key is disabled"));
+            }
+            return Ok(owner);
+        }
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "a valid X-API-Key header is required",
+        ));
+    }
+    if require_key || is_proxied(headers) {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "a valid X-API-Key header is required",
+        ));
+    }
+    Ok("local".to_string())
+}
+
 fn docs() -> &'static Mutex<VecDeque<Doc>> {
     static D: OnceLock<Mutex<VecDeque<Doc>>> = OnceLock::new();
     D.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn check_upload_rate(owner: &str, limit: usize) -> bool {
+    static BUCKETS: OnceLock<Mutex<std::collections::HashMap<String, VecDeque<std::time::Instant>>>> =
+        OnceLock::new();
+    let now = std::time::Instant::now();
+    let window = std::time::Duration::from_secs(60);
+    let map = BUCKETS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    let mut g = map.lock().unwrap();
+    let q = g.entry(owner.to_string()).or_default();
+    while q.front().is_some_and(|t| now.duration_since(*t) > window) {
+        q.pop_front();
+    }
+    if q.len() >= limit {
+        return false;
+    }
+    q.push_back(now);
+    true
+}
+
+/// The open file of a token, strictly checking that `owner` matches the document owner.
+fn doc_owned(headers: &HeaderMap, token: &str) -> Result<(String, Arc<Vec<u8>>), Response> {
+    let owner = caller_owner(headers, false)?;
+    let mut g = docs().lock().unwrap();
+    let Some(i) = g.iter().position(|d| d.token == token) else {
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "file is not open any more, open it again",
+        ));
+    };
+    if g[i].owner != owner {
+        return Err(err(StatusCode::FORBIDDEN, "access denied for this file"));
+    }
+    let d = g.remove(i).unwrap();
+    let out = (d.name.clone(), Arc::clone(&d.data));
+    g.push_back(d);
+    Ok(out)
 }
 
 /// The open file of a token; using it makes it the last one to be dropped.
@@ -65,6 +247,103 @@ fn add_doc(g: &mut VecDeque<Doc>, d: Doc) {
     }
 }
 
+fn new_token() -> String {
+    let mut buf = [0u8; 32];
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), 32, 2) };
+        if status == 0 {
+            return hex::encode(buf);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut buf).is_ok() {
+                return hex::encode(buf);
+            }
+        }
+    }
+    // Fallback mixes timestamp nanos + process id + atomic counter through SHA-256.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = Sha256::new();
+    h.update(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    h.update(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_le_bytes());
+    hex::encode(h.finalize())
+}
+
+#[derive(Deserialize)]
+pub struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// Uploads the caller's OWN file bytes directly into memory (never reads server paths
+/// or other users' kept files) and returns a 256-bit unguessable session token bound
+/// strictly to the caller's `X-API-Key` owner.
+pub async fn handle_upload(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<UploadQuery>,
+    body: Bytes,
+) -> Response {
+    let owner = match caller_owner(&headers, true) {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
+    let policy = policy_for_owner(&owner);
+    if !check_upload_rate(&owner, policy.uploads_per_min) {
+        return err(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!(
+                "upload rate limit exceeded ({}/min for '{}' tier)",
+                policy.uploads_per_min, policy.tier
+            ),
+        );
+    }
+    if body.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "uploaded file is empty");
+    }
+    let max_bytes = policy
+        .max_file_mb
+        .min(MAX_UPLOAD_MB)
+        .saturating_mul(1024 * 1024)
+        .min(MAX_UPLOAD_BYTES);
+    if body.len() as u64 > max_bytes {
+        return err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "file exceeds {} MB limit for '{}' tier",
+                policy.max_file_mb.min(MAX_UPLOAD_MB),
+                policy.tier
+            ),
+        );
+    }
+    let raw_name = q.name.rsplit(['/', '\\']).next().unwrap_or("upload.bin");
+    let safe_name: String = raw_name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || ".-_ ".contains(*c))
+        .take(120)
+        .collect();
+    let name = if safe_name.trim().is_empty() {
+        "upload.bin".to_string()
+    } else {
+        safe_name.trim().to_string()
+    };
+    open_doc_owned(&app, owner, name, "upload".into(), body.to_vec(), 0).await
+}
+
 fn err(code: StatusCode, msg: impl Into<String>) -> Response {
     (code, Json(serde_json::json!({ "error": msg.into() }))).into_response()
 }
@@ -75,50 +354,47 @@ fn sha256_hex(data: &[u8]) -> String {
 
 #[derive(Deserialize)]
 pub struct OpenBody {
-    /// SHA-256 of a file kept in multron_incoming.
+    /// SHA-256 of an uploaded/kept file in multron_incoming.
     #[serde(default)]
     sha256: String,
-    /// Or a path on this server (the dashboard only answers on localhost).
-    #[serde(default)]
-    path: String,
 }
 
-/// Opens a file and returns its token, the static report, the engine/human verdict
-/// we already have, and the signer seen at the last scan.
-pub async fn handle_open(State(app): State<Arc<AppState>>, Json(b): Json<OpenBody>) -> Response {
+/// Opens an uploaded/kept file by SHA-256 for the LOCAL admin dashboard ONLY.
+/// Proxied requests and external API key holders are strictly forbidden so no one
+/// can ever read another user's kept file (PDF, TXT, EXE, etc.) by SHA-256.
+pub async fn handle_open(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<OpenBody>,
+) -> Response {
+    if is_proxied(&headers) || headers.contains_key("x-api-key") {
+        return err(
+            StatusCode::FORBIDDEN,
+            "opening server-stored files by SHA-256 is restricted to the local admin dashboard",
+        );
+    }
     let eng = Arc::clone(&app.engine);
     let sha_in = b.sha256.trim().to_ascii_uppercase();
-    let path_in = b.path.trim().trim_matches('"').to_string();
+    if sha_in.len() != 64 || !sha_in.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "give a valid 64-character SHA-256 of an uploaded/kept file",
+        );
+    }
+    if crate::private_samples::is_private(&sha_in) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "this sample is marked private and cannot be opened",
+        );
+    }
     let t = std::time::Instant::now();
     let loaded =
         tokio::task::spawn_blocking(move || -> Result<(String, String, Vec<u8>), String> {
-            if !sha_in.is_empty() {
-                let k = eng
-                    .find_kept(&sha_in)
-                    .ok_or_else(|| crate::missing_files::explain(&sha_in))?;
-                let data = k.read().ok_or("the kept file could not be read")?;
-                Ok((k.name.clone(), k.path.display().to_string(), data))
-            } else if !path_in.is_empty() {
-                let p = PathBuf::from(&path_in);
-                let meta = std::fs::metadata(&p).map_err(|e| format!("{path_in}: {e}"))?;
-                if !meta.is_file() {
-                    return Err(format!("{path_in} is not a file"));
-                }
-                if meta.len() > MAX_OPEN_BYTES {
-                    return Err(format!(
-                        "file is larger than {} MB",
-                        MAX_OPEN_BYTES / (1024 * 1024)
-                    ));
-                }
-                let data = std::fs::read(&p).map_err(|e| format!("{path_in}: {e}"))?;
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                Ok((name, path_in, data))
-            } else {
-                Err("give a SHA-256 of a kept file or a path".into())
-            }
+            let k = eng
+                .find_kept(&sha_in)
+                .ok_or_else(|| crate::missing_files::explain(&sha_in))?;
+            let data = k.read().ok_or("the kept file could not be read")?;
+            Ok((k.name.clone(), format!("kept:{sha_in}"), data))
         })
         .await;
     let (name, source, data) = match loaded {
@@ -191,6 +467,17 @@ async fn open_doc(
     data: Vec<u8>,
     read_ms: u128,
 ) -> Response {
+    open_doc_owned(app, "local".into(), name, source, data, read_ms).await
+}
+
+async fn open_doc_owned(
+    app: &Arc<AppState>,
+    owner: String,
+    name: String,
+    source: String,
+    data: Vec<u8>,
+    read_ms: u128,
+) -> Response {
     let data = Arc::new(data);
     let (d2, n2, eng) = (Arc::clone(&data), name.clone(), Arc::clone(&app.engine));
     let (report, url_ml, analyze_ms, url_ms) = match tokio::task::spawn_blocking(move || {
@@ -216,17 +503,14 @@ async fn open_doc(
     };
     let t = std::time::Instant::now();
     let sha = report.hashes.sha256.to_ascii_lowercase();
-    let token = format!(
-        "{}-{}",
-        &sha[..16.min(sha.len())],
-        chrono::Utc::now().timestamp_millis()
-    );
+    let token = new_token();
     {
         let mut g = docs().lock().unwrap();
         add_doc(
             &mut g,
             Doc {
                 token: token.clone(),
+                owner: owner.clone(),
                 name: name.clone(),
                 source: source.clone(),
                 data: Arc::clone(&data),
@@ -276,12 +560,10 @@ pub struct RangeQuery {
 }
 
 /// Raw bytes [offset, offset+len) of an open file (len capped at 1 MB).
-pub async fn handle_bytes(Query(q): Query<RangeQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_bytes(headers: HeaderMap, Query(q): Query<RangeQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let start = (q.offset as usize).min(data.len());
     let end = start
@@ -322,12 +604,10 @@ fn parse_hex(s: &str) -> Option<u64> {
 
 /// Disassembly of an open file: layout (format, architecture, entry, sections) and up
 /// to `count` instructions from the chosen place.
-pub async fn handle_disasm(Query(q): Query<DisasmQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_disasm(headers: HeaderMap, Query(q): Query<DisasmQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let layout = crate::disasm::Layout::of(&data);
     let arch = match q.arch.trim() {
@@ -401,12 +681,10 @@ pub struct TokenQuery {
 
 /// Archive contents (hydradragonextractor, as the engine uses it) and the archive
 /// heuristics (encrypted bait, RLO names, ...).
-pub async fn handle_archive(Query(q): Query<TokenQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_archive(headers: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let r = tokio::task::spawn_blocking(move || {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -443,14 +721,17 @@ pub struct ArchiveOpenBody {
 
 /// Extracts one archive entry and opens it as a new document.
 pub async fn handle_archive_open(
+    headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     Json(b): Json<ArchiveOpenBody>,
 ) -> Response {
-    let Some((parent, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+    let (parent, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let owner = match caller_owner(&headers, false) {
+        Ok(o) => o,
+        Err(resp) => return resp,
     };
     let entry = b.name.clone();
     let r = tokio::task::spawn_blocking(move || {
@@ -477,7 +758,7 @@ pub async fn handle_archive_open(
         .next()
         .unwrap_or(&b.name)
         .to_string();
-    open_doc(&app, name, format!("{parent} › {}", b.name), bytes, 0).await
+    open_doc_owned(&app, owner, name, format!("{parent} › {}", b.name), bytes, 0).await
 }
 
 #[derive(Deserialize)]
@@ -493,12 +774,10 @@ pub struct DecompileQuery {
 /// hydradragondecompiler (decompiler-lite): strings the code references by address,
 /// strings built on the stack and characteristic opcode patterns (API hashing, PEB
 /// walks, indirect syscalls).
-pub async fn handle_decompile(Query(q): Query<DecompileQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_decompile(headers: HeaderMap, Query(q): Query<DecompileQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let all = q.all;
     let min = if q.min == 0 { 5 } else { q.min.clamp(2, 64) };
@@ -632,15 +911,23 @@ pub struct UnpackBody {
 /// Optional `config` tunes the Unicorn run (time/instruction budget, stops, trace);
 /// missing fields keep the engine's defaults.
 pub async fn handle_unpack(
+    headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     Json(b): Json<UnpackBody>,
 ) -> Response {
-    let Some((name, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+    let (name, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
+    if let Ok(owner) = caller_owner(&headers, false) {
+        let pol = policy_for_owner(&owner);
+        if !pol.allow_unpack {
+            return err(
+                StatusCode::FORBIDDEN,
+                format!("unpack is not enabled for '{}' tier", pol.tier),
+            );
+        }
+    }
     if !data.starts_with(b"MZ") {
         return err(
             StatusCode::BAD_REQUEST,
@@ -844,16 +1131,24 @@ pub struct DevirtBody {
 /// their call sites. The rebuilt PE opens as a new document; the lifter's report
 /// (coverage, bailout reasons, patched sites) comes back with it as `devirt`.
 pub async fn handle_devirt(
+    headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     Json(b): Json<DevirtBody>,
 ) -> Response {
     // budget controls
-    let Some((name, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+    let (name, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
+    if let Ok(owner) = caller_owner(&headers, false) {
+        let pol = policy_for_owner(&owner);
+        if !pol.allow_devirt {
+            return err(
+                StatusCode::FORBIDDEN,
+                format!("devirt is not enabled for '{}' tier", pol.tier),
+            );
+        }
+    }
     if !data.starts_with(b"MZ") {
         return err(
             StatusCode::BAD_REQUEST,
@@ -967,12 +1262,10 @@ pub struct SearchQuery {
 
 /// Searches the open file for a byte pattern (`pattern`, hex), forward from `from` or
 /// backward with `back=true`. Returns the offset of the match.
-pub async fn handle_search(Query(q): Query<SearchQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_search(headers: HeaderMap, Query(q): Query<SearchQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let pat = match hex::decode(q.pattern.replace([' ', '-'], "")) {
         Ok(p) if !p.is_empty() && p.len() <= 4096 => p,
@@ -1038,12 +1331,10 @@ pub struct StringsQuery {
 /// of this file's type (every string of the files of that type with a human clean
 /// verdict, see `string_wl`; `file_type` names the type) are marked `"k": 1`, or left
 /// out with `unknown=1` (`hidden` counts them); `whitelist` is its status.
-pub async fn handle_strings(Query(q): Query<StringsQuery>) -> Response {
-    let Some((_, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_strings(headers: HeaderMap, Query(q): Query<StringsQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let min = q.min.clamp(3, 64);
     let filter = q.q.to_lowercase();
@@ -1194,12 +1485,14 @@ pub struct SaveBody {
 
 /// Writes a patched COPY to `alyzer_edited/` next to the server (never the original)
 /// and returns its path and SHA-256.
-pub async fn handle_save(State(app): State<Arc<AppState>>, Json(b): Json<SaveBody>) -> Response {
-    let Some((name, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_save(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<SaveBody>,
+) -> Response {
+    let (name, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let mut out = data.as_ref().clone();
     for (off, hx) in &b.patches {
@@ -1221,7 +1514,7 @@ pub async fn handle_save(State(app): State<Arc<AppState>>, Json(b): Json<SaveBod
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{}: {e}", dir.display()),
+            format!("could not create output directory: {e}"),
         );
     }
     let safe: String = name
@@ -1235,24 +1528,25 @@ pub async fn handle_save(State(app): State<Arc<AppState>>, Json(b): Json<SaveBod
         })
         .take(120)
         .collect();
-    let path = dir.join(format!("{}_{}.patched", &sha[..12], safe));
+    let file_name = format!("{}_{}.patched", &sha[..12], safe);
+    let path = dir.join(&file_name);
     if let Err(e) = std::fs::write(&path, &out) {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{}: {e}", path.display()),
+            format!("could not write patched file: {e}"),
         );
     }
     if b.open {
         return open_doc(
             &app,
             format!("{safe}.patched"),
-            path.display().to_string(),
+            format!("saved:{file_name}"),
             out,
             0,
         )
         .await;
     }
-    Json(serde_json::json!({ "ok": true, "path": path.display().to_string(), "sha256": sha, "size": out.len() })).into_response()
+    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": out.len() })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -1292,40 +1586,37 @@ fn export_name(name: &str, sha: &str) -> String {
 /// "Save copy": writes the open file as it is now - an Unicorn memory image, a member
 /// extracted from an archive, a decoded stream - to `alyzer_saved/` next to the
 /// server. Until now such files lived only in memory (only hex edits could be saved).
-pub async fn handle_export(Json(b): Json<TokenBody>) -> Response {
-    let Some((name, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_export(headers: HeaderMap, Json(b): Json<TokenBody>) -> Response {
+    let (name, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let sha = sha256_hex(&data);
     let dir = crate::config::app_dir().join("alyzer_saved");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{}: {e}", dir.display()),
+            format!("could not create export directory: {e}"),
         );
     }
-    let path = dir.join(export_name(&name, &sha));
+    let file_name = export_name(&name, &sha);
+    let path = dir.join(&file_name);
     if !path.exists() {
         if let Err(e) = std::fs::write(&path, data.as_slice()) {
             return err(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("{}: {e}", path.display()),
+                format!("could not write exported file: {e}"),
             );
         }
     }
-    Json(serde_json::json!({ "ok": true, "path": path.display().to_string(), "sha256": sha, "size": data.len() })).into_response()
+    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": data.len() })).into_response()
 }
 
 /// "Download": the open file as a browser download (same name as `handle_export`).
-pub async fn handle_download(Query(q): Query<TokenQuery>) -> Response {
-    let Some((name, data)) = doc(&q.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_download(headers: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    let (name, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let file = export_name(&name, &sha256_hex(&data));
     (
@@ -1347,12 +1638,14 @@ pub async fn handle_download(Query(q): Query<TokenQuery>) -> Response {
 /// verdict as a live scan: analyst TLSH / imphash signatures, the TLSH blacklist and
 /// the smart whitelist are applied too (the analyst ClamAV / HydraDragonSig / YARA
 /// signatures and signer rules are part of the engine scan itself).
-pub async fn handle_scan(State(app): State<Arc<AppState>>, Json(b): Json<TokenBody>) -> Response {
-    let Some((name, data)) = doc(&b.token) else {
-        return err(
-            StatusCode::NOT_FOUND,
-            "file is not open any more, open it again",
-        );
+pub async fn handle_scan(
+    headers: HeaderMap,
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<TokenBody>,
+) -> Response {
+    let (name, data) = match doc_owned(&headers, &b.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let eng = Arc::clone(&app.engine);
     let ti = Arc::clone(&app.threat_intel);
@@ -1433,13 +1726,314 @@ fn explain_json(
         .collect()
 }
 
-/// Currently open files (for the page's "recent" list).
-pub async fn handle_list() -> impl IntoResponse {
+/// Currently open files belonging ONLY to the caller (`X-API-Key` owner or local dashboard).
+pub async fn handle_list(headers: HeaderMap) -> Response {
+    let owner = match caller_owner(&headers, false) {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
     let g = docs().lock().unwrap();
     Json(serde_json::json!({
         "ok": true,
-        "open": g.iter().rev().map(|d| serde_json::json!({ "token": d.token, "name": d.name, "source": d.source, "size": d.data.len() })).collect::<Vec<_>>(),
+        "open": g
+            .iter()
+            .rev()
+            .filter(|d| d.owner == owner)
+            .map(|d| serde_json::json!({ "token": d.token, "name": d.name, "source": d.source, "size": d.data.len() }))
+            .collect::<Vec<_>>(),
     }))
+    .into_response()
+}
+
+// ---------------- Local admin API key management (`sample_api_keys.txt`) ----------------
+
+fn api_keys_path() -> std::path::PathBuf {
+    crate::config::app_dir().join("sample_api_keys.txt")
+}
+
+fn mask_key(k: &str) -> String {
+    if k.len() <= 10 {
+        return "****".to_string();
+    }
+    format!("{}…{}", &k[..6], &k[k.len() - 4..])
+}
+
+fn parse_api_key_entries(text: &str) -> Vec<(String, String)> {
+    // Returns (key, note) pairs preserving `# note` immediately above each key.
+    let mut out = Vec::new();
+    let mut pending_note = String::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            pending_note.clear();
+            continue;
+        }
+        if let Some(c) = t.strip_prefix('#') {
+            pending_note = c.trim().to_string();
+            continue;
+        }
+        if t.len() >= 16 {
+            out.push((t.to_string(), std::mem::take(&mut pending_note)));
+        } else {
+            pending_note.clear();
+        }
+    }
+    out
+}
+
+pub async fn handle_api_keys_list(headers: HeaderMap) -> Response {
+    if is_proxied(&headers) {
+        return err(StatusCode::FORBIDDEN, "local admin dashboard only");
+    }
+    let text = std::fs::read_to_string(api_keys_path()).unwrap_or_default();
+    let meta = load_api_key_meta();
+    let keys: Vec<serde_json::Value> = parse_api_key_entries(&text)
+        .into_iter()
+        .map(|(k, note)| {
+            let id = sha256_hex(k.as_bytes());
+            let pol = meta
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| ApiKeyPolicy::from_tier("pro", note.clone()));
+            serde_json::json!({
+                "id": id,
+                "masked": mask_key(&k),
+                "note": if pol.note.is_empty() { note } else { pol.note },
+                "len": k.len(),
+                "tier": pol.tier,
+                "uploads_per_min": pol.uploads_per_min,
+                "max_file_mb": pol.max_file_mb,
+                "allow_unpack": pol.allow_unpack,
+                "allow_devirt": pol.allow_devirt,
+                "enabled": pol.enabled,
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "ok": true, "keys": keys })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct CreateApiKeyBody {
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    tier: String,
+    #[serde(default)]
+    uploads_per_min: Option<usize>,
+    #[serde(default)]
+    max_file_mb: Option<u64>,
+    #[serde(default)]
+    allow_unpack: Option<bool>,
+    #[serde(default)]
+    allow_devirt: Option<bool>,
+}
+
+pub async fn handle_api_keys_create(
+    headers: HeaderMap,
+    Json(b): Json<CreateApiKeyBody>,
+) -> Response {
+    if is_proxied(&headers) {
+        return err(StatusCode::FORBIDDEN, "local admin dashboard only");
+    }
+    let clean_note: String = b
+        .note
+        .chars()
+        .filter(|c| *c != '\r' && *c != '\n')
+        .take(120)
+        .collect();
+    let clean_note = clean_note.trim().to_string();
+    let mut pol = ApiKeyPolicy::from_tier(
+        if b.tier.trim().is_empty() { "pro" } else { &b.tier },
+        clean_note.clone(),
+    );
+    if let Some(u) = b.uploads_per_min {
+        pol.uploads_per_min = u.clamp(1, 600);
+    }
+    if let Some(m) = b.max_file_mb {
+        pol.max_file_mb = m.clamp(1, MAX_UPLOAD_MB);
+    }
+    if let Some(v) = b.allow_unpack {
+        pol.allow_unpack = v;
+    }
+    if let Some(v) = b.allow_devirt {
+        pol.allow_devirt = v;
+    }
+
+    let key = format!("vk_{}", new_token());
+    let path = api_keys_path();
+    let mut existing = std::fs::read_to_string(&path).unwrap_or_default();
+    if !existing.is_empty() && !existing.ends_with('\n') {
+        existing.push('\n');
+    }
+    if !clean_note.is_empty() {
+        existing.push_str("# ");
+        existing.push_str(&clean_note);
+        existing.push('\n');
+    }
+    existing.push_str(&key);
+    existing.push('\n');
+    if let Err(e) = std::fs::write(&path, existing) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not save API key: {e}"),
+        );
+    }
+    let id = sha256_hex(key.as_bytes());
+    let mut meta = load_api_key_meta();
+    meta.insert(id.clone(), pol.clone());
+    if let Err(e) = save_api_key_meta(&meta) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not save API key policy: {e}"),
+        );
+    }
+    let masked = mask_key(&key);
+    Json(serde_json::json!({
+        "ok": true,
+        "key": key,
+        "id": id,
+        "masked": masked,
+        "note": clean_note,
+        "tier": pol.tier,
+        "uploads_per_min": pol.uploads_per_min,
+        "max_file_mb": pol.max_file_mb,
+        "allow_unpack": pol.allow_unpack,
+        "allow_devirt": pol.allow_devirt,
+        "enabled": pol.enabled,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateApiKeyBody {
+    id: String,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default)]
+    uploads_per_min: Option<usize>,
+    #[serde(default)]
+    max_file_mb: Option<u64>,
+    #[serde(default)]
+    allow_unpack: Option<bool>,
+    #[serde(default)]
+    allow_devirt: Option<bool>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+pub async fn handle_api_keys_update(
+    headers: HeaderMap,
+    Json(b): Json<UpdateApiKeyBody>,
+) -> Response {
+    if is_proxied(&headers) {
+        return err(StatusCode::FORBIDDEN, "local admin dashboard only");
+    }
+    let target = b.id.trim().to_ascii_lowercase();
+    if target.len() != 64 || !target.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return err(StatusCode::BAD_REQUEST, "invalid key id");
+    }
+    let text = std::fs::read_to_string(api_keys_path()).unwrap_or_default();
+    let Some((_, file_note)) = parse_api_key_entries(&text)
+        .into_iter()
+        .find(|(k, _)| sha256_hex(k.as_bytes()) == target)
+    else {
+        return err(StatusCode::NOT_FOUND, "API key not found");
+    };
+    let mut meta = load_api_key_meta();
+    let mut pol = meta
+        .get(&target)
+        .cloned()
+        .unwrap_or_else(|| ApiKeyPolicy::from_tier("pro", file_note));
+    if let Some(ref tier) = b.tier {
+        let keep_note = pol.note.clone();
+        let keep_enabled = pol.enabled;
+        pol = ApiKeyPolicy::from_tier(tier, keep_note);
+        pol.enabled = keep_enabled;
+    }
+    if let Some(u) = b.uploads_per_min {
+        pol.uploads_per_min = u.clamp(1, 600);
+    }
+    if let Some(m) = b.max_file_mb {
+        pol.max_file_mb = m.clamp(1, MAX_UPLOAD_MB);
+    }
+    if let Some(v) = b.allow_unpack {
+        pol.allow_unpack = v;
+    }
+    if let Some(v) = b.allow_devirt {
+        pol.allow_devirt = v;
+    }
+    if let Some(v) = b.enabled {
+        pol.enabled = v;
+    }
+    if let Some(ref n) = b.note {
+        pol.note = n
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\n')
+            .take(120)
+            .collect::<String>()
+            .trim()
+            .to_string();
+    }
+    meta.insert(target, pol.clone());
+    if let Err(e) = save_api_key_meta(&meta) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not update API key policy: {e}"),
+        );
+    }
+    Json(serde_json::json!({ "ok": true, "policy": pol })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct DeleteApiKeyBody {
+    id: String,
+}
+
+pub async fn handle_api_keys_delete(
+    headers: HeaderMap,
+    Json(b): Json<DeleteApiKeyBody>,
+) -> Response {
+    if is_proxied(&headers) {
+        return err(StatusCode::FORBIDDEN, "local admin dashboard only");
+    }
+    let target = b.id.trim().to_ascii_lowercase();
+    if target.len() != 64 || !target.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return err(StatusCode::BAD_REQUEST, "invalid key id");
+    }
+    let path = api_keys_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let entries = parse_api_key_entries(&text);
+    let mut removed = false;
+    let mut out = String::new();
+    for (k, note) in entries {
+        if !removed && sha256_hex(k.as_bytes()) == target {
+            removed = true;
+            continue;
+        }
+        if !note.is_empty() {
+            out.push_str("# ");
+            out.push_str(&note);
+            out.push('\n');
+        }
+        out.push_str(&k);
+        out.push('\n');
+    }
+    if !removed {
+        return err(StatusCode::NOT_FOUND, "API key not found");
+    }
+    if let Err(e) = std::fs::write(&path, out) {
+        return err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not update API keys: {e}"),
+        );
+    }
+    let mut meta = load_api_key_meta();
+    if meta.remove(&target).is_some() {
+        let _ = save_api_key_meta(&meta);
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 #[cfg(test)]
@@ -1449,6 +2043,7 @@ mod tests {
     fn d(token: &str, source: &str, data: &[u8]) -> Doc {
         Doc {
             token: token.into(),
+            owner: "local".into(),
             name: String::new(),
             source: source.into(),
             data: Arc::new(data.to_vec()),

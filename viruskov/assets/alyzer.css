@@ -1,0 +1,220 @@
+/* VIRUSKOV — VirusKovAlyzer page styles (matches vk.css obsidian theme) */
+
+.va-hero {
+  padding: 96px 0 28px;
+  border-bottom: 1px solid var(--border, #1e2430);
+  background: radial-gradient(circle at 80% 0%, rgba(255, 36, 56, 0.10), transparent 46%),
+              radial-gradient(circle at 12% 100%, rgba(14, 165, 233, 0.08), transparent 42%);
+}
+.va-pill {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #ff4f62;
+  border: 1px solid rgba(255, 36, 56, 0.35);
+  background: rgba(255, 36, 56, 0.08);
+  margin-bottom: 12px;
+}
+.va-title {
+  font-family: var(--font-display, 'Inter Tight', sans-serif);
+  font-size: clamp(1.7rem, 3vw, 2.3rem);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+}
+.va-sub {
+  color: var(--text-muted, #94a3b8);
+  max-width: 780px;
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.va-main {
+  padding: 24px 0 64px;
+}
+.va-card {
+  background: #0d1118;
+  border: 1px solid #1d2636;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+.va-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.va-input {
+  background: #070a10;
+  border: 1px solid #263144;
+  border-radius: 8px;
+  color: #f1f5f9;
+  padding: 8px 12px;
+  font-size: 0.86rem;
+  font-family: 'JetBrains Mono', monospace;
+}
+.va-input:focus {
+  outline: none;
+  border-color: #0ea5e9;
+}
+.va-select {
+  background: #070a10;
+  border: 1px solid #263144;
+  border-radius: 8px;
+  color: #f1f5f9;
+  padding: 8px 10px;
+  font-size: 0.84rem;
+}
+.va-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid #2a3448;
+  background: #141a26;
+  color: #f1f5f9;
+  transition: border-color 0.15s, background 0.15s;
+}
+.va-btn:hover {
+  border-color: #0ea5e9;
+  background: #1a2333;
+}
+.va-btn-primary {
+  background: rgba(255, 36, 56, 0.16);
+  border-color: #ff2438;
+  color: #fff;
+}
+.va-btn-primary:hover {
+  background: rgba(255, 36, 56, 0.28);
+}
+.va-btn-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: #10b981;
+  color: #d1fae5;
+}
+.va-btn-sm {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+.va-status {
+  font-size: 0.82rem;
+  color: #94a3b8;
+  margin-top: 8px;
+}
+.va-status.ok { color: #34d399; }
+.va-status.err { color: #fb7185; }
+.va-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid #1d2636;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+.va-tab {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.va-tab:hover {
+  color: #f1f5f9;
+  background: #131924;
+}
+.va-tab.is-active {
+  color: #fff;
+  background: rgba(255, 36, 56, 0.14);
+  border-color: rgba(255, 36, 56, 0.55);
+}
+.va-pre {
+  background: #070a10;
+  border: 1px solid #1d2636;
+  border-radius: 10px;
+  padding: 14px;
+  color: #e2e8f0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 540px;
+  white-space: pre;
+  tab-size: 2;
+}
+.va-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.va-kpi {
+  background: #090d14;
+  border: 1px solid #1d2636;
+  border-radius: 9px;
+  padding: 10px 12px;
+}
+.va-kpi-l {
+  font-size: 0.71rem;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.va-kpi-v {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.92rem;
+  color: #f1f5f9;
+  margin-top: 3px;
+  word-break: break-all;
+}
+.va-table-wrap {
+  overflow: auto;
+  max-height: 480px;
+  border: 1px solid #1d2636;
+  border-radius: 10px;
+}
+.va-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.81rem;
+}
+.va-table th {
+  position: sticky;
+  top: 0;
+  background: #0f1520;
+  color: #94a3b8;
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid #1d2636;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.va-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #141b27;
+  color: #e2e8f0;
+  vertical-align: top;
+}
+.va-table tr:hover td {
+  background: rgba(14, 165, 233, 0.05);
+}
+.va-note {
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  margin-bottom: 14px;
+}

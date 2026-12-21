@@ -347,6 +347,72 @@
       }).join('') : '<tr><td colspan="4" class="vc-muted">' + esc(tr('vc.empty_events')) + '</td></tr>') +
       '</tbody></table></div>';
 
+    // SOC Analytics view (computed client-side from existing telemetry + workspace, TR/EN aware)
+    var isEn = currentLang() === 'en';
+    var malBeh = behaviors.filter(function (b) { return b.verdict === 'malicious'; }).length;
+    var susBeh = behaviors.filter(function (b) { return b.verdict !== 'malicious'; }).length;
+    var evCounts = {};
+    events.forEach(function (e) {
+      var k = e.event_type || 'UNKNOWN';
+      evCounts[k] = (evCounts[k] || 0) + 1;
+    });
+    var procCounts = {};
+    behaviors.concat(events).concat(flows).forEach(function (x) {
+      var p = x.process_name;
+      if (p) procCounts[p] = (procCounts[p] || 0) + 1;
+    });
+    var topEvents = Object.keys(evCounts).sort(function (a, b) { return evCounts[b] - evCounts[a]; }).slice(0, 8);
+    var topProcs = Object.keys(procCounts).sort(function (a, b) { return procCounts[b] - procCounts[a]; }).slice(0, 8);
+    var maxEv = topEvents.length ? evCounts[topEvents[0]] : 1;
+    var maxPr = topProcs.length ? procCounts[topProcs[0]] : 1;
+    var totalSig = threats.length + malBeh + susBeh;
+
+    var barRows = function (keys, map, maxVal, color) {
+      if (!keys.length) return '<div class="vc-muted">' + (isEn ? 'No data' : 'Veri yok') + '</div>';
+      return keys.map(function (k) {
+        var v = map[k];
+        var pct = Math.max(4, Math.round((v / maxVal) * 100));
+        return '<div style="margin-bottom:8px">' +
+          '<div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:3px">' +
+          '<span class="vk-mono">' + esc(k) + '</span><span class="vk-mono vc-muted">' + v + '</span></div>' +
+          '<div style="height:6px;background:#111827;border-radius:99px;overflow:hidden">' +
+          '<div style="height:100%;width:' + pct + '%;background:' + color + ';border-radius:99px"></div></div></div>';
+      }).join('');
+    };
+
+    var socSummary =
+      '<div class="vc-kpis" style="margin-bottom:16px">' +
+      '<div class="vc-kpi"><div class="vc-kpi-label">' + (isEn ? 'Total Signals' : 'Toplam Sinyal') + '</div><div class="vc-kpi-val">' + totalSig + '</div></div>' +
+      '<div class="vc-kpi"><div class="vc-kpi-label">' + (isEn ? 'Malicious Behaviors' : 'Malicious Davranış') + '</div><div class="vc-kpi-val" style="color:var(--accent-red)">' + malBeh + '</div></div>' +
+      '<div class="vc-kpi"><div class="vc-kpi-label">' + (isEn ? 'Suspicious Behaviors' : 'Suspicious Davranış') + '</div><div class="vc-kpi-val" style="color:var(--accent-amber)">' + susBeh + '</div></div>' +
+      '<div class="vc-kpi"><div class="vc-kpi-label">' + (isEn ? 'Network Flows' : 'Ağ Akışı') + '</div><div class="vc-kpi-val" style="color:var(--accent-cyan)">' + flows.length + '</div></div>' +
+      '<div class="vc-kpi"><div class="vc-kpi-label">' + (isEn ? 'EDR Events' : 'EDR Olayı') + '</div><div class="vc-kpi-val">' + events.length + '</div></div>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-bottom:18px">' +
+      '<div class="vc-action-box"><h4>' + (isEn ? 'Top Event Types' : 'En Sık Olay Tipleri') + '</h4>' + barRows(topEvents, evCounts, maxEv, '#0ea5e9') + '</div>' +
+      '<div class="vc-action-box"><h4>' + (isEn ? 'Top Active Processes' : 'En Aktif Süreçler') + '</h4>' + barRows(topProcs, procCounts, maxPr, '#ff2438') + '</div>' +
+      '</div>' +
+      '<h3 style="margin-bottom:8px">' + (isEn ? 'High-Priority Threat Timeline' : 'Yüksek Öncelikli Tehdit Zaman Çizelgesi') + '</h3>' +
+      '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + (isEn ? 'Type' : 'Tür') + '</th><th>' + (isEn ? 'Process / File' : 'Süreç / Dosya') + '</th><th>' + (isEn ? 'Detection' : 'Tespit') + '</th><th>' + (isEn ? 'Action' : 'İşlem') + '</th></tr></thead><tbody>' +
+      (threats.length || behaviors.length ?
+        threats.slice(0, 15).map(function (t) {
+          var sha = t.sha256 || '';
+          return '<tr><td><span class="vc-tag vc-tag-red">FILE</span></td>' +
+            '<td class="vk-mono" style="word-break:break-all">' + esc(t.original_path || t.file_name || '—') + '</td>' +
+            '<td>' + esc(t.detection || '—') + '</td>' +
+            '<td>' + (sha ? '<a class="vc-btn vc-btn-sm" href="../file/index.html?sha256=' + esc(sha) + '">' + (isEn ? 'Report' : 'Rapor') + '</a>' : '—') + '</td></tr>';
+        }).join('') +
+        behaviors.slice(0, 15).map(function (b) {
+          var cls = b.verdict === 'malicious' ? 'vc-tag-red' : 'vc-tag-amber';
+          return '<tr><td><span class="vc-tag ' + cls + '">' + esc((b.verdict || 'beh').toUpperCase()) + '</span></td>' +
+            '<td class="vk-mono">' + esc(b.process_name || '—') + ' (' + esc(b.pid) + ')</td>' +
+            '<td>' + esc(b.threat_name || b.detection || '—') + '</td>' +
+            '<td>' + (b.pid > 4 ? '<button type="button" class="vc-btn vc-btn-danger vc-btn-sm" data-killpid="' + esc(b.pid) + '">' + (isEn ? 'Kill PID' : 'PID Sonlandır') + '</button>' : '—') + '</td></tr>';
+        }).join('')
+        : '<tr><td colspan="4" class="vc-muted">' + (isEn ? 'No threats or behavioral signals yet.' : 'Henüz tehdit veya davranış sinyali yok.') + '</td></tr>') +
+      '</tbody></table></div>';
+    if ($('vcTabSoc')) $('vcTabSoc').innerHTML = socSummary;
+
     $('vcTabCommands').innerHTML = '<div class="vc-table-wrap"><table class="vc-table"><thead><tr><th>' + esc(tr('vc.th_cmd')) + '</th><th>' + esc(tr('vc.th_params')) + '</th><th>' + esc(tr('vc.th_status')) + '</th><th>' + esc(tr('vc.th_output')) + '</th></tr></thead><tbody>' +
       (cmds.length ? cmds.map(function (c) {
         var cls = c.status === 'done' ? 'vc-tag-green' : c.status === 'failed' ? 'vc-tag-red' : 'vc-tag-amber';
@@ -558,6 +624,7 @@
       $('vcTabBehaviors').hidden = state.activeTab !== 'behaviors';
       $('vcTabFlows').hidden = state.activeTab !== 'flows';
       $('vcTabEvents').hidden = state.activeTab !== 'events';
+      if ($('vcTabSoc')) $('vcTabSoc').hidden = state.activeTab !== 'soc';
       $('vcTabCommands').hidden = state.activeTab !== 'commands';
     };
   });
