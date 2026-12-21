@@ -37,8 +37,8 @@ void emitViruskovAgentSysop(const char* szEventType, const std::string& sMessage
 		auto fn = s_fnEmit.load(std::memory_order_acquire);
 		if (!fn)
 		{
-			HMODULE hDll = ::GetModuleHandleW(L"owlyshield_ransom.dll");
-			if (!hDll)
+			HMODULE hDll = nullptr;
+			if (!::GetModuleHandleExW(0, L"owlyshield_ransom.dll", &hDll))
 				hDll = ::LoadLibraryW(L"owlyshield_ransom.dll");
 			if (!hDll)
 			{
@@ -56,7 +56,17 @@ void emitViruskovAgentSysop(const char* szEventType, const std::string& sMessage
 				fn = reinterpret_cast<EmitSysopFn>(
 					::GetProcAddress(hDll, "owlyshield_telemetry_emit_sysop"));
 				if (fn)
-					s_fnEmit.store(fn, std::memory_order_release);
+				{
+					// Pin the module so FreeLibrary() in other components cannot unload it
+					// while s_fnEmit caches this function pointer.
+					HMODULE hPinned = nullptr;
+					if (::GetModuleHandleExW(
+							GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+							reinterpret_cast<LPCWSTR>(fn), &hPinned))
+					{
+						s_fnEmit.store(fn, std::memory_order_release);
+					}
+				}
 			}
 		}
 		if (!fn)
