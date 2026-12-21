@@ -5942,11 +5942,17 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       <div id="fpMsg" class="error"></div>
       <div class="acts" style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px"><button class="ghost" id="fpCancel">Cancel</button><button class="primary" id="fpSave" disabled>Turn off</button></div></div>`;
     document.body.appendChild(m);
-    const close = () => m.remove();
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = () => {
+      document.removeEventListener("keydown", onKey);
+      m.remove();
+    };
     m.addEventListener("click", (e) => { if (e.target === m) close(); });
     $("fpCancel").onclick = close;
-    document.addEventListener("keydown", function onKey(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } });
-    const [d] = await Promise.all([api("/api/fp/detections/" + sha + (detail ? "?detail=" + encodeURIComponent(detail) : "")).catch(e => ({ error: e.message })), loadLists()]);
+    document.addEventListener("keydown", onKey);
+    const listsPromise = loadLists().catch(() => {});
+    const d = await api("/api/fp/detections/" + sha + (detail ? "?detail=" + encodeURIComponent(detail) : "")).catch(e => ({ error: e.message }));
+    if (!document.body.contains(m)) return;
     if (d.error) { $("fpDets").textContent = d.error; return; }
     const dets = d.detections || [];
     if (!dets.length) { $("fpDets").innerHTML = `<div class="hint">${esc(d.note || "No signature named in the engine result" + (d.detail ? ": " + d.detail : "."))}</div>`; return; }
@@ -5977,25 +5983,42 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const r = d.querySelector("input"); if (r.disabled || e.target === r) return; r.checked = true; fill();
     }));
     const first = m.querySelector('input[name="fpDet"]:not([disabled])'); if (first) { first.checked = true; fill(); }
+    listsPromise.then(() => { if (document.body.contains(m) && pick()) fill(); });
     $("fpFile").onchange = () => { $("fpNewFile").disabled = $("fpFile").value !== ""; if (!$("fpNewFile").disabled) $("fpNewFile").focus(); };
     $("fpSave").onclick = async () => {
       const x = pick(); if (!x) return;
       const file = $("fpFile").value || $("fpNewFile").value.trim();
       const reason = $("fpReason").value.trim();
+      const doReload = $("fpDoReload").checked;
       if (!file) { $("fpMsg").textContent = "Pick a list file or enter a new file name."; return; }
       if (reason.length < 3) { $("fpMsg").textContent = "Write the reason."; $("fpReason").focus(); return; }
       let analyst = ""; try { analyst = localStorage.getItem("multron_analyst") || ""; } catch (_) {}
       $("fpSave").disabled = true;
+      $("fpSave").textContent = "Saving…";
+      $("fpMsg").textContent = "";
       try {
         const r = await api("/api/fp/ignore", { kind: x.kind, name: x.name, file, reason, analyst, sha256: sha, file_name: name || "" });
         let note = `Saved to ${r.file}. ${r.note}`;
-        if ($("fpDoReload").checked) { await reloadEngine(); note += " Engine reload started."; }
-        close(); $("fpListMsg").textContent = note; loadLists();
+        if (doReload) note += " Engine reload starting…";
+        close();
+        const lm = $("fpListMsg"); if (lm) lm.textContent = note;
         let t = $("ctxToast");
         if (!t) { t = document.createElement("div"); t.id = "ctxToast"; document.body.appendChild(t); }
         t.textContent = note; t.hidden = false;
         clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 6000);
-      } catch (e) { $("fpMsg").textContent = e.message; $("fpSave").disabled = false; }
+        loadLists().catch(() => {});
+        if (doReload) {
+          reloadEngine().then(() => {
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Saved to ${r.file}. Engine reload started.`;
+          }).catch(e => {
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Saved to ${r.file}, reload failed: ${e.message}`;
+          });
+        }
+      } catch (e) {
+        $("fpMsg").textContent = e.message;
+        $("fpSave").disabled = false;
+        $("fpSave").textContent = "Turn off";
+      }
     };
   };
   loadLists();

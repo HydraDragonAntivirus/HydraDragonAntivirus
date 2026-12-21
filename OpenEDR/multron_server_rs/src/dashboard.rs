@@ -5372,16 +5372,28 @@ async fn handle_fp_ignore(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let req = crate::fp_ignore::AddRequest {
-        kind,
-        name: b.name.trim(),
-        file: &b.file,
-        reason: &b.reason,
-        analyst: &b.analyst,
-        sha256: &b.sha256,
-        file_name: &b.file_name,
-    };
-    match crate::fp_ignore::add(&rules, &req) {
+    let sig_name = b.name.trim().to_string();
+    let file = b.file.clone();
+    let reason = b.reason.clone();
+    let analyst = b.analyst.clone();
+    let sha256 = b.sha256.clone();
+    let file_name = b.file_name.clone();
+    let added = tokio::task::spawn_blocking(move || {
+        let req = crate::fp_ignore::AddRequest {
+            kind,
+            name: &sig_name,
+            file: &file,
+            reason: &reason,
+            analyst: &analyst,
+            sha256: &sha256,
+            file_name: &file_name,
+        };
+        crate::fp_ignore::add(&rules, &req)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    match added {
         Ok(path) => {
             info_event(
                 &app,
