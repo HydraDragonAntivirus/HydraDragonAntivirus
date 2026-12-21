@@ -551,6 +551,12 @@ fn open_tlsh_db(path: &std::path::Path) -> rusqlite::Result<rusqlite::Connection
 
 fn migrate_tlsh_jsonl(conn: &rusqlite::Connection, jsonl_path: &std::path::Path) {
     use rusqlite::OptionalExtension;
+    if !jsonl_path.is_file() {
+        return;
+    }
+    let existing_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tlsh_index", [], |r| r.get(0))
+        .unwrap_or(0);
     let already: Option<String> = conn
         .query_row(
             "SELECT value FROM meta WHERE key = 'migrated_jsonl'",
@@ -560,7 +566,7 @@ fn migrate_tlsh_jsonl(conn: &rusqlite::Connection, jsonl_path: &std::path::Path)
         .optional()
         .ok()
         .flatten();
-    if already.as_deref() == Some("1") || !jsonl_path.is_file() {
+    if already.as_deref() == Some("1") && existing_rows > 0 {
         return;
     }
     let Ok(f) = std::fs::File::open(jsonl_path) else {

@@ -468,18 +468,34 @@ impl ThreatIntelStore {
         let similarity_hash = crate::supervised_similarity::SimilarityStore::load_default();
         eprintln!("[startup] similarity_hash ready in {:.2}s", t_sim.elapsed().as_secs_f64());
 
-        Arc::new(Self {
+        let similarity = LazySimilarity::new();
+        let store = Arc::new(Self {
             hot,
             counts,
             writer,
             db,
             takeover_synced,
             reviews,
-            similarity: LazySimilarity::new(),
+            similarity,
             similarity_hash,
             stats_cache: Mutex::new(None),
             coverage_cache: Mutex::new(None),
-        })
+        });
+        // Warm LazySimilarity (tlsh_index.db) in the background at startup so the
+        // first wave of scan threads never stalls on its OnceLock inside
+        // `server:threat_intel`.
+        let warm_sim = Arc::clone(&store);
+        let _ = std::thread::Builder::new()
+            .name("tlsh-warm".into())
+            .spawn(move || {
+                let t = std::time::Instant::now();
+                let _ = warm_sim.similarity.get();
+                eprintln!(
+                    "[startup] tlsh_index warmed in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
+            });
+        store
     }
 
     /// Returns SHA-256 hex strings (lowercase) whose stored malicious/suspicious
