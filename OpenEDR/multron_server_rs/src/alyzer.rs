@@ -205,9 +205,11 @@ fn check_upload_rate(owner: &str, limit: usize) -> bool {
     true
 }
 
-/// The open file of a token, strictly checking that `owner` matches the document owner.
+/// The open file of a token, strictly checking ownership.
+/// Self-uploaded anonymous docs (`owner == "token:<token>"`) are accessible solely
+/// by possessing that exact 256-bit CSPRNG token. Paid API-key docs and local
+/// dashboard docs strictly enforce matching `owner`.
 fn doc_owned(headers: &HeaderMap, token: &str) -> Result<(String, Arc<Vec<u8>>), Response> {
-    let owner = caller_owner(headers, false)?;
     let mut g = docs().lock().unwrap();
     let Some(i) = g.iter().position(|d| d.token == token) else {
         return Err(err(
@@ -215,8 +217,12 @@ fn doc_owned(headers: &HeaderMap, token: &str) -> Result<(String, Arc<Vec<u8>>),
             "file is not open any more, open it again",
         ));
     };
-    if g[i].owner != owner {
-        return Err(err(StatusCode::FORBIDDEN, "access denied for this file"));
+    let is_self_token = g[i].owner == format!("token:{}", g[i].token);
+    if !is_self_token {
+        let owner = caller_owner(headers, false)?;
+        if g[i].owner != owner {
+            return Err(err(StatusCode::FORBIDDEN, "access denied for this file"));
+        }
     }
     let d = g.remove(i).unwrap();
     let out = (d.name.clone(), Arc::clone(&d.data));
@@ -290,20 +296,48 @@ pub struct UploadQuery {
 }
 
 /// Uploads the caller's OWN file bytes directly into memory (never reads server paths
-/// or other users' kept files) and returns a 256-bit unguessable session token bound
-/// strictly to the caller's `X-API-Key` owner.
+/// or other users' kept files) and returns a 256-bit unguessable session token.
+/// Currently free for self-uploaded files (no X-API-Key required); if an X-API-Key
+/// IS provided, it is validated strictly and its tier limits apply.
 pub async fn handle_upload(
     headers: HeaderMap,
     State(app): State<Arc<AppState>>,
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Response {
-    let owner = match caller_owner(&headers, true) {
-        Ok(o) => o,
-        Err(resp) => return resp,
+    let has_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    let (owner, rate_key, policy) = if has_key {
+        let o = match caller_owner(&headers, true) {
+            Ok(o) => o,
+            Err(resp) => return resp,
+        };
+        let p = policy_for_owner(&o);
+        (o.clone(), o, p)
+    } else {
+        let ip = headers
+            .get("cf-connecting-ip")
+            .or_else(|| headers.get("x-forwarded-for"))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("anon");
+        let self_owner = format!("__self_token__");
+        let free_self = ApiKeyPolicy {
+            tier: "free-self".into(),
+            uploads_per_min: 10,
+            max_file_mb: MAX_UPLOAD_MB,
+            allow_unpack: true,
+            allow_devirt: true,
+            enabled: true,
+            note: String::new(),
+        };
+        (self_owner, format!("ip:{ip}"), free_self)
     };
-    let policy = policy_for_owner(&owner);
-    if !check_upload_rate(&owner, policy.uploads_per_min) {
+    if !check_upload_rate(&rate_key, policy.uploads_per_min) {
         return err(
             StatusCode::TOO_MANY_REQUESTS,
             format!(
@@ -504,13 +538,18 @@ async fn open_doc_owned(
     let t = std::time::Instant::now();
     let sha = report.hashes.sha256.to_ascii_lowercase();
     let token = new_token();
+    let doc_owner = if owner == "__self_token__" {
+        format!("token:{token}")
+    } else {
+        owner.clone()
+    };
     {
         let mut g = docs().lock().unwrap();
         add_doc(
             &mut g,
             Doc {
                 token: token.clone(),
-                owner: owner.clone(),
+                owner: doc_owner,
                 name: name.clone(),
                 source: source.clone(),
                 data: Arc::clone(&data),
@@ -919,13 +958,19 @@ pub async fn handle_unpack(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Ok(owner) = caller_owner(&headers, false) {
-        let pol = policy_for_owner(&owner);
-        if !pol.allow_unpack {
-            return err(
-                StatusCode::FORBIDDEN,
-                format!("unpack is not enabled for '{}' tier", pol.tier),
-            );
+    let has_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_key {
+        if let Ok(owner) = caller_owner(&headers, true) {
+            let pol = policy_for_owner(&owner);
+            if !pol.allow_unpack {
+                return err(
+                    StatusCode::FORBIDDEN,
+                    format!("unpack is not enabled for '{}' tier", pol.tier),
+                );
+            }
         }
     }
     if !data.starts_with(b"MZ") {
@@ -1140,13 +1185,19 @@ pub async fn handle_devirt(
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Ok(owner) = caller_owner(&headers, false) {
-        let pol = policy_for_owner(&owner);
-        if !pol.allow_devirt {
-            return err(
-                StatusCode::FORBIDDEN,
-                format!("devirt is not enabled for '{}' tier", pol.tier),
-            );
+    let has_key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    if has_key {
+        if let Ok(owner) = caller_owner(&headers, true) {
+            let pol = policy_for_owner(&owner);
+            if !pol.allow_devirt {
+                return err(
+                    StatusCode::FORBIDDEN,
+                    format!("devirt is not enabled for '{}' tier", pol.tier),
+                );
+            }
         }
     }
     if !data.starts_with(b"MZ") {

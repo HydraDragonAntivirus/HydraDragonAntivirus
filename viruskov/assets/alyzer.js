@@ -18,8 +18,8 @@
       sub: 'Yalnızca kendi seçtiğin dosyayı tarayıcının belleğinde inceler (hex/ASCII, strings, arama, entropi, SHA-256). Dosya sunucuya gönderilmez; başka hiç kimsenin dosyası veya PDF\'i burada açılamaz.',
       btn_pick: 'Kendi Dosyanı Seç',
       btn_upload: 'Buluta Yükle & Motor Analizi',
-      key_ph: 'X-API-Key (bulut analizi için)',
-      status_need_key: 'Bulut analizi için geçerli bir X-API-Key gir.',
+      key_ph: 'X-API-Key (isteğe bağlı — yüksek limit)',
+      status_need_key: 'Geçersiz veya devre dışı API anahtarı.',
       btn_clear: 'Temizle',
       status_ready: 'Dosya seçilmedi — önce kendi dosyanı seç.',
       status_loaded: 'Belleğe yüklendi: {name} ({size}). Motor sekmeleri için Buluta Yükle butonuna bas.',
@@ -73,8 +73,8 @@
       sub: 'Inspects only the file you select inside your browser memory (hex/ASCII, strings, search, entropy, SHA-256). Nothing is uploaded; no one else\'s file or PDF can ever be opened here.',
       btn_pick: 'Choose Your File',
       btn_upload: 'Upload to Cloud & Analyze',
-      key_ph: 'X-API-Key (for cloud analysis)',
-      status_need_key: 'Enter a valid X-API-Key for cloud analysis.',
+      key_ph: 'X-API-Key (optional — higher limits)',
+      status_need_key: 'Invalid or disabled API key.',
       btn_clear: 'Clear',
       status_ready: 'No file selected — choose your own file first.',
       status_loaded: 'Loaded in memory: {name} ({size}). Click Upload to Cloud for engine tabs.',
@@ -337,6 +337,9 @@
       return res.text().then(function (txt) {
         var data;
         try { data = JSON.parse(txt); } catch (_) { data = { raw: txt }; }
+        if (res.status === 401 || res.status === 403) {
+          throw new Error((data && (data.error || data.message)) || t('status_need_key'));
+        }
         if (!res.ok) throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
         return data;
       });
@@ -433,11 +436,8 @@
     $('vaFileInput').onchange = function () { loadFile(this.files && this.files[0]); this.value = ''; };
     $('vaUploadBtn').onclick = function () {
       if (!state.bytes) return;
-      if (!getApiKey()) {
-        setStatus(t('status_need_key'), 'err');
-        return;
-      }
-      try { localStorage.setItem(KEY_STORE, getApiKey()); } catch (_) {}
+      var k = getApiKey();
+      if (k) { try { localStorage.setItem(KEY_STORE, k); } catch (_) {} }
       $('vaUploadBtn').disabled = true;
       setStatus(t('status_uploading'), '');
       cloudFetch('/api/alyzer/upload?name=' + encodeURIComponent(state.name), {

@@ -111,6 +111,13 @@
           '<a class="vk-btn vk-btn-ghost" target="_blank" rel="noopener" href="https://www.virustotal.com/gui/file/' + sha + '">' + esc(t().vt) + ' &#8599;</a></p></div>';
         return;
       }
+      if (o.r.status === 401 || o.r.status === 403) {
+        var badKeyMsg = (document.documentElement.lang === 'en')
+          ? 'Invalid or unauthorized API key.'
+          : 'Geçersiz veya yetkisiz API anahtarı.';
+        root.innerHTML = '<div class="p-error">' + esc((o.d && o.d.error) || badKeyMsg) + '</div>';
+        return;
+      }
       if (o.r.status === 429) { root.innerHTML = '<div class="p-error">' + esc(t().rate) + '</div>'; return; }
       if (!o.r.ok) { root.innerHTML = '<div class="p-error">' + esc(t().neterr) + '</div>'; return; }
       state.data = o.d;
@@ -345,8 +352,23 @@
     var sk = document.getElementById('strKey'), su = document.getElementById('strUnlock');
     if (sk) { try { sk.value = localStorage.getItem(KEY_STORE) || ''; } catch (_) {} }
     if (su) su.onclick = function () {
-      try { localStorage.setItem(KEY_STORE, sk.value.trim()); } catch (_) {}
+      var val = sk.value.trim();
+      try { localStorage.setItem(KEY_STORE, val); } catch (_) {}
       load(state.sha);
+      if (val && val.length < 16) {
+        var warn = (document.documentElement.lang === 'en')
+          ? 'Invalid API key (must be at least 16 characters).'
+          : 'Geçersiz API anahtarı (en az 16 karakter olmalı).';
+        var el = document.getElementById('strKeyErr');
+        if (!el) {
+          el = document.createElement('div');
+          el.id = 'strKeyErr';
+          el.className = 'p-error';
+          el.style.marginTop = '8px';
+          su.parentNode.appendChild(el);
+        }
+        el.textContent = warn;
+      }
     };
     var key = document.getElementById('sampleKey');
     var dl = document.getElementById('sampleDl');
@@ -357,6 +379,10 @@
       var note = document.getElementById('sampleNote');
       dl.disabled = true;
       fetch(API + '/sample/' + state.sha, { headers: { 'X-API-Key': k } }).then(function (r) {
+        if (r.status === 401 || r.status === 403) {
+          var em = (document.documentElement.lang === 'en') ? 'Invalid or unauthorized API key.' : 'Geçersiz veya yetkisiz API anahtarı.';
+          return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || em); });
+        }
         if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { throw new Error(d.error || r.status); });
         return r.blob();
       }).then(function (blob) {
