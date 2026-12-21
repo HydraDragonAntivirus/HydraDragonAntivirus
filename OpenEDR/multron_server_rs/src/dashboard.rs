@@ -590,6 +590,7 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             get(handle_signatures_list).post(handle_signature_save),
         )
         .route("/api/signatures/schema", get(handle_signatures_schema))
+        .route("/api/signatures/inspect", get(handle_signature_inspect))
         .route("/api/signatures/delete", post(handle_signature_delete))
         .route(
             "/api/imphash-signatures",
@@ -5522,6 +5523,36 @@ struct SigMatchesQuery {
     engine: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct SigInspectQuery {
+    name: String,
+}
+
+async fn handle_signature_inspect(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<SigInspectQuery>,
+) -> Response {
+    let rules = match fp_rules_dir(&app) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let name = q.name;
+    let res = tokio::task::spawn_blocking(move || crate::sig_inspect::inspect(&rules, &name)).await;
+    match res {
+        Ok(Ok(info)) => Json(serde_json::json!({ "ok": true, "signature": info })).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn handle_fp_signature_matches(

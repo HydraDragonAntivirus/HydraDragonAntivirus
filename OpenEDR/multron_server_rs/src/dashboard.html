@@ -969,9 +969,16 @@
       <div id="tsMsg" class="hint" style="margin:0 0 8px"></div>
       <div class="table-wrap" style="max-height:420px;overflow:auto;margin-bottom:14px">
         <table>
-          <thead><tr><th style="width:32px"></th><th>Signature</th><th>Engine</th><th style="width:70px">Total</th><th style="width:80px">Malicious</th><th style="width:85px">Suspicious</th><th style="width:160px">Action</th></tr></thead>
+          <thead><tr><th style="width:32px"></th><th>Signature</th><th>Engine</th><th style="width:70px">Total</th><th style="width:80px">Malicious</th><th style="width:85px">Suspicious</th><th style="width:225px">Action</th></tr></thead>
           <tbody id="tsRows"><tr><td colspan="7" class="hint">Click Refresh to load top signatures.</td></tr></tbody>
         </table>
+      </div>
+      <div id="tsInspectBox" hidden style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
+          <h3 id="tsInspectTitle" style="margin:0;font-size:13.5px;word-break:break-all">Signature Inspector</h3>
+          <button class="ghost" id="tsInspectClose" style="width:auto;padding:3px 10px;font-size:11.5px">Close</button>
+        </div>
+        <div id="tsInspectBody" style="font-size:12.5px"></div>
       </div>
       <div id="tsMatchesBox" hidden>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -3036,6 +3043,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         <td style="font-family:Consolas,monospace;color:var(--red)">${s.malicious}</td>
         <td style="font-family:Consolas,monospace;color:var(--amber)">${s.suspicious}</td>
         <td style="white-space:nowrap">
+          <button class="ghost" data-ts-inspect="${i}" style="padding:3px 8px;font-size:11.5px">Inspect</button>
           <button class="ghost" data-ts-view="${i}" style="padding:3px 8px;font-size:11.5px">Matches</button>
           <button class="ghost" data-ts-off="${i}" style="color:var(--red);padding:3px 8px;font-size:11.5px">Turn off</button>
         </td>
@@ -3046,6 +3054,49 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       rows.innerHTML = `<tr><td colspan="7" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
     }
   };
+  async function tsInspectSig(s) {
+    const box = $("tsInspectBox"), title = $("tsInspectTitle"), body = $("tsInspectBody");
+    if (!box || !body) return;
+    box.hidden = false;
+    title.textContent = `Inspect: ${s.name}`;
+    body.innerHTML = '<div class="hint">Searching loaded ClamAV database files…</div>';
+    try {
+      const url = `/api/signatures/inspect?name=${encodeURIComponent(s.name)}`;
+      const d = await (await fetch(url, { cache: "no-store" })).json();
+      if (!d.ok) throw new Error(d.error || "not found");
+      const sig = d.signature;
+      let html = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+        <span style="padding:2px 8px;border-radius:4px;background:var(--panel);border:1px solid var(--border);font-family:Consolas,monospace;font-size:11px">.${haEsc(sig.format)}</span>
+        <span style="font-size:11.5px;color:var(--muted)">${haEsc(sig.source)}:${sig.line}</span>
+      </div>`;
+      html += `<div style="margin-bottom:8px"><b>Summary:</b> ${haEsc(sig.summary)}</div>`;
+      if (sig.target) html += `<div style="margin-bottom:4px"><b>Target:</b> <code>${haEsc(sig.target)}</code></div>`;
+      if (sig.offset) html += `<div style="margin-bottom:4px"><b>Offset:</b> <code>${haEsc(sig.offset)}</code></div>`;
+      if (sig.hash_info) html += `<div style="margin-bottom:4px"><b>Hash:</b> <code>${haEsc(sig.hash_info)}</code></div>`;
+      if (sig.logic) html += `<div style="margin-bottom:4px"><b>Logic:</b> <code>${haEsc(sig.logic)}</code></div>`;
+      if (sig.conditions && sig.conditions.length) {
+        html += `<div style="margin:6px 0"><b>Conditions:</b><ul style="margin:4px 0 0 18px;padding:0">` +
+          sig.conditions.map(c => `<li>${haEsc(c)}</li>`).join("") + `</ul></div>`;
+      }
+      if (sig.subsigs && sig.subsigs.length) {
+        html += `<div style="margin-top:8px"><b>Decoded Patterns (${sig.subsigs.length}):</b></div>`;
+        for (const sub of sig.subsigs) {
+          html += `<div style="background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:6px">`;
+          html += `<div style="font-weight:600;margin-bottom:4px">S${sub.index} <span style="font-weight:400;color:var(--muted)">(${haEsc(sub.kind)}${sub.offset_desc ? ` · ${haEsc(sub.offset_desc)}` : ""})</span></div>`;
+          if (sub.hex_pretty) html += `<div style="font-family:Consolas,monospace;font-size:11.5px;word-break:break-all;color:var(--accent)"><b>HEX:</b> ${haEsc(sub.hex_pretty)}</div>`;
+          if (sub.ascii) html += `<div style="font-family:Consolas,monospace;font-size:11.5px;word-break:break-all;margin-top:3px"><b>ASCII:</b> ${haEsc(sub.ascii)}</div>`;
+          if (sub.strings && sub.strings.length) html += `<div style="font-size:11.5px;margin-top:3px"><b>Strings:</b> ${sub.strings.map(x => `<code>${haEsc(x)}</code>`).join(" · ")}</div>`;
+          if (sub.notes && sub.notes.length) html += `<div style="font-size:11px;color:var(--muted);margin-top:3px">${haEsc(sub.notes.join(" · "))}</div>`;
+          if (!sub.hex_pretty) html += `<div style="font-family:Consolas,monospace;font-size:11.5px;word-break:break-all">${haEsc(sub.raw)}</div>`;
+          html += `</div>`;
+        }
+      }
+      html += `<details style="margin-top:10px"><summary style="cursor:pointer;font-size:11.5px;color:var(--muted)">Raw signature</summary><pre style="margin:6px 0 0;padding:8px;background:var(--panel);border:1px solid var(--border);border-radius:6px;white-space:pre-wrap;word-break:break-all;font-size:11px">${haEsc(sig.raw)}</pre></details>`;
+      body.innerHTML = html;
+    } catch (e) {
+      body.innerHTML = `<div style="color:var(--red)">${haEsc(e.message)}</div>`;
+    }
+  }
   async function tsShowMatches(s) {
     const box = $("tsMatchesBox"), title = $("tsMatchesTitle"), mrows = $("tsMatchRows");
     box.hidden = false;
@@ -3120,10 +3171,13 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     document.querySelectorAll("#tsRows input.ts-chk:checked").forEach(c => { const it = tsItems[Number(c.dataset.i)]; if (it) sel.push(it); });
     tsTurnOffList(sel);
   };
+  if ($("tsInspectClose")) $("tsInspectClose").onclick = () => { $("tsInspectBox").hidden = true; };
   if ($("tsMatchesClose")) $("tsMatchesClose").onclick = () => { $("tsMatchesBox").hidden = true; };
   if ($("tsRows")) {
     $("tsRows").onchange = (e) => { if (e.target.classList.contains("ts-chk")) tsUpdateBtn(); };
     $("tsRows").onclick = (e) => {
+      const ins = e.target.closest("[data-ts-inspect]");
+      if (ins) { e.preventDefault(); const s = tsItems[Number(ins.dataset.tsInspect)]; if (s) tsInspectSig(s); return; }
       const v = e.target.closest("[data-ts-view]");
       if (v) { e.preventDefault(); const s = tsItems[Number(v.dataset.tsView)]; if (s) tsShowMatches(s); return; }
       const o = e.target.closest("[data-ts-off]");

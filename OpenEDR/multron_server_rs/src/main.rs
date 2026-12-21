@@ -46,6 +46,7 @@ mod sample_zip;
 mod scan_server;
 mod scan_timing;
 mod scheduler;
+mod sig_inspect;
 mod similarity;
 mod sslbl;
 mod stamp;
