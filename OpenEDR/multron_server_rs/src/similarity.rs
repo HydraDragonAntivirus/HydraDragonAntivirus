@@ -457,6 +457,9 @@ pub struct SimilarityIndex {
     /// reference details are cached, not the full report): rescans of the same file
     /// skip the TLSH scan and structure guard entirely.
     smart_wl_cache: RwLock<HashMap<String, Option<(String, u32, String)>>>,
+    /// Parsed `Structure` cache for analyst-clean reference reports so repeated scans
+    /// never re-read and re-parse the same JSON report from disk.
+    clean_struct_cache: RwLock<HashMap<String, Option<std::sync::Arc<Structure>>>>,
     /// Fingerprint of the last loaded corpus file so an engine reload with an unchanged
     /// corpus keeps the cached smart-whitelist decisions.
     corpus_fp: Mutex<Option<u64>>,
@@ -942,6 +945,25 @@ impl SimilarityIndex {
     /// files count as analyst-clean references.
     pub fn clear_smart_wl_cache(&self) {
         self.smart_wl_cache.write().unwrap().clear();
+        self.clean_struct_cache.write().unwrap().clear();
+    }
+
+    fn cached_clean_structure(&self, sha: &str, loaded: &mut usize) -> Option<std::sync::Arc<Structure>> {
+        if let Some(hit) = self.clean_struct_cache.read().unwrap().get(sha) {
+            return hit.clone();
+        }
+        *loaded += 1;
+        let parsed = crate::reports::load(sha)
+            .as_ref()
+            .and_then(Structure::from_report)
+            .map(std::sync::Arc::new);
+        const MAX_CLEAN_STRUCTS: usize = 50_000;
+        let mut c = self.clean_struct_cache.write().unwrap();
+        if c.len() >= MAX_CLEAN_STRUCTS {
+            c.clear();
+        }
+        c.insert(sha.to_string(), parsed.clone());
+        parsed
     }
 
     fn remember_smart_wl(&self, sha: String, decision: Option<(String, u32, String)>) {
@@ -1124,16 +1146,14 @@ pub fn smart_whitelist(
     let mut refs: Vec<(u32, String, std::sync::Arc<Structure>, &'static str)> = Vec::new();
     let t = std::time::Instant::now();
     trace.indexed = index.files.read().unwrap().all.len();
-    let clean = index.clean_references(tlsh, is_analyst_clean);
+    let mut clean = index.clean_references(tlsh, is_analyst_clean);
+    clean.sort_by_key(|r| r.1);
+    clean.truncate(16);
     trace.index_scan = t.elapsed();
     let t = std::time::Instant::now();
     for (sha, d) in clean {
-        trace.reports_loaded += 1;
-        if let Some(st) = crate::reports::load(&sha)
-            .as_ref()
-            .and_then(Structure::from_report)
-        {
-            refs.push((d, sha, std::sync::Arc::new(st), "analyst-verified clean"));
+        if let Some(st) = index.cached_clean_structure(&sha, &mut trace.reports_loaded) {
+            refs.push((d, sha, st, "analyst-verified clean"));
         }
     }
     trace.report_load = t.elapsed();
