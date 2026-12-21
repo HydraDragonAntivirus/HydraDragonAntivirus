@@ -618,6 +618,7 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/fp/detections/:sha256", get(handle_fp_detections))
         .route("/api/fp/lists", get(handle_fp_lists))
         .route("/api/fp/ignore", post(handle_fp_ignore))
+        .route("/api/fp/rescan", post(handle_fp_rescan))
         .route("/api/fp/unignore", post(handle_fp_unignore))
         .route("/api/sources", get(handle_sources))
         .route("/api/sources/files", get(handle_source_files))
@@ -5408,6 +5409,53 @@ async fn handle_fp_ignore(
             Json(serde_json::json!({"ok": true, "file": path.display().to_string(), "note": kind.note()})).into_response()
         }
         Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FpRescanBody {
+    names: Vec<String>,
+}
+
+/// Starts a background rescan of every malicious/suspicious file whose stored
+/// detections match any of `names` (used automatically after turning off FP sigs).
+async fn handle_fp_rescan(
+    State(app): State<Arc<AppState>>,
+    Json(b): Json<FpRescanBody>,
+) -> Response {
+    let names: Vec<String> = b
+        .names
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "names must not be empty"})),
+        )
+            .into_response();
+    }
+    let ti = Arc::clone(&app.threat_intel);
+    let srv = Arc::clone(&app.scan_server);
+    let label = format!("fp_ignore ({} sig)", names.len());
+    let res = tokio::task::spawn_blocking(move || {
+        let shas = ti.shas_matching_detections(&names);
+        if shas.is_empty() {
+            return Ok(0usize);
+        }
+        crate::rescan::start_bulk_shas(&srv, shas, label, "fp_ignore")
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    match res {
+        Ok(queued) => Json(serde_json::json!({ "ok": true, "queued": queued })).into_response(),
+        Err(e) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
     }
 }
 

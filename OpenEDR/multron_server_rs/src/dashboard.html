@@ -2104,18 +2104,33 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     if (r.running || rsWasRunning || (r.run || 0) !== rsLastRun) rsLoadLog();
     rsWasRunning = !!r.running; rsLastRun = r.run || 0;
   }
+  let rsLoadSeq = 0;
+  let rsLoadCtrl = null;
   async function rsLoadLog() {
+    const seq = ++rsLoadSeq;
+    if (rsLoadCtrl) rsLoadCtrl.abort();
+    rsLoadCtrl = new AbortController();
     try {
-      const res = await fetch("/api/rescan/log", { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/rescan/log", { cache: "no-store", signal: rsLoadCtrl.signal });
+      if (seq !== rsLoadSeq) return;
+      if (!res.ok) {
+        if (!rsLog.length)
+          $("rsRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load rescan log (HTTP ${res.status}).</td></tr>`;
+        return;
+      }
       const d = await res.json();
+      if (seq !== rsLoadSeq) return;
       rsLog = d.log || [];
       const runs = [...new Set(rsLog.map(e => e.run))].sort((a, b) => b - a);
       const cur = $("rsRunF").value;
       $("rsRunF").innerHTML = `<option value="">All runs</option>` + runs.map(n => `<option value="${n}">${n ? "Bulk run #" + n : "Single rescans"}</option>`).join("");
       if ([...$("rsRunF").options].some(o => o.value === cur)) $("rsRunF").value = cur;
       rsRender();
-    } catch (_) {}
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (seq === rsLoadSeq && !rsLog.length)
+        $("rsRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load rescan log: ${rsEsc(e?.message || e)}</td></tr>`;
+    }
   }
   function rsRender() {
     const q = $("rsSearch").value.trim().toLowerCase(), show = $("rsShow").value, nv = $("rsNewF").value, run = $("rsRunF").value;
@@ -3113,8 +3128,10 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     const ef = $("haRecentEngine").value, sf = $("haRecentSource").value;
     const types = {};
     haRecentList.forEach(r => { if (r.classification) types[r.classification.category] = (types[r.classification.category] || 0) + 1; });
-    $("haRecentType").innerHTML = `<option value="">Type: any</option>` + Object.keys(types).sort((a, b) => types[b] - types[a])
-      .map(t => `<option value="${haEsc(t)}" ${t === ty ? "selected" : ""}>${haEsc(t)} (${types[t]})</option>`).join("");
+    const typeKeys = Object.keys(types).sort((a, b) => types[b] - types[a]);
+    if (ty && !typeKeys.includes(ty)) typeKeys.unshift(ty);
+    $("haRecentType").innerHTML = `<option value="">Type: any</option>` + typeKeys
+      .map(t => `<option value="${haEsc(t)}" ${t === ty ? "selected" : ""}>${haEsc(t)}${types[t] != null ? ` (${types[t]})` : ""}</option>`).join("");
     const rows = haRecentList.map((r, i) => [r, i]).filter(([r]) => (!f || r.verdict === f) && (!ty || r.classification?.category === ty) &&
       (!ef || (r.current_verdict || "unknown") === ef) && (!sf || r.source === sf) && (!q || haText(r).toLowerCase().includes(q)));
     $("haRecentRows").innerHTML = rows.length ? rows.map(([r, i]) => `<tr data-sha="${r.sha256}" data-name="${haEsc(r.file_name || "")}">
@@ -3135,16 +3152,28 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   let haRecentTimer = null;
   HA_RECENT_CTL.forEach(id => $(id).addEventListener("input", () => { clearTimeout(haRecentTimer); haRecentTimer = setTimeout(() => haLoad(), 400); }));
 
+  let haLoadSeq = 0;
+  let haLoadCtrl = null;
   const haLoad = async () => {
     if ($("haDlg").open) return;
+    const seq = ++haLoadSeq;
+    if (haLoadCtrl) haLoadCtrl.abort();
+    haLoadCtrl = new AbortController();
+    const signal = haLoadCtrl.signal;
     try {
       const qs = new URLSearchParams();
       if ($("haAll").checked) qs.set("all", "1");
       [["recent_q", "haRecentSearch"], ["recent_verdict", "haRecentF"], ["recent_type", "haRecentType"], ["recent_engine", "haRecentEngine"], ["recent_source", "haRecentSource"]]
         .forEach(([k, id]) => { const val = $(id).value.trim(); if (val) qs.set(k, val); });
-      const res = await fetch("/api/reviews" + (qs.toString() ? "?" + qs : ""), { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/reviews" + (qs.toString() ? "?" + qs : ""), { cache: "no-store", signal });
+      if (seq !== haLoadSeq) return;
+      if (!res.ok) {
+        if (!haRecentList.length)
+          $("haRecentRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load verdicts (HTTP ${res.status}).</td></tr>`;
+        return;
+      }
       const d = await res.json();
+      if (seq !== haLoadSeq) return;
       const st = d.stats || {};
       $("haStats").innerHTML =
         `<span>Waiting: <b>${st.pending ?? 0}</b></span>` +
@@ -3172,7 +3201,11 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       $("haQCount").textContent = st.pending ? `(${st.pending})` : "";
       haRender();
       haRenderRecent();
-    } catch (_) {}
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (seq === haLoadSeq && !haRecentList.length)
+        $("haRecentRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load verdicts: ${haEsc(e?.message || e)}</td></tr>`;
+    }
   };
   window.haLoad = haLoad;
   window.haRequeue = async (verdict, withRemoved) => {
@@ -5937,6 +5970,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         <label for="fpReason" style="margin-top:10px">Reason (kept as a comment above the entry)</label>
         <textarea id="fpReason" style="min-height:70px" placeholder="FP on <product / file>: <why the signature is wrong>"></textarea>
         <label style="margin-top:8px;font-weight:400"><input type="checkbox" id="fpDoReload"> Reload the engine after saving</label>
+        <label style="margin-top:4px;font-weight:400"><input type="checkbox" id="fpDoRescan" checked> Auto-rescan files detected by these signature(s)</label>
         <div class="hint" id="fpNote"></div>
       </div>
       <div id="fpMsg" class="error"></div>
@@ -5957,49 +5991,78 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     const dets = d.detections || [];
     if (!dets.length) { $("fpDets").innerHTML = `<div class="hint">${esc(d.note || "No signature named in the engine result" + (d.detail ? ": " + d.detail : "."))}</div>`; return; }
     const why = { analyst: "Analyst signature: edit or delete it in the signature room.", other: "Not a named signature (ML, heuristic or signer): give the file a clean human verdict instead." };
-    $("fpDets").innerHTML = dets.map((x, i) => {
+    const okCount = dets.filter(x => ["clamav", "hydrasig", "yara"].includes(x.kind)).length;
+    const bulkBar = okCount > 1
+      ? `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><button type="button" class="ghost" id="fpSelAll" style="padding:2px 8px;font-size:11px">Select all (${okCount})</button><button type="button" class="ghost" id="fpSelNone" style="padding:2px 8px;font-size:11px">Clear</button><span class="hint" id="fpSelInfo" style="margin:0"></span></div>`
+      : "";
+    $("fpDets").innerHTML = bulkBar + dets.map((x, i) => {
       const ok = ["clamav", "hydrasig", "yara"].includes(x.kind);
-      return `<div class="det${ok ? "" : " dis"}" data-i="${i}"><input type="radio" name="fpDet" value="${i}" ${ok ? "" : "disabled"}>
+      return `<div class="det${ok ? "" : " dis"}" data-i="${i}"><input type="checkbox" name="fpDet" value="${i}" ${ok ? "" : "disabled"}>
         <div><div class="nm">${esc(x.name)}</div><div class="hint" style="margin:0">${esc(x.layer)}${x.raw !== x.name ? " · reported as " + esc(x.raw) : ""}${ok ? "" : " · " + esc(why[x.kind] || "")}</div></div></div>`;
     }).join("");
-    const pick = () => {
-      const sel = m.querySelector('input[name="fpDet"]:checked'); if (!sel) return null;
-      return dets[+sel.value];
-    };
+    const picks = () => [...m.querySelectorAll('input[name="fpDet"]:checked')].map(el => dets[+el.value]).filter(Boolean);
     const fill = () => {
-      const x = pick(); if (!x) return;
+      const sel = picks();
+      const info = $("fpSelInfo");
+      if (info) info.textContent = sel.length ? `${sel.length} selected` : "";
+      if (!sel.length) {
+        $("fpSave").disabled = true;
+        $("fpSave").textContent = "Turn off";
+        return;
+      }
+      const x = sel[0];
       const l = listOf(x.kind);
       const names = l.files.map(f => f.file);
       if (!names.includes(l.default_file)) names.unshift(l.default_file);
       $("fpFile").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("") + `<option value="">New file…</option>`;
       $("fpNewFile").placeholder = "my_list.ign2";
       $("fpNewFile").disabled = true;
-      $("fpDoReload").checked = false;
-      $("fpNote").textContent = l.note || "";
-      $("fpForm").hidden = false; $("fpSave").disabled = false;
+      $("fpNote").textContent = sel.length > 1
+        ? `${sel.length} signatures selected (saved into each engine's list file).`
+        : (l.note || "");
+      $("fpForm").hidden = false;
+      $("fpSave").disabled = false;
+      $("fpSave").textContent = sel.length > 1 ? `Turn off (${sel.length})` : "Turn off";
     };
     m.querySelectorAll('input[name="fpDet"]').forEach(r => r.addEventListener("change", fill));
     m.querySelectorAll("#fpDets .det").forEach(d => d.addEventListener("click", (e) => {
-      const r = d.querySelector("input"); if (r.disabled || e.target === r) return; r.checked = true; fill();
+      const r = d.querySelector("input"); if (r.disabled || e.target === r) return; r.checked = !r.checked; fill();
     }));
+    const selAllBtn = $("fpSelAll");
+    if (selAllBtn) selAllBtn.onclick = () => {
+      m.querySelectorAll('input[name="fpDet"]:not([disabled])').forEach(r => { r.checked = true; });
+      fill();
+    };
+    const selNoneBtn = $("fpSelNone");
+    if (selNoneBtn) selNoneBtn.onclick = () => {
+      m.querySelectorAll('input[name="fpDet"]').forEach(r => { r.checked = false; });
+      fill();
+    };
     const first = m.querySelector('input[name="fpDet"]:not([disabled])'); if (first) { first.checked = true; fill(); }
-    listsPromise.then(() => { if (document.body.contains(m) && pick()) fill(); });
+    listsPromise.then(() => { if (document.body.contains(m) && picks().length) fill(); });
     $("fpFile").onchange = () => { $("fpNewFile").disabled = $("fpFile").value !== ""; if (!$("fpNewFile").disabled) $("fpNewFile").focus(); };
     $("fpSave").onclick = async () => {
-      const x = pick(); if (!x) return;
+      const sel = picks(); if (!sel.length) return;
       const file = $("fpFile").value || $("fpNewFile").value.trim();
       const reason = $("fpReason").value.trim();
       const doReload = $("fpDoReload").checked;
+      const doRescan = $("fpDoRescan") ? $("fpDoRescan").checked : false;
       if (!file) { $("fpMsg").textContent = "Pick a list file or enter a new file name."; return; }
       if (reason.length < 3) { $("fpMsg").textContent = "Write the reason."; $("fpReason").focus(); return; }
       let analyst = ""; try { analyst = localStorage.getItem("multron_analyst") || ""; } catch (_) {}
       $("fpSave").disabled = true;
-      $("fpSave").textContent = "Saving…";
       $("fpMsg").textContent = "";
       try {
-        const r = await api("/api/fp/ignore", { kind: x.kind, name: x.name, file, reason, analyst, sha256: sha, file_name: name || "" });
-        let note = `Saved to ${r.file}. ${r.note}`;
+        const savedNames = [];
+        for (let i = 0; i < sel.length; i++) {
+          const x = sel[i];
+          $("fpSave").textContent = `Saving ${i + 1}/${sel.length}…`;
+          await api("/api/fp/ignore", { kind: x.kind, name: x.name, file, reason, analyst, sha256: sha, file_name: name || "" });
+          savedNames.push(x.name);
+        }
+        let note = `${savedNames.length} signature(s) saved to ${file}.`;
         if (doReload) note += " Engine reload starting…";
+        if (doRescan) note += " Auto-rescan queued.";
         close();
         const lm = $("fpListMsg"); if (lm) lm.textContent = note;
         let t = $("ctxToast");
@@ -6007,17 +6070,34 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         t.textContent = note; t.hidden = false;
         clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 6000);
         loadLists().catch(() => {});
+        const runRescan = () => {
+          if (!doRescan || !savedNames.length) return;
+          api("/api/fp/rescan", { names: savedNames }).then(rr => {
+            const msg = rr.queued > 0
+              ? `Auto-rescan started for ${rr.queued} file(s) matched by ${savedNames.length} signature(s).`
+              : `No malicious/suspicious files matched ${savedNames.length} signature(s) for rescan.`;
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = msg;
+            let tt = $("ctxToast");
+            if (tt) { tt.textContent = msg; tt.hidden = false; clearTimeout(tt._h); tt._h = setTimeout(() => { tt.hidden = true; }, 6000); }
+          }).catch(e => {
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Auto-rescan: ${e.message}`;
+          });
+        };
         if (doReload) {
           reloadEngine().then(() => {
-            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Saved to ${r.file}. Engine reload started.`;
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `${savedNames.length} signature(s) saved. Engine reload started.`;
+            runRescan();
           }).catch(e => {
-            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Saved to ${r.file}, reload failed: ${e.message}`;
+            const lm2 = $("fpListMsg"); if (lm2) lm2.textContent = `Saved, reload failed: ${e.message}`;
+            runRescan();
           });
+        } else {
+          runRescan();
         }
       } catch (e) {
         $("fpMsg").textContent = e.message;
         $("fpSave").disabled = false;
-        $("fpSave").textContent = "Turn off";
+        $("fpSave").textContent = sel.length > 1 ? `Turn off (${sel.length})` : "Turn off";
       }
     };
   };

@@ -474,6 +474,71 @@ impl ThreatIntelStore {
         })
     }
 
+    /// Returns SHA-256 hex strings (lowercase) whose stored malicious/suspicious
+    /// verdict references any of `names` (exact match, case-insensitive, either in
+    /// `threat` or in `detections[].name`).
+    pub fn shas_matching_detections(&self, names: &[String]) -> Vec<String> {
+        let targets: std::collections::HashSet<String> = names
+            .iter()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .filter(|n| !n.is_empty())
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let mut out: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let hot = self.hot.read().unwrap();
+            for item in hot.values() {
+                if !matches!(item.verdict.as_str(), "malicious" | "suspicious") {
+                    continue;
+                }
+                let hit = item
+                    .threat_name
+                    .as_deref()
+                    .is_some_and(|t| targets.contains(&t.to_ascii_lowercase()))
+                    || item
+                        .detections
+                        .iter()
+                        .any(|d| targets.contains(&d.name.to_ascii_lowercase()));
+                if hit {
+                    out.insert(item.sha256.to_ascii_lowercase());
+                }
+            }
+        }
+        let r = self.db.scan(|c| {
+            let mut st = c.prepare(
+                "SELECT sha, threat, json_extract(data, '$.detections') FROM insights WHERE verdict IN ('malicious', 'suspicious')",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(row) = rows.next()? {
+                let Ok(sha_bytes) = row.get_ref(0)?.as_blob() else {
+                    continue;
+                };
+                let threat: Option<String> = row.get(1)?;
+                let dets_json: Option<String> = row.get(2)?;
+                let mut matched = threat
+                    .as_deref()
+                    .is_some_and(|t| targets.contains(&t.to_ascii_lowercase()));
+                if !matched {
+                    if let Some(j) = dets_json {
+                        if let Ok(dets) = serde_json::from_str::<Vec<DetectionRef>>(&j) {
+                            matched = dets
+                                .iter()
+                                .any(|d| targets.contains(&d.name.to_ascii_lowercase()));
+                        }
+                    }
+                }
+                if matched {
+                    out.insert(hex::encode(sha_bytes));
+                }
+            }
+            Ok(())
+        });
+        log_err("shas_matching_detections", r);
+        out.into_iter().collect()
+    }
+
     /// The SQLite store (change feed for the archive mirror and the seamless update).
     pub fn db(&self) -> &Arc<crate::insight_db::InsightDb> {
         &self.db

@@ -627,6 +627,20 @@ fn rescan_threads() -> usize {
         .clamp(1, MAX_RESCAN_THREADS)
 }
 
+/// Queues a bulk rescan for an explicit list of SHA-256 hex strings (e.g. files
+/// matched by signatures that were just turned off).
+pub fn start_bulk_shas(
+    server: &Arc<ScanServer>,
+    shas: Vec<String>,
+    label: String,
+    source: &'static str,
+) -> Result<usize, String> {
+    if shas.is_empty() {
+        return Ok(0);
+    }
+    spawn_bulk(server, shas, vec![label.clone()], label, source)
+}
+
 fn spawn_bulk(
     server: &Arc<ScanServer>,
     mut files: Vec<String>,
