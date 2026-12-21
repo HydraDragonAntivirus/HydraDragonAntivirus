@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -160,8 +160,8 @@ pub struct AnalystHit {
 
 #[derive(Default)]
 pub struct AnalystEngine {
-    clam: RwLock<Option<ClamEngine>>,
-    sig: RwLock<Option<RuleSet>>,
+    clam: RwLock<Option<Arc<ClamEngine>>>,
+    sig: RwLock<Option<Arc<RuleSet>>>,
 }
 
 // ------------------------------------------------------------------ signer_rules helpers
@@ -1490,7 +1490,7 @@ impl AnalystEngine {
                 report.errors.len(),
             )
         };
-        *self.clam.write().unwrap() = clam;
+        *self.clam.write().unwrap() = clam.map(Arc::new);
 
         // HydraDragonSig: every analyst YAML document merged into one rule set.
         let mut set: Option<RuleSet> = None;
@@ -1508,7 +1508,7 @@ impl AnalystEngine {
             }
         }
         let sig_rules = set.as_ref().map(|s| s.rules().len()).unwrap_or(0);
-        *self.sig.write().unwrap() = set.filter(|s| !s.rules().is_empty());
+        *self.sig.write().unwrap() = set.filter(|s| !s.rules().is_empty()).map(Arc::new);
 
         let msg = format!(
             "analyst signatures: clamav {clam_loaded} sigs from {clam_count} files ({clam_errors} errors), hydradragonsig {sig_rules} rules ({} files failed)",
@@ -1573,7 +1573,8 @@ impl AnalystEngine {
     /// The analyst signatures over one buffer (no container recursion).
     fn scan_one(&self, data: &[u8], name: &str) -> Vec<AnalystHit> {
         let mut hits = Vec::new();
-        if let Some(clam) = self.clam.read().unwrap().as_ref() {
+        let clam = self.clam.read().unwrap().clone();
+        if let Some(clam) = clam.as_deref() {
             let _t = openedr_static::memtrack::stage("server:analyst_clamav");
             for m in clam.scan_bytes_named(
                 data,
@@ -1598,7 +1599,8 @@ impl AnalystEngine {
                 });
             }
         }
-        if let Some(rules) = self.sig.read().unwrap().as_ref() {
+        let rules = self.sig.read().unwrap().clone();
+        if let Some(rules) = rules.as_deref() {
             let _t = openedr_static::memtrack::stage("server:analyst_sig");
             let ctx = MemoryScanContext {
                 buffer: data.to_vec(),
@@ -1643,7 +1645,8 @@ impl AnalystEngine {
         use openedr_static::engine::MatchExplain;
         let mut out = Vec::new();
         let name = if name.is_empty() { "file" } else { name };
-        if let Some(clam) = self.clam.read().unwrap().as_ref() {
+        let clam = self.clam.read().unwrap().clone();
+        if let Some(clam) = clam.as_deref() {
             for m in clam.scan_bytes_named(data, name, ClamScanOptions::default(), &[]) {
                 let raw =
                     m.object_path == name && matches!(m.view, hydradragonclamav::ScanView::Raw);
@@ -1671,7 +1674,8 @@ impl AnalystEngine {
                 });
             }
         }
-        if let Some(rules) = self.sig.read().unwrap().as_ref() {
+        let rules = self.sig.read().unwrap().clone();
+        if let Some(rules) = rules.as_deref() {
             let ctx = MemoryScanContext {
                 buffer: data.to_vec(),
                 identifier: name.to_string(),
@@ -1717,7 +1721,8 @@ impl AnalystEngine {
     ) -> Vec<(&'static str, String, usize, usize)> {
         let mut out = Vec::new();
         let name = if name.is_empty() { "file" } else { name };
-        if let Some(clam) = self.clam.read().unwrap().as_ref() {
+        let clam = self.clam.read().unwrap().clone();
+        if let Some(clam) = clam.as_deref() {
             for m in clam.scan_bytes_named(data, name, ClamScanOptions::default(), &[]) {
                 if m.object_path != name {
                     continue; // an extracted member: its offsets are not file offsets
@@ -1733,7 +1738,8 @@ impl AnalystEngine {
                 }
             }
         }
-        if let Some(rules) = self.sig.read().unwrap().as_ref() {
+        let rules = self.sig.read().unwrap().clone();
+        if let Some(rules) = rules.as_deref() {
             let ctx = MemoryScanContext {
                 buffer: data.to_vec(),
                 identifier: name.to_string(),
