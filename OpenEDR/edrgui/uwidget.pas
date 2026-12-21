@@ -4,10 +4,10 @@ unit UWidget;
   UWidget / TWidgetForm - COMODO-style floating desktop VirusKov widget.
 
   Appears automatically at the top-right corner of the desktop work area
-  without stealing focus or showing in the taskbar. Shows the authentic
-  VIRUSKOV wordmark (white VIRUS + crimson #FF2438 KOV) with a live status
-  dot, can be dragged anywhere, double-click opens the Dashboard, and
-  right-click opens the tray menu.
+  without stealing focus or showing in the taskbar. Paints directly via
+  WM_PAINT (with an offscreen TBitmap buffer) so the VIRUSKOV wordmark and
+  live status dot ALWAYS render even when shown purely via Win32
+  SetWindowPos(SWP_NOACTIVATE or SWP_SHOWWINDOW).
   --------------------------------------------------------------------------- }
 
 {$mode objfpc}{$H+}
@@ -15,12 +15,12 @@ unit UWidget;
 interface
 
 uses
-  Windows, Classes, SysUtils, Forms, Controls, Graphics, Menus, ExtCtrls, LCLType, UTheme;
+  Windows, Classes, SysUtils, Forms, Controls, Graphics, Menus, LCLType,
+  LMessages, UTheme;
 
 type
   TWidgetForm = class(TForm)
   private
-    FPaintBox: TPaintBox;
     FStatusColor: TColor;
     FStatusHint: string;
     FDragging: Boolean;
@@ -28,18 +28,18 @@ type
     FHover: Boolean;
     FOnOpenHub: TNotifyEvent;
     procedure ApplyRoundRegion;
-    procedure BoxPaint(Sender: TObject);
-    procedure BoxMouseDown(Sender: TObject; Button: TMouseButton;
-      Shift: TShiftState; X, Y: Integer);
-    procedure BoxMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
-    procedure BoxMouseUp(Sender: TObject; Button: TMouseButton;
-      Shift: TShiftState; X, Y: Integer);
-    procedure BoxDblClick(Sender: TObject);
-    procedure BoxMouseEnter(Sender: TObject);
-    procedure BoxMouseLeave(Sender: TObject);
+    procedure RenderTo(ACanvas: TCanvas);
+    procedure WMPaint(var Msg: TLMPaint); message WM_PAINT;
+    procedure WMEraseBkgnd(var Msg: TLMEraseBkgnd); message WM_ERASEBKGND;
   protected
     procedure CreateParams(var Params: TCreateParams); override;
     procedure CreateHandle; override;
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure DblClick; override;
+    procedure MouseEnter; override;
+    procedure MouseLeave; override;
   public
     constructor Create(AOwner: TComponent); override;
     procedure PositionTopRight;
@@ -51,8 +51,8 @@ type
 implementation
 
 const
-  WIDGET_W = 166;
-  WIDGET_H = 44;
+  WIDGET_W = 184;
+  WIDGET_H = 46;
   WIDGET_MARGIN = 16;
 
 { TWidgetForm }
@@ -68,28 +68,14 @@ begin
   ClientWidth := WIDGET_W;
   ClientHeight := WIDGET_H;
   Color := VkHeader;
-  DoubleBuffered := True;
+  DoubleBuffered := False;
   AlphaBlend := True;
-  AlphaBlendValue := 236;
+  AlphaBlendValue := 242;
+  Cursor := crHandPoint;
   FStatusColor := RGBToColor(14, 165, 233);
   FStatusHint := 'HydraDragon EDR - Checking...';
   Hint := FStatusHint;
   ShowHint := True;
-
-  FPaintBox := TPaintBox.Create(Self);
-  FPaintBox.Parent := Self;
-  FPaintBox.Align := alClient;
-  FPaintBox.Cursor := crHandPoint;
-  FPaintBox.Hint := FStatusHint;
-  FPaintBox.ShowHint := True;
-  FPaintBox.OnPaint := @BoxPaint;
-  FPaintBox.OnMouseDown := @BoxMouseDown;
-  FPaintBox.OnMouseMove := @BoxMouseMove;
-  FPaintBox.OnMouseUp := @BoxMouseUp;
-  FPaintBox.OnDblClick := @BoxDblClick;
-  FPaintBox.OnMouseEnter := @BoxMouseEnter;
-  FPaintBox.OnMouseLeave := @BoxMouseLeave;
-
   PositionTopRight;
 end;
 
@@ -140,9 +126,10 @@ begin
     HandleNeeded;
   ApplyRoundRegion;
   PositionTopRight;
-  // Show purely via Win32 SetWindowPos so LCL does not create a taskbar button.
   SetWindowPos(Handle, HWND_TOPMOST, Left, Top, Width, Height,
     SWP_NOACTIVATE or SWP_SHOWWINDOW or SWP_FRAMECHANGED);
+  InvalidateRect(Handle, nil, False);
+  UpdateWindow(Handle);
 end;
 
 procedure TWidgetForm.SetProtectionStatus(AState: Integer; const AHint: string);
@@ -156,53 +143,89 @@ begin
   end;
   FStatusHint := AHint;
   Hint := AHint;
-  if FPaintBox <> nil then
-  begin
-    FPaintBox.Hint := AHint;
-    FPaintBox.Invalidate;
-  end;
+  if HandleAllocated then
+    InvalidateRect(Handle, nil, False);
 end;
 
-procedure TWidgetForm.BoxPaint(Sender: TObject);
+procedure TWidgetForm.RenderTo(ACanvas: TCanvas);
 var
-  C: TCanvas;
   BorderClr: TColor;
 begin
-  C := FPaintBox.Canvas;
-  C.Brush.Style := bsSolid;
-  C.Brush.Color := VkHeader;
-  C.FillRect(FPaintBox.ClientRect);
+  ACanvas.Brush.Style := bsSolid;
+  ACanvas.Brush.Color := VkHeader;
+  ACanvas.FillRect(Classes.Rect(0, 0, Width, Height));
 
   if FHover then
     BorderClr := VkCrimson
   else
     BorderClr := RGBToColor(52, 26, 34);
 
-  C.Pen.Color := BorderClr;
-  C.Pen.Width := 1;
-  C.RoundRect(0, 0, Width - 1, Height - 1, 14, 14);
+  ACanvas.Pen.Color := BorderClr;
+  ACanvas.Pen.Width := 1;
+  ACanvas.RoundRect(0, 0, Width - 1, Height - 1, 14, 14);
 
   // Live glowing status dot on the left
-  C.Brush.Color := RGBToColor(28, 32, 42);
-  C.Pen.Color := FStatusColor;
-  C.Ellipse(10, 14, 26, 30);
-  C.Brush.Color := FStatusColor;
-  C.Pen.Color := FStatusColor;
-  C.Ellipse(14, 18, 22, 26);
+  ACanvas.Brush.Color := RGBToColor(24, 30, 42);
+  ACanvas.Pen.Color := FStatusColor;
+  ACanvas.Ellipse(10, 15, 26, 31);
+  ACanvas.Brush.Color := FStatusColor;
+  ACanvas.Pen.Color := FStatusColor;
+  ACanvas.Ellipse(14, 19, 22, 27);
 
   // Authentic VIRUSKOV wordmark (white VIRUS + crimson #FF2438 KOV)
   DrawVirusKovLogo(
-    C,
-    Classes.Rect(30, 1, Width - 6, Height - 1),
+    ACanvas,
+    Classes.Rect(30, 2, Width - 6, Height - 2),
     VkHeader
   );
 end;
 
-procedure TWidgetForm.BoxMouseDown(Sender: TObject; Button: TMouseButton;
-  Shift: TShiftState; X, Y: Integer);
+procedure TWidgetForm.WMEraseBkgnd(var Msg: TLMEraseBkgnd);
+begin
+  Msg.Result := 1;
+end;
+
+procedure TWidgetForm.WMPaint(var Msg: TLMPaint);
+var
+  PS: Windows.PAINTSTRUCT;
+  DC: HDC;
+  Buf: TBitmap;
+begin
+  if Msg.DC <> 0 then
+  begin
+    Buf := TBitmap.Create;
+    try
+      Buf.SetSize(Width, Height);
+      RenderTo(Buf.Canvas);
+      BitBlt(Msg.DC, 0, 0, Width, Height, Buf.Canvas.Handle, 0, 0, SRCCOPY);
+    finally
+      Buf.Free;
+    end;
+  end
+  else
+  begin
+    DC := BeginPaint(Handle, PS);
+    try
+      Buf := TBitmap.Create;
+      try
+        Buf.SetSize(Width, Height);
+        RenderTo(Buf.Canvas);
+        BitBlt(DC, 0, 0, Width, Height, Buf.Canvas.Handle, 0, 0, SRCCOPY);
+      finally
+        Buf.Free;
+      end;
+    finally
+      EndPaint(Handle, PS);
+    end;
+  end;
+  Msg.Result := 0;
+end;
+
+procedure TWidgetForm.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 var
   Pt: TPoint;
 begin
+  inherited MouseDown(Button, Shift, X, Y);
   if Button = mbLeft then
   begin
     FDragging := True;
@@ -210,13 +233,14 @@ begin
   end
   else if (Button = mbRight) and (PopupMenu <> nil) then
   begin
-    Pt := FPaintBox.ClientToScreen(Classes.Point(X, Y));
+    Pt := ClientToScreen(Classes.Point(X, Y));
     PopupMenu.PopUp(Pt.X, Pt.Y);
   end;
 end;
 
-procedure TWidgetForm.BoxMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+procedure TWidgetForm.MouseMove(Shift: TShiftState; X, Y: Integer);
 begin
+  inherited MouseMove(Shift, X, Y);
   if FDragging then
   begin
     Left := Left + (X - FDragStart.X);
@@ -224,31 +248,36 @@ begin
   end;
 end;
 
-procedure TWidgetForm.BoxMouseUp(Sender: TObject; Button: TMouseButton;
-  Shift: TShiftState; X, Y: Integer);
+procedure TWidgetForm.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
+  inherited MouseUp(Button, Shift, X, Y);
   if Button = mbLeft then
     FDragging := False;
 end;
 
-procedure TWidgetForm.BoxDblClick(Sender: TObject);
+procedure TWidgetForm.DblClick;
 begin
+  inherited DblClick;
   if Assigned(FOnOpenHub) then
     FOnOpenHub(Self);
 end;
 
-procedure TWidgetForm.BoxMouseEnter(Sender: TObject);
+procedure TWidgetForm.MouseEnter;
 begin
+  inherited MouseEnter;
   FHover := True;
   AlphaBlendValue := 255;
-  FPaintBox.Invalidate;
+  if HandleAllocated then
+    InvalidateRect(Handle, nil, False);
 end;
 
-procedure TWidgetForm.BoxMouseLeave(Sender: TObject);
+procedure TWidgetForm.MouseLeave;
 begin
+  inherited MouseLeave;
   FHover := False;
-  AlphaBlendValue := 236;
-  FPaintBox.Invalidate;
+  AlphaBlendValue := 242;
+  if HandleAllocated then
+    InvalidateRect(Handle, nil, False);
 end;
 
 end.

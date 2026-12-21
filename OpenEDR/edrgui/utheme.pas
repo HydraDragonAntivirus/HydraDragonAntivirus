@@ -285,7 +285,7 @@ begin
   Result := nil;
   if AHeader = nil then Exit;
 
-  LogoW := 124;
+  LogoW := 136;
   LogoH := 42;
   Result := TPaintBox.Create(AHeader);
   Result.Parent := AHeader;
@@ -303,6 +303,7 @@ begin
   Result.ShowHint := True;
   Result.OnPaint := @TLogoHelper.PaintLogo;
   Result.OnClick := @TLogoHelper.ClickLogo;
+  Result.BringToFront;
 end;
 
 { TVkBtnOverlay }
