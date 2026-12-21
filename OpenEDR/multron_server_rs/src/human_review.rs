@@ -901,14 +901,13 @@ impl HumanReviewStore {
     /// Oldest first.
     pub fn pending(&self, limit: usize) -> Vec<HumanReview> {
         let g = self.map.read().unwrap();
-        let mut v: Vec<HumanReview> = g
+        let mut v: Vec<&HumanReview> = g
             .values()
             .filter(|r| r.status == ReviewStatus::Pending)
-            .cloned()
             .collect();
         v.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
         v.truncate(limit);
-        v
+        v.into_iter().cloned().collect()
     }
 
     /// (SHA-256, verdict) of every completed review.
@@ -933,10 +932,47 @@ impl HumanReviewStore {
     /// Newest first.
     pub fn recent_completed(&self, limit: usize) -> Vec<HumanReview> {
         let g = self.map.read().unwrap();
-        let mut v: Vec<HumanReview> = g.values().filter(|r| r.is_completed()).cloned().collect();
+        let mut v: Vec<&HumanReview> = g.values().filter(|r| r.is_completed()).collect();
         v.sort_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
         v.truncate(limit);
-        v
+        v.into_iter().cloned().collect()
+    }
+
+    /// Filtered newest-first completed reviews, avoiding cloning/fetching rows that
+    /// already fail the in-memory `verdict` / `source` filters.
+    pub fn recent_completed_filtered(
+        &self,
+        verdict: Option<&str>,
+        source: Option<&str>,
+        limit: usize,
+    ) -> Vec<HumanReview> {
+        let g = self.map.read().unwrap();
+        let mut v: Vec<&HumanReview> = g
+            .values()
+            .filter(|r| {
+                if !r.is_completed() {
+                    return false;
+                }
+                if let Some(vv) = verdict {
+                    if r.verdict
+                        .as_deref()
+                        .map(|s| s.eq_ignore_ascii_case(vv))
+                        != Some(true)
+                    {
+                        return false;
+                    }
+                }
+                if let Some(ss) = source {
+                    if !r.source.eq_ignore_ascii_case(ss) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+        v.sort_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
+        v.truncate(limit);
+        v.into_iter().cloned().collect()
     }
 
     /// Numbers for the public website (`/api/v1/insights/stats`). No analyst names,

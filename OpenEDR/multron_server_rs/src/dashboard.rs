@@ -1561,12 +1561,18 @@ struct UrlInsightsQuery {
 }
 
 /// URLs a scan found malicious or suspicious (and their later scans), newest first.
-async fn handle_url_insights(Query(q): Query<UrlInsightsQuery>) -> impl IntoResponse {
-    Json(crate::url_intel::list(
-        &q.q,
-        &q.verdict,
-        q.limit.unwrap_or(200).min(2000),
-    ))
+async fn handle_url_insights(Query(q): Query<UrlInsightsQuery>) -> Response {
+    let qq = q.q;
+    let verdict = q.verdict;
+    let limit = q.limit.unwrap_or(200).min(2000);
+    match tokio::task::spawn_blocking(move || crate::url_intel::list(&qq, &verdict, limit)).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -3409,9 +3415,32 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         }
     };
     if sync_now {
-        app.threat_intel.sync_review_queue(&is_kept);
-        if app.engine.work_dir().is_some() {
-            app.threat_intel.prune_queue_without_file(&is_kept);
+        // Run heavy SQLite queue sync/prune on a single deduplicated background thread
+        // so `/api/reviews` responds immediately instead of blocking every 30s.
+        static SYNCING: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if SYNCING
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+        {
+            let ti = Arc::clone(&app.threat_intel);
+            let eng = Arc::clone(&app.engine);
+            let has_work_dir = eng.work_dir().is_some();
+            let _ = std::thread::Builder::new()
+                .name("review-queue-sync".into())
+                .spawn(move || {
+                    let is_kept_bg = |s: &str| eng.is_kept_in_index(&s.to_ascii_uppercase());
+                    ti.sync_review_queue(&is_kept_bg);
+                    if has_work_dir {
+                        ti.prune_queue_without_file(&is_kept_bg);
+                    }
+                    SYNCING.store(false, std::sync::atomic::Ordering::Release);
+                });
         }
     }
     let r = &app.threat_intel.reviews;
@@ -3530,8 +3559,17 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         || rtype.is_some();
     let mut recent: Vec<serde_json::Value> = Vec::new();
     if with_recent {
+        let need_ins_filter = rq.is_some() || rengine.is_some() || rtype.is_some();
         let (pool, cap) = if searching {
-            (r.recent_completed(usize::MAX), 500)
+            let fetch_cap = if need_ins_filter { 2_500 } else { 500 };
+            (
+                r.recent_completed_filtered(
+                    rverdict.as_deref(),
+                    rsource.as_deref(),
+                    fetch_cap,
+                ),
+                500,
+            )
         } else {
             (r.recent_completed(200), 200)
         };
