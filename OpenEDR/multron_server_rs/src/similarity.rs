@@ -948,7 +948,11 @@ impl SimilarityIndex {
         self.clean_struct_cache.write().unwrap().clear();
     }
 
-    fn cached_clean_structure(&self, sha: &str, loaded: &mut usize) -> Option<std::sync::Arc<Structure>> {
+    fn cached_clean_structure(
+        &self,
+        sha: &str,
+        loaded: &mut usize,
+    ) -> Option<std::sync::Arc<Structure>> {
         if let Some(hit) = self.clean_struct_cache.read().unwrap().get(sha) {
             return hit.clone();
         }

@@ -257,7 +257,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         0,
         || threat_intel::ThreatIntelStore::new(None),
     );
-    eprintln!("[startup] threat_intel ready in {:.2}s", t_ti.elapsed().as_secs_f64());
+    eprintln!(
+        "[startup] threat_intel ready in {:.2}s",
+        t_ti.elapsed().as_secs_f64()
+    );
     if !standby {
         verdict_history::start();
     }
@@ -315,29 +318,50 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let t = std::time::Instant::now();
                 eprintln!("[startup] ensure_kept_index...");
                 eng.ensure_kept_index();
-                eprintln!("[startup] ensure_kept_index done in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] ensure_kept_index done in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 if let Some(h) = standby_dataset {
                     let t = std::time::Instant::now();
                     let _ = h.join();
-                    eprintln!("[startup] standby_dataset joined in {:.2}s", t.elapsed().as_secs_f64());
+                    eprintln!(
+                        "[startup] standby_dataset joined in {:.2}s",
+                        t.elapsed().as_secs_f64()
+                    );
                 }
                 if let Some(h) = standby_archived {
                     let t = std::time::Instant::now();
                     let _ = h.join();
-                    eprintln!("[startup] standby_archived joined in {:.2}s", t.elapsed().as_secs_f64());
+                    eprintln!(
+                        "[startup] standby_archived joined in {:.2}s",
+                        t.elapsed().as_secs_f64()
+                    );
                 }
                 let t = std::time::Instant::now();
                 string_wl::preload_readonly();
-                eprintln!("[startup] string_wl preload in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] string_wl preload in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 let t = std::time::Instant::now();
                 firewall_rules::preload();
-                eprintln!("[startup] firewall_rules preload in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] firewall_rules preload in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 let t = std::time::Instant::now();
                 kc_hips::preload();
-                eprintln!("[startup] kc_hips preload in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] kc_hips preload in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 let t = std::time::Instant::now();
                 yara_classes::apply();
-                eprintln!("[startup] yara_classes apply in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] yara_classes apply in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
             })
             .await
             {
@@ -460,7 +484,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&threat_intel),
         Some(preloaded_cache),
     );
-    eprintln!("[startup] ScanServer ready in {:.2}s", t_srv.elapsed().as_secs_f64());
+    eprintln!(
+        "[startup] ScanServer ready in {:.2}s",
+        t_srv.elapsed().as_secs_f64()
+    );
     memwatch::spawn(Arc::clone(&scan_server));
     // Website statistics computed now, in the background, not by the first visitor.
     crate::scan_server::warm_public_stats(&scan_server);

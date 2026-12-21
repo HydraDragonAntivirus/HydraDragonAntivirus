@@ -982,7 +982,10 @@ impl Dataset {
             return;
         };
         let t = std::time::Instant::now();
-        eprintln!("[dataset] migrating {} into SQLite (once)...", jsonl.display());
+        eprintln!(
+            "[dataset] migrating {} into SQLite (once)...",
+            jsonl.display()
+        );
         let mut batch: Vec<CacheLine> = Vec::with_capacity(20_000);
         let mut total = 0usize;
         let flush = |batch: &mut Vec<CacheLine>| -> rusqlite::Result<()> {
@@ -1092,7 +1095,9 @@ impl Dataset {
                 if !crate::config::is_archive() && !crate::config::is_standby() {
                     self.migrate_cache_jsonl(&conn);
                 }
-                if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)) {
+                if let Ok(cnt) =
+                    conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0))
+                {
                     let guess = (cnt.max(0) as usize).min(50_000_000);
                     cache.reserve(guess);
                     fresh.reserve(guess);
@@ -1100,10 +1105,14 @@ impl Dataset {
                 if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
                     if let Ok(mut rows) = st.query([]) {
                         while let Ok(Some(r)) = rows.next() {
-                            let Ok(p) = r.get::<_, String>(0) else { continue };
+                            let Ok(p) = r.get::<_, String>(0) else {
+                                continue;
+                            };
                             let s = r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
                             let m = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
-                            let Ok(h) = r.get::<_, String>(3) else { continue };
+                            let Ok(h) = r.get::<_, String>(3) else {
+                                continue;
+                            };
                             cache.insert(p, (s, m, h));
                         }
                     }

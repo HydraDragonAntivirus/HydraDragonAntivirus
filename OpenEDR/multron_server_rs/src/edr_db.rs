@@ -56,8 +56,7 @@ const KILLCHAIN_INDEXES: &str =
      CREATE INDEX IF NOT EXISTS killchain_machines_summary ON killchain_machines(machine, count, first_seen, last_seen);
      CREATE INDEX IF NOT EXISTS killchain_machines_order ON killchain_machines(machine, event_date, event_time, key);";
 
-const CORE_INDEXES: &str =
-    "CREATE INDEX IF NOT EXISTS behaviors_verdict ON behaviors(verdict, id);
+const CORE_INDEXES: &str = "CREATE INDEX IF NOT EXISTS behaviors_verdict ON behaviors(verdict, id);
      CREATE INDEX IF NOT EXISTS edr_events_type_id ON edr_events(event_type, id DESC);
      CREATE INDEX IF NOT EXISTS edr_events_machine_id ON edr_events(machine_id, id DESC);
      CREATE INDEX IF NOT EXISTS system_reports_machine_id ON system_reports(machine_id, id DESC);";
@@ -314,10 +313,7 @@ impl EdrDb {
                 .name("edr-db-wal".into())
                 .spawn(move || {
                     if let Ok(c) = Connection::open(&bg_path) {
-                        let _ = crate::insight_db::truncate_wal(
-                            &c,
-                            Duration::from_millis(500),
-                        );
+                        let _ = crate::insight_db::truncate_wal(&c, Duration::from_millis(500));
                     }
                 });
         }

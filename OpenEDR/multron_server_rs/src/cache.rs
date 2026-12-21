@@ -208,8 +208,6 @@ impl VerdictCache {
         }
     }
 
-
-
     pub fn get(&self, sha: &Sha) -> Option<CachedVerdict> {
         let mut g = self.inner.lock().unwrap();
         let v = g.map.get(sha)?.clone();
@@ -361,7 +359,14 @@ fn migrate_cache_jsonl(conn: &Connection, jsonl_path: &Path) {
                 if v.at <= 0 {
                     del.execute([&sha[..]])?;
                 } else {
-                    up.execute(params![&sha[..], v.verdict, v.threat, v.detail, v.score, v.at])?;
+                    up.execute(params![
+                        &sha[..],
+                        v.verdict,
+                        v.threat,
+                        v.detail,
+                        v.score,
+                        v.at
+                    ])?;
                 }
             }
         }

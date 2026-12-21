@@ -337,7 +337,10 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
         return;
     };
     let started = std::time::Instant::now();
-    eprintln!("[review] migrating {} into SQLite (once)...", jsonl_path.display());
+    eprintln!(
+        "[review] migrating {} into SQLite (once)...",
+        jsonl_path.display()
+    );
     let mut batch: Vec<(Sha, i64, String)> = Vec::with_capacity(5000);
     let mut total = 0usize;
     let flush = |batch: &mut Vec<(Sha, i64, String)>| -> rusqlite::Result<()> {

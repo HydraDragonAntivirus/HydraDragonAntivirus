@@ -490,13 +490,13 @@ impl ScanServer {
             offload: Arc::new(crate::offload::Offload::default()),
             mirror: Arc::new(crate::archive::Mirror::default()),
             scan_queue: Arc::new(ScanQueueList::default()),
-            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_deferred(
-                &app_dir().join(if crate::config::is_archive() {
+            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_deferred(&app_dir().join(
+                if crate::config::is_archive() {
                     "edr_telemetry.archive.db"
                 } else {
                     "edr_telemetry.db"
-                }),
-            ),
+                },
+            )),
             edr_telemetry_buckets: StdMutex::new(HashMap::new()),
         })
     }
@@ -3257,7 +3257,11 @@ fn handle_url_report(
         threat: threat_out.clone(),
         detail: Some(format!(
             "Download Manager reported {verdict_out} download: {} (SHA-256 {}) from {} — {}",
-            if reported_name.is_empty() { "(unnamed)" } else { reported_name },
+            if reported_name.is_empty() {
+                "(unnamed)"
+            } else {
+                reported_name
+            },
             sha,
             host_out,
             url_out

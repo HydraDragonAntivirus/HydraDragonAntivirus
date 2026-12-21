@@ -3498,10 +3498,13 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         };
         // One batched SQLite read for the recent rows (one `get` per row was 200
         // `apply_pending` round-trips and 200 SQL queries per `/api/reviews` poll).
-        let pool_shas: Vec<String> = pool.iter().map(|rv| rv.sha256.to_ascii_lowercase()).collect();
-        let mut recent_ins = app.threat_intel.get_many(
-            &pool_shas.iter().map(String::as_str).collect::<Vec<_>>(),
-        );
+        let pool_shas: Vec<String> = pool
+            .iter()
+            .map(|rv| rv.sha256.to_ascii_lowercase())
+            .collect();
+        let mut recent_ins = app
+            .threat_intel
+            .get_many(&pool_shas.iter().map(String::as_str).collect::<Vec<_>>());
         for rv in pool {
             if rverdict.as_ref().is_some_and(|v| {
                 rv.verdict.as_deref().map(str::to_lowercase).as_deref() != Some(v.as_str())
