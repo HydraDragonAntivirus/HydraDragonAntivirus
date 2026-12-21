@@ -925,7 +925,7 @@ async fn handle_state(
             }
         }
         let ti = &app_core.threat_intel;
-        let tstats = ti.stats_cached(std::time::Duration::from_secs(5));
+        let tstats = ti.stats_cached(std::time::Duration::from_secs(60));
         let rstats = ti.reviews.stats();
         let v = serde_json::json!({
             "hashes": tstats.total_unique_hashes,
@@ -3130,7 +3130,7 @@ async fn handle_dashboard_insights_stats(State(app): State<Arc<AppState>>) -> im
     let srv = Arc::clone(&app.scan_server);
     let ti = Arc::clone(&app.threat_intel);
     let computed = tokio::task::spawn_blocking(move || {
-        let stats = ti.stats_cached(std::time::Duration::from_secs(5));
+        let stats = ti.stats_cached(std::time::Duration::from_secs(60));
         let types = crate::scan_server::cached_type_stats(&srv);
         serde_json::json!({
             "ok": true,

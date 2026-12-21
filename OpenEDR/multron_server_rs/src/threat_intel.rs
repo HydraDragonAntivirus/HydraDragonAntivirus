@@ -1757,11 +1757,41 @@ impl ThreatIntelStore {
     /// `stats()` behind a short TTL cache (for the dashboard poll). `ttl` is chosen
     /// by the caller so tests and public statistics can ask for fresh numbers while
     /// the once-a-second header poll reuses the last snapshot.
-    pub fn stats_cached(&self, ttl: Duration) -> ThreatIntelStats {
-        if let Some((t, s)) = self.stats_cache.lock().unwrap().as_ref() {
-            if t.elapsed() < ttl {
-                return s.clone();
+    pub fn stats_cached(self: &Arc<Self>, ttl: Duration) -> ThreatIntelStats {
+        let stale = {
+            let guard = self.stats_cache.lock().unwrap();
+            if let Some((t, s)) = guard.as_ref() {
+                if t.elapsed() < ttl {
+                    return s.clone();
+                }
+                Some(s.clone())
+            } else {
+                None
             }
+        };
+        if let Some(s) = stale {
+            static REFRESHING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if REFRESHING
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                let me = Arc::clone(self);
+                let _ = std::thread::Builder::new()
+                    .name("stats-refresh".into())
+                    .spawn(move || {
+                        let fresh = me.stats();
+                        *me.stats_cache.lock().unwrap() =
+                            Some((std::time::Instant::now(), fresh));
+                        REFRESHING.store(false, std::sync::atomic::Ordering::Release);
+                    });
+            }
+            return s;
         }
         let s = self.stats();
         *self.stats_cache.lock().unwrap() = Some((std::time::Instant::now(), s.clone()));
