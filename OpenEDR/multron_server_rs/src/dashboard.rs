@@ -636,6 +636,11 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/fp/ignore", post(handle_fp_ignore))
         .route("/api/fp/rescan", post(handle_fp_rescan))
         .route("/api/fp/unignore", post(handle_fp_unignore))
+        .route("/api/fp/top-signatures", get(handle_fp_top_signatures))
+        .route(
+            "/api/fp/signature-matches",
+            get(handle_fp_signature_matches),
+        )
         .route("/api/sources", get(handle_sources))
         .route("/api/sources/files", get(handle_source_files))
         .route("/api/bans", get(handle_bans_list))
@@ -5425,6 +5430,61 @@ async fn handle_fp_ignore(
             Json(serde_json::json!({"ok": true, "file": path.display().to_string(), "note": kind.note()})).into_response()
         }
         Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TopSigsQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn handle_fp_top_signatures(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<TopSigsQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let filter = q.q.unwrap_or_default();
+    let ti = Arc::clone(&app.threat_intel);
+    let res = tokio::task::spawn_blocking(move || ti.top_signatures(limit, &filter)).await;
+    match res {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "signatures": items })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct SigMatchesQuery {
+    name: String,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn handle_fp_signature_matches(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<SigMatchesQuery>,
+) -> Response {
+    let name = q.name;
+    let engine = q.engine.unwrap_or_default();
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let ti = Arc::clone(&app.threat_intel);
+    let res =
+        tokio::task::spawn_blocking(move || ti.signature_matches(&name, &engine, limit)).await;
+    match res {
+        Ok(files) => Json(serde_json::json!({ "ok": true, "files": files })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 

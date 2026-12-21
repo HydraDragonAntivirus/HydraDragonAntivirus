@@ -747,6 +747,7 @@
         <button class="ghost" data-tab="Blacklist">&#128721; Blacklist overrides <span id="haBlCount"></span></button>
         <button class="ghost" data-tab="Sslbl">&#128274; SSL Blacklist (Abuse.ch) <span id="haSslCount"></span></button>
         <button class="ghost" data-tab="EdrTelemetry">EDR Telemetry <span id="haEdrCount"></span></button>
+        <button class="ghost" data-tab="TopSigs">Top Signatures</button>
         <button class="ghost" data-tab="ApiKeys">&#128273; API Keys</button>
       </div>
     </div>
@@ -944,6 +945,45 @@
           <thead><tr><th>File</th><th>Verdict</th><th>Notes</th><th>Analyst</th><th class="num">Waited</th><th class="num">Analysis</th><th class="num">Total</th><th>Reviewed</th><th></th></tr></thead>
           <tbody id="haRecentRows"></tbody>
         </table>
+      </div>
+    </div>
+
+    <div class="ha-tab" id="haTabTopSigs" hidden>
+      <div class="hint" style="margin:-4px 0 10px">
+        <b>Top Signature Matches:</b> Most frequent malicious/suspicious signatures across all stored insights. Click any signature to inspect matching files, select one or more to turn off (<code>clamav</code> / <code>hydrasig</code> / <code>yara</code>), and optionally auto-rescan affected files.
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <input id="tsSearch" type="search" placeholder="Filter signature or engine…" style="font-size:12px;flex:1;min-width:200px">
+        <select id="tsLimit" style="font-size:12px">
+          <option value="50">Top 50</option>
+          <option value="100" selected>Top 100</option>
+          <option value="250">Top 250</option>
+          <option value="500">Top 500</option>
+        </select>
+        <button class="ghost" id="tsRefreshBtn" style="width:auto;padding:5px 12px;font-size:12px">Refresh</button>
+        <button class="ghost" id="tsSelAllBtn" style="width:auto;padding:5px 10px;font-size:12px">Select all</button>
+        <button class="ghost" id="tsClearBtn" style="width:auto;padding:5px 10px;font-size:12px">Clear</button>
+        <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input id="tsAutoRescan" type="checkbox" checked> Auto-rescan affected</label>
+        <button class="primary" id="tsTurnOffBtn" disabled style="width:auto;padding:5px 14px;font-size:12px">Turn off selected (0)</button>
+      </div>
+      <div id="tsMsg" class="hint" style="margin:0 0 8px"></div>
+      <div class="table-wrap" style="max-height:420px;overflow:auto;margin-bottom:14px">
+        <table>
+          <thead><tr><th style="width:32px"></th><th>Signature</th><th>Engine</th><th style="width:70px">Total</th><th style="width:80px">Malicious</th><th style="width:85px">Suspicious</th><th style="width:160px">Action</th></tr></thead>
+          <tbody id="tsRows"><tr><td colspan="7" class="hint">Click Refresh to load top signatures.</td></tr></tbody>
+        </table>
+      </div>
+      <div id="tsMatchesBox" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <h3 id="tsMatchesTitle" style="margin:0;font-size:13.5px">Matched files</h3>
+          <button class="ghost" id="tsMatchesClose" style="width:auto;padding:3px 10px;font-size:11.5px">Close</button>
+        </div>
+        <div class="table-wrap" style="max-height:360px;overflow:auto">
+          <table>
+            <thead><tr><th>Verdict</th><th>File</th><th>SHA-256</th><th>Seen</th><th>Action</th></tr></thead>
+            <tbody id="tsMatchRows"></tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -2957,6 +2997,140 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   });
   haWhoami();
 
+  // Top Signature Matches (multi-select turn off + auto-rescan + matched files inspector)
+  let tsItems = [];
+  const tsKind = (eng) => {
+    const e = String(eng || "").toLowerCase();
+    if (e.includes("clam")) return "clamav";
+    if (e.includes("yara")) return "yara";
+    return "hydrasig";
+  };
+  const tsUpdateBtn = () => {
+    const n = document.querySelectorAll("#tsRows input.ts-chk:checked").length;
+    const btn = $("tsTurnOffBtn");
+    if (btn) { btn.disabled = n === 0; btn.textContent = `Turn off selected (${n})`; }
+  };
+  window.tsLoad = async function () {
+    const rows = $("tsRows"), msg = $("tsMsg");
+    if (!rows) return;
+    msg.textContent = "Scanning stored detections…";
+    try {
+      const limit = Number($("tsLimit").value || 100);
+      const q = ($("tsSearch").value || "").trim();
+      const url = `/api/fp/top-signatures?limit=${limit}` + (q ? `&q=${encodeURIComponent(q)}` : "");
+      const d = await (await fetch(url, { cache: "no-store" })).json();
+      if (!d.ok) throw new Error(d.error || "failed");
+      tsItems = d.signatures || [];
+      if (!tsItems.length) {
+        rows.innerHTML = '<tr><td colspan="7" class="hint">No matching signatures found.</td></tr>';
+        msg.textContent = "0 signatures";
+        tsUpdateBtn();
+        return;
+      }
+      msg.textContent = `${tsItems.length} signature(s)`;
+      rows.innerHTML = tsItems.map((s, i) => `<tr>
+        <td><input type="checkbox" class="ts-chk" data-i="${i}"></td>
+        <td style="font-family:Consolas,monospace;font-size:12px;word-break:break-all"><a href="#" data-ts-view="${i}" style="color:var(--text)">${haEsc(s.name)}</a></td>
+        <td style="font-size:12px;color:var(--muted)">${haEsc(s.engine)}</td>
+        <td style="font-family:Consolas,monospace;font-weight:700">${s.total}</td>
+        <td style="font-family:Consolas,monospace;color:var(--red)">${s.malicious}</td>
+        <td style="font-family:Consolas,monospace;color:var(--amber)">${s.suspicious}</td>
+        <td style="white-space:nowrap">
+          <button class="ghost" data-ts-view="${i}" style="padding:3px 8px;font-size:11.5px">Matches</button>
+          <button class="ghost" data-ts-off="${i}" style="color:var(--red);padding:3px 8px;font-size:11.5px">Turn off</button>
+        </td>
+      </tr>`).join("");
+      tsUpdateBtn();
+    } catch (e) {
+      msg.textContent = e.message;
+      rows.innerHTML = `<tr><td colspan="7" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
+    }
+  };
+  async function tsShowMatches(s) {
+    const box = $("tsMatchesBox"), title = $("tsMatchesTitle"), mrows = $("tsMatchRows");
+    box.hidden = false;
+    title.textContent = `Matches for ${s.name} (${s.engine})`;
+    mrows.innerHTML = '<tr><td colspan="5" class="hint">Loading matches…</td></tr>';
+    try {
+      const url = `/api/fp/signature-matches?name=${encodeURIComponent(s.name)}&engine=${encodeURIComponent(s.engine)}&limit=100`;
+      const d = await (await fetch(url, { cache: "no-store" })).json();
+      if (!d.ok) throw new Error(d.error || "failed");
+      const files = d.files || [];
+      if (!files.length) {
+        mrows.innerHTML = '<tr><td colspan="5" class="hint">No matched files found.</td></tr>';
+        return;
+      }
+      mrows.innerHTML = files.map(f => `<tr>
+        <td>${haVTag(f.verdict)}</td>
+        <td style="font-family:Consolas,monospace;font-size:12px;word-break:break-all">${haEsc(f.file_name || "—")}</td>
+        <td style="font-family:Consolas,monospace;font-size:11.5px"><a href="#" onclick="lookupSha('${haEsc(f.sha256)}');return false" style="color:var(--accent)">${haEsc(f.sha256.slice(0, 16))}…</a></td>
+        <td style="font-family:Consolas,monospace">${f.seen_count || 1}x</td>
+        <td><button class="ghost" onclick="vaOpenSha('${haEsc(f.sha256)}')" style="padding:3px 8px;font-size:11.5px">Alyzer</button></td>
+      </tr>`).join("");
+    } catch (e) {
+      mrows.innerHTML = `<tr><td colspan="5" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
+    }
+  }
+  async function tsTurnOffList(list) {
+    if (!list.length) return;
+    if (!confirm(`Turn off ${list.length} signature(s)?`)) return;
+    const msg = $("tsMsg");
+    let ok = 0, fail = 0;
+    const turnedOffNames = [];
+    for (const s of list) {
+      try {
+        const r = await fetch("/api/fp/ignore", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: tsKind(s.engine),
+            name: s.name,
+            reason: "Turned off from Top Signatures",
+            analyst: haAnalystName(),
+            sha256: "",
+            file_name: "",
+          })
+        });
+        const d = await r.json();
+        if (r.ok && d.ok) { ok++; turnedOffNames.push(s.name); } else fail++;
+      } catch (_) { fail++; }
+    }
+    let extra = "";
+    if ($("tsAutoRescan").checked && turnedOffNames.length) {
+      try {
+        const rr = await fetch("/api/fp/rescan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names: turnedOffNames })
+        });
+        const rd = await rr.json();
+        if (rr.ok && rd.ok) extra = ` · Rescan queued: ${rd.queued}`;
+      } catch (_) {}
+    }
+    msg.textContent = `Turned off: ${ok}${fail ? ` · failed: ${fail}` : ""}${extra}`;
+    window.tsLoad();
+  }
+  if ($("tsRefreshBtn")) $("tsRefreshBtn").onclick = () => window.tsLoad();
+  if ($("tsLimit")) $("tsLimit").onchange = () => window.tsLoad();
+  if ($("tsSearch")) $("tsSearch").onkeydown = (e) => { if (e.key === "Enter") window.tsLoad(); };
+  if ($("tsSelAllBtn")) $("tsSelAllBtn").onclick = () => { document.querySelectorAll("#tsRows input.ts-chk").forEach(c => c.checked = true); tsUpdateBtn(); };
+  if ($("tsClearBtn")) $("tsClearBtn").onclick = () => { document.querySelectorAll("#tsRows input.ts-chk").forEach(c => c.checked = false); tsUpdateBtn(); };
+  if ($("tsTurnOffBtn")) $("tsTurnOffBtn").onclick = () => {
+    const sel = [];
+    document.querySelectorAll("#tsRows input.ts-chk:checked").forEach(c => { const it = tsItems[Number(c.dataset.i)]; if (it) sel.push(it); });
+    tsTurnOffList(sel);
+  };
+  if ($("tsMatchesClose")) $("tsMatchesClose").onclick = () => { $("tsMatchesBox").hidden = true; };
+  if ($("tsRows")) {
+    $("tsRows").onchange = (e) => { if (e.target.classList.contains("ts-chk")) tsUpdateBtn(); };
+    $("tsRows").onclick = (e) => {
+      const v = e.target.closest("[data-ts-view]");
+      if (v) { e.preventDefault(); const s = tsItems[Number(v.dataset.tsView)]; if (s) tsShowMatches(s); return; }
+      const o = e.target.closest("[data-ts-off]");
+      if (o) { const s = tsItems[Number(o.dataset.tsOff)]; if (s) tsTurnOffList([s]); }
+    };
+  }
+
   // API Keys management (local admin only -> sample_api_keys.txt + api_keys_meta.json)
   const akPresets = {
     free: { r: 2, m: 10, u: false, d: false },
@@ -3064,7 +3238,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   // Tabs
   document.querySelectorAll("#haTabs button").forEach(b => b.onclick = () => {
     document.querySelectorAll("#haTabs button").forEach(x => x.classList.toggle("active", x === b));
-    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry", "ApiKeys"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
+    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry", "TopSigs", "ApiKeys"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
+    if (b.dataset.tab === "TopSigs" && window.tsLoad) window.tsLoad();
     if (b.dataset.tab === "ApiKeys" && window.akLoad) window.akLoad();
   });
   const haShowTab = (t) => document.querySelector(`#haTabs button[data-tab="${t}"]`).click();

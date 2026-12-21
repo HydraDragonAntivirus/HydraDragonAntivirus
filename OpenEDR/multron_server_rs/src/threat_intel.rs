@@ -539,6 +539,219 @@ impl ThreatIntelStore {
         out.into_iter().collect()
     }
 
+    /// Aggregates top malicious/suspicious signature matches across `hot` and SQLite.
+    pub fn top_signatures(&self, limit: usize, filter: &str) -> Vec<serde_json::Value> {
+        let q = filter.trim().to_ascii_lowercase();
+        let mut counts: std::collections::HashMap<(String, String), (usize, usize, usize)> =
+            std::collections::HashMap::new();
+        let mut bump = |engine: &str, name: &str, verdict: &str| {
+            let nm = name.trim();
+            if nm.is_empty() {
+                return;
+            }
+            let eng = if engine.trim().is_empty() {
+                "engine"
+            } else {
+                engine.trim()
+            };
+            if !q.is_empty()
+                && !nm.to_ascii_lowercase().contains(&q)
+                && !eng.to_ascii_lowercase().contains(&q)
+            {
+                return;
+            }
+            let entry = counts
+                .entry((eng.to_string(), nm.to_string()))
+                .or_insert((0, 0, 0));
+            entry.0 += 1;
+            if verdict == "malicious" {
+                entry.1 += 1;
+            } else if verdict == "suspicious" {
+                entry.2 += 1;
+            }
+        };
+        let mut seen_sha: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let hot = self.hot.read().unwrap();
+            for item in hot.values() {
+                if !matches!(item.verdict.as_str(), "malicious" | "suspicious") {
+                    continue;
+                }
+                seen_sha.insert(item.sha256.to_ascii_lowercase());
+                if !item.detections.is_empty() {
+                    let mut uniq: std::collections::HashSet<(String, String)> =
+                        std::collections::HashSet::new();
+                    for d in &item.detections {
+                        if uniq.insert((d.layer.clone(), d.name.clone())) {
+                            bump(&d.layer, &d.name, &item.verdict);
+                        }
+                    }
+                } else if let Some(t) = item.threat_name.as_deref() {
+                    bump("engine", t, &item.verdict);
+                }
+            }
+        }
+        let r = self.db.scan(|c| {
+            let mut st = c.prepare(
+                "SELECT sha, verdict, threat, json_extract(data, '$.detections') FROM insights WHERE verdict IN ('malicious', 'suspicious')",
+            )?;
+            let mut rows = st.query([])?;
+            while let Some(row) = rows.next()? {
+                let Ok(sha_bytes) = row.get_ref(0)?.as_blob() else {
+                    continue;
+                };
+                let sha = hex::encode(sha_bytes);
+                if seen_sha.contains(&sha) {
+                    continue;
+                }
+                let verdict: String = row.get(1)?;
+                let threat: Option<String> = row.get(2)?;
+                let dets_json: Option<String> = row.get(3)?;
+                let mut had_det = false;
+                if let Some(j) = dets_json {
+                    if let Ok(dets) = serde_json::from_str::<Vec<DetectionRef>>(&j) {
+                        let mut uniq: std::collections::HashSet<(String, String)> =
+                            std::collections::HashSet::new();
+                        for d in dets {
+                            if uniq.insert((d.layer.clone(), d.name.clone())) {
+                                bump(&d.layer, &d.name, &verdict);
+                                had_det = true;
+                            }
+                        }
+                    }
+                }
+                if !had_det {
+                    if let Some(t) = threat.as_deref() {
+                        bump("engine", t, &verdict);
+                    }
+                }
+            }
+            Ok(())
+        });
+        log_err("top_signatures", r);
+        let mut items: Vec<((String, String), (usize, usize, usize))> =
+            counts.into_iter().collect();
+        items.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.1.cmp(&b.0.1)));
+        items.truncate(limit.clamp(1, 500));
+        items
+            .into_iter()
+            .map(|((engine, name), (total, malicious, suspicious))| {
+                serde_json::json!({
+                    "engine": engine,
+                    "name": name,
+                    "total": total,
+                    "malicious": malicious,
+                    "suspicious": suspicious,
+                })
+            })
+            .collect()
+    }
+
+    /// Returns sample files matched by a specific signature name (optionally filtered by engine).
+    pub fn signature_matches(
+        &self,
+        name: &str,
+        engine: &str,
+        limit: usize,
+    ) -> Vec<serde_json::Value> {
+        let target_name = name.trim().to_ascii_lowercase();
+        let target_eng = engine.trim().to_ascii_lowercase();
+        if target_name.is_empty() {
+            return Vec::new();
+        }
+        let max_n = limit.clamp(1, 500);
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let hot = self.hot.read().unwrap();
+            for item in hot.values() {
+                if out.len() >= max_n {
+                    break;
+                }
+                if !matches!(item.verdict.as_str(), "malicious" | "suspicious") {
+                    continue;
+                }
+                let hit = item.detections.iter().any(|d| {
+                    d.name.to_ascii_lowercase() == target_name
+                        && (target_eng.is_empty()
+                            || target_eng == "engine"
+                            || d.layer.to_ascii_lowercase() == target_eng)
+                }) || item
+                    .threat_name
+                    .as_deref()
+                    .is_some_and(|t| t.to_ascii_lowercase() == target_name);
+                if hit {
+                    let sha = item.sha256.to_ascii_lowercase();
+                    if seen.insert(sha.clone()) {
+                        out.push(serde_json::json!({
+                            "sha256": sha,
+                            "file_name": item.file_names.first().cloned().unwrap_or_default(),
+                            "verdict": item.verdict,
+                            "threat": item.threat_name,
+                            "seen_count": item.seen_count,
+                            "last_seen": item.last_seen,
+                        }));
+                    }
+                }
+            }
+        }
+        if out.len() < max_n {
+            let r = self.db.scan(|c| {
+                let mut st = c.prepare(
+                    "SELECT sha, verdict, threat, json_extract(data, '$.detections'), json_extract(data, '$.file_names[0]'), json_extract(data, '$.seen_count'), json_extract(data, '$.last_seen') FROM insights WHERE verdict IN ('malicious', 'suspicious')",
+                )?;
+                let mut rows = st.query([])?;
+                while let Some(row) = rows.next()? {
+                    if out.len() >= max_n {
+                        break;
+                    }
+                    let Ok(sha_bytes) = row.get_ref(0)?.as_blob() else {
+                        continue;
+                    };
+                    let sha = hex::encode(sha_bytes);
+                    if seen.contains(&sha) {
+                        continue;
+                    }
+                    let verdict: String = row.get(1)?;
+                    let threat: Option<String> = row.get(2)?;
+                    let dets_json: Option<String> = row.get(3)?;
+                    let mut hit = threat
+                        .as_deref()
+                        .is_some_and(|t| t.to_ascii_lowercase() == target_name);
+                    if !hit {
+                        if let Some(j) = dets_json {
+                            if let Ok(dets) = serde_json::from_str::<Vec<DetectionRef>>(&j) {
+                                hit = dets.iter().any(|d| {
+                                    d.name.to_ascii_lowercase() == target_name
+                                        && (target_eng.is_empty()
+                                            || target_eng == "engine"
+                                            || d.layer.to_ascii_lowercase() == target_eng)
+                                });
+                            }
+                        }
+                    }
+                    if hit {
+                        seen.insert(sha.clone());
+                        let file_name: Option<String> = row.get(4)?;
+                        let seen_count: Option<u64> = row.get(5)?;
+                        let last_seen: Option<String> = row.get(6)?;
+                        out.push(serde_json::json!({
+                            "sha256": sha,
+                            "file_name": file_name.unwrap_or_default(),
+                            "verdict": verdict,
+                            "threat": threat,
+                            "seen_count": seen_count.unwrap_or(1),
+                            "last_seen": last_seen.unwrap_or_default(),
+                        }));
+                    }
+                }
+                Ok(())
+            });
+            log_err("signature_matches", r);
+        }
+        out
+    }
+
     /// The SQLite store (change feed for the archive mirror and the seamless update).
     pub fn db(&self) -> &Arc<crate::insight_db::InsightDb> {
         &self.db
