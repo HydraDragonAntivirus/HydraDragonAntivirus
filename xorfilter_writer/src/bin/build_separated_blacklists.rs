@@ -55,7 +55,11 @@ fn load_whitelist_keys(root: &Path) -> HashSet<u64> {
     let allblooms = root.join("allblooms");
     let wl_files = [
         allblooms.join("whitelist").join("benign_sha256.txt"),
+        allblooms.join("whitelist").join("local_non_nsrl_benign_sha256.txt"),
         allblooms.join("whitelist").join("RDS_2026.09.1_modern_minimal_delta_sha256.txt"),
+        allblooms.join("whitelist").join("RDS_2026.12.1_modern_minimal_delta_sha256.txt"),
+        allblooms.join("whitelist").join("RDS_2026.12.1_modern_minimal_delta_sha1.txt"),
+        allblooms.join("whitelist").join("RDS_2026.12.1_modern_minimal_delta_md5.txt"),
         allblooms.join("purged_sha256_false_positives.txt"),
         allblooms.join("purged_md5_false_positives.txt"),
     ];

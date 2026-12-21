@@ -47,6 +47,9 @@ WHITELIST_FILES_SHA256 = [
     os.path.join(ALLBLOOMS, "whitelist", "rds_sha256.txt"),
     os.path.join(ALLBLOOMS, "whitelist", "benign_sha256.txt"),
     os.path.join(ALLBLOOMS, "whitelist", "RDS_2026.09.1_modern_minimal_delta_sha256.txt"),
+    os.path.join(ALLBLOOMS, "whitelist", "RDS_2026.12.1_modern_minimal_delta_sha256.txt"),
+    os.path.join(ALLBLOOMS, "whitelist", "RDS_2026.12.1_modern_minimal_delta_sha1.txt"),
+    os.path.join(ALLBLOOMS, "whitelist", "RDS_2026.12.1_modern_minimal_delta_md5.txt"),
     os.path.join(ALLBLOOMS, "purged_sha256_false_positives.txt"),
 ]
 
