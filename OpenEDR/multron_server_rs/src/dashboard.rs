@@ -1853,15 +1853,33 @@ fn reveal_in_file_manager(path: &std::path::Path) -> Result<(), String> {
 }
 
 /// Every rescanned file (newest first, across runs) with old/new verdict and engines.
-async fn handle_rescan_log(State(app): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(
-        serde_json::json!({ "ok": true, "status": app.scan_server.rescan.status(), "log": app.scan_server.rescan.log() }),
-    )
+async fn handle_rescan_log(State(app): State<Arc<AppState>>) -> Response {
+    let srv = Arc::clone(&app.scan_server);
+    match tokio::task::spawn_blocking(move || {
+        serde_json::json!({ "ok": true, "status": srv.rescan.status(), "log": srv.rescan.log() })
+    })
+    .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// Progress of the bulk rescan.
-async fn handle_rescan_status(State(app): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(app.scan_server.rescan.status())
+async fn handle_rescan_status(State(app): State<Arc<AppState>>) -> Response {
+    let srv = Arc::clone(&app.scan_server);
+    match tokio::task::spawn_blocking(move || srv.rescan.status()).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 /// Stops the bulk rescan.
