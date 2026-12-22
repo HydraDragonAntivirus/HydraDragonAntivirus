@@ -1202,7 +1202,7 @@ impl Dataset {
                     out.offline = true;
                     let prefix = job.prefix.as_str();
                     let lo = cache_keys.partition_point(|(k, _, _)| k.as_str() < prefix);
-                    let hi = cache_keys.partition_point(|(k, _, _)| !k.starts_with(prefix));
+                    let hi = lo + cache_keys[lo..].partition_point(|(k, _, _)| k.starts_with(prefix));
                     for (key, p, (s, m, h)) in cache_keys[lo..hi].iter() {
                         if *s == 0 || h == EMPTY_SHA256 {
                             continue;
