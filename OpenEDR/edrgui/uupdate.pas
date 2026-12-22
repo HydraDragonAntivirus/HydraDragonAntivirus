@@ -301,11 +301,75 @@ begin
   end;
 end;
 
-{ GETs AUrl into AOut: WinINet first, WinHTTP when WinINet cannot set up TLS
-  (the reported 0x80090305 / SEC_E_SECPKG_NOT_FOUND update-check failure). }
+{ In-process rustls fallback via owlyshield_ransom.dll (bypasses lsass /
+  SChannel 0x80090305 failures when launched from a PPL service). }
+procedure HttpGetRustls(const AUrl, AHeaders: UnicodeString; AOut: TStream);
+type
+  TOwlyHttpsGet = function(
+    url: PByte; url_len: Cardinal;
+    headers: PByte; headers_len: Cardinal;
+    out out_ptr: PByte; out out_len: SizeUInt;
+    out out_status: Cardinal): Integer; cdecl;
+  TOwlyFreeBuf = procedure(ptr: PByte; len: SizeUInt); cdecl;
+var
+  Lib: HMODULE;
+  FnGet: TOwlyHttpsGet;
+  FnFree: TOwlyFreeBuf;
+  UrlU8, HdrU8: UTF8String;
+  OutPtr: PByte;
+  OutLen: SizeUInt;
+  Status: Cardinal;
+  Rc: Integer;
+  DllPath: string;
+begin
+  Lib := GetModuleHandleW('owlyshield_ransom.dll');
+  if Lib = 0 then
+  begin
+    DllPath := ExtractFilePath(ParamStr(0)) + 'owlyshield_ransom.dll';
+    if FileExists(DllPath) then
+      Lib := LoadLibraryW(PWideChar(UnicodeString(DllPath)));
+  end;
+  if Lib = 0 then
+  begin
+    DllPath := 'C:\Program Files\HydraDragonAntivirus\OpenEDR\owlyshield_ransom.dll';
+    if FileExists(DllPath) then
+      Lib := LoadLibraryW(PWideChar(UnicodeString(DllPath)));
+  end;
+  if Lib = 0 then
+    raise Exception.Create('owlyshield_ransom.dll not found');
+
+  Pointer(FnGet) := GetProcAddress(Lib, 'owlyshield_https_get');
+  Pointer(FnFree) := GetProcAddress(Lib, 'owlyshield_free_buf');
+  if (not Assigned(FnGet)) or (not Assigned(FnFree)) then
+    raise Exception.Create('owlyshield_https_get export missing (DLL outdated)');
+
+  UrlU8 := UTF8Encode(AUrl);
+  HdrU8 := UTF8Encode(AHeaders);
+  OutPtr := nil;
+  OutLen := 0;
+  Status := 0;
+  Rc := FnGet(
+    PByte(PAnsiChar(UrlU8)), Length(UrlU8),
+    PByte(PAnsiChar(HdrU8)), Length(HdrU8),
+    OutPtr, OutLen, Status);
+  if Rc <> 0 then
+    raise Exception.CreateFmt('rustls https_get failed (rc=%d)', [Rc]);
+  try
+    if Status <> 200 then
+      raise Exception.CreateFmt('HTTP %d from %s', [Status, string(AUrl)]);
+    if (OutPtr <> nil) and (OutLen > 0) then
+      AOut.WriteBuffer(OutPtr^, OutLen);
+  finally
+    if OutPtr <> nil then
+      FnFree(OutPtr, OutLen);
+  end;
+end;
+
+{ GETs AUrl into AOut: WinINet first, then WinHTTP, then in-process rustls
+  (owlyshield_ransom.dll) when SChannel returns 0x80090305. }
 procedure HttpGet(const AUrl, AHeaders: UnicodeString; AOut: TStream);
 var
-  FirstError: string;
+  FirstError, SecondError: string;
 begin
   try
     HttpGetWinInet(AUrl, AHeaders, AOut);
@@ -313,15 +377,24 @@ begin
     on E: Exception do
     begin
       FirstError := E.Message;
-      // Rewind the output so the fallback writes a clean body.
       AOut.Size := 0;
       AOut.Position := 0;
       try
         HttpGetWinHttp(AUrl, AHeaders, AOut);
       except
         on E2: Exception do
-          raise Exception.CreateFmt('%s (WinHTTP fallback: %s)',
-            [FirstError, E2.Message]);
+        begin
+          SecondError := E2.Message;
+          AOut.Size := 0;
+          AOut.Position := 0;
+          try
+            HttpGetRustls(AUrl, AHeaders, AOut);
+          except
+            on E3: Exception do
+              raise Exception.CreateFmt('%s (WinHTTP fallback: %s; rustls fallback: %s)',
+                [FirstError, SecondError, E3.Message]);
+          end;
+        end;
       end;
     end;
   end;

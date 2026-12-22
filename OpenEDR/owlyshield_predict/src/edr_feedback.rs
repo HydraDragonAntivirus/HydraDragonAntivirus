@@ -645,6 +645,157 @@ fn rustls_https_post(
     Err(last_err.unwrap_or_else(|| "rustls: connect failed (no addresses)".into()))
 }
 
+/// User-space HTTPS GET over rustls (never touches lsass/SChannel).
+/// Sends HTTP/1.0 so servers never reply with chunked transfer encoding.
+/// Follows up to 5 HTTPS redirects.
+#[cfg(target_os = "windows")]
+pub(crate) fn rustls_https_get(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_ms: Option<u32>,
+) -> Result<(u32, Vec<u8>), String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    use std::sync::Arc;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("rustls: protocol versions: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let config = Arc::new(config);
+
+    let mut current = url.trim().to_string();
+    for _hop in 0..6 {
+        let rest = current
+            .strip_prefix("https://")
+            .ok_or_else(|| format!("rustls_get: only https:// supported ({current})"))?;
+        let (authority, path_and_query) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, "/"),
+        };
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => {
+                (h, p.parse::<u16>().unwrap_or(443))
+            }
+            _ => (authority, 443u16),
+        };
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| format!("rustls_get: invalid server name {host:?}: {e}"))?;
+
+        let addr = format!("{host}:{port}");
+        let addrs: Vec<std::net::SocketAddr> = addr
+            .to_socket_addrs()
+            .map_err(|e| format!("rustls_get: DNS resolve failed for {addr}: {e}"))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("rustls_get: no addresses for {addr}"));
+        }
+
+        let mut last_err: Option<String> = None;
+        let mut response: Option<(u32, String, Vec<u8>)> = None;
+        for sock_addr in &addrs {
+            let tcp = match std::net::TcpStream::connect_timeout(
+                sock_addr,
+                std::time::Duration::from_secs(10),
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = Some(format!("rustls_get: connect {sock_addr}: {e}"));
+                    continue;
+                }
+            };
+            let t = std::time::Duration::from_millis(timeout_ms.unwrap_or(30_000).max(1) as u64);
+            let _ = tcp.set_read_timeout(Some(t));
+            let _ = tcp.set_write_timeout(Some(t));
+
+            let conn = match rustls::ClientConnection::new(config.clone(), server_name.clone()) {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = Some(format!("rustls_get: handshake setup: {e}"));
+                    continue;
+                }
+            };
+            let mut stream = rustls::StreamOwned::new(conn, tcp);
+
+            let mut req = format!(
+                "GET {path_and_query} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n"
+            );
+            let mut has_ua = false;
+            for (k, v) in headers {
+                if k.eq_ignore_ascii_case("user-agent") {
+                    has_ua = true;
+                }
+                req.push_str(&format!("{k}: {v}\r\n"));
+            }
+            if !has_ua {
+                req.push_str("User-Agent: HydraDragonAntivirus\r\n");
+            }
+            req.push_str("\r\n");
+
+            if let Err(e) = stream.write_all(req.as_bytes()).and_then(|_| stream.flush()) {
+                last_err = Some(format!("rustls_get: send: {e}"));
+                continue;
+            }
+            let mut raw = Vec::new();
+            if let Err(e) = stream.read_to_end(&mut raw) {
+                last_err = Some(format!("rustls_get: read: {e}"));
+                continue;
+            }
+            let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                last_err = Some(format!(
+                    "rustls_get: malformed response from {host} ({} bytes)",
+                    raw.len()
+                ));
+                continue;
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let mut resp_body = raw[header_end + 4..].to_vec();
+            let status: u32 = head
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| format!("rustls_get: malformed status line from {host}"))?;
+            if let Some(cl) = head
+                .lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().to_string())
+                })
+                .next()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                resp_body.truncate(cl);
+            }
+            response = Some((status, head, resp_body));
+            break;
+        }
+
+        let Some((status, head, resp_body)) = response else {
+            return Err(last_err.unwrap_or_else(|| "rustls_get: connect failed".into()));
+        };
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = head.lines().filter_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("location")
+                    .then(|| v.trim().to_string())
+            }).next() {
+                current = loc;
+                continue;
+            }
+        }
+        return Ok((status, resp_body));
+    }
+    Err("rustls_get: too many redirects".into())
+}
+
 #[cfg(target_os = "windows")]
 fn winhttp_post(
     host: &str,

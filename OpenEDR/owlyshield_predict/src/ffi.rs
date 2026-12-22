@@ -230,6 +230,80 @@ pub unsafe extern "C" fn owlyshield_telemetry_emit_sysop(
     OWLY_OK
 }
 
+/// In-process rustls HTTPS GET (bypasses SChannel/lsass 0x80090305 under PPL).
+/// `headers` is optional CRLF/LF-separated "Key: Value" lines.
+/// On success (OWLY_OK), writes heap buffer to `*out_ptr`/`*out_len` (free with `owlyshield_free_buf`)
+/// and HTTP status code to `*out_status`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owlyshield_https_get(
+    url: *const u8,
+    url_len: u32,
+    headers: *const u8,
+    headers_len: u32,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+    out_status: *mut u32,
+) -> i32 {
+    let res = std::panic::catch_unwind(|| {
+        if out_ptr.is_null() || out_len.is_null() || out_status.is_null() {
+            return OWLY_DESERIALIZE_ERROR;
+        }
+        unsafe {
+            *out_ptr = std::ptr::null_mut();
+            *out_len = 0;
+            *out_status = 0;
+        }
+        let Some(u) = (unsafe { c_utf8_slice(url, url_len) }).filter(|s| !s.is_empty()) else {
+            return OWLY_DESERIALIZE_ERROR;
+        };
+        let hdr_raw = unsafe { c_utf8_slice(headers, headers_len) }.unwrap_or_default();
+        let mut hdrs: Vec<(&str, &str)> = Vec::new();
+        for line in hdr_raw.lines() {
+            let line = line.trim();
+            if let Some((k, v)) = line.split_once(':') {
+                let k = k.trim();
+                let v = v.trim();
+                if !k.is_empty() {
+                    hdrs.push((k, v));
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        match crate::edr_feedback::rustls_https_get(&u, &hdrs, Some(30_000)) {
+            Ok((status, body)) => {
+                let mut boxed = body.into_boxed_slice();
+                let len = boxed.len();
+                let ptr = boxed.as_mut_ptr();
+                std::mem::forget(boxed);
+                unsafe {
+                    *out_ptr = ptr;
+                    *out_len = len;
+                    *out_status = status;
+                }
+                OWLY_OK
+            }
+            Err(e) => {
+                Logging::error(&format!("[Owlyshield FFI] https_get failed: {e}"));
+                -2
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = hdrs;
+            -2
+        }
+    });
+    res.unwrap_or(-3)
+}
+
+/// Free a buffer allocated and returned by `owlyshield_https_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn owlyshield_free_buf(ptr: *mut u8, len: usize) {
+    if !ptr.is_null() {
+        let _ = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn owlyshield_dll_ingest(data: *const u8, len: u32) -> i32 {
     let sender = match SENDER.get() {
