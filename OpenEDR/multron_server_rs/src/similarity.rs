@@ -630,6 +630,7 @@ impl SimilarityIndex {
                 if !crate::config::is_archive() {
                     migrate_tlsh_jsonl(&conn, &index_path());
                 }
+                crate::kv_db::prewarm_sqlite_file(&db_path);
                 {
                     let mut files = idx.files.write().unwrap();
                     let mut seen = idx.seen.write().unwrap();

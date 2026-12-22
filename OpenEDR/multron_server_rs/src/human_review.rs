@@ -401,6 +401,8 @@ impl HumanReviewStore {
                 if !crate::config::is_archive() && !crate::config::is_standby() {
                     migrate_reviews_jsonl(&conn, path);
                 }
+                let t_load = std::time::Instant::now();
+                crate::kv_db::prewarm_sqlite_file(&db_path);
                 if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
                     if let Ok(mut rows) = st.query([]) {
                         while let Ok(Some(r)) = rows.next() {
@@ -423,6 +425,13 @@ impl HumanReviewStore {
                         }
                     }
                 }
+                eprintln!(
+                    "[review] loaded {} reviews ({} removed) from {} in {:.2}s",
+                    map.len(),
+                    removed.len(),
+                    db_path.display(),
+                    t_load.elapsed().as_secs_f64()
+                );
                 if crate::config::is_archive() {
                     None
                 } else {

@@ -1092,6 +1092,7 @@ impl Dataset {
                 if !crate::config::is_archive() && !crate::config::is_standby() {
                     self.migrate_cache_jsonl(&conn);
                 }
+                crate::kv_db::prewarm_sqlite_file(&self.cache_db_file());
                 if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)) {
                     let guess = (cnt.max(0) as usize).min(50_000_000);
                     cache.reserve(guess);

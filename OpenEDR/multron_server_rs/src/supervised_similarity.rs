@@ -1279,6 +1279,7 @@ impl SimilarityStore {
             match open_sim_db(&self.dir) {
                 Ok(conn) => {
                     migrate_jsonl_to_db(&conn, &self.dir);
+                    crate::kv_db::prewarm_sqlite_file(&self.dir.join(SIMILARITY_DB_FILE));
                     if let Err(e) = load_state_from_db(&conn, m, &mut state) {
                         eprintln!(
                             "[similarity] cannot load {}: {e}",

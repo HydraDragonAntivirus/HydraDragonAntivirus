@@ -31,7 +31,73 @@ fn open_kv_conn(db_path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// Reads a SQLite database file (and its `-wal` sibling) once sequentially into the
+/// OS page cache so subsequent full-table scans over `WITHOUT ROWID` random-key
+/// B-trees avoid thousands of random HDD seeks.
+pub fn prewarm_sqlite_file(db_path: &Path) {
+    const MIN_PREWARM_BYTES: u64 = 64 * 1024;
+    const MAX_PREWARM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+    fn warm_one(path: &Path, buf: &mut [u8]) {
+        use std::io::Read;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        let len = meta.len();
+        if !(MIN_PREWARM_BYTES..=MAX_PREWARM_BYTES).contains(&len) {
+            return;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+            opts.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+        }
+        let Ok(mut f) = opts.open(path) else {
+            return;
+        };
+        loop {
+            match f.read(buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    std::hint::black_box(buf[0]);
+                    if n > 1 {
+                        std::hint::black_box(buf[n - 1]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_os);
+
+    let needs_db = std::fs::metadata(db_path)
+        .map(|m| (MIN_PREWARM_BYTES..=MAX_PREWARM_BYTES).contains(&m.len()))
+        .unwrap_or(false);
+    let needs_wal = std::fs::metadata(&wal_path)
+        .map(|m| (MIN_PREWARM_BYTES..=MAX_PREWARM_BYTES).contains(&m.len()))
+        .unwrap_or(false);
+    if !needs_db && !needs_wal {
+        return;
+    }
+
+    let mut buf = vec![0u8; CHUNK_BYTES];
+    if needs_db {
+        warm_one(db_path, &mut buf);
+    }
+    if needs_wal {
+        warm_one(&wal_path, &mut buf);
+    }
+}
+
 pub fn load_all(db_path: &Path) -> Vec<(String, String)> {
+    prewarm_sqlite_file(db_path);
     let Ok(conn) = open_kv_conn(db_path) else {
         return Vec::new();
     };

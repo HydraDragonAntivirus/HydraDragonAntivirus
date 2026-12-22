@@ -81,6 +81,7 @@ impl VerdictCache {
                 if !crate::config::is_archive() {
                     migrate_cache_jsonl(&conn, &path);
                 }
+                crate::kv_db::prewarm_sqlite_file(&db_path);
                 c.load_db(&conn);
                 drop(conn);
             } else {
