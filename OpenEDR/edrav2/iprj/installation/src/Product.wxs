@@ -117,7 +117,7 @@
 					<RegistryValue Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot; --quarantine &quot;%1&quot;" />
 				</RegistryKey>
 			</Component>
-			<!-- Explorer context menu: right-click a file or folder -> scan it via edrgui.exe --scan -->
+			<!-- Explorer context menu: right-click a file or folder -> scan it via edrgui.exe CLI scan -->
 			<Component Id="ExplorerScanContextMenu" Guid="{C4E8A1D7-5F2B-4C93-9A41-8E3B2D6F7C05}" Directory="INSTALLDIR">
 				<RegistryKey Root="HKCR" Key="*\shell\HydraDragonScan">
 					<RegistryValue Type="string" Value="Scan with HydraDragon" KeyPath="yes" />
