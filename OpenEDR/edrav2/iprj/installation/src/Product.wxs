@@ -117,6 +117,23 @@
 					<RegistryValue Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot; --quarantine &quot;%1&quot;" />
 				</RegistryKey>
 			</Component>
+			<!-- Explorer context menu: right-click a file or folder -> scan it via edrgui.exe --scan -->
+			<Component Id="ExplorerScanContextMenu" Guid="{C4E8A1D7-5F2B-4C93-9A41-8E3B2D6F7C05}" Directory="INSTALLDIR">
+				<RegistryKey Root="HKCR" Key="*\shell\HydraDragonScan">
+					<RegistryValue Type="string" Value="Scan with HydraDragon" KeyPath="yes" />
+					<RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot;,0" />
+				</RegistryKey>
+				<RegistryKey Root="HKCR" Key="*\shell\HydraDragonScan\command">
+					<RegistryValue Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot; --scan &quot;%1&quot;" />
+				</RegistryKey>
+				<RegistryKey Root="HKCR" Key="Directory\shell\HydraDragonScan">
+					<RegistryValue Type="string" Value="Scan with HydraDragon" />
+					<RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot;,0" />
+				</RegistryKey>
+				<RegistryKey Root="HKCR" Key="Directory\shell\HydraDragonScan\command">
+					<RegistryValue Type="string" Value="&quot;[INSTALLDIR]edrgui.exe&quot; --scan &quot;%1&quot;" />
+				</RegistryKey>
+			</Component>
 			<Component Id="Preparing" Guid="{01DBBA23-4B02-48AF-99BC-5DF1922AD981}">
 				<!-- Copy config files to INSTALLDIR -->
 				<CopyFile Id="CopyingDefaultCfg" SourceDirectory="TARGETDIR" SourceName="*.cfg" DestinationDirectory="INSTALLDIR" />

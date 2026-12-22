@@ -95,6 +95,7 @@ type
     FEnableCloudEnabled: Boolean;
     FCloudFirstEnabled: Boolean;
     FStartupQuarantine: string;
+    FStartupScan: string;
     FHubForm: THubForm;
     FWidgetForm: TWidgetForm;
     FQuarForm: TQuarForm;
@@ -178,17 +179,24 @@ begin
     TrayIcon1.Icon.Assign(Application.Icon);
   TrayIcon1.Show;
 
-  // Explorer context menu: edrgui.exe --quarantine "<path>"
+  // Explorer context menu: edrgui.exe --quarantine "<path>" | --scan "<path>"
   FStartupQuarantine := '';
+  FStartupScan := '';
   if (ParamCount >= 2) and (LowerCase(ParamStr(1)) = '--quarantine') then
   begin
     FStartupQuarantine := ParamStr(2);
     ShowInTaskBar := stAlways;
     Visible := True;
+  end
+  else if (ParamCount >= 2) and (LowerCase(ParamStr(1)) = '--scan') then
+  begin
+    FStartupScan := ParamStr(2);
+    ShowInTaskBar := stAlways;
+    Visible := True;
   end;
 
   RefreshStatus(False);
-  if FStartupQuarantine <> '' then
+  if (FStartupQuarantine <> '') or (FStartupScan <> '') then
     Timer1.Interval := 300
   else
     Timer1.Interval := 4000;
@@ -572,6 +580,18 @@ begin
       FQuarForm.Show;
       FQuarForm.BringToFront;
       FQuarForm.QuarantineExternal(pending);
+    end;
+  end;
+  if FStartupScan <> '' then
+  begin
+    pending := FStartupScan;
+    FStartupScan := '';
+    MenuScannerClick(nil);
+    if FScanForm <> nil then
+    begin
+      FScanForm.Show;
+      FScanForm.BringToFront;
+      FScanForm.ScanExternal(pending);
     end;
   end;
   if Timer1.Interval <> 4000 then

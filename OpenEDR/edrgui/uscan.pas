@@ -126,6 +126,7 @@ type
     procedure CreateParams(var Params: TCreateParams); override;
   public
     constructor Create(AOwner: TComponent); override;
+    procedure ScanExternal(const APath: string);
   end;
 
 function EscapeJson(const S: string): string;
@@ -633,7 +634,13 @@ var
 begin
   FCount := 0;
   if FMode = smFiles then
-    Walk(FRoot)
+  begin
+    if (GetFileAttributesW(PWideChar(FRoot)) <> INVALID_FILE_ATTRIBUTES) and
+       ((GetFileAttributesW(PWideChar(FRoot)) and FILE_ATTRIBUTE_DIRECTORY) = 0) then
+      ScanOneFile(FRoot)
+    else
+      Walk(FRoot);
+  end
   else
   begin
     // FRoot = e.g. HKLM\path\to\key  or  HKLM\path\to\key\*
@@ -840,14 +847,14 @@ begin
     Mode := smFiles;
     Root := WideString(Trim(PathEdit.Text));
     if (Root = '') or
-      (GetFileAttributesW(PWideChar(Root)) = INVALID_FILE_ATTRIBUTES) or
-      ((GetFileAttributesW(PWideChar(Root)) and FILE_ATTRIBUTE_DIRECTORY) = 0) then
+      (GetFileAttributesW(PWideChar(Root)) = INVALID_FILE_ATTRIBUTES) then
     begin
-      TAlertForm.ShowAlert('Scanner', 'Pick an existing folder first.',
+      TAlertForm.ShowAlert('Scanner', 'Pick an existing file or folder first.',
         asWarning, 3000);
       Exit;
     end;
-    if Root[Length(Root)] <> WideChar('\') then
+    if ((GetFileAttributesW(PWideChar(Root)) and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+       (Root[Length(Root)] <> WideChar('\')) then
       Root := Root + '\';
   end;
   if not RpcLastId(FLastId) then
@@ -879,6 +886,18 @@ begin
   ChkCloudFirst.Enabled := ChkEnableCloud.Checked;
   if not ChkEnableCloud.Checked then
     ChkCloudFirst.Checked := False;
+end;
+
+procedure TScanForm.ScanExternal(const APath: string);
+begin
+  if Trim(APath) = '' then
+    Exit;
+  FFirstShow := False;
+  if RbFiles <> nil then
+    RbFiles.Checked := True;
+  if PathEdit <> nil then
+    PathEdit.Text := Trim(APath);
+  StartBtnClick(nil);
 end;
 
 procedure TScanForm.CancelBtnClick(Sender: TObject);
