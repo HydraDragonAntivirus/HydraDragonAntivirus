@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="theme-color" content="#0a0b0d">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VIRUSKOV | KVKK Aydınlatma Metni (6698 Sayılı Kanun)</title>
+  <meta name="description" content="6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) kapsamında VIRUSKOV, Multron ve OpenEDR için ayrıntılı, madde bazlı Aydınlatma Metni.">
+  <link rel="icon" type="image/svg+xml" href="viruskov-fav.svg?v=20261014">
+  <script src="i18n.js?v=16"></script>
+  <style>
+    :root {
+      --bg-base: #06090a;
+      --bg-surface: #0b1114;
+      --bg-surface-elevated: #10191d;
+      --bg-card: #0d1519;
+      --bg-terminal: #050708;
+      --border-subtle: #18262b;
+      --border-strong: #273e46;
+      --border-focus: #ff3344;
+      --text-main: #e8eff2;
+      --text-muted: #799099;
+      --text-dim: #4d5f66;
+      --accent-red: #ff3344;
+      --accent-red-hover: #e02435;
+      --accent-red-dim: rgba(255, 51, 68, 0.12);
+      --accent-green: #00ff66;
+      --accent-green-dim: rgba(0, 255, 102, 0.1);
+      --accent-amber: #ffb703;
+      --accent-amber-dim: rgba(255, 183, 3, 0.12);
+      --accent-cyan: #00e5ff;
+      --accent-cyan-dim: rgba(0, 229, 255, 0.1);
+      --font-mono: 'JetBrains Mono', monospace;
+      --font-display: 'Space Grotesk', sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { max-width: 100vw; overflow-x: clip; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-family: var(--font-display);
+      min-height: 100vh;
+      line-height: 1.6;
+      background-image:
+        linear-gradient(rgba(255, 51, 68, 0.02) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+
+    ::selection { background: var(--accent-red); color: #fff; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--bg-terminal); }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); }
+    ::-webkit-scrollbar-thumb:hover { background: var(--accent-red); }
+
+    .container { max-width: 1140px; margin: 0 auto; padding: 0 24px; width: 100%; box-sizing: border-box; }
+    .mono { font-family: var(--font-mono); }
+
+    /* Hero */
+    .eula-hero {
+      padding: 50px 0 30px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .eula-tag {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--accent-red);
+      text-transform: uppercase;
+      letter-spacing: 2px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .eula-title {
+      font-size: clamp(1.8rem, 3.8vw, 2.6rem);
+      font-weight: 800;
+      letter-spacing: -1px;
+      line-height: 1.2;
+      color: #fff;
+    }
+    .eula-desc {
+      color: var(--text-muted);
+      margin-top: 14px;
+      max-width: 880px;
+      font-size: 0.95rem;
+      line-height: 1.65;
+    }
+
+    /* Info / Scope Box */
+    .scope-box {
+      background: rgba(0, 229, 255, 0.04);
+      border: 1px solid rgba(0, 229, 255, 0.3);
+      border-left: 5px solid var(--accent-cyan);
+      border-radius: 8px;
+      padding: 22px 26px;
+      margin: 30px 0;
+    }
+    .scope-title {
+      font-family: var(--font-display);
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 10px;
+    }
+    .scope-body {
+      font-size: 0.92rem;
+      color: var(--text-main);
+      line-height: 1.65;
+    }
+
+    /* TOC */
+    .kvkk-toc {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .kvkk-toc a {
+      display: block;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 9px 12px;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text-main);
+      text-decoration: none;
+      transition: border-color 0.2s ease, color 0.2s ease;
+    }
+    .kvkk-toc a:hover {
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+    }
+
+    /* Sections */
+    .sections-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      margin: 34px 0 50px;
+    }
+    .eula-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 26px 30px;
+      transition: border-color 0.2s ease;
+      position: relative;
+      scroll-margin-top: 90px;
+    }
+    .eula-card:hover { border-color: var(--border-strong); }
+    .eula-card.highlight { border-left: 4px solid var(--accent-red); }
+    .eula-card-num {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--accent-red);
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .eula-card-title {
+      font-family: var(--font-display);
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 14px;
+    }
+    .eula-card-body {
+      font-size: 0.93rem;
+      color: var(--text-muted);
+      line-height: 1.72;
+    }
+    .eula-card-body p { margin-bottom: 12px; }
+    .eula-card-body p:last-child { margin-bottom: 0; }
+    .eula-card-body h3 {
+      font-size: 1rem;
+      color: #fff;
+      margin: 18px 0 8px;
+      font-family: var(--font-display);
+    }
+    .eula-card-body ul, .eula-card-body ol {
+      margin: 8px 0 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .eula-card-body strong, .eula-card-body b { color: var(--text-main); }
+    .eula-card-body code {
+      font-family: var(--font-mono);
+      font-size: 0.85em;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 1px 6px;
+      border-radius: 3px;
+      color: var(--text-main);
+    }
+    .eula-card-body a { color: var(--accent-cyan); text-decoration: none; }
+    .eula-card-body a:hover { text-decoration: underline; }
+
+    .kvkk-table-wrap { overflow-x: auto; margin: 14px 0; }
+    .kvkk-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      min-width: 620px;
+    }
+    .kvkk-table th, .kvkk-table td {
+      border: 1px solid var(--border-subtle);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+      line-height: 1.55;
+    }
+    .kvkk-table th {
+      background: var(--bg-surface-elevated);
+      color: #fff;
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .kvkk-table td { color: var(--text-muted); }
+    .kvkk-table td strong { color: var(--text-main); }
+
+    .kvkk-warn {
+      margin-top: 12px;
+      padding: 12px 16px;
+      border-left: 3px solid var(--accent-amber);
+      background: rgba(255, 183, 3, 0.06);
+      border-radius: 4px;
+      color: var(--text-main);
+      font-size: 0.9rem;
+    }
+    .kvkk-note {
+      margin-top: 12px;
+      padding: 12px 16px;
+      border-left: 3px solid var(--accent-cyan);
+      background: rgba(0, 229, 255, 0.05);
+      border-radius: 4px;
+      color: var(--text-muted);
+      font-size: 0.88rem;
+    }
+
+    [hidden] { display: none !important; }
+  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Inter+Tight:wght@400;500;600;700&amp;family=Instrument+Serif:ital@0;1&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/vk.css?v=6">
+  <script src="assets/vk.js?v=5" defer></script>
+  <link rel="stylesheet" href="assets/docs.css?v=1">
+  <script src="assets/docs.js?v=1" defer></script>
+</head>
+<body class="vk-legacy" data-page="kvkk">
+
+  <header class="vk-header">
+    <div class="vk-wrap vk-header-inner">
+      <a href="index.html" class="vk-logo" aria-label="VIRUSKOV">
+        <img src="assets/wordmark.svg?v=20261014" alt="VIRUSKOV" width="140" height="21">
+      </a>
+      <nav class="vk-nav" aria-label="Main">
+        <a href="index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+        <a href="index.html#ransom" data-i18n="vk.nav.ransom">Fidye Kuralı</a>
+        <a href="scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+        <a href="alyzer/index.html">VirusKovAlyzer</a>
+        <a href="console/index.html" data-i18n="vk.nav.console">Yönetim Paneli</a>
+        <a href="stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+        <a href="wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+        <a href="about.html" data-i18n="vk.nav.about">Hikaye</a>
+      </nav>
+      <div class="vk-actions">
+        <div class="vk-lang" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="tr">TR</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="vk-icon-btn vk-gh" href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener" aria-label="GitHub"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+        <a class="vk-btn vk-btn-primary" href="scan/index.html#file" data-i18n="vk.cta.scan">Dosya tara</a>
+        <button type="button" class="vk-icon-btn vk-menu-btn" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <div class="vk-drawer" aria-label="Mobile">
+    <a href="index.html#platform" data-i18n="vk.nav.platform">Platform</a>
+    <a href="index.html#ransom" data-i18n="vk.nav.ransom">Fidye Kuralı</a>
+    <a href="scan/index.html" data-i18n="vk.nav.scanner">Tarayıcı</a>
+    <a href="alyzer/index.html">VirusKovAlyzer</a>
+    <a href="console/index.html" data-i18n="vk.nav.console">Yönetim Paneli</a>
+    <a href="stats.html" data-i18n="vk.nav.stats">İstatistikler</a>
+    <a href="wiki/index.html" data-i18n="vk.nav.wiki">Wiki</a>
+    <a href="about.html" data-i18n="vk.nav.about">Hikaye</a>
+    <a href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener">GitHub</a>
+    <a class="vk-btn vk-btn-primary vk-btn-lg" href="scan/index.html#file" data-i18n="vk.cta.scan">Dosya tara</a>
+  </div>
+
+  <main class="container">
+
+    <!-- ==================== TURKISH VERSION ==================== -->
+    <div id="kvkkContentTr" data-kvkk-lang="tr">
+
+      <div class="eula-hero">
+        <div class="eula-tag">YASAL BİLDİRİM &bull; 6698 SAYILI KVKK &bull; AYDINLATMA METNİ</div>
+        <h1 class="eula-title">6698 Sayılı KVKK Kapsamında Ayrıntılı Aydınlatma Metni</h1>
+        <p class="eula-desc">
+          Bu metin, 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK")'nun 10. maddesi ile Aydınlatma Yükümlülüğünün Yerine Getirilmesinde Uyulacak Usul ve Esaslar Hakkında Tebliğ uyarınca hazırlanmıştır. Bir özet değildir; VIRUSKOV / HydraDragonAntivirus ekosistemindeki tüm veri işleme faaliyetleri, anonim kullanım istatistiği mimarisi, hukuki sebepler, aktarımlar, saklama esasları, güvenlik tedbirleri ve haklarınız aşağıda madde madde açıklanmaktadır.
+        </p>
+        <p class="eula-desc mono" style="font-size:0.8rem; margin-top:10px;">
+          Yürürlük ve Son Güncelleme: 22 Aralık 2026 &bull; Sürüm 1.0 &bull; Kaynak kopya: <code>KVKK.md</code>
+        </p>
+      </div>
+
+      <div class="scope-box">
+        <div class="scope-title">İçindekiler (Madde 1 – 12 Hızlı Geçiş)</div>
+        <div class="scope-body">İlgili belgeler: <a href="eula.html" style="color:var(--accent-cyan);">Bulut Tarama EULA</a> &middot; <a href="openedr-eula.html" style="color:var(--accent-cyan);">OpenEDR EULA</a> &middot; <a href="stats.html" style="color:var(--accent-cyan);">Anonim Kullanım İstatistikleri</a></div>
+        <nav class="kvkk-toc" aria-label="KVKK Maddeleri">
+          <a href="#m1">Madde 1 — Veri Sorumlusu ve İletişim</a>
+          <a href="#m2">Madde 2 — Kapsam ve Ürünler</a>
+          <a href="#m3">Madde 3 — İşlenen Veri Kategorileri</a>
+          <a href="#m4">Madde 4 — İşlenme Amaçları</a>
+          <a href="#m5">Madde 5 — Toplanma Yöntemi ve Hukuki Sebepler</a>
+          <a href="#m6">Madde 6 — Anonim Kullanım İstatistikleri</a>
+          <a href="#m7">Madde 7 — Yurt İçi ve Yurt Dışı Aktarım</a>
+          <a href="#m8">Madde 8 — Saklama, Silme ve İmha</a>
+          <a href="#m9">Madde 9 — Teknik ve İdari Tedbirler</a>
+          <a href="#m10">Madde 10 — KVKK Madde 11 Haklarınız</a>
+          <a href="#m11">Madde 11 — Başvuru Usulü ve Şikâyet</a>
+          <a href="#m12">Madde 12 — Yürürlük ve Güncellemeler</a>
+        </nav>
+      </div>
+
+      <div class="sections-grid">
+
+        <article class="eula-card highlight" id="m1">
+          <div class="eula-card-num">MADDE 1</div>
+          <h2 class="eula-card-title">1. Veri Sorumlusunun Kimliği ve İletişim Bilgileri</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>Veri Sorumlusu:</strong> Emirhan Uçan (VIRUSKOV / HydraDragonAntivirus açık kaynak siber güvenlik projesi kurucusu ve proje lideri).</li>
+              <li><strong>Resmi İletişim ve KVKK Başvuru E-Posta Adresi:</strong> <a href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a></li>
+              <li><strong>Web Portalı:</strong> <a href="https://viruskov.com">https://viruskov.com</a></li>
+              <li><strong>Açık Kaynak Kod ve Denetim Deposu:</strong> <a href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener">github.com/HydraDragonAntivirus/HydraDragonAntivirus</a></li>
+              <li><strong>Kapsam İçi Sunucu Altyapısı:</strong> <code>viruskov.com</code> alan adı ile bağlı REST ve WebSocket uç noktaları üzerinden işletilen bulut zararlı yazılım tarama ve tehdit istihbaratı sunucusu (<code>multron_server_rs</code>).</li>
+            </ol>
+            <p>Veri sorumlusu, yürütülen veri işleme süreçlerinin denetlenebilir ve şeffaf olması amacıyla istemci ve sunucu kaynak kodlarını kamu incelemesine açık biçimde yukarıdaki depoda yayımlamaktadır.</p>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m2">
+          <div class="eula-card-num">MADDE 2</div>
+          <h2 class="eula-card-title">2. Aydınlatma Metninin Kapsamı ve Kapsanan Ürün/Hizmetler</h2>
+          <div class="eula-card-body">
+            <p>Bu Aydınlatma Metni, <code>viruskov.com</code> bulut altyapısı ile etkileşime giren aşağıdaki tüm masaüstü istemcileri, uç nokta koruma bileşenlerini, web arayüzlerini ve API uç noktalarını kapsar:</p>
+            <ol>
+              <li><strong>Multron Win Cleaner:</strong> Windows üzerinde çalışan sistem temizleme ve isteğe bağlı bulut zararlı yazılım tarama uygulaması (arka plan EDR ajanı entegrasyonu dahil).</li>
+              <li><strong>Multron Download Manager:</strong> İndirilen dosya veya bağlantıların güvenlik kontrolünü ve itibar etkileşimini <code>viruskov.com</code> üzerinden yürütebilen masaüstü indirme yöneticisi.</li>
+              <li><strong>OpenEDR / OpenEDR Cloud:</strong> <code>edrsvc</code> EDR hizmeti, Ring-0 çekirdek sürücüsü, <code>edrgui</code> arayüzü, OwlyShield davranış ve fidye yazılımı koruma motoru ile <code>openedr_cloud</code> bulut istemcisi.</li>
+              <li><strong>HydraDragon Antivirus ve VirusKov for ReactOS:</strong> Yerel ve bulut tabanlı zararlı yazılım tarama istemcileri ile itibar sorgulama bileşenleri.</li>
+              <li><strong>VirusKov Web Portalı ve Alt Uygulamaları:</strong> Ana portal (<code>/</code>), Canlı Dosya/URL Tarayıcı (<code>/scan</code>), <strong>VirusKovAlyzer</strong> (<code>/alyzer</code> — kullanıcının kendi yüklediği dosyaları ücretsiz inceleyebildiği analiz arayüzü), <strong>VirusKov Console</strong> (<code>/console</code> — uzaktan yönetim ve eşleştirme paneli), İstatistikler (<code>/stats</code>), Günlük Tehdit Listesi (<code>/feed</code>) ve dosya rapor sayfaları (<code>/file</code>).</li>
+              <li><strong>REST ve WebSocket API Uç Noktaları:</strong> İstemci tarama protokolleri (<code>hello</code>, hash sorgulama, dosya yükleme, <code>report_url</code>), EDR telemetri uç noktaları, araştırmacı API anahtarı ile korunan uç noktalar ve istatistik uç noktaları (<code>GET /api/v1/stats/apps</code>, isteğe bağlı <code>POST /api/v1/stats/ping</code>).</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="m3">
+          <div class="eula-card-num">MADDE 3</div>
+          <h2 class="eula-card-title">3. İşlenen Kişisel Veri Kategorileri ve Somut Veri Öğeleri</h2>
+          <div class="eula-card-body">
+            <p>Her bir kişisel veri kategorisi, toplandığı noktadan sunucudaki kullanım biçimine kadar aşağıda eksiksiz olarak listelenmiştir:</p>
+
+            <h3>3.1. Dosya ve Üst Veri (Metadata) Bilgileri</h3>
+            <ul>
+              <li><strong>Özet (hash) değerleri:</strong> Dosyanın <code>SHA-256</code>, <code>SHA-1</code>, <code>MD5</code> ve benzerlik (<code>TLSH</code>) özet değerleri.</li>
+              <li><strong>Temel dosya bilgileri:</strong> Dosya adı ve bayt cinsinden dosya boyutu.</li>
+              <li><strong>Klasör yolları (iki biçimde):</strong> Masaüstü istemcileri (Multron Win Cleaner, OpenEDR ve VirusKov for ReactOS), bir cihazdaki birden fazla kullanıcı profilini ayırt edebilmek ve zararlı yazılımların gizlenme kalıplarını öğrenebilmek için dosyanın bulunduğu klasörü iki biçimde gönderir: (i) <em>tam dosya yolu</em> (ör. <code>C:\Users\&lt;kullanıcı_adı&gt;\Downloads\ornek.exe</code> — <strong>Windows kullanıcı adınızı içerebilir</strong>) ve (ii) <em>normalleştirilmiş yol</em> (<code>%USERPROFILE%\Downloads</code>, <code>%APPDATA%</code> gibi yer tutuculu kısa biçim). Web portalı (<code>/scan</code>, <code>/alyzer</code>) üzerinden yüklenen dosyalarda yerel klasör yolu gönderilmez.</li>
+              <li><strong>Dosya içeriği (koşullu yükleme):</strong> Önce hash değeri sorgulanır. Dosyanın tam içeriği <strong>yalnızca sunucu ilgili hash'i henüz bilmiyorsa</strong> ve izin verilen üst boyutu (web üzerinde <strong>100 MB</strong>, masaüstü istemcilerde kullanıcı limiti veya en fazla 100 MB) aşmıyorsa yüklenir.</li>
+              <li><strong>Statik analiz çıktıları:</strong> PE/ELF başlık bilgileri, import/export tabloları, entropi, bölüm (section) bilgileri, dijital imza sertifika detayları ve ikili (binary) dosyalarda tespit edilen metin dizileri (strings).</li>
+              <li><strong>Varsayılan filtre ve kişisel dosyalar:</strong> Masaüstü ve web arayüzlerinde <strong>"Yalnızca çalıştırılabilir dosyalar ve betikler"</strong> filtresi (<code>.exe</code>, <code>.dll</code>, <code>.sys</code>, <code>.scr</code>, <code>.msi</code>, <code>.bat</code>, <code>.cmd</code>, <code>.ps1</code>, <code>.vbs</code>, <code>.js</code> vb.) varsayılan olarak açıktır. Bu filtre açıkken fotoğraf, video, müzik ve genel belgeler gönderilmez. Filtreyi kapatırsanız veya webden manuel olarak kişisel belge yüklerseniz bu dosyalar da bulutta işlenebilir.</li>
+              <li><strong>Metin dosyalarında string koruması:</strong> Betik, yapılandırma ve UTF-8 metin içeren ikili olmayan dosyalarda çıkarılan stringler dosyanın kendi içeriği olduğundan ve kişisel veri barındırabileceğinden <strong>web sitesinde ve herkese açık API'de yayımlanmaz</strong>; bunları yalnızca yetkili analistler ve geçerli VirusKov API anahtarına sahip araştırmacılar görebilir.</li>
+            </ul>
+
+            <h3>3.2. Ağ, Bağlantı ve İşlem Güvenliği Verileri</h3>
+            <ul>
+              <li><strong>IP adresi:</strong> İstemcinin bağlandığı IP adresi (<code>CF-Connecting-IP</code>, <code>X-Forwarded-For</code> proxy başlıkları veya TCP bağlantı adresi).</li>
+              <li><strong>Bağlantı günlükleri ve zaman damgaları:</strong> Bağlantı ve yükleme zaman damgaları, istek sayıları ve hata/güvenlik olayları.</li>
+              <li><strong>Dosya görülme kayıtları (sightings):</strong> Gönderilen her dosya hash'iyle birlikte; dosyanın gönderildiği IP adresi, tam klasör yolu, o adresten kaç kez gönderildiği ve ilk/son gönderim zamanı.</li>
+              <li><strong>Hız sınırlama (rate-limit) ve engelleme kayıtları:</strong> Hizmeti kötüye kullanan, aşırı istek atan veya otomatik bot davranışı sergileyen IP adreslerinin geçici/kalıcı engellenme kayıtları.</li>
+              <li><strong>HTTP ve WebSocket üst bilgileri:</strong> <code>User-Agent</code>, <code>Origin</code>, <code>Referer</code>, <code>X-App-Name</code> ve WebSocket <code>hello.client</code> değerleri.</li>
+              <li><strong>API anahtarı kullanım verileri:</strong> API anahtarı sahibi kullanıcılar için anahtar seviyesi, kota kullanımı, istek sayaçları ve anahtar durumu.</li>
+            </ul>
+
+            <h3>3.3. Uç Nokta Algılama ve Müdahale (EDR) Telemetrisi</h3>
+            <ul>
+              <li><strong>Kalıcı makine kimliği (<code>MachineGuid</code> / <code>machine_id</code>):</strong> Windows'un bilgisayarınıza verdiği kalıcı kimlik; aynı cihazdan gelen olayların korelasyonu için kullanılır.</li>
+              <li><strong>Davranış kayıtları:</strong> Bir işlem zararlı veya şüpheli bulunarak sonlandırıldığında veya işaretlendiğinde; işlem adı, tam dosya yolu (Windows kullanıcı adı dahil), komut satırı argümanları, <code>PID</code>/<code>PPID</code> ve üst işlem adı, <code>SHA-256</code> hash, tespit adı, risk puanı, tetiklenen göstergeler ve dosya okuma/yazma/yeniden adlandırma sayıları. <strong>Uyarı:</strong> Komut satırı argümanları programa aktarılan dosya adlarını, adresleri ve bazen parola veya anahtar gibi hassas bilgileri içerebilir.</li>
+              <li><strong>Ağ akışları (Firewall / Netmon):</strong> Güvenlik duvarı bileşeni çalışırken kurulan bağlantılar toplu halde gönderilebilir: işlem adı ve <code>PID</code>, yerel/uzak IP adresi ve port, protokol ve biliniyorsa uzak sunucunun alan adı.</li>
+              <li><strong>Sistem tanılama raporları:</strong> Rapor oluşturulduğunda bilgisayar adı (hostname), Windows sürümü ve izlenen işlemlerin listesi (ad, yol, komut satırı, okuma/yazma sayıları ve tespitler).</li>
+              <li><strong>Karantina bildirimleri:</strong> Dosya karantinaya alındığında hash değeri, dosya adı, özgün tam yol ve tespit adı; sunucu dosyayı henüz bilmiyorsa dosyanın kendisi.</li>
+              <li><strong>Windows Olay Günlükleri (EVTX) ve bellek dökümleri:</strong> Sigma/Hayabusa tehdit avcılığı için taranan EVTX dosyaları sunucuya iletilebilir (kullanıcı adları, bilgisayar adları, IP adresleri ve komut satırları içerebilir). Güvenilmeyen işlemlerin belleği yerelde dökülebilir ve çözülen içerik gerektiğinde bulutta taranabilir.</li>
+              <li><strong>Şüpheli kayıt defteri ve URL sorguları:</strong> Şüpheli kayıt defteri yolları/değerleri ile ziyaret edilen veya raporlanan URL'ler (<code>report_url</code> dahil) değerlendirme için sunucuya sorulabilir.</li>
+              <li><strong>İsteğe bağlı Eğitim Telemetrisi (<code>TRAINING_MODE</code>):</strong> Varsayılan olarak <strong>kapalıdır</strong>. Yalnızca kullanıcı tarafından açıkça açılırsa davranış olayları (işlem yolları, dosya/kayıt defteri hedefleri, API çağrıları) kill-chain yükleyicisi üzerinden model geliştirme amacıyla gönderilir.</li>
+            </ul>
+
+            <h3>3.4. Anonim Program Kullanım İstatistikleri (<code>app_usage.db</code>)</h3>
+            <p>Multron Win Cleaner, Multron Download Manager, OpenEDR Cloud, HydraDragon Antivirus, VirusKov Web ve Diğerleri için aktif kullanıcı sayısının anonim ölçümünde mevcut bağlantılar (WebSocket <code>hello.client</code> + IP, <code>report_url</code>, OpenEDR <code>machine_id</code>, <code>edr_telemetry.db</code> tek seferlik geçmiş aktarımı, herkese açık HTTP başlıkları + proxy IP ve isteğe bağlı <code>POST /api/v1/stats/ping</code> ile tarayıcı <code>localStorage</code> <code>vk_anon_id</code> değeri) kullanılır. <strong>Ham IP adresi veya ham <code>MachineGuid</code> bu veritabanına hiç yazılmaz;</strong> ayrıntılar <strong>Madde 6</strong>'da açıklanmaktadır.</p>
+
+            <h3>3.5. Uzaktan Yönetim Paneli (VirusKov Console) Verileri</h3>
+            <p><code>/console</code> cihaz eşleştirmesinde tarayıcıda üretilen <strong>ECDSA P-256 açık anahtarı (<code>VKPUB</code>)</strong> ve eşleştirme/oturum doğrulama belirteçleri işlenir. Özel anahtar yalnızca tarayıcıda kalır, sunucuya gönderilmez.</p>
+
+            <h3>3.6. İletişim ve Başvuru Verileri</h3>
+            <p><code>viruskov@viruskov.com</code> adresine gönderilen e-postalarda yer alan gönderen adresi, ad-soyad, iletişim bilgileri, mesaj içeriği ve varsa ekler (dosya veya hash bilgileri) işlenir.</p>
+
+            <h3>3.7. Kesinlikle İşlenmeyen / Yerelde Kalan Veriler</h3>
+            <ul>
+              <li>Fidye yazılımı koruması tarafından tutulan geçici <strong>ön-görüntü (pre-image) yedek kopyaları</strong> yalnızca yerel diskte tutulur, buluta gönderilmez.</li>
+              <li>Varsayılan çalıştırılabilir/betik filtresi açıkken <strong>fotoğraf, video, müzik ve genel ofis belgeleri</strong> istemciler tarafından yüklenmez.</li>
+              <li>Web sitesinde <strong>reklam, profil çıkarma veya üçüncü taraf pazarlama çerezleri</strong> kullanılmaz.</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m4">
+          <div class="eula-card-num">MADDE 4</div>
+          <h2 class="eula-card-title">4. Kişisel Verilerin İşlenme Amaçları</h2>
+          <div class="eula-card-body">
+            <p>Kişisel veriler, KVKK m. 4'teki genel ilkelere uygun olarak aşağıdaki amaçlarla işlenir:</p>
+            <ol>
+              <li><strong>Gerçek zamanlı zararlı yazılım tespiti ve itibar sorgusu:</strong> Dosya, hash, URL ve kayıt defteri öğelerinin zararlı, şüpheli veya temiz olup olmadığının belirlenmesi ve sonucun kullanıcıya döndürülmesi.</li>
+              <li><strong>Tespit imzaları ve kural geliştirme:</strong> YARA, ClamAV, HydraDragonSig, TLSH benzerlik ve XOR-filter imzalarının yazılması, doğrulanması ve saklanan örnekler üzerinde geriye dönük tarama yapılarak tespitlerin güncellenmesi.</li>
+              <li><strong>Makine öğrenimi ve sinir ağı modellerinin eğitimi:</strong> Dosya meta verileri, klasör yolu kalıpları ve davranış göstergelerinin model eğitimi/testinde kullanılması. <strong>Eğitilen modeller kullanıcıların ham dosyalarını, kullanıcı adlarını veya IP adreslerini içermez.</strong></li>
+              <li><strong>Yanlış pozitif / yanlış negatif düzeltme ve saldırı zinciri analizi:</strong> Hatalı alarmların giderilmesi, temiz yazılımların korunması ve EDR olayları üzerinden saldırı zincirlerinin incelenmesi.</li>
+              <li><strong>Hizmet güvenliği, hız sınırlama ve kötüye kullanım önleme:</strong> IP adresleri ve sightings kayıtları ile bot yüklemelerinin, DDoS saldırılarının ve kötüye kullanımın engellenmesi.</li>
+              <li><strong>Anonim program kullanım istatistiklerinin üretilmesi:</strong> Her bir ürünün aktif kullanım sayısının tek yönlü tuzlu özetleme ile hesaplanması ve <code>stats.html</code> sayfasında yalnızca toplu sayı olarak yayımlanması.</li>
+              <li><strong>API erişimi ve kota yönetimi:</strong> Araştırmacı API anahtarı seviyelerinin, kotalarının ve yetki sınırlarının yönetilmesi.</li>
+              <li><strong>Destek ve başvuru yönetimi:</strong> Yanlış pozitif itirazlarının, teknik soruların ve KVKK/GDPR başvurularının yanıtlanması.</li>
+              <li><strong>Hukuki yükümlülüklerin ifası:</strong> Mevzuattan doğan zorunlulukların yerine getirilmesi ve yetkili kurum taleplerinin karşılanması.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m5">
+          <div class="eula-card-num">MADDE 5</div>
+          <h2 class="eula-card-title">5. Kişisel Verilerin Toplanma Yöntemi ve Hukuki Sebepleri (KVKK m. 5 ve m. 6)</h2>
+          <div class="eula-card-body">
+            <h3>5.1. Toplanma Yöntemi</h3>
+            <p>Verileriniz; <strong>otomatik yollarla</strong> (TLS şifreli HTTPS/WSS bağlantıları, masaüstü istemci ve EDR servis çağrıları, HTTP başlıkları, web yükleme formları ve API istekleri) ve <strong>otomatik olmayan yollarla</strong> (<code>viruskov@viruskov.com</code> adresine gönderdiğiniz e-postalar ve ekleri) toplanmaktadır.</p>
+
+            <h3>5.2. Hukuki Sebepler</h3>
+            <div class="kvkk-table-wrap">
+              <table class="kvkk-table">
+                <thead>
+                  <tr>
+                    <th>KVKK Maddesi</th>
+                    <th>Hukuki Sebep</th>
+                    <th>Kapsadığı İşleme Faaliyetleri</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>m. 5/2-c</strong></td>
+                    <td>Sözleşmenin kurulması veya ifasıyla doğrudan ilgili olması</td>
+                    <td>Kullanıcının başlattığı dosya/hash/URL taramaları, VirusKovAlyzer dosya analizi, OpenEDR ve Multron bulut koruma hizmeti, VirusKov Console eşleştirmesi (<code>VKPUB</code>) ve API anahtarı hizmetinin yürütülmesi.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>m. 5/2-ç</strong></td>
+                    <td>Veri sorumlusunun hukuki yükümlülüğünü yerine getirebilmesi</td>
+                    <td>Yetkili adli/idari makamların usulüne uygun bağlayıcı taleplerinin karşılanması ve bilişim/güvenlik mevzuatından doğan yükümlülükler.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>m. 5/2-e</strong></td>
+                    <td>Bir hakkın tesisi, kullanılması veya korunması</td>
+                    <td>Siber saldırı, hizmet kötüye kullanımı, yetkisiz erişim ve uyuşmazlıklarda delil muhafazası ile savunma hakkının kullanılması.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>m. 5/2-f</strong></td>
+                    <td>Temel hak ve özgürlüklere zarar vermemek kaydıyla meşru menfaat</td>
+                    <td>Zararlı yazılım yayılımının önlenmesi, IP sightings ile temiz/zararlı ayrımı, rate-limit ve bot engelleme, imza/ML geliştirme, yanlış pozitif düzeltme ve tek yönlü tuzlu hashleme ile anonim aktif kullanıcı istatistiği üretilmesi. <em>(Denge değerlendirmesi: Ham IP, yol ve EDR verisi yayımlanmaz, satılmaz, erişim analistlerle sınırlıdır.)</em></td>
+                  </tr>
+                  <tr>
+                    <td><strong>m. 5/1</strong></td>
+                    <td>İlgili kişinin açık rızası</td>
+                    <td>Varsayılan "yalnızca çalıştırılabilir ve betik" filtresinin kullanıcı tarafından kapatılması; kişisel belge/fotoğraf/metin dosyalarının manuel olarak yüklenmesi; varsayılan olarak kapalı olan <code>TRAINING_MODE</code> eğitim telemetrisinin açılması.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="kvkk-warn">
+              <strong>Özel Nitelikli Kişisel Veriler Uyarısı (KVKK m. 6):</strong> Bu hizmet sağlık, biyometrik/genetik veri, inanç, ırk, siyasi düşünce, sendika üyeliği veya ceza mahkûmiyeti gibi özel nitelikli kişisel verileri toplamak amacıyla tasarlanmamıştır. Bu tür verileri içeren belgeleri lütfen yüklemeyiniz ve varsayılan filtreyi bunları kapsayacak biçimde kapatmayınız. Sehven yüklenmesi halinde derhal <code>viruskov@viruskov.com</code> üzerinden silme talebinde bulunabilirsiniz.
+            </div>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="m6">
+          <div class="eula-card-num">MADDE 6</div>
+          <h2 class="eula-card-title">6. Anonim Program Kullanım İstatistikleri ve Anonimleştirme Tekniği</h2>
+          <div class="eula-card-body">
+            <p><strong>KVKK m. 3/1-b</strong> ve <strong>m. 28/1-b</strong> çerçevesinde, <code>multron_server_rs</code> bünyesindeki <code>app_usage.db</code> kullanım sayacı <strong>tasarımdan gelen gizlilik (privacy by design)</strong> ilkesiyle çalışır:</p>
+            <ol>
+              <li><strong>Kriptografik yerel tuz (salt):</strong> Sunucu ilk kurulumda işletim sisteminin güvenli rastgele sayı üreteci (<code>BCryptGenRandom</code> / <code>/dev/urandom</code>) ile 256-bit rastgele bir tuz üretir ve bunu yalnızca yerel veritabanında saklar. Tuz hiçbir API yanıtında veya dış ortamda paylaşılmaz.</li>
+              <li><strong>Tek yönlü özetleme:</strong> İstemci tanımlayıcısı (<code>MachineGuid</code>, tarayıcı <code>vk_anon_id</code> veya bağlantı IP'si) bellekte anlık olarak <code>SHA-256(salt + ":" + kimlik)</code> işleminden geçirilerek <strong>128-bit kısaltılmış tek yönlü bir <code>anon_id</code></strong> özetine dönüştürülür. Ham IP veya ham <code>MachineGuid</code> bu veritabanına <strong>asla yazılmaz</strong>.</li>
+              <li><strong>Minimal veri yapısı:</strong> Tablolarda yalnızca ürün kimliği (<code>multron-wincleaner</code>, <code>multron-download-manager</code>, <code>openedr-cloud</code>, <code>viruskov-web</code>, <code>hydradragon-antivirus</code>, <code>other</code>), <code>anon_id</code> özeti ve <code>first_seen</code> / <code>last_seen</code> zaman damgaları bulunur.</li>
+              <li><strong>Yazma kısıtı (throttle):</strong> Aynı <code>(ürün, anon_id)</code> çifti için en fazla <strong>600 saniyede (10 dakikada) bir</strong> güncelleme yapılır.</li>
+              <li><strong>Geçmiş kayıt dönüşümü:</strong> Özellik devreye alınırken mevcut <code>edr_telemetry.db</code> kayıtlarındaki cihaz kimlikleri tek seferlik olarak aynı tuzlu tek yönlü özetlemeye tabi tutularak sayım amacıyla aktarılmıştır.</li>
+              <li><strong>Toplu yayın:</strong> Herkese açık <code>GET /api/v1/stats/apps</code> uç noktası ve <a href="stats.html">stats.html</a> sayfası hiçbir <code>anon_id</code> döndürmez; yalnızca toplu sayıları (<code>active24h</code>, <code>active7d</code>, <code>active30d</code>, <code>total</code>) yayımlar.</li>
+              <li><strong>Durdurma:</strong> İstemcide bulut taraması/telemetrisi kapatıldığında veya web sitesi kullanılmadığında sayaca yeni etkinlik gönderilmez.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m7">
+          <div class="eula-card-num">MADDE 7</div>
+          <h2 class="eula-card-title">7. Kişisel Verilerin Yurt İçi ve Yurt Dışı Aktarımı (KVKK m. 8 ve m. 9)</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>Cloudflare Edge / Tunnel (Teknik İletim):</strong> <code>viruskov.com</code> web ve API trafiği DDoS koruması, TLS sonlandırması ve güvenli yönlendirme için Cloudflare altyapısından geçer. Sunucular yurt dışında konumlanabildiğinden teknik iletim (transit) kapsamında KVKK m. 9 anlamında sınır ötesi aktarım gerçekleşebilir.</li>
+              <li><strong>Comodo FLS (File Lookup Service):</strong> Yalnızca <strong>OpenEDR</strong> istemcisinde bulut itibar sorgusu açıkken dosyaların <strong>SHA-1</strong> özet değerleri itibar sorgulaması amacıyla Comodo Security Solutions, Inc. sunucularına (yurt dışı) iletilebilir. Dosya içeriği, klasör yolu veya kullanıcı adı gönderilmez. Bu sorgular Comodo'nun kendi koşullarına tabidir.</li>
+              <li><strong>Güvenlik Araştırmacıları ve Antivirüs Üreticileri:</strong> Yalnızca <strong>zararlı veya şüpheli</strong> olarak değerlendirilen dosya örnekleri ile teknik analiz verileri (ve yetki kontrolü altındaki metin string çıktıları), geçerli VirusKov API anahtarına sahip araştırmacılar ve antivirüs üreticileriyle savunma ve tespit geliştirme amacıyla paylaşılabilir (bu alıcılar yurt dışında yerleşik olabilir). <strong>Temiz dosyalar paylaşılmaz.</strong> IP adresleri, kullanıcı adı içeren klasör yolları, EDR davranış kayıtları, ağ akışları ve sistem raporları diğer kullanıcılarla veya araştırmacılarla <strong>asla paylaşılmaz</strong> ve webde/API'de yayımlanmaz.</li>
+              <li><strong>Yetkili Kamu Kurum ve Kuruluşları (KVKK m. 8/2-a):</strong> Kanunların açıkça öngördüğü hallerde ve usulüne uygun resmi talep halinde yetkili adli ve idari merciler.</li>
+              <li><strong>Satış ve Reklam Yasağı:</strong> Kişisel veriler, dosyalar, klasör yolları, IP adresleri ve EDR telemetrisi hiçbir üçüncü tarafa <strong>satılmaz, kiralanmaz veya reklam amacıyla paylaşılmaz.</strong></li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m8">
+          <div class="eula-card-num">MADDE 8</div>
+          <h2 class="eula-card-title">8. Saklama Süreleri, Silme, Yok Etme ve Anonim Hale Getirme (KVKK m. 7)</h2>
+          <div class="eula-card-body">
+            <div class="kvkk-table-wrap">
+              <table class="kvkk-table">
+                <thead>
+                  <tr>
+                    <th>Veri Kategorisi</th>
+                    <th>Saklama İlkesi</th>
+                    <th>İmha / Anonimleştirme</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Zararlı / şüpheli örnekler ve analiz kayıtları</strong></td>
+                    <td>Tehdit istihbaratı, imza regresyonu, ML doğrulaması ve yanlış pozitif incelemesi devam ettiği sürece.</td>
+                    <td>Gerekçe ortadan kalktığında veya haklı silme talebi onaylandığında kalıcı silme.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Temiz yüklemeler ve <code>private_samples</code></strong></td>
+                    <td>Tespit doğrulaması için gerekli makul süre boyunca; haklı talep halinde daha erken.</td>
+                    <td>Disk ve veritabanından kalıcı silme.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>IP sightings ve bağlantı/rate-limit logları</strong></td>
+                    <td>Kötüye kullanım önleme, bot tespiti ve istatistiksel güvenilirlik amacıyla sınırlı erişimli veritabanında.</td>
+                    <td>Amaç sona erdiğinde veya haklı talep üzerine silme ya da geri döndürülemez anonimleştirme.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>EDR telemetri olayları</strong></td>
+                    <td>Yanlış alarm düzeltme ve saldırı zinciri inceleme süresi boyunca kısıtlı analist veritabanında.</td>
+                    <td>Süre sonunda veya talep üzerine kalıcı silme.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Anonim kullanım sayaçları (<code>app_usage.db</code>)</strong></td>
+                    <td>Ham kişisel veri içermez; yalnızca tuzlu tek yönlü <code>anon_id</code> özetleri ve zaman damgaları.</td>
+                    <td>Tuz yenileme (salt rotation) veya tablo sıfırlama ile geçmiş bağ tamamen koparılır.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>İletişim / KVKK başvuru e-postaları</strong></td>
+                    <td>Talebin sonuçlandırılması ve yasal zamanaşımı süresi boyunca.</td>
+                    <td>E-posta ve eklerinin kalıcı silinmesi.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Yerel karantina ve ön-görüntü yedekleri</strong></td>
+                    <td>Bulutta değil, yalnızca kullanıcının kendi diskinde tutulur.</td>
+                    <td>Kullanıcı tarafından uygulama içinden veya diskten elle silinebilir.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Yazılımı kaldırmanız veya bulut taramasını kapatmanız, daha önce gönderilmiş verilerin otomatik olarak silineceği anlamına gelmez; önceden gönderilmiş verilerin silinmesi için <strong>Madde 11</strong> kapsamında başvurabilirsiniz.</p>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m9">
+          <div class="eula-card-num">MADDE 9</div>
+          <h2 class="eula-card-title">9. Veri Güvenliğine İlişkin Teknik ve İdari Tedbirler (KVKK m. 12)</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>İletim Güvenliği:</strong> İstemci, tarayıcı ve sunucu arasındaki tüm bağlantılar TLS şifreli HTTPS/WSS protokolleriyle korunur.</li>
+              <li><strong>Erişim Kontrolü ve Yetkilendirme:</strong> Yönetici/analist panelleri ve iç API uç noktaları kimlik doğrulama ve kısıtlı erişim kontrolleri altındadır; <code>private_samples</code> ve hassas dosya indirme uç noktaları API anahtarsız/yetkisiz erişime kapalıdır.</li>
+              <li><strong>Metin İçeriği Gizleme:</strong> Betik, yapılandırma ve UTF-8 metin dosyalarındaki stringler web arayüzünde ve herkese açık API'de gizlenir.</li>
+              <li><strong>Kriptografik Önlemler:</strong> Oturum ve API belirteçleri CSPRNG ile üretilir; <code>app_usage.db</code> tanımlayıcıları yerel tuzlu <code>SHA-256</code> ile özetlenir; Console eşleştirmesinde <code>ECDSA P-256</code> açık anahtar mimarisi kullanılır.</li>
+              <li><strong>Kötüye Kullanım ve Enjeksiyon Korumaları:</strong> Web yüklemelerinde 100 MB sınırı, IP hız sınırlama, otomatik engelleme, XSS kaçış/sanitizasyon kontrolleri ve parametreli SQL sorguları uygulanır.</li>
+              <li><strong>Varsayılan Gizlilik:</strong> Çalıştırılabilir/betik filtresi varsayılan olarak açık, <code>TRAINING_MODE</code> varsayılan olarak kapalı, fidye yazılımı yedekleri yereldedir.</li>
+              <li><strong>Veri Ayrımı:</strong> IP adresleri, kullanıcı adı içeren tam yollar ve EDR telemetrisi yalnızca kısıtlı analist görünümünde tutulur; herkese açık sayfalarda (<code>/file</code>, <code>/feed</code>, <code>/stats</code>) yer almaz.</li>
+              <li><strong>Açık Kaynak Denetlenebilirlik:</strong> Güvenlik ve veri işleme kodları GitHub üzerinde bağımsız incelemeye açıktır.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="m10">
+          <div class="eula-card-num">MADDE 10</div>
+          <h2 class="eula-card-title">10. İlgili Kişinin KVKK Madde 11 Kapsamındaki Hakları</h2>
+          <div class="eula-card-body">
+            <p>KVKK'nın 11. maddesi uyarınca veri sorumlusuna başvurarak aşağıdaki hakların tamamına sahipsiniz:</p>
+            <ul>
+              <li><strong>(a)</strong> Kişisel verilerinizin işlenip işlenmediğini öğrenme,</li>
+              <li><strong>(b)</strong> Kişisel verileriniz işlenmişse buna ilişkin bilgi talep etme,</li>
+              <li><strong>(c)</strong> Kişisel verilerinizin işlenme amacını ve bunların amacına uygun kullanılıp kullanılmadığını öğrenme,</li>
+              <li><strong>(ç)</strong> Yurt içinde veya yurt dışında kişisel verilerinizin aktarıldığı üçüncü kişileri bilme,</li>
+              <li><strong>(d)</strong> Kişisel verilerinizin eksik veya yanlış işlenmiş olması hâlinde bunların düzeltilmesini isteme (ör. hatalı etiketlenen veya yanlış pozitif verilen dosya kayıtları),</li>
+              <li><strong>(e)</strong> KVKK m. 7 şartları çerçevesinde kişisel verilerinizin silinmesini veya yok edilmesini isteme,</li>
+              <li><strong>(f)</strong> (d) ve (e) bentleri uyarınca yapılan işlemlerin, kişisel verilerin aktarıldığı üçüncü kişilere bildirilmesini isteme,</li>
+              <li><strong>(g)</strong> İşlenen verilerin münhasıran otomatik sistemler vasıtasıyla analiz edilmesi suretiyle kendiniz aleyhine bir sonucun ortaya çıkmasına itiraz etme (ör. otomatik tespit motorlarının temiz bir yazılımı zararlı olarak işaretlemesine insan incelemesi talep ederek itiraz etme),</li>
+              <li><strong>(ğ)</strong> Kişisel verilerinizin kanuna aykırı olarak işlenmesi sebebiyle zarara uğramanız hâlinde zararın giderilmesini talep etme.</li>
+            </ul>
+            <div class="kvkk-note">
+              Yalnızca tuzlu tek yönlü <code>SHA-256</code> özeti ve toplu sayı olarak tutulan anonim istatistik kayıtları (<code>app_usage.db</code>), ek bir tanımlayıcı olmaksızın belirli bir kişiye bağlanamadığından tekil satır olarak geriye dönük eşleştirilmesi teknik olarak mümkün olmayabilir.
+            </div>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m11">
+          <div class="eula-card-num">MADDE 11</div>
+          <h2 class="eula-card-title">11. Veri Sorumlusuna Başvuru Usulü ve KVK Kurulu'na Şikâyet Hakkı</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>Başvuru Kanalı:</strong> Veri Sorumlusuna Başvuru Usul ve Esasları Hakkında Tebliğ uyarınca taleplerinizi <a href="mailto:viruskov@viruskov.com?subject=[KVKK-BASVURU]%20Kisisel%20Veri%20Talebi">viruskov@viruskov.com</a> adresine <code>[KVKK-BASVURU]</code> konu başlığıyla e-posta göndererek iletebilirsiniz.</li>
+              <li><strong>Başvuruda Yer Alması Gereken Unsurlar:</strong> Adınız-soyadınız, yanıt alabileceğiniz iletişim adresiniz, açık talep konunuz ve talebiniz belirli bir dosya/cihaza ilişkinse (varsa) ilgili <code>SHA-256</code> hash değeri, dosya adı, gönderim tarihi veya <code>MachineGuid</code> gibi eşleştirme için gerekli asgari teknik bilgi. Başkasına ait verilerin yetkisiz silinmesini önlemek amacıyla makul doğrulama istenebilir.</li>
+              <li><strong>Yanıt Süresi ve Ücret:</strong> Başvurular niteliğine göre en kısa sürede ve <strong>en geç 30 (otuz) gün</strong> içinde <strong>ücretsiz</strong> olarak sonuçlandırılır. İşlemin ayrıca maliyet gerektirmesi hâlinde KVK Kurulu tarafından belirlenen tarifedeki ücret alınabilir; başvuru veri sorumlusunun hatasından kaynaklanıyorsa iade edilir.</li>
+              <li><strong>KVK Kurulu'na Şikâyet Hakkı (KVKK m. 14):</strong> Başvurunun reddedilmesi, yanıtın yetersiz bulunması veya süresinde yanıt verilmemesi hâlinde, cevabın öğrenilmesinden itibaren 30 ve her hâlde başvuru tarihinden itibaren 60 gün içinde <strong>Kişisel Verileri Koruma Kurulu'na</strong> (<a href="https://www.kvkk.gov.tr" target="_blank" rel="noopener">kvkk.gov.tr</a>) şikâyette bulunabilirsiniz.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="m12">
+          <div class="eula-card-num">MADDE 12</div>
+          <h2 class="eula-card-title">12. Yürürlük, İlişkili Belgeler ve Güncellemeler</h2>
+          <div class="eula-card-body">
+            <p>Bu Aydınlatma Metni <strong>22 Aralık 2026</strong> tarihinde yürürlüğe girmiştir. Yeni bir veri işleme faaliyeti, mevzuat değişikliği veya KVK Kurulu kararı doğrultusunda güncellenebilir; güncel metin her zaman bu sayfada (<code>viruskov.com/kvkk.html</code>) ve GitHub deposundaki <code>KVKK.md</code> dosyasında yayımlanır.</p>
+            <p>Bu metin, <a href="eula.html">Bulut Tarama Son Kullanıcı Lisans Sözleşmesi (EULA)</a> ve <a href="openedr-eula.html">OpenEDR Son Kullanıcı Lisans Sözleşmesi (EULA)</a> ile birlikte okunmalıdır. Sözleşmelerdeki hiçbir hüküm, KVKK veya GDPR gibi zorunlu mevzuattan doğan yasal haklarınızı sınırlandırmaz.</p>
+          </div>
+        </article>
+
+      </div>
+
+      <div style="background: rgba(255, 183, 3, 0.05); border: 1px solid rgba(255, 183, 3, 0.25); border-left: 4px solid var(--accent-amber); border-radius: 8px; padding: 22px 26px; margin-bottom: 60px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px;">
+          <div style="font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; color: #fff;">KVKK &amp; Gizlilik Başvuruları</div>
+          <a href="mailto:viruskov@viruskov.com?subject=[KVKK-BASVURU]%20Kisisel%20Veri%20Talebi" style="background: var(--accent-amber); color: #000; font-family: var(--font-mono); font-size: 0.78rem; font-weight: 800; padding: 6px 14px; border-radius: 4px; text-decoration: none;">viruskov@viruskov.com &nearr;</a>
+        </div>
+        <p style="font-size: 0.88rem; color: var(--text-muted); line-height: 1.6; margin: 0;">
+          KVKK m. 11 kapsamındaki bilgi, düzeltme, itiraz ve silme talepleriniz için doğrudan proje liderine e-posta gönderebilirsiniz. Yanıtlar en geç 30 gün içinde ücretsiz iletilir.
+        </p>
+      </div>
+
+    </div>
+
+    <!-- ==================== ENGLISH VERSION ==================== -->
+    <div id="kvkkContentEn" data-kvkk-lang="en" hidden>
+
+      <div class="eula-hero">
+        <div class="eula-tag">LEGAL NOTICE &bull; TURKISH LAW NO. 6698 (KVKK) &bull; PRIVACY NOTICE</div>
+        <h1 class="eula-title">Detailed Personal Data Information Notice (KVKK)</h1>
+        <p class="eula-desc">
+          This notice is issued pursuant to Article 10 of the Turkish Personal Data Protection Law No. 6698 ("KVKK") and the Communiqué on Principles and Procedures to be Followed in Fulfilling the Obligation to Inform. It is not a brief summary: every data processing activity, anonymization technique, legal basis, transfer, retention rule, security control, and data subject right across the VIRUSKOV / HydraDragonAntivirus ecosystem is explained article by article below.
+        </p>
+        <p class="eula-desc mono" style="font-size:0.8rem; margin-top:10px;">
+          Effective &amp; Last Updated: 22 December 2026 &bull; Version 1.0 &bull; Repository copy: <code>KVKK.md</code>
+        </p>
+      </div>
+
+      <div class="scope-box">
+        <div class="scope-title">Contents (Jump to Articles 1 – 12)</div>
+        <div class="scope-body">Related documents: <a href="eula.html" style="color:var(--accent-cyan);">Cloud Scanning EULA</a> &middot; <a href="openedr-eula.html" style="color:var(--accent-cyan);">OpenEDR EULA</a> &middot; <a href="stats.html" style="color:var(--accent-cyan);">Anonymous Usage Statistics</a></div>
+        <nav class="kvkk-toc" aria-label="KVKK Articles">
+          <a href="#em1">Article 1 — Data Controller &amp; Contact</a>
+          <a href="#em2">Article 2 — Scope &amp; Covered Products</a>
+          <a href="#em3">Article 3 — Personal Data Categories</a>
+          <a href="#em4">Article 4 — Purposes of Processing</a>
+          <a href="#em5">Article 5 — Collection Method &amp; Legal Bases</a>
+          <a href="#em6">Article 6 — Anonymous Usage Statistics</a>
+          <a href="#em7">Article 7 — Domestic &amp; Cross-Border Transfers</a>
+          <a href="#em8">Article 8 — Retention, Deletion &amp; Erasure</a>
+          <a href="#em9">Article 9 — Security Measures (Art. 12)</a>
+          <a href="#em10">Article 10 — Rights Under KVKK Art. 11</a>
+          <a href="#em11">Article 11 — Application &amp; Complaint Procedure</a>
+          <a href="#em12">Article 12 — Effective Date &amp; Updates</a>
+        </nav>
+      </div>
+
+      <div class="sections-grid">
+
+        <article class="eula-card highlight" id="em1">
+          <div class="eula-card-num">ARTICLE 1</div>
+          <h2 class="eula-card-title">1. Identity and Contact Details of the Data Controller</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>Data Controller:</strong> Emirhan Uçan (founder and project lead of the VIRUSKOV / HydraDragonAntivirus open-source security project).</li>
+              <li><strong>Official Contact &amp; KVKK Request Email:</strong> <a href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a></li>
+              <li><strong>Web Portal:</strong> <a href="https://viruskov.com">https://viruskov.com</a></li>
+              <li><strong>Open-Source Audit Repository:</strong> <a href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener">github.com/HydraDragonAntivirus/HydraDragonAntivirus</a></li>
+              <li><strong>Server Infrastructure:</strong> The cloud malware scanning and threat intelligence server (<code>multron_server_rs</code>) operated under <code>viruskov.com</code> and its REST/WebSocket endpoints.</li>
+            </ol>
+            <p>To keep data processing transparent and verifiable, client and server source code is published openly in the repository above.</p>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em2">
+          <div class="eula-card-num">ARTICLE 2</div>
+          <h2 class="eula-card-title">2. Scope and Covered Products / Services</h2>
+          <div class="eula-card-body">
+            <p>This notice covers all desktop clients, endpoint protection components, web applications, and API endpoints interacting with the <code>viruskov.com</code> cloud infrastructure:</p>
+            <ol>
+              <li><strong>Multron Win Cleaner:</strong> Windows cleanup and optional cloud malware scanning application (including background EDR integration).</li>
+              <li><strong>Multron Download Manager:</strong> Desktop download manager that may perform security/reputation checks through <code>viruskov.com</code>.</li>
+              <li><strong>OpenEDR / OpenEDR Cloud:</strong> <code>edrsvc</code> EDR service, Ring-0 kernel driver, <code>edrgui</code> interface, OwlyShield behavior/ransomware engine, and <code>openedr_cloud</code> client.</li>
+              <li><strong>HydraDragon Antivirus &amp; VirusKov for ReactOS:</strong> Local and cloud-assisted malware scanning clients and reputation lookup components.</li>
+              <li><strong>VirusKov Web Portal:</strong> Main portal (<code>/</code>), Live File/URL Scanner (<code>/scan</code>), <strong>VirusKovAlyzer</strong> (<code>/alyzer</code> — free inspection of user-uploaded files), <strong>VirusKov Console</strong> (<code>/console</code> — remote management &amp; pairing), Statistics (<code>/stats</code>), Daily Threat Feed (<code>/feed</code>), and file report pages (<code>/file</code>).</li>
+              <li><strong>REST &amp; WebSocket APIs:</strong> Client scan protocols (<code>hello</code>, hash lookup, file upload, <code>report_url</code>), EDR telemetry ingestion endpoints, researcher API-key-protected endpoints, and statistics endpoints (<code>GET /api/v1/stats/apps</code>, optional <code>POST /api/v1/stats/ping</code>).</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="em3">
+          <div class="eula-card-num">ARTICLE 3</div>
+          <h2 class="eula-card-title">3. Categories of Personal Data Processed and Specific Data Elements</h2>
+          <div class="eula-card-body">
+            <h3>3.1. File and Metadata Information</h3>
+            <ul>
+              <li><strong>Hashes:</strong> <code>SHA-256</code>, <code>SHA-1</code>, <code>MD5</code>, and similarity (<code>TLSH</code>) hashes.</li>
+              <li><strong>Basic file attributes:</strong> File name and file size in bytes.</li>
+              <li><strong>Folder paths (two forms):</strong> Desktop clients (Multron Win Cleaner, OpenEDR, VirusKov for ReactOS) transmit (i) the <em>full folder path</em> (e.g., <code>C:\Users\&lt;username&gt;\Downloads\sample.exe</code> — <strong>which may include your Windows username</strong>) to distinguish multiple user profiles and analyze malware placement patterns, and (ii) a <em>normalized path</em> using placeholders such as <code>%USERPROFILE%\Downloads</code> or <code>%APPDATA%</code>. Files uploaded via the website (<code>/scan</code>, <code>/alyzer</code>) do not send local folder paths.</li>
+              <li><strong>File content (conditional upload):</strong> The hash is queried first. Full content is uploaded <strong>only if the server does not already know the hash</strong> and the file does not exceed the maximum allowed size (<strong>100 MB</strong> on the web; user-configured limit up to 100 MB on desktop clients).</li>
+              <li><strong>Static analysis outputs:</strong> PE/ELF headers, imports/exports, entropy, sections, digital signature certificates, and extracted strings for binary files.</li>
+              <li><strong>Default filter &amp; personal files:</strong> The <strong>"Only executables &amp; scripts"</strong> filter (<code>.exe</code>, <code>.dll</code>, <code>.sys</code>, <code>.scr</code>, <code>.msi</code>, <code>.bat</code>, <code>.cmd</code>, <code>.ps1</code>, <code>.vbs</code>, <code>.js</code>, etc.) is enabled by default. Photos, videos, music, and general documents are not sent while this filter is on. Turning it off on desktop or manually uploading personal documents via the web submits them for cloud processing.</li>
+              <li><strong>String protection on text files:</strong> For scripts, configs, and UTF-8 text files, extracted strings are <strong>not published on the website or public API</strong> because they constitute file content that may hold sensitive or personal data; only authorized analysts and API-key-holding researchers may view them.</li>
+            </ul>
+
+            <h3>3.2. Network, Connection, and Transaction Security Data</h3>
+            <ul>
+              <li><strong>IP address:</strong> Extracted from <code>CF-Connecting-IP</code>, <code>X-Forwarded-For</code>, or direct TCP peer address.</li>
+              <li><strong>Connection logs &amp; timestamps:</strong> First/last seen times, request counts, and security events.</li>
+              <li><strong>File sightings:</strong> Stored per file hash together with submitting IP, full folder path, submission count, and first/last timestamps to separate common clean software from malware and detect automated bots.</li>
+              <li><strong>Rate-limiting &amp; blocking records:</strong> Temporary or permanent bans for abusive IP addresses.</li>
+              <li><strong>HTTP/WebSocket headers:</strong> <code>User-Agent</code>, <code>Origin</code>, <code>Referer</code>, <code>X-App-Name</code>, and WebSocket <code>hello.client</code>.</li>
+              <li><strong>API key usage &amp; quota metrics:</strong> Tier, request counts, quotas, and status for API key holders.</li>
+            </ul>
+
+            <h3>3.3. Endpoint Detection &amp; Response (EDR) Telemetry</h3>
+            <ul>
+              <li><strong>Persistent machine ID (<code>MachineGuid</code> / <code>machine_id</code>):</strong> Links events originating from the same Windows endpoint.</li>
+              <li><strong>Behavior records:</strong> Process name, full file path (including Windows username), command line arguments (which may contain file names, addresses, or occasionally passwords/keys), <code>PID</code>/<code>PPID</code> and parent name, <code>SHA-256</code>, detection name, risk score, fired indicators, and file read/write/rename counts.</li>
+              <li><strong>Network flows (Firewall / Netmon):</strong> Process name and <code>PID</code>, local/remote IP and port, protocol, and remote domain name when known.</li>
+              <li><strong>System diagnostic reports:</strong> Computer name (hostname), Windows version, and monitored process list (name, path, command line, read/write counts, detections).</li>
+              <li><strong>Quarantine notices:</strong> Hash, file name, original full path, detection name, and the file itself if unknown to the server.</li>
+              <li><strong>Windows Event Logs (EVTX) &amp; memory dumps:</strong> EVTX logs sent for Sigma/Hayabusa scanning may contain usernames, hostnames, IPs, and command lines. Untrusted process memory may be dumped locally and scanned locally or in the cloud.</li>
+              <li><strong>Suspicious registry &amp; URL lookups:</strong> Registry keys/values and visited or reported URLs (<code>report_url</code>).</li>
+              <li><strong>Optional training telemetry (<code>TRAINING_MODE</code>):</strong> <strong>Off by default.</strong> Collects and uploads behavior/kill-chain events only when knowingly enabled by the user.</li>
+            </ul>
+
+            <h3>3.4. Anonymous Application Usage Statistics (<code>app_usage.db</code>)</h3>
+            <p>Derived from existing connections (WebSocket <code>hello.client</code> + IP, <code>report_url</code>, OpenEDR <code>machine_id</code>, one-time backfill from <code>edr_telemetry.db</code>, public HTTP headers + proxy IP, and optional <code>POST /api/v1/stats/ping</code> with browser <code>localStorage</code> <code>vk_anon_id</code>). <strong>Raw IP addresses and raw <code>MachineGuid</code> values are never written into <code>app_usage.db</code>.</strong> See <strong>Article 6</strong>.</p>
+
+            <h3>3.5. VirusKov Console Pairing Data</h3>
+            <p>Public key (<code>VKPUB</code>, ECDSA P-256) generated in the browser and pairing/session verification tokens. The private key stays in the browser.</p>
+
+            <h3>3.6. Communications &amp; Request Data</h3>
+            <p>Emails sent to <code>viruskov@viruskov.com</code> (sender address, name, message content, and optional attachments such as hashes or files).</p>
+
+            <h3>3.7. Data Kept Strictly Local / Never Collected</h3>
+            <ul>
+              <li>Ransomware protection <strong>pre-image backups</strong> stay strictly on local disk and are never uploaded.</li>
+              <li>Photos, videos, music, and general documents are never uploaded by clients while the default filter is enabled.</li>
+              <li>No advertising, profiling, or third-party marketing tracking cookies are used.</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em4">
+          <div class="eula-card-num">ARTICLE 4</div>
+          <h2 class="eula-card-title">4. Purposes of Processing Personal Data</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li>Real-time malware detection, reputation lookups, and returning scan verdicts to clients and web users.</li>
+              <li>Developing and validating YARA, ClamAV, HydraDragonSig, TLSH, and XOR-filter signatures, including retroactive scans of stored samples.</li>
+              <li>Training and testing machine learning and neural network models (shipped models and signatures <strong>never</strong> contain your raw files, usernames, or IP addresses).</li>
+              <li>Investigating false positives/negatives and analyzing attack chains from EDR telemetry.</li>
+              <li>Protecting service availability via IP-based rate limiting, bot detection, DDoS defense, and abuse prevention.</li>
+              <li>Publishing strictly aggregate anonymous usage counts per product on <code>stats.html</code>.</li>
+              <li>Managing API key tiers, quotas, and access controls for security researchers.</li>
+              <li>Responding to support, false positive, API, and KVKK/GDPR data rights requests.</li>
+              <li>Complying with binding legal obligations and lawful requests by competent authorities.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em5">
+          <div class="eula-card-num">ARTICLE 5</div>
+          <h2 class="eula-card-title">5. Collection Method and Legal Bases (KVKK Art. 5 &amp; Art. 6)</h2>
+          <div class="eula-card-body">
+            <p>Data is collected <strong>automatically</strong> (TLS-encrypted HTTPS/WSS requests, desktop client/EDR calls, HTTP headers, web upload forms, APIs) and <strong>manually</strong> (emails sent to <code>viruskov@viruskov.com</code>).</p>
+            <div class="kvkk-table-wrap">
+              <table class="kvkk-table">
+                <thead>
+                  <tr>
+                    <th>KVKK Clause</th>
+                    <th>Legal Basis</th>
+                    <th>Processing Covered</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>Art. 5/2-c</strong></td>
+                    <td>Performance of a contract / service requested</td>
+                    <td>User-initiated file/hash/URL scans, VirusKovAlyzer analysis, OpenEDR/Multron cloud protection, Console pairing (<code>VKPUB</code>), API key access.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Art. 5/2-ç</strong></td>
+                    <td>Compliance with a legal obligation</td>
+                    <td>Binding orders from judicial/administrative authorities and statutory security obligations.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Art. 5/2-e</strong></td>
+                    <td>Establishment, exercise, or protection of a right</td>
+                    <td>Evidence preservation and legal defense regarding abuse, cyberattacks, or disputes.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Art. 5/2-f</strong></td>
+                    <td>Legitimate interests (balanced against user rights)</td>
+                    <td>Malware defense, IP sightings to separate clean software from threats, rate limiting/bot prevention, signature &amp; ML improvement, FP correction, and salted-hash anonymous usage counters.</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Art. 5/1</strong></td>
+                    <td>Explicit consent</td>
+                    <td>Disabling the default executable/script filter, manually uploading personal documents/photos, or enabling optional <code>TRAINING_MODE</code> telemetry.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="kvkk-warn">
+              <strong>Special Category Data Notice (KVKK Art. 6):</strong> These services are not designed to collect health, biometric/genetic, religious, political, or criminal conviction data. Do not upload files containing special category personal data. If uploaded inadvertently, contact <code>viruskov@viruskov.com</code> immediately to request deletion.
+            </div>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="em6">
+          <div class="eula-card-num">ARTICLE 6</div>
+          <h2 class="eula-card-title">6. Anonymous Application Usage Statistics &amp; Anonymization Technique</h2>
+          <div class="eula-card-body">
+            <p>Consistent with <strong>KVKK Art. 3/1-b</strong> and <strong>Art. 28/1-b</strong>, the <code>app_usage.db</code> counter implements privacy by design:</p>
+            <ol>
+              <li>A 256-bit cryptographically random local salt is generated via <code>BCryptGenRandom</code> / <code>/dev/urandom</code> and never exposed externally.</li>
+              <li>Source identifiers (<code>MachineGuid</code>, browser <code>vk_anon_id</code>, or IP) are immediately hashed in memory via <code>SHA-256(salt + ":" + id)</code> and truncated to a 128-bit one-way <code>anon_id</code>. Raw identifiers are never stored in <code>app_usage.db</code>.</li>
+              <li>Only product ID, <code>anon_id</code>, <code>first_seen</code>, and <code>last_seen</code> timestamps are stored.</li>
+              <li>Writes are throttled in memory to at most once every <strong>600 seconds (10 minutes)</strong> per <code>(product, anon_id)</code>.</li>
+              <li>Existing <code>edr_telemetry.db</code> machine IDs were migrated once through the same salted one-way hash.</li>
+              <li>Public <code>GET /api/v1/stats/apps</code> and <a href="stats.html">stats.html</a> return <strong>only</strong> aggregate counts (<code>active24h</code>, <code>active7d</code>, <code>active30d</code>, <code>total</code>).</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em7">
+          <div class="eula-card-num">ARTICLE 7</div>
+          <h2 class="eula-card-title">7. Domestic and Cross-Border Data Transfers (KVKK Art. 8 &amp; Art. 9)</h2>
+          <div class="eula-card-body">
+            <ol>
+              <li><strong>Cloudflare Edge / Tunnel:</strong> Technical transit for TLS termination, DDoS protection, and routing (may involve cross-border processing under KVKK Art. 9).</li>
+              <li><strong>Comodo FLS (File Lookup Service):</strong> Only <strong>SHA-1</strong> hashes from OpenEDR clients are queried against Comodo servers; no file content, path, or username is sent.</li>
+              <li><strong>Security Researchers &amp; AV Vendors:</strong> Only <strong>malicious or suspicious</strong> samples and authorized technical reports may be shared with API-key-holding researchers and antivirus vendors for defense and detection. <strong>Clean files, IP addresses, folder paths with usernames, and EDR telemetry are never shared or sold.</strong></li>
+              <li><strong>Competent Authorities:</strong> Only where strictly required by law under valid formal orders.</li>
+              <li><strong>No Sale or Advertising:</strong> No personal data or submitted file is ever sold, rented, or shared for advertising.</li>
+            </ol>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em8">
+          <div class="eula-card-num">ARTICLE 8</div>
+          <h2 class="eula-card-title">8. Retention Periods, Deletion, Destruction, and Anonymization (KVKK Art. 7)</h2>
+          <div class="eula-card-body">
+            <p>Malicious/suspicious samples are retained while needed for threat intelligence, signature regression testing, ML validation, and false-positive investigation; clean uploads and <code>private_samples</code> for a reasonable verification period (or shorter upon valid deletion request); IP sightings/rate-limit logs and EDR telemetry in restricted analyst databases while needed for abuse defense and attack-chain review; <code>app_usage.db</code> stores only salted hashes (dissociable via salt rotation or table reset); emails are deleted after request resolution and applicable statutory limitation periods; local quarantine and ransomware pre-image backups remain solely on your own disk.</p>
+            <p>Uninstalling the software or disabling cloud scanning stops future submissions; to request deletion of previously submitted data, use <strong>Article 11</strong>.</p>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em9">
+          <div class="eula-card-num">ARTICLE 9</div>
+          <h2 class="eula-card-title">9. Technical and Administrative Security Measures (KVKK Art. 12)</h2>
+          <div class="eula-card-body">
+            <p>All traffic uses TLS-encrypted HTTPS/WSS. Administrative endpoints and <code>private_samples</code> require strict authentication/API keys. Strings inside text/script files are hidden on public pages and APIs. Tokens use CSPRNG, usage stats use salted one-way <code>SHA-256</code>, and Console pairing uses <code>ECDSA P-256</code>. Public uploads enforce a 100 MB cap, IP rate limiting, XSS escaping, and parameterized SQL queries. Client/server source code is openly auditable on GitHub.</p>
+          </div>
+        </article>
+
+        <article class="eula-card highlight" id="em10">
+          <div class="eula-card-num">ARTICLE 10</div>
+          <h2 class="eula-card-title">10. Your Rights Under KVKK Article 11</h2>
+          <div class="eula-card-body">
+            <ul>
+              <li><strong>(a)</strong> Learn whether your personal data is processed;</li>
+              <li><strong>(b)</strong> Request information if your personal data has been processed;</li>
+              <li><strong>(c)</strong> Learn the purpose of processing and whether data is used accordingly;</li>
+              <li><strong>(ç)</strong> Know third parties to whom data is transferred domestically or abroad;</li>
+              <li><strong>(d)</strong> Request correction of incomplete or inaccurate data (e.g., mislabeled files/false positives);</li>
+              <li><strong>(e)</strong> Request deletion or destruction under KVKK Art. 7;</li>
+              <li><strong>(f)</strong> Request notification of (d) and (e) actions to third-party recipients;</li>
+              <li><strong>(g)</strong> Object to adverse outcomes resulting solely from automated analysis (e.g., requesting human analyst review for an automated malware verdict);</li>
+              <li><strong>(ğ)</strong> Claim compensation for damages caused by unlawful processing.</li>
+            </ul>
+            <div class="kvkk-note">
+              Because <code>app_usage.db</code> stores only salted one-way <code>SHA-256</code> digests and aggregate totals, individual rows cannot be linked back to a person without extra identifiers.
+            </div>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em11">
+          <div class="eula-card-num">ARTICLE 11</div>
+          <h2 class="eula-card-title">11. Application Procedure and Right to Complain</h2>
+          <div class="eula-card-body">
+            <p>Submit requests to <a href="mailto:viruskov@viruskov.com?subject=[KVKK-REQUEST]%20Personal%20Data%20Request">viruskov@viruskov.com</a> with subject <code>[KVKK-REQUEST]</code>, including your name, return contact address, specific request, and (if applicable) the minimum technical identifier needed to locate the record (e.g., <code>SHA-256</code>, file name, date, or <code>MachineGuid</code>). Reasonable verification may be requested to prevent unauthorized deletion.</p>
+            <p>Requests are fulfilled <strong>free of charge within 30 days</strong> (unless additional cost triggers the statutory tariff of the Turkish Personal Data Protection Board). If rejected, deemed insufficient, or unanswered, you may complain to the Personal Data Protection Board (<a href="https://www.kvkk.gov.tr" target="_blank" rel="noopener">kvkk.gov.tr</a>) within 30 days of learning the response and in any event within 60 days of the request.</p>
+          </div>
+        </article>
+
+        <article class="eula-card" id="em12">
+          <div class="eula-card-num">ARTICLE 12</div>
+          <h2 class="eula-card-title">12. Effective Date, Related Documents, and Updates</h2>
+          <div class="eula-card-body">
+            <p>This notice takes effect on <strong>22 December 2026</strong> and may be updated at <code>viruskov.com/kvkk.html</code> and <code>KVKK.md</code> in the GitHub repository. Read together with the <a href="eula.html">Cloud Scanning EULA</a> and <a href="openedr-eula.html">OpenEDR EULA</a>. Nothing in those agreements restricts mandatory rights under KVKK or GDPR.</p>
+          </div>
+        </article>
+
+      </div>
+
+      <div style="background: rgba(255, 183, 3, 0.05); border: 1px solid rgba(255, 183, 3, 0.25); border-left: 4px solid var(--accent-amber); border-radius: 8px; padding: 22px 26px; margin-bottom: 60px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 8px;">
+          <div style="font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; color: #fff;">KVKK &amp; Privacy Requests</div>
+          <a href="mailto:viruskov@viruskov.com?subject=[KVKK-REQUEST]%20Personal%20Data%20Request" style="background: var(--accent-amber); color: #000; font-family: var(--font-mono); font-size: 0.78rem; font-weight: 800; padding: 6px 14px; border-radius: 4px; text-decoration: none;">viruskov@viruskov.com &nearr;</a>
+        </div>
+        <p style="font-size: 0.88rem; color: var(--text-muted); line-height: 1.6; margin: 0;">
+          Contact the project lead directly for information, correction, objection, or deletion requests under KVKK Art. 11. Responses are provided free of charge within 30 days.
+        </p>
+      </div>
+
+    </div>
+
+  </main>
+
+  <footer class="vk-footer">
+    <div class="vk-wrap">
+      <div class="vk-footer-grid">
+        <div class="vk-footer-brand">
+          <img src="assets/wordmark.svg?v=20261014" alt="VIRUSKOV" width="130" height="19">
+          <p data-i18n="vk.foot.tagline">Kaynağı açık, her satırı denetlenebilir uç nokta koruması. Ring-0 sürücü, iki aşamalı makine öğrenimi ve davranış kuralları.</p>
+        </div>
+        <div>
+          <h4 data-i18n="vk.foot.product">Ürün</h4>
+          <ul>
+            <li><a href="scan/index.html" data-i18n="vk.foot.scanner">Canlı tarayıcı</a></li>
+            <li><a href="index.html#intel" data-i18n="vk.foot.lookup">Hash sorgula</a></li>
+            <li><a href="feed.html" data-i18n="vk.foot.feed">Günlük tehdit listesi</a></li>
+            <li><a href="stats.html" data-i18n="vk.foot.stats">İstatistikler</a></li>
+            <li><a href="wiki/index.html" data-i18n="vk.foot.wiki">Wiki &amp; dokümantasyon</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4 data-i18n="vk.foot.project">Proje</h4>
+          <ul>
+            <li><a href="about.html" data-i18n="vk.foot.story">Hikaye &amp; kronoloji</a></li>
+            <li><a href="about.html#community" data-i18n="vk.foot.community">Topluluk</a></li>
+            <li><a href="index.html#evolution" data-i18n="vk.foot.evolution">Teknik evrim</a></li>
+            <li><a href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener">GitHub</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4 data-i18n="vk.foot.support">Destek</h4>
+          <ul>
+            <li><a href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]" data-i18n="vk.foot.fp">Yanlış pozitif bildir</a></li>
+            <li><a href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a></li>
+            <li><a href="eula.html" data-i18n="vk.foot.eula">EULA &amp; koşullar</a></li>
+            <li><a href="openedr-eula.html" data-i18n="vk.foot.oeula">OpenEDR EULA</a></li>
+            <li><a href="kvkk.html" data-i18n="vk.foot.kvkk">KVKK Aydınlatma Metni</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="vk-footer-bottom">
+        <span>&copy; 2026 VIRUSKOV. <span data-i18n="vk.foot.founder">Kurucu ve proje lideri</span> Emirhan Uçan.</span>
+        <a href="https://github.com/HydraDragonAntivirus/HydraDragonAntivirus" target="_blank" rel="noopener" data-i18n="vk.foot.source">Kaynak kodu GitHub'da &nearr;</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      function syncKvkkLang(lang) {
+        var isEn = lang === 'en';
+        var tr = document.getElementById('kvkkContentTr');
+        var en = document.getElementById('kvkkContentEn');
+        if (tr) tr.hidden = isEn;
+        if (en) en.hidden = !isEn;
+      }
+      function init() {
+        var lang = (window.ViruskovI18n && window.ViruskovI18n.getLang) ? window.ViruskovI18n.getLang() : (document.documentElement.lang || 'tr');
+        syncKvkkLang(lang);
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+      window.addEventListener('viruskov_lang_changed', function (e) {
+        if (e && e.detail && e.detail.lang) syncKvkkLang(e.detail.lang);
+      });
+    })();
+  </script>
+</body>
+</html>

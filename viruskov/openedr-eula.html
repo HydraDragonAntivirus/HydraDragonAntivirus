@@ -7,7 +7,7 @@
   <title>VIRUSKOV | OpenEDR Son Kullanıcı Lisans Sözleşmesi</title>
   <meta name="description" content="OpenEDR uç nokta koruma ajanı Son Kullanıcı Lisans Sözleşmesi (EULA): otomatik müdahaleler, bulut sorguları, veri işleme ve Comodo CASL şartları.">
   <link rel="icon" type="image/svg+xml" href="viruskov-fav.svg?v=20261014">
-  <script src="i18n.js?v=15"></script>
+  <script src="i18n.js?v=16"></script>
   <style>
     :root {
       --bg-base: #06090a;
@@ -411,7 +411,7 @@
       <p class="eula-desc" data-i18n="oeula.hero_desc">
         Bu sözleşme, OpenEDR uç nokta koruma ajanının kurulumunu ve kullanımını, Yazılımın bilgisayarınızda yaptığı otomatik müdahaleleri, buluta gönderilen verileri ve Comodo kaynak lisansından doğan şartları açıklar.
       </p>
-      <p class="eula-desc mono" style="font-size:0.8rem; margin-top:10px;" data-i18n="oeula.updated">Son güncelleme: 20 Kasım 2026</p>
+      <p class="eula-desc mono" style="font-size:0.8rem; margin-top:10px;" data-i18n="oeula.updated">Son güncelleme: 22 Aralık 2026</p>
     </div>
 
     <!-- CASL NOTICE -->
@@ -493,51 +493,59 @@
         </div>
       </article>
       <!-- BÖLÜM 9 -->
-      <article class="eula-card" id="s9">
-        <div class="eula-card-num" data-i18n="oeula.s9_num">BÖLÜM 9</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s9_title">9. Gönderilen verilerin saklanması ve kullanımı</h2>
+      <article class="eula-card highlight" id="s9_usage">
+        <div class="eula-card-num" data-i18n="oeula.s8a_num">BÖLÜM 9</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s8a_title">9. Kullanım istatistikleri (anonim aktif cihaz sayacı)</h2>
+        <div class="eula-card-body" data-i18n="oeula.s8a_body">
+          OpenEDR (<code>edrsvc</code> / <code>openedr_cloud</code>) bulut tarama, URL raporu veya telemetri amacıyla <code>viruskov.com</code> ile iletişim kurduğunda sunucu, aktif cihaz sayısını anonim olarak ölçmek için cihazın <code>MachineGuid</code> değerinden veya bağlantı IP adresinden yerel rastgele tuzlu (salt) tek yönlü bir <code>SHA-256</code> özeti (128-bit <code>anon_id</code>) üretir ve <code>app_usage.db</code> veritabanında yalnızca bu özeti ile ilk/son görülme zaman damgalarını saklar. <strong>Ham <code>MachineGuid</code> veya ham IP adresi <code>app_usage.db</code> içine asla yazılmaz</strong> ve aynı kayıt en fazla 10 dakikada (600 saniyede) bir güncellenir. Bu sayaç yalnızca <a href="stats.html">İstatistikler</a> sayfasında ve <code>GET /api/v1/stats/apps</code> uç noktasında kişisel veri içermeyen toplu aktif cihaz sayılarını (24 saat / 7 gün / 30 gün / toplam) yayımlamak için kullanılır. Bulut iletişimini devre dışı bıraktığınızda yeni sayım yapılmaz. Ayrıntılar için <a href="kvkk.html">KVKK Aydınlatma Metni</a> Madde 6'yı inceleyebilirsiniz.
+        </div>
+      </article>
+      <!-- BÖLÜM 10 -->
+      <article class="eula-card" id="s10_retention">
+        <div class="eula-card-num" data-i18n="oeula.s9_num">BÖLÜM 10</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s9_title">10. Gönderilen verilerin saklanması ve kullanımı</h2>
         <div class="eula-card-body" data-i18n="oeula.s9_body">
           viruskov.com'a yüklenen dosyalar, zararlı yazılım analizi, imza ve model geliştirme ile yanlış pozitif düzeltmeleri amacıyla sunucuda saklanabilir. Dosyaların özet değerleri ve tespit sonuçları, kişisel veri içermeyecek şekilde herkese açık istatistiklerde ve günlük tehdit listelerinde yayımlanabilir. Yüklenen dosyaların içeriği üçüncü kişilerle satılmaz veya reklam amacıyla paylaşılmaz.
         </div>
       </article>
-      <!-- BÖLÜM 10 -->
-      <article class="eula-card" id="s10">
-        <div class="eula-card-num" data-i18n="oeula.s10_num">BÖLÜM 10</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s10_title">10. Kişisel veriler ve sizin sorumluluğunuz</h2>
+      <!-- BÖLÜM 11 -->
+      <article class="eula-card" id="s11_privacy">
+        <div class="eula-card-num" data-i18n="oeula.s10_num">BÖLÜM 11</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s10_title">11. Kişisel veriler ve sizin sorumluluğunuz</h2>
         <div class="eula-card-body" data-i18n="oeula.s10_body">
           Dosya yolları kullanıcı adınızı, belgeler ve betikler ise kişisel veya gizli bilgiler içerebilir. Gizli verilerin işlendiği sistemlerde bulut taramasını yapılandırmadan devre dışı bırakabilir veya yalnızca yerel motorlarla tarama yapabilirsiniz. Yazılımı başkalarına ait veya bir kuruma ait cihazlara kuruyorsanız, gerekli izinleri almak ve kullanıcıları bilgilendirmek sizin sorumluluğunuzdadır.
         </div>
       </article>
-      <!-- BÖLÜM 11 -->
-      <article class="eula-card" id="s11">
-        <div class="eula-card-num" data-i18n="oeula.s11_num">BÖLÜM 11</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s11_title">11. Garanti reddi</h2>
+      <!-- BÖLÜM 12 -->
+      <article class="eula-card" id="s12_warranty">
+        <div class="eula-card-num" data-i18n="oeula.s11_num">BÖLÜM 12</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s11_title">12. Garanti reddi</h2>
         <div class="eula-card-body" data-i18n="oeula.s11_body">
           Yazılım <strong>"OLDUĞU GİBİ"</strong> ve hiçbir açık veya zımni garanti verilmeksizin sunulur. Yazılımın tüm tehditleri tespit edeceği, kesintisiz veya hatasız çalışacağı ya da belirli bir amaca uygun olduğu garanti edilmez. Yürürlükteki hukukun izin verdiği en geniş ölçüde, proje lideri ve katkıda bulunanlar; veri kaybı, iş kesintisi, yanlış pozitif veya yanlış negatif tespitler, sistem kararsızlığı ya da Yazılımın kullanımından doğan dolaylı veya doğrudan zararlardan sorumlu tutulamaz.
         </div>
       </article>
-      <!-- BÖLÜM 12 -->
-      <article class="eula-card" id="s12">
-        <div class="eula-card-num" data-i18n="oeula.s12_num">BÖLÜM 12</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s12_title">12. Üçüncü taraf bileşenler</h2>
+      <!-- BÖLÜM 13 -->
+      <article class="eula-card" id="s13_thirdparty">
+        <div class="eula-card-num" data-i18n="oeula.s12_num">BÖLÜM 13</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s12_title">13. Üçüncü taraf bileşenler</h2>
         <div class="eula-card-body" data-i18n="oeula.s12_body">
           Yazılım; Comodo OpenEDR, ClamAV, YARA-X, Hayabusa, Unicorn ve diğer açık kaynak bileşenleri içerir veya bunlarla birlikte çalışır. Bu bileşenler kendi lisanslarına tabidir ve bu Sözleşme onların lisans şartlarını değiştirmez. Bileşenlerin lisans metinleri kaynak kod deposunda yer alır.
         </div>
       </article>
-      <!-- BÖLÜM 13 -->
-      <article class="eula-card" id="s13">
-        <div class="eula-card-num" data-i18n="oeula.s13_num">BÖLÜM 13</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s13_title">13. Fesih ve kaldırma</h2>
+      <!-- BÖLÜM 14 -->
+      <article class="eula-card" id="s14_term">
+        <div class="eula-card-num" data-i18n="oeula.s13_num">BÖLÜM 14</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s13_title">14. Fesih ve kaldırma</h2>
         <div class="eula-card-body" data-i18n="oeula.s13_body">
-          Yazılımı kaldırarak bu Sözleşmeyi dilediğiniz zaman sona erdirebilirsiniz. Sözleşme şartlarını, özellikle CASL dağıtım koşullarını ihlal etmeniz halinde lisansınız kendiliğinden sona erer. Kaldırma işleminden sonra karantina klasörü, yerel yedekler ve günlükler diskte kalabilir; bunları elle silebilirsiniz. Kaldırmadan önce buluta gönderilmiş veriler Bölüm 9'a göre saklanmaya devam edebilir.
+          Yazılımı kaldırarak bu Sözleşmeyi dilediğiniz zaman sona erdirebilirsiniz. Sözleşme şartlarını, özellikle CASL dağıtım koşullarını ihlal etmeniz halinde lisansınız kendiliğinden sona erer. Kaldırma işleminden sonra karantina klasörü, yerel yedekler ve günlükler diskte kalabilir; bunları elle silebilirsiniz. Kaldırmadan önce buluta gönderilmiş veriler Bölüm 10'a göre saklanmaya devam edebilir.
         </div>
       </article>
-      <!-- BÖLÜM 14 -->
-      <article class="eula-card highlight" id="s14">
-        <div class="eula-card-num" data-i18n="oeula.s14_num">BÖLÜM 14</div>
-        <h2 class="eula-card-title" data-i18n="oeula.s14_title">14. Değişiklikler ve yasal haklarınız</h2>
+      <!-- BÖLÜM 15 -->
+      <article class="eula-card highlight" id="s15_rights">
+        <div class="eula-card-num" data-i18n="oeula.s14_num">BÖLÜM 15</div>
+        <h2 class="eula-card-title" data-i18n="oeula.s14_title">15. Değişiklikler, KVKK Aydınlatma Metni ve yasal haklarınız</h2>
         <div class="eula-card-body" data-i18n="oeula.s14_body">
-          Bu Sözleşme zaman zaman güncellenebilir; güncel metin her zaman bu sayfada yayımlanır. Bu Sözleşmedeki hiçbir hüküm, 6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) veya Avrupa Birliği Genel Veri Koruma Tüzüğü (GDPR) gibi zorunlu mevzuattan doğan haklarınızı kısıtlamaz. viruskov.com bulut hizmetinin kullanımı ayrıca <a href="eula.html">Bulut Tarama EULA</a>'sına tabidir.
+          Bu Sözleşme zaman zaman güncellenebilir; güncel metin her zaman bu sayfada yayımlanır. Kişisel veri işleme süreçleri, anonim kullanım istatistikleri ve 6698 sayılı KVKK Madde 11 kapsamındaki haklarınız için ayrıntılı <a href="kvkk.html">KVKK Aydınlatma Metni</a> sayfasını inceleyebilirsiniz. Bu Sözleşmedeki hiçbir hüküm, 6698 sayılı Kişisel Verilerin Korunması Kanunu (KVKK) veya Avrupa Birliği Genel Veri Koruma Tüzüğü (GDPR) gibi zorunlu mevzuattan doğan haklarınızı kısıtlamaz. viruskov.com bulut hizmetinin kullanımı ayrıca <a href="eula.html">Bulut Tarama EULA</a>'sına tabidir.
         </div>
       </article>
 
@@ -593,6 +601,7 @@
             <li><a href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a></li>
             <li><a href="eula.html" data-i18n="vk.foot.eula">EULA &amp; koşullar</a></li>
             <li><a href="openedr-eula.html" data-i18n="vk.foot.oeula">OpenEDR EULA</a></li>
+            <li><a href="kvkk.html" data-i18n="vk.foot.kvkk">KVKK Aydınlatma Metni</a></li>
           </ul>
         </div>
       </div>
