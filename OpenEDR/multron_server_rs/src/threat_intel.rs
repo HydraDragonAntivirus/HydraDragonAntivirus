@@ -292,7 +292,7 @@ impl RestRateLimiter {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ThreatIntelStats {
     pub total_unique_hashes: usize,
     pub total_sightings: u64,

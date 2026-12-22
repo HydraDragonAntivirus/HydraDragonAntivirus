@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -785,26 +785,45 @@ impl HumanReviewStore {
         }
     }
 
-    /// Writes a contiguous binary snapshot of the current in-memory reviews + removed set.
+    /// Writes a contiguous binary snapshot of the current in-memory reviews + removed set
+    /// without holding `self.map.read()` across disk I/O (copies keys once, serializes in
+    /// short 4,096-row bursts, writes lock-free, then patches `active_count` at byte 24).
     pub fn write_snapshot(&self, snap_seq: u64) -> std::io::Result<()> {
         let tmp = self.snap_path.with_extension("snap.tmp");
         let file = File::create(&tmp)?;
         let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
         let removed_copy: Vec<Sha> = self.removed.read().unwrap().iter().copied().collect();
-        let map = self.map.read().unwrap();
+        let keys: Vec<Sha> = self.map.read().unwrap().keys().copied().collect();
         w.write_all(SNAP_MAGIC)?;
         wr_u64(&mut w, snap_seq)?;
         wr_u64(&mut w, removed_copy.len() as u64)?;
-        wr_u64(&mut w, map.len() as u64)?;
+        wr_u64(&mut w, 0u64)?; // patched with actual_written after chunked pass
         for sha in &removed_copy {
             w.write_all(sha)?;
         }
-        for (sha, r) in map.iter() {
-            write_review_record(&mut w, sha, r)?;
+        let mut chunk_buf: Vec<u8> = Vec::with_capacity(2 * 1024 * 1024);
+        let mut actual_written = 0u64;
+        for chunk in keys.chunks(4096) {
+            chunk_buf.clear();
+            {
+                let map = self.map.read().unwrap();
+                for sha in chunk {
+                    if let Some(r) = map.get(sha) {
+                        write_review_record(&mut chunk_buf, sha, r)?;
+                        actual_written += 1;
+                    }
+                }
+            }
+            if !chunk_buf.is_empty() {
+                w.write_all(&chunk_buf)?;
+            }
         }
-        drop(map);
         w.flush()?;
-        drop(w);
+        let mut file = w.into_inner().map_err(|e| e.into_error())?;
+        file.seek(std::io::SeekFrom::Start(24))?;
+        file.write_all(&actual_written.to_le_bytes())?;
+        file.flush()?;
+        drop(file);
         atomic_replace(&tmp, &self.snap_path)
     }
 
@@ -828,7 +847,7 @@ impl HumanReviewStore {
             removed_vec.push(sha);
         }
 
-        const BATCH: usize = 10_000;
+        const BATCH: usize = 4_000;
         let mut batch = Vec::with_capacity(BATCH.min(active_count));
         {
             self.map.write().unwrap().reserve(active_count);
@@ -1033,7 +1052,7 @@ impl HumanReviewStore {
             return;
         }
 
-        const BATCH_SIZE: usize = 20_000;
+        const BATCH_SIZE: usize = 4_000;
         let est = std::fs::metadata(&self.db_path)
             .map(|m| (m.len() / 450) as usize)
             .unwrap_or(0)

@@ -641,6 +641,10 @@ impl EngineAdapter {
         self.kept_index.read().unwrap().contains_key(&sha)
     }
 
+    pub fn is_kept_index_warm(&self) -> bool {
+        self.kept_index_warm.load(Ordering::Acquire)
+    }
+
     pub fn ensure_kept_index(&self) {
         if self.kept_index_warm.load(Ordering::Acquire) {
             return;
