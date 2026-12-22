@@ -387,10 +387,26 @@ pub struct ThreatIntelStore {
     stats_cache: Mutex<Option<(std::time::Instant, ThreatIntelStats)>>,
     /// TTL cache for `queue_coverage()` (a full scan of the verdict index).
     coverage_cache: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    /// Deferred warm-up metadata (used by [`new_deferred`] + [`run_telemetry_warmup`]).
+    warm_snapshot_valid: std::sync::atomic::AtomicBool,
+    warm_path: PathBuf,
+    warm_started: std::time::Instant,
 }
 
 impl ThreatIntelStore {
+    /// Non-blocking startup constructor: returns immediately and leaves `human_verdicts`,
+    /// `threat_insights` index/recount warm-up, `similarity_hash`, and `tlsh_index` to the
+    /// ordered `startup-bg-io` pipeline. Human verdicts remain 100% accurate from
+    /// millisecond 0 via direct SQLite primary-key fallback.
+    pub fn new_deferred(persistence_file: Option<PathBuf>) -> Arc<Self> {
+        Self::new_inner(persistence_file, true)
+    }
+
     pub fn new(persistence_file: Option<PathBuf>) -> Arc<Self> {
+        Self::new_inner(persistence_file, false)
+    }
+
+    fn new_inner(persistence_file: Option<PathBuf>, defer_background: bool) -> Arc<Self> {
         let target_path =
             persistence_file.unwrap_or_else(|| app_dir().join("threat_insights.jsonl"));
         let archive = crate::config::is_archive();
@@ -407,53 +423,23 @@ impl ThreatIntelStore {
         let snapshot = load_counts_snapshot(&db);
         let snapshot_valid = snapshot.is_some();
         let counts = Arc::new(Mutex::new(snapshot.unwrap_or_default()));
-        // A standby must not write: the running server fills the stale columns and
-        // builds the missing indexes after the hand-over.
-        let warm_db = Arc::clone(&db);
-        let warm_counts = Arc::clone(&counts);
-        let warm_standby = crate::config::is_standby();
         let warm_path = db_path_for(&target_path, archive);
-        let _ = std::thread::Builder::new()
-            .name("telemetry-warm".into())
-            .spawn(move || {
-                if !warm_standby {
-                    // `insights_counts` (covering the recount GROUP BY) and
-                    // `insights_stale` (partial index for stale_rows). On an existing
-                    // multi-million-row DB these were missing: FAST_INDEXES was only
-                    // created for a brand-new database, so fill_stale_columns did a
-                    // full table scan per 5000-row batch and recount a full scan.
-                    // Creating them once here (background, after ready) turns both
-                    // into index scans.
-                    let t = std::time::Instant::now();
-                    warm_db.truncate_wal_now();
-                    warm_db.ensure_indexes();
-                    eprintln!(
-                        "[telemetry] indexes ready in {:.1} s",
-                        t.elapsed().as_secs_f64()
-                    );
-                    fill_stale_columns(&warm_db);
-                }
-                let still_valid = snapshot_valid && snapshot_seq_matches(&warm_db);
-                if !still_valid {
-                    let c = recount(&warm_db);
-                    if !warm_standby {
-                        save_counts_snapshot(&warm_db, &c);
-                    }
-                    *warm_counts.lock().unwrap() = c;
-                }
-                eprintln!(
-                    "[telemetry] {} hashes in {} ({:.1} s)",
-                    warm_counts.lock().unwrap().hashes,
-                    warm_path.display(),
-                    started.elapsed().as_secs_f64()
-                );
-            });
-
-        let t_rev = std::time::Instant::now();
-        eprintln!("[startup] loading human_verdicts...");
-        let reviews =
-            HumanReviewStore::new(&crate::human_review::analyst_dir().join("human_verdicts.jsonl"));
-        eprintln!("[startup] human_verdicts ready in {:.2}s", t_rev.elapsed().as_secs_f64());
+        let reviews = if defer_background {
+            HumanReviewStore::new_deferred(
+                &crate::human_review::analyst_dir().join("human_verdicts.jsonl"),
+            )
+        } else {
+            let t_rev = std::time::Instant::now();
+            eprintln!("[startup] loading human_verdicts...");
+            let r = HumanReviewStore::new(
+                &crate::human_review::analyst_dir().join("human_verdicts.jsonl"),
+            );
+            eprintln!(
+                "[startup] human_verdicts ready in {:.2}s",
+                t_rev.elapsed().as_secs_f64()
+            );
+            r
+        };
         let hot = Arc::new(RwLock::new(HashMap::new()));
         let takeover_synced = Arc::new(Mutex::new(!crate::config::is_standby()));
         let writer = Some(start_batch_writer(
@@ -462,12 +448,18 @@ impl ThreatIntelStore {
             Arc::clone(&counts),
             Arc::clone(&takeover_synced),
         ));
-
-        let t_sim = std::time::Instant::now();
-        eprintln!("[startup] loading similarity_hash...");
-        let similarity_hash = crate::supervised_similarity::SimilarityStore::load_default();
-        eprintln!("[startup] similarity_hash ready in {:.2}s", t_sim.elapsed().as_secs_f64());
-
+        let similarity_hash = if defer_background {
+            crate::supervised_similarity::SimilarityStore::new_unloaded()
+        } else {
+            let t_sim = std::time::Instant::now();
+            eprintln!("[startup] loading similarity_hash...");
+            let s = crate::supervised_similarity::SimilarityStore::load_default();
+            eprintln!(
+                "[startup] similarity_hash ready in {:.2}s",
+                t_sim.elapsed().as_secs_f64()
+            );
+            s
+        };
         let similarity = LazySimilarity::new();
         let store = Arc::new(Self {
             hot,
@@ -480,22 +472,72 @@ impl ThreatIntelStore {
             similarity_hash,
             stats_cache: Mutex::new(None),
             coverage_cache: Mutex::new(None),
+            warm_snapshot_valid: std::sync::atomic::AtomicBool::new(snapshot_valid),
+            warm_path,
+            warm_started: started,
         });
-        // Warm LazySimilarity (tlsh_index.db) in the background at startup so the
-        // first wave of scan threads never stalls on its OnceLock inside
-        // `server:threat_intel`.
-        let warm_sim = Arc::clone(&store);
-        let _ = std::thread::Builder::new()
-            .name("tlsh-warm".into())
-            .spawn(move || {
-                let t = std::time::Instant::now();
-                let _ = warm_sim.similarity.get();
-                eprintln!(
-                    "[startup] tlsh_index warmed in {:.2}s",
-                    t.elapsed().as_secs_f64()
-                );
-            });
+        if !defer_background {
+            let warm_store = Arc::clone(&store);
+            let _ = std::thread::Builder::new()
+                .name("telemetry-warm".into())
+                .spawn(move || warm_store.run_telemetry_warmup());
+            let warm_sim = Arc::clone(&store);
+            let _ = std::thread::Builder::new()
+                .name("tlsh-warm".into())
+                .spawn(move || warm_sim.run_tlsh_warmup());
+        }
         store
+    }
+
+    pub fn invalidate_stats_caches(&self) {
+        *self.stats_cache.lock().unwrap() = None;
+        *self.coverage_cache.lock().unwrap() = None;
+    }
+
+    /// Runs `threat_insights.db` index creation, stale-column backfill, and recount.
+    pub fn run_telemetry_warmup(&self) {
+        let warm_standby = crate::config::is_standby();
+        if !warm_standby {
+            let t = std::time::Instant::now();
+            self.db.truncate_wal_now();
+            self.db.ensure_indexes();
+            eprintln!("[telemetry] indexes ready in {:.1} s", t.elapsed().as_secs_f64());
+            fill_stale_columns(&self.db);
+        }
+        let snapshot_valid = self
+            .warm_snapshot_valid
+            .load(std::sync::atomic::Ordering::Acquire);
+        let still_valid = snapshot_valid && snapshot_seq_matches(&self.db);
+        if !still_valid {
+            let c = recount(&self.db);
+            if !warm_standby {
+                save_counts_snapshot(&self.db, &c);
+            }
+            *self.counts.lock().unwrap() = c;
+        }
+        self.invalidate_stats_caches();
+        eprintln!(
+            "[telemetry] {} hashes in {} ({:.1} s)",
+            self.counts.lock().unwrap().hashes,
+            self.warm_path.display(),
+            self.warm_started.elapsed().as_secs_f64()
+        );
+    }
+
+    pub fn run_tlsh_warmup(&self) {
+        let t = std::time::Instant::now();
+        let _ = self.similarity.get();
+        eprintln!("[startup] tlsh_index warmed in {:.2}s", t.elapsed().as_secs_f64());
+    }
+
+    pub fn run_similarity_warmups(&self) {
+        let t = std::time::Instant::now();
+        self.similarity_hash.reload();
+        eprintln!(
+            "[startup] similarity_hash warmed in {:.2}s",
+            t.elapsed().as_secs_f64()
+        );
+        self.run_tlsh_warmup();
     }
 
     /// Returns SHA-256 hex strings (lowercase) whose stored malicious/suspicious

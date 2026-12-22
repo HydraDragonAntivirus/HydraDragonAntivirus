@@ -328,109 +328,123 @@ impl EdrTelemetryStore {
         Self::open_inner(path, false)
     }
 
+    /// Opens `edr_telemetry.db` without spawning the warm-up thread yet; caller runs
+    /// [`run_warmup`] on the ordered background I/O pipeline.
+    pub fn open_unwarmed(path: &std::path::Path) -> Arc<Self> {
+        Arc::new(Self::open_inner(path, true))
+    }
+
+    /// Loads recent lists, stats, and kill-chain summaries from SQLite without losing
+    /// any live records ingested since startup, then runs a non-blocking PASSIVE WAL
+    /// checkpoint.
+    pub fn run_warmup(&self) {
+        let Some(ref db) = self.db else { return };
+        let t = Instant::now();
+        fn merge_recent<T>(
+            target: &mut VecDeque<T>,
+            fetched: Vec<T>,
+            max_len: usize,
+            id_of: impl Fn(&T) -> u64,
+            next_id: &mut u64,
+        ) {
+            let mut seen = std::collections::HashSet::with_capacity(
+                target.len() + fetched.len(),
+            );
+            let mut merged = Vec::with_capacity(target.len() + fetched.len());
+            for item in target.drain(..).chain(fetched.into_iter()) {
+                let id = id_of(&item);
+                if seen.insert(id) {
+                    merged.push(item);
+                }
+            }
+            merged.sort_unstable_by(|a, b| id_of(b).cmp(&id_of(a)));
+            merged.truncate(max_len);
+            if let Some(first) = merged.first() {
+                *next_id = (*next_id).max(id_of(first));
+            }
+            *target = merged.into();
+        }
+        if let Ok(rows) = db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut next_id = g.next_id;
+            merge_recent(&mut g.behaviors, rows, MAX_STORED_BEHAVIORS, |b| b.id, &mut next_id);
+            g.next_id = next_id;
+        }
+        if let Ok(rows) = db.flows(MAX_STORED_FLOWS, None) {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut next_id = g.next_id;
+            merge_recent(&mut g.flows, rows, MAX_STORED_FLOWS, |f| f.id, &mut next_id);
+            g.next_id = next_id;
+        }
+        if let Ok(rows) = db.threats(MAX_STORED_THREATS) {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut next_id = g.next_id;
+            merge_recent(&mut g.threats, rows, MAX_STORED_THREATS, |x| x.id, &mut next_id);
+            g.next_id = next_id;
+        }
+        if let Ok(rows) = db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut next_id = g.next_id;
+            merge_recent(&mut g.events, rows, MAX_STORED_EVENTS, |ev| ev.id, &mut next_id);
+            g.next_id = next_id;
+        }
+        if let Ok(rows) = db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let mut next_id = g.next_id;
+            merge_recent(&mut g.system_reports, rows, MAX_STORED_SYSTEM_REPORTS, |r| r.id, &mut next_id);
+            g.next_id = next_id;
+        }
+        if let Ok(stats) = db.stats() {
+            let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            g.stats.total_behaviors = g.stats.total_behaviors.max(stats.total_behaviors);
+            g.stats.malicious_behaviors =
+                g.stats.malicious_behaviors.max(stats.malicious_behaviors);
+            g.stats.suspicious_behaviors =
+                g.stats.suspicious_behaviors.max(stats.suspicious_behaviors);
+            g.stats.clean_behaviors = g
+                .stats
+                .total_behaviors
+                .saturating_sub(g.stats.malicious_behaviors + g.stats.suspicious_behaviors);
+            g.stats.total_flows = g.stats.total_flows.max(stats.total_flows);
+            g.stats.total_threats = g.stats.total_threats.max(stats.total_threats);
+            g.stats.total_events = g.stats.total_events.max(stats.total_events);
+            g.stats.total_sysops = g.stats.total_sysops.max(stats.total_sysops);
+            g.stats.total_system_reports =
+                g.stats.total_system_reports.max(stats.total_system_reports);
+        }
+        let totals = db.killchain_totals().ok();
+        let machines = db.killchain_machines().ok();
+        {
+            let mut kc = self.killchain_cache.write().unwrap_or_else(|e| e.into_inner());
+            if let Some((shapes, events)) = totals {
+                kc.shapes = kc.shapes.max(shapes);
+                kc.events = kc.events.max(events);
+            }
+            if let Some(rows) = machines {
+                kc.machines = format_killchain_machines(rows);
+            }
+            kc.refreshed_at = Some(Instant::now());
+        }
+        db.checkpoint_passive();
+        eprintln!(
+            "[EDR] telemetry warm-up finished in {:.2}s",
+            t.elapsed().as_secs_f64()
+        );
+    }
+
     /// Like [`open`], but defers the full-table aggregations (`stats`,
     /// `killchain_totals`, `killchain_machines`) to a background thread so server
     /// startup is not blocked by a large `edr_telemetry.db`.
     pub fn open_deferred(path: &std::path::Path) -> Arc<Self> {
-        let store = Arc::new(Self::open_inner(path, true));
+        let store = Self::open_unwarmed(path);
         if store.db.is_some() {
             let weak = Arc::downgrade(&store);
             let _ = std::thread::Builder::new()
                 .name("edr-db-warm".into())
                 .spawn(move || {
-                    let Some(s) = weak.upgrade() else { return };
-                    let Some(ref db) = s.db else { return };
-                    let t = Instant::now();
-                    fn merge_recent<T>(
-                        target: &mut VecDeque<T>,
-                        fetched: Vec<T>,
-                        max_len: usize,
-                        id_of: impl Fn(&T) -> u64,
-                        next_id: &mut u64,
-                    ) {
-                        let mut seen = std::collections::HashSet::with_capacity(
-                            target.len() + fetched.len(),
-                        );
-                        let mut merged = Vec::with_capacity(target.len() + fetched.len());
-                        for item in target.drain(..).chain(fetched.into_iter()) {
-                            let id = id_of(&item);
-                            if seen.insert(id) {
-                                merged.push(item);
-                            }
-                        }
-                        merged.sort_unstable_by(|a, b| id_of(b).cmp(&id_of(a)));
-                        merged.truncate(max_len);
-                        if let Some(first) = merged.first() {
-                            *next_id = (*next_id).max(id_of(first));
-                        }
-                        *target = merged.into();
+                    if let Some(s) = weak.upgrade() {
+                        s.run_warmup();
                     }
-                    if let Ok(rows) = db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        let mut next_id = g.next_id;
-                        merge_recent(&mut g.behaviors, rows, MAX_STORED_BEHAVIORS, |b| b.id, &mut next_id);
-                        g.next_id = next_id;
-                    }
-                    if let Ok(rows) = db.flows(MAX_STORED_FLOWS, None) {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        let mut next_id = g.next_id;
-                        merge_recent(&mut g.flows, rows, MAX_STORED_FLOWS, |f| f.id, &mut next_id);
-                        g.next_id = next_id;
-                    }
-                    if let Ok(rows) = db.threats(MAX_STORED_THREATS) {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        let mut next_id = g.next_id;
-                        merge_recent(&mut g.threats, rows, MAX_STORED_THREATS, |x| x.id, &mut next_id);
-                        g.next_id = next_id;
-                    }
-                    if let Ok(rows) = db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        let mut next_id = g.next_id;
-                        merge_recent(&mut g.events, rows, MAX_STORED_EVENTS, |ev| ev.id, &mut next_id);
-                        g.next_id = next_id;
-                    }
-                    if let Ok(rows) = db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        let mut next_id = g.next_id;
-                        merge_recent(&mut g.system_reports, rows, MAX_STORED_SYSTEM_REPORTS, |r| r.id, &mut next_id);
-                        g.next_id = next_id;
-                    }
-                    if let Ok(stats) = db.stats() {
-                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
-                        g.stats.total_behaviors =
-                            g.stats.total_behaviors.max(stats.total_behaviors);
-                        g.stats.malicious_behaviors =
-                            g.stats.malicious_behaviors.max(stats.malicious_behaviors);
-                        g.stats.suspicious_behaviors =
-                            g.stats.suspicious_behaviors.max(stats.suspicious_behaviors);
-                        g.stats.clean_behaviors = g.stats.total_behaviors.saturating_sub(
-                            g.stats.malicious_behaviors + g.stats.suspicious_behaviors,
-                        );
-                        g.stats.total_flows = g.stats.total_flows.max(stats.total_flows);
-                        g.stats.total_threats = g.stats.total_threats.max(stats.total_threats);
-                        g.stats.total_events = g.stats.total_events.max(stats.total_events);
-                        g.stats.total_sysops = g.stats.total_sysops.max(stats.total_sysops);
-                        g.stats.total_system_reports =
-                            g.stats.total_system_reports.max(stats.total_system_reports);
-                    }
-                    let totals = db.killchain_totals().ok();
-                    let machines = db.killchain_machines().ok();
-                    {
-                        let mut kc = s.killchain_cache.write().unwrap_or_else(|e| e.into_inner());
-                        if let Some((shapes, events)) = totals {
-                            kc.shapes = kc.shapes.max(shapes);
-                            kc.events = kc.events.max(events);
-                        }
-                        if let Some(rows) = machines {
-                            kc.machines = format_killchain_machines(rows);
-                        }
-                        kc.refreshed_at = Some(Instant::now());
-                    }
-                    db.checkpoint_passive();
-                    eprintln!(
-                        "[EDR] telemetry warm-up finished in {:.2}s",
-                        t.elapsed().as_secs_f64()
-                    );
                 });
         }
         store

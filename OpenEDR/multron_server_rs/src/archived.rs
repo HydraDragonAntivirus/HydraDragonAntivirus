@@ -335,6 +335,20 @@ pub fn flush_standby() {
 
 /// Indexes the configured folders in the background (normal start, not on the
 /// read-only archive server or in standby).
+pub fn run_now() {
+    let dirs = configured_dirs();
+    if dirs.is_empty() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    let (added, seen) = index_dirs(&dirs);
+    eprintln!(
+        "[archived] {} remembered files ({added} new, {seen} on disk now) in {:.1}s",
+        store().read().unwrap().len(),
+        started.elapsed().as_secs_f64()
+    );
+}
+
 pub fn start() {
     let dirs = configured_dirs();
     if dirs.is_empty() {
@@ -342,15 +356,7 @@ pub fn start() {
     }
     let _ = std::thread::Builder::new()
         .name("archived-index".into())
-        .spawn(move || {
-            let started = std::time::Instant::now();
-            let (added, seen) = index_dirs(&dirs);
-            eprintln!(
-                "[archived] {} remembered files ({added} new, {seen} on disk now) in {:.1}s",
-                store().read().unwrap().len(),
-                started.elapsed().as_secs_f64()
-            );
-        });
+        .spawn(run_now);
 }
 
 /// Dashboard figures per archive folder: files, GB and files per type (most first).

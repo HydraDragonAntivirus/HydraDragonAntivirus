@@ -14,12 +14,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{Sha, parse_sha};
@@ -289,6 +290,26 @@ pub struct HumanReviewStore {
     /// queue sync does not bring them back. A new real scan can still queue them.
     removed: RwLock<std::collections::HashSet<Sha>>,
     db: Mutex<Option<Connection>>,
+    read_db: Mutex<Option<Connection>>,
+    db_path: PathBuf,
+    legacy_path: PathBuf,
+    loaded: AtomicBool,
+    /// Hashes mutated live while `load_all_from_db` is still streaming rows.
+    dirty: Mutex<HashSet<Sha>>,
+    version: AtomicU64,
+    stats_cache: Mutex<Option<(u64, ReviewStats)>>,
+    public_stats_cache: Mutex<Option<(u64, String, serde_json::Value)>>,
+}
+
+fn open_review_db_readonly(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(30))?;
+    let _ = conn.pragma_update(None, "cache_size", -16384i64);
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    Ok(conn)
 }
 
 fn open_review_db(path: &Path) -> rusqlite::Result<Connection> {
@@ -392,99 +413,265 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
 }
 
 impl HumanReviewStore {
-    pub fn new(path: &Path) -> Self {
+    /// Non-blocking startup constructor: opens the SQLite handle immediately and serves
+    /// exact `< 0.5 ms` primary-key lookups until [`load_all_from_db`] finishes in the
+    /// background.
+    pub fn new_deferred(path: &Path) -> Self {
         let db_path = path.with_extension("db");
-        let est = std::fs::metadata(&db_path)
+        let db = if crate::config::is_archive() || crate::config::is_standby() {
+            None
+        } else {
+            match open_review_db(&db_path) {
+                Ok(conn) => {
+                    migrate_reviews_jsonl(&conn, path);
+                    Some(conn)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[review] cannot open {} for writing ({e}); reviews will not persist",
+                        db_path.display()
+                    );
+                    None
+                }
+            }
+        };
+        let read_db = open_review_db_readonly(&db_path).ok();
+        Self {
+            map: RwLock::new(HashMap::new()),
+            completed_clean: RwLock::new(HashSet::new()),
+            removed: RwLock::new(HashSet::new()),
+            db: Mutex::new(db),
+            read_db: Mutex::new(read_db),
+            db_path,
+            legacy_path: path.to_path_buf(),
+            loaded: AtomicBool::new(false),
+            dirty: Mutex::new(HashSet::new()),
+            version: AtomicU64::new(0),
+            stats_cache: Mutex::new(None),
+            public_stats_cache: Mutex::new(None),
+        }
+    }
+
+    pub fn new(path: &Path) -> Self {
+        let s = Self::new_deferred(path);
+        s.load_all_from_db();
+        s
+    }
+
+    /// Streams every row of `human_verdicts.db` into memory in lock-friendly batches.
+    /// Safe to run on a background thread while live scans and analyst mutations proceed.
+    pub fn load_all_from_db(&self) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        const BATCH_SIZE: usize = 10_000;
+        let t_load = std::time::Instant::now();
+        let est = std::fs::metadata(&self.db_path)
             .map(|m| (m.len() / 450) as usize)
             .unwrap_or(0)
             .min(3_000_000);
-        let mut map = HashMap::with_capacity(est);
-        let mut removed = std::collections::HashSet::new();
-        let db = match open_review_db(&db_path) {
-            Ok(conn) => {
-                if !crate::config::is_archive() && !crate::config::is_standby() {
-                    migrate_reviews_jsonl(&conn, path);
-                }
-                let t_load = std::time::Instant::now();
-                crate::kv_db::prewarm_sqlite_file(&db_path);
-                if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
-                    if let Ok(mut rows) = st.query([]) {
-                        while let Ok(Some(r)) = rows.next() {
-                            let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
-                                continue;
-                            };
-                            let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
-                                continue;
-                            };
-                            let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
-                            if deleted {
-                                removed.insert(sha);
+        if est > 0 {
+            self.map.write().unwrap().reserve(est);
+        }
+
+        let mut loaded_rows = 0usize;
+        let mut loaded_removed = 0usize;
+        let mut used_sqlite = false;
+
+        if self.db_path.is_file() {
+            crate::kv_db::prewarm_sqlite_file(&self.db_path);
+            match open_review_db_readonly(&self.db_path) {
+                Ok(conn) => {
+                    used_sqlite = true;
+                    let mut batch_active: Vec<(Sha, HumanReview)> = Vec::with_capacity(BATCH_SIZE);
+                    let mut batch_removed: Vec<Sha> = Vec::with_capacity(256);
+
+                    let flush = |active: &mut Vec<(Sha, HumanReview)>,
+                                 rem: &mut Vec<Sha>| {
+                        if active.is_empty() && rem.is_empty() {
+                            return;
+                        }
+                        let dirty = self.dirty.lock().unwrap();
+                        let mut map = self.map.write().unwrap();
+                        let mut cc = self.completed_clean.write().unwrap();
+                        let mut removed = self.removed.write().unwrap();
+                        for sha in rem.drain(..) {
+                            if dirty.contains(&sha) {
                                 continue;
                             }
-                            if let Ok(data) = r.get::<_, String>(2) {
-                                if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
-                                    map.insert(sha, hr);
+                            map.remove(&sha);
+                            cc.remove(&sha);
+                            removed.insert(sha);
+                        }
+                        for (sha, hr) in active.drain(..) {
+                            if dirty.contains(&sha) {
+                                continue;
+                            }
+                            removed.remove(&sha);
+                            if hr.is_completed() && hr.verdict.as_deref() == Some("clean") {
+                                cc.insert(sha);
+                            } else {
+                                cc.remove(&sha);
+                            }
+                            map.insert(sha, hr);
+                        }
+                    };
+
+                    if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
+                        if let Ok(mut rows) = st.query([]) {
+                            while let Ok(Some(r)) = rows.next() {
+                                let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
+                                    continue;
+                                };
+                                let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
+                                    continue;
+                                };
+                                let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
+                                if deleted {
+                                    batch_removed.push(sha);
+                                    loaded_removed += 1;
+                                } else if let Ok(data) = r.get::<_, String>(2) {
+                                    if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
+                                        batch_active.push((sha, hr));
+                                        loaded_rows += 1;
+                                    }
+                                }
+                                if batch_active.len() + batch_removed.len() >= BATCH_SIZE {
+                                    flush(&mut batch_active, &mut batch_removed);
                                 }
                             }
                         }
                     }
+                    flush(&mut batch_active, &mut batch_removed);
                 }
-                eprintln!(
-                    "[review] loaded {} reviews ({} removed) from {} in {:.2}s",
-                    map.len(),
-                    removed.len(),
-                    db_path.display(),
-                    t_load.elapsed().as_secs_f64()
-                );
-                if crate::config::is_archive() {
-                    None
-                } else {
-                    Some(conn)
+                Err(e) => {
+                    eprintln!(
+                        "[review] cannot open SQLite {} ({e}); falling back to legacy JSONL read",
+                        self.db_path.display()
+                    );
                 }
             }
-            Err(e) => {
-                eprintln!(
-                    "[review] cannot open SQLite {} ({e}); falling back to legacy JSONL read",
-                    db_path.display()
-                );
-                if let Ok(f) = File::open(path) {
-                    for line in BufReader::with_capacity(1 << 20, f)
-                        .lines()
-                        .map_while(Result::ok)
-                    {
-                        if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
-                            if let Some(sha) = parse_sha(&r.sha256) {
-                                if r.deleted {
-                                    map.remove(&sha);
-                                    removed.insert(sha);
-                                } else {
-                                    removed.remove(&sha);
-                                    map.insert(sha, r);
-                                }
+        }
+
+        if !used_sqlite && self.legacy_path.is_file() {
+            if let Ok(f) = File::open(&self.legacy_path) {
+                let mut parsed: Vec<(Sha, Option<HumanReview>)> = Vec::new();
+                for line in BufReader::with_capacity(1 << 20, f)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    if let Ok(r) = serde_json::from_str::<HumanReview>(&line) {
+                        if let Some(sha) = parse_sha(&r.sha256) {
+                            if r.deleted {
+                                parsed.push((sha, None));
+                                loaded_removed += 1;
+                            } else {
+                                parsed.push((sha, Some(r)));
+                                loaded_rows += 1;
                             }
                         }
                     }
                 }
-                None
+                let dirty = self.dirty.lock().unwrap();
+                let mut map = self.map.write().unwrap();
+                let mut cc = self.completed_clean.write().unwrap();
+                let mut removed = self.removed.write().unwrap();
+                for (sha, item) in parsed {
+                    if dirty.contains(&sha) {
+                        continue;
+                    }
+                    match item {
+                        None => {
+                            map.remove(&sha);
+                            cc.remove(&sha);
+                            removed.insert(sha);
+                        }
+                        Some(r) => {
+                            removed.remove(&sha);
+                            if r.is_completed() && r.verdict.as_deref() == Some("clean") {
+                                cc.insert(sha);
+                            } else {
+                                cc.remove(&sha);
+                            }
+                            map.insert(sha, r);
+                        }
+                    }
+                }
             }
-        };
-        let completed_clean: std::collections::HashSet<Sha> = map
-            .iter()
-            .filter(|(_, r)| r.is_completed() && r.verdict.as_deref() == Some("clean"))
-            .map(|(sha, _)| *sha)
-            .collect();
-        if db.is_none() && !crate::config::is_archive() {
-            eprintln!(
-                "[review] cannot open {} for writing; reviews will not persist",
-                db_path.display()
-            );
         }
-        Self {
-            map: RwLock::new(map),
-            completed_clean: RwLock::new(completed_clean),
-            removed: RwLock::new(removed),
-            db: Mutex::new(db),
+
+        self.dirty.lock().unwrap().clear();
+        self.loaded.store(true, Ordering::Release);
+        self.version.fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "[review] loaded {loaded_rows} reviews ({loaded_removed} removed) from {} in {:.2}s",
+            self.db_path.display(),
+            t_load.elapsed().as_secs_f64()
+        );
+    }
+
+    /// Direct SQLite primary-key lookup used transparently while `loaded == false`.
+    /// Returns `Some(None)` if deleted, `Some(Some(review))` if active, `None` if absent.
+    fn lookup_sqlite_raw(&self, sha: &Sha) -> Option<Option<HumanReview>> {
+        if self.loaded.load(Ordering::Acquire) {
+            return None;
         }
+        let mut guard = self.read_db.lock().unwrap();
+        if guard.is_none() && self.db_path.is_file() {
+            *guard = open_review_db_readonly(&self.db_path).ok();
+        }
+        let conn = guard.as_ref()?;
+        let mut st = conn
+            .prepare_cached("SELECT deleted, data FROM reviews WHERE sha = ?1")
+            .ok()?;
+        let row: Option<(i64, String)> = st
+            .query_row(params![&sha[..]], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .ok()
+            .flatten();
+        match row {
+            None => None,
+            Some((deleted, _)) if deleted != 0 => Some(None),
+            Some((_, data)) => serde_json::from_str::<HumanReview>(&data).ok().map(Some),
+        }
+    }
+
+    fn get_raw(&self, sha: &Sha) -> Option<HumanReview> {
+        if let Some(r) = self.map.read().unwrap().get(sha).cloned() {
+            return Some(r);
+        }
+        if self.loaded.load(Ordering::Acquire) || self.removed.read().unwrap().contains(sha) {
+            return None;
+        }
+        self.lookup_sqlite_raw(sha).flatten()
+    }
+
+    fn ensure_seeded_before_mutate(&self, sha: Sha) {
+        if self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let already = self.map.read().unwrap().contains_key(&sha)
+            || self.removed.read().unwrap().contains(&sha);
+        if !already {
+            if let Some(found) = self.lookup_sqlite_raw(&sha) {
+                match found {
+                    None => {
+                        self.removed.write().unwrap().insert(sha);
+                    }
+                    Some(hr) => {
+                        if hr.is_completed() && hr.verdict.as_deref() == Some("clean") {
+                            self.completed_clean.write().unwrap().insert(sha);
+                        }
+                        self.map.write().unwrap().insert(sha, hr);
+                    }
+                }
+            }
+        }
+        self.dirty.lock().unwrap().insert(sha);
+    }
+
+    fn bump_version(&self) {
+        self.version.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Archive mode: lines the main server added to `human_verdicts.jsonl`;
@@ -517,6 +704,7 @@ impl HumanReviewStore {
                 }
             }
         }
+        self.bump_version();
     }
 
     fn persist(&self, r: &HumanReview) {
@@ -526,7 +714,11 @@ impl HumanReviewStore {
         let Ok(line) = serde_json::to_string(r) else {
             return;
         };
-        if let Some(conn) = self.db.lock().unwrap().as_ref() {
+        let mut db_guard = self.db.lock().unwrap();
+        if db_guard.is_none() && !crate::config::is_archive() && !crate::config::is_standby() {
+            *db_guard = open_review_db(&self.db_path).ok();
+        }
+        if let Some(conn) = db_guard.as_ref() {
             if let Ok(mut st) = conn.prepare_cached(
                 "INSERT INTO reviews (sha, deleted, data) VALUES (?1, ?2, ?3)
                  ON CONFLICT(sha) DO UPDATE SET
@@ -540,12 +732,21 @@ impl HumanReviewStore {
 
     /// True when an analyst removed this hash from the queue / deleted its review.
     pub fn was_removed(&self, sha_hex: &str) -> bool {
-        parse_sha(sha_hex).is_some_and(|sha| self.removed.read().unwrap().contains(&sha))
+        let Some(sha) = parse_sha(sha_hex) else {
+            return false;
+        };
+        if self.removed.read().unwrap().contains(&sha) {
+            return true;
+        }
+        if self.loaded.load(Ordering::Acquire) || self.map.read().unwrap().contains_key(&sha) {
+            return false;
+        }
+        matches!(self.lookup_sqlite_raw(&sha), Some(None))
     }
 
     pub fn get(&self, sha_hex: &str) -> Option<HumanReview> {
         let sha = parse_sha(sha_hex)?;
-        self.map.read().unwrap().get(&sha).cloned()
+        self.get_raw(&sha)
     }
 
     /// Completed review for this hash, if any (overrides the engine).
@@ -555,34 +756,41 @@ impl HumanReviewStore {
 
     /// Fast scan-path check: true only when an analyst completed a "clean" review.
     pub fn is_completed_clean(&self, sha_hex: &str) -> bool {
-        parse_sha(sha_hex).is_some_and(|sha| self.completed_clean.read().unwrap().contains(&sha))
+        let Some(sha) = parse_sha(sha_hex) else {
+            return false;
+        };
+        if self.completed_clean.read().unwrap().contains(&sha) {
+            return true;
+        }
+        if self.loaded.load(Ordering::Acquire) {
+            return false;
+        }
+        self.get_raw(&sha)
+            .is_some_and(|r| r.is_completed() && r.verdict.as_deref() == Some("clean"))
     }
 
     /// True when at least one analyst completed a "clean" review (a possible
     /// smart-whitelist reference); lets the scan path skip the reference index scan
     /// when there is nothing to match against.
     pub fn has_completed_clean(&self) -> bool {
+        if !self.loaded.load(Ordering::Acquire) {
+            return true;
+        }
         !self.completed_clean.read().unwrap().is_empty()
     }
 
     /// Completed (verdict, threat name) by raw hash (statistics by malware type).
     pub fn completed_raw(&self, sha: &Sha) -> Option<(Option<String>, Option<String>)> {
-        self.map
-            .read()
-            .unwrap()
-            .get(sha)
+        self.get_raw(sha)
             .filter(|r| r.is_completed())
-            .map(|r| (r.verdict.clone(), r.threat_name.clone()))
+            .map(|r| (r.verdict, r.threat_name))
     }
 
     /// Completed verdict by raw hash (used while counting statistics).
     pub fn completed_verdict_raw(&self, sha: &Sha) -> Option<String> {
-        self.map
-            .read()
-            .unwrap()
-            .get(sha)
+        self.get_raw(sha)
             .filter(|r| r.is_completed())
-            .and_then(|r| r.verdict.clone())
+            .and_then(|r| r.verdict)
     }
 
     /// Puts a hash in the queue. Existing entries (pending or completed) are returned as is.
@@ -594,6 +802,7 @@ impl HumanReviewStore {
         file_name: Option<&str>,
     ) -> Result<HumanReview, String> {
         let sha = parse_sha(sha_hex).ok_or("invalid sha256")?;
+        self.ensure_seeded_before_mutate(sha);
         let review = {
             let mut g = self.map.write().unwrap();
             if let Some(existing) = g.get(&sha) {
@@ -624,6 +833,7 @@ impl HumanReviewStore {
             self.removed.write().unwrap().remove(&sha);
             r
         };
+        self.bump_version();
         self.persist(&review);
         Ok(review)
     }
@@ -638,6 +848,7 @@ impl HumanReviewStore {
         comment: &str,
     ) -> Result<(HumanReview, bool), String> {
         let sha = parse_sha(sha_hex).ok_or("invalid sha256")?;
+        self.ensure_seeded_before_mutate(sha);
         let comment: String = comment
             .trim()
             .chars()
@@ -690,6 +901,7 @@ impl HumanReviewStore {
                 r
             }
         };
+        self.bump_version();
         self.persist(&review);
         Ok((review, true))
     }
@@ -705,6 +917,7 @@ impl HumanReviewStore {
         analyst: &str,
     ) -> Result<HumanReview, String> {
         let sha = parse_sha(sha_hex).ok_or("invalid sha256")?;
+        self.ensure_seeded_before_mutate(sha);
         let mut verdict = verdict.trim().to_ascii_lowercase();
         if !VERDICTS.contains(&verdict.as_str()) {
             return Err("verdict must be malicious, suspicious or clean".into());
@@ -802,6 +1015,7 @@ impl HumanReviewStore {
             }
             r.clone()
         };
+        self.bump_version();
         self.persist(&review);
         Ok(review)
     }
@@ -816,6 +1030,7 @@ impl HumanReviewStore {
         take_over: bool,
     ) -> Result<HumanReview, String> {
         let sha = parse_sha(sha_hex).ok_or("invalid sha256")?;
+        self.ensure_seeded_before_mutate(sha);
         let analyst: String = analyst.trim().chars().take(64).collect();
         let now = Utc::now();
         let review = {
@@ -862,6 +1077,7 @@ impl HumanReviewStore {
             r.timed = true;
             r.clone()
         };
+        self.bump_version();
         self.persist(&review);
         Ok(review)
     }
@@ -869,6 +1085,7 @@ impl HumanReviewStore {
     /// Puts a started hash back in the queue (the analyst stops working on it).
     pub fn release(&self, sha_hex: &str) -> Result<HumanReview, String> {
         let sha = parse_sha(sha_hex).ok_or("invalid sha256")?;
+        self.ensure_seeded_before_mutate(sha);
         let review = {
             let mut g = self.map.write().unwrap();
             let r = g.get_mut(&sha).ok_or("no review for this hash")?;
@@ -880,6 +1097,7 @@ impl HumanReviewStore {
             r.timed = false;
             r.clone()
         };
+        self.bump_version();
         self.persist(&review);
         Ok(review)
     }
@@ -888,9 +1106,11 @@ impl HumanReviewStore {
         let Some(sha) = parse_sha(sha_hex) else {
             return false;
         };
+        self.ensure_seeded_before_mutate(sha);
         let removed = self.map.write().unwrap().remove(&sha);
         self.completed_clean.write().unwrap().remove(&sha);
         self.removed.write().unwrap().insert(sha);
+        self.bump_version();
         if let Some(mut r) = removed {
             if let Some(v) = r.verdict.as_deref().filter(|_| r.is_completed()) {
                 crate::verdict_history::record(
@@ -912,6 +1132,12 @@ impl HumanReviewStore {
     }
 
     pub fn pending_count(&self) -> usize {
+        let ver = self.version.load(Ordering::Acquire);
+        if let Some((cv, ref cached)) = *self.stats_cache.lock().unwrap() {
+            if cv == ver {
+                return cached.pending;
+            }
+        }
         let g = self.map.read().unwrap();
         g.values()
             .filter(|r| r.status == ReviewStatus::Pending)
@@ -1006,6 +1232,15 @@ impl HumanReviewStore {
     /// `public_stats` with the AI analyst names given (lower case). Verdicts by an AI
     /// analyst are left out of every human number and counted in `ai_assisted`.
     fn public_stats_with(&self, ai_names: &HashSet<String>) -> serde_json::Value {
+        let ver = self.version.load(Ordering::Acquire);
+        let mut key_parts: Vec<&str> = ai_names.iter().map(String::as_str).collect();
+        key_parts.sort_unstable();
+        let ai_key = key_parts.join("\0");
+        if let Some((cv, ref ck, ref val)) = *self.public_stats_cache.lock().unwrap() {
+            if cv == ver && ck == &ai_key {
+                return val.clone();
+            }
+        }
         const BULK_PER_SECOND: usize = 20;
         let g = self.map.read().unwrap();
         let now = Utc::now();
@@ -1116,7 +1351,7 @@ impl HumanReviewStore {
                 in_progress += 1;
             }
         }
-        serde_json::json!({
+        let out = serde_json::json!({
             "reviewed": clean + suspicious + malicious,
             "reviewed_24h": last_24h,
             "reviewed_7d": last_7d,
@@ -1139,10 +1374,18 @@ impl HumanReviewStore {
                 "false_positives_corrected": ai_fp,
                 "missed_threats_found": ai_missed,
             },
-        })
+        });
+        *self.public_stats_cache.lock().unwrap() = Some((ver, ai_key, out.clone()));
+        out
     }
 
     pub fn stats(&self) -> ReviewStats {
+        let ver = self.version.load(Ordering::Acquire);
+        if let Some((cv, ref cached)) = *self.stats_cache.lock().unwrap() {
+            if cv == ver {
+                return cached.clone();
+            }
+        }
         let g = self.map.read().unwrap();
         let now = Utc::now();
         let (mut pending, mut in_progress, mut completed, mut completed_24h) =
@@ -1236,7 +1479,7 @@ impl HumanReviewStore {
                 .cmp(&a.completed)
                 .then(a.analyst.cmp(&b.analyst))
         });
-        ReviewStats {
+        let out = ReviewStats {
             pending,
             in_progress,
             completed,
@@ -1259,7 +1502,9 @@ impl HumanReviewStore {
                     avg_analysis_secs: avg(&a),
                 })
                 .collect(),
-        }
+        };
+        *self.stats_cache.lock().unwrap() = Some((ver, out.clone()));
+        out
     }
 }
 

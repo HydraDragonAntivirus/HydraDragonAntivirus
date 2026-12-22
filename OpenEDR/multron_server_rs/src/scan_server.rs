@@ -417,21 +417,23 @@ pub struct SessionHandle {
 }
 
 impl ScanServer {
-    pub fn load_cache(cfg: &CliArgs) -> VerdictCache {
+    pub fn new_deferred_cache(cfg: &CliArgs) -> VerdictCache {
         let cache_file: Option<PathBuf> = if cfg.cache() && !cfg.no_cache_file {
             Some(app_dir().join("multron_cache.jsonl"))
         } else {
             None
         };
-        let cache = VerdictCache::new(
+        VerdictCache::new_deferred(
             cfg.cache_entries,
             cfg.cache_days,
             cfg.unknown_cache_hours,
             cache_file,
-        );
-        if cache.len() > 0 {
-            eprintln!("[cache] {} verdicts loaded", cache.len());
-        }
+        )
+    }
+
+    pub fn load_cache(cfg: &CliArgs) -> VerdictCache {
+        let cache = Self::new_deferred_cache(cfg);
+        cache.load_from_disk_now();
         cache
     }
 
@@ -490,7 +492,7 @@ impl ScanServer {
             offload: Arc::new(crate::offload::Offload::default()),
             mirror: Arc::new(crate::archive::Mirror::default()),
             scan_queue: Arc::new(ScanQueueList::default()),
-            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_deferred(
+            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_unwarmed(
                 &app_dir().join(if crate::config::is_archive() {
                     "edr_telemetry.archive.db"
                 } else {

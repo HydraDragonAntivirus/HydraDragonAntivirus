@@ -509,7 +509,7 @@ impl Dataset {
         }
     }
 
-    fn from_config() -> Option<Self> {
+    pub fn from_config() -> Option<Self> {
         if crate::config::is_archive() {
             return None;
         }

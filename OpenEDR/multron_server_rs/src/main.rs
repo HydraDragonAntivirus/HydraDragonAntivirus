@@ -225,9 +225,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     engine.start_kept_scan(!standby);
     if !standby {
         uptime::start();
-        if !args.archive {
-            archived::start();
-        }
     }
     if args.archive {
         eprintln!(
@@ -236,43 +233,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let standby_dataset = if standby && !args.archive {
-        engine.start_dataset_standby()
-    } else {
-        None
-    };
-    let standby_archived = if standby && !args.archive {
-        archived::start_standby()
-    } else {
-        None
-    };
-
+    // Do NOT start heavy SQLite warm-ups (dataset_index.db, archived, human_verdicts.db,
+    // threat_insights.db, multron_cache.db, edr_telemetry.db) until after the engine
+    // loads uncontested (and, in --handoff mode, after the old server exits).
     let lengths = standby.then(handoff::lengths);
     let t_ti = std::time::Instant::now();
-    eprintln!("[startup] loading threat_intel (insight_db + human_verdicts)...");
-    let threat_intel = openedr_static::memtrack::measure(
-        "server:threat_intel",
-        openedr_static::memtrack::Kind::Load,
-        0,
-        || threat_intel::ThreatIntelStore::new(None),
+    let threat_intel = threat_intel::ThreatIntelStore::new_deferred(None);
+    eprintln!(
+        "[startup] threat_intel handles ready in {:.2}s (warm-up queued)",
+        t_ti.elapsed().as_secs_f64()
     );
-    eprintln!("[startup] threat_intel ready in {:.2}s", t_ti.elapsed().as_secs_f64());
     if !standby {
         verdict_history::start();
     }
-    let t_cache = std::time::Instant::now();
-    eprintln!("[startup] loading verdict cache...");
-    let preloaded_cache = ScanServer::load_cache(&args);
-    eprintln!(
-        "[startup] verdict cache ready ({} entries) in {:.2}s",
-        preloaded_cache.len(),
-        t_cache.elapsed().as_secs_f64()
-    );
-    if !standby && !args.archive {
-        if let Some(d) = crate::dataset::Dataset::load() {
-            let _ = engine.dataset.set(d);
-        }
-    }
+    let preloaded_cache = ScanServer::new_deferred_cache(&args);
 
     // Standby: wait for the engine and all read-only preloads (calling the running server
     // every few seconds and following what it writes), then ask it to hand over and take
@@ -320,16 +294,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[startup] ensure_kept_index...");
                 eng.ensure_kept_index();
                 eprintln!("[startup] ensure_kept_index done in {:.2}s", t.elapsed().as_secs_f64());
-                if let Some(h) = standby_dataset {
-                    let t = std::time::Instant::now();
-                    let _ = h.join();
-                    eprintln!("[startup] standby_dataset joined in {:.2}s", t.elapsed().as_secs_f64());
-                }
-                if let Some(h) = standby_archived {
-                    let t = std::time::Instant::now();
-                    let _ = h.join();
-                    eprintln!("[startup] standby_archived joined in {:.2}s", t.elapsed().as_secs_f64());
-                }
                 let t = std::time::Instant::now();
                 string_wl::preload_readonly();
                 eprintln!("[startup] string_wl preload in {:.2}s", t.elapsed().as_secs_f64());
@@ -466,8 +430,46 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     eprintln!("[startup] ScanServer ready in {:.2}s", t_srv.elapsed().as_secs_f64());
     memwatch::spawn(Arc::clone(&scan_server));
-    // Website statistics computed now, in the background, not by the first visitor.
-    crate::scan_server::warm_public_stats(&scan_server);
+    // One single ordered background I/O thread: waits until the engine has finished
+    // reading its rules/filters, then warms every SQLite store sequentially so spinning
+    // HDDs never thrash with parallel full-table scans.
+    {
+        let bg_eng = Arc::clone(&engine);
+        let bg_ti = Arc::clone(&threat_intel);
+        let bg_srv = Arc::clone(&scan_server);
+        let bg_archive = args.archive;
+        let _ = std::thread::Builder::new()
+            .name("startup-bg-io".into())
+            .spawn(move || {
+                while !bg_archive && !bg_eng.ready() {
+                    if bg_eng.load_failed() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                let t_all = std::time::Instant::now();
+                eprintln!("[startup-io] engine ready; starting ordered background DB warm-ups...");
+                bg_srv.cache.load_from_disk_now();
+                bg_ti.reviews.load_all_from_db();
+                bg_ti.invalidate_stats_caches();
+                bg_ti.run_telemetry_warmup();
+                crate::scan_server::warm_public_stats(&bg_srv);
+                bg_srv.edr_telemetry.run_warmup();
+                if !bg_archive {
+                    if let Some(ds) = crate::dataset::Dataset::from_config() {
+                        let ds = Arc::new(ds);
+                        let _ = bg_eng.dataset.set(Arc::clone(&ds));
+                        ds.build_index();
+                    }
+                    archived::run_now();
+                }
+                bg_ti.run_similarity_warmups();
+                eprintln!(
+                    "[startup-io] all background warm-ups finished in {:.1}s",
+                    t_all.elapsed().as_secs_f64()
+                );
+            });
+    }
     if args.archive {
         crate::archive::spawn_reloader(Arc::clone(&scan_server));
     } else {

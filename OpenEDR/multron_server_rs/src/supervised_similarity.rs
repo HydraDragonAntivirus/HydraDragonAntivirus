@@ -1229,15 +1229,19 @@ impl SimilarityStore {
     /// first request. `has_model()` / `stats()` simply read the empty state until the
     /// load finishes; `reload()` (or `install_model`) is the synchronous path when a
     /// caller needs the data right now.
-    pub fn load_default() -> Arc<Self> {
-        let store = Arc::new(Self {
+    pub fn new_unloaded() -> Arc<Self> {
+        Arc::new(Self {
             dir: crate::config::app_dir().join(SIMILARITY_DIR_NAME),
             model: RwLock::new(None),
             state: RwLock::new(StoreState::default()),
             loading: std::sync::atomic::AtomicBool::new(true),
             db: Mutex::new(None),
             write_lock: Mutex::new(()),
-        });
+        })
+    }
+
+    pub fn load_default() -> Arc<Self> {
+        let store = Self::new_unloaded();
         let bg = Arc::clone(&store);
         let _ = std::thread::Builder::new()
             .name("similarity-hash-load".into())

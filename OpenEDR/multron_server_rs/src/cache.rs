@@ -53,6 +53,8 @@ pub struct VerdictCache {
     ttl_secs: i64,
     unknown_ttl_secs: i64,
     writer: Option<mpsc::Sender<CacheMsg>>,
+    db_path: Option<PathBuf>,
+    legacy_path: Option<PathBuf>,
     /// Verdicts produced before this Unix second are ignored (set after a rule reload).
     invalidated_before: AtomicI64,
 }
@@ -63,8 +65,27 @@ struct Inner {
 }
 
 impl VerdictCache {
-    pub fn new(max: usize, ttl_days: i64, unknown_ttl_hours: i64, file: Option<PathBuf>) -> Self {
-        let mut c = Self {
+    /// Non-blocking startup constructor: initializes writer handle immediately and lets
+    /// [`load_from_disk_now`] stream the existing cache on the background I/O thread.
+    pub fn new_deferred(
+        max: usize,
+        ttl_days: i64,
+        unknown_ttl_hours: i64,
+        file: Option<PathBuf>,
+    ) -> Self {
+        let (db_path, legacy_path, writer) = match file {
+            Some(path) => {
+                let db_path = path.with_extension("db");
+                let writer = if crate::config::is_archive() {
+                    None
+                } else {
+                    start_writer(db_path.clone())
+                };
+                (Some(db_path), Some(path), writer)
+            }
+            None => (None, None, None),
+        };
+        Self {
             inner: Mutex::new(Inner {
                 map: HashMap::new(),
                 order: VecDeque::new(),
@@ -72,29 +93,41 @@ impl VerdictCache {
             max: max.max(1000),
             ttl_secs: ttl_days.max(0) * 86400,
             unknown_ttl_secs: unknown_ttl_hours.max(0) * 3600,
-            writer: None,
+            writer,
+            db_path,
+            legacy_path,
             invalidated_before: AtomicI64::new(0),
-        };
-        if let Some(path) = file {
-            let db_path = path.with_extension("db");
-            if let Ok(conn) = open_cache_db(&db_path) {
-                if !crate::config::is_archive() {
-                    migrate_cache_jsonl(&conn, &path);
-                }
-                crate::kv_db::prewarm_sqlite_file(&db_path);
-                c.load_db(&conn);
-                drop(conn);
-            } else {
-                // Fallback to legacy JSONL if SQLite cannot be opened.
-                c.load(&path);
-            }
-            if crate::config::is_archive() {
-                // Read only; the archive follows the file with `archive_ingest`.
-                return c;
-            }
-            c.writer = start_writer(db_path);
         }
+    }
+
+    pub fn new(max: usize, ttl_days: i64, unknown_ttl_hours: i64, file: Option<PathBuf>) -> Self {
+        let c = Self::new_deferred(max, ttl_days, unknown_ttl_hours, file);
+        c.load_from_disk_now();
         c
+    }
+
+    /// Streams cached verdicts from SQLite (without slow unindexed SQL `ORDER BY at`).
+    pub fn load_from_disk_now(&self) {
+        let (Some(db_path), Some(path)) = (self.db_path.as_ref(), self.legacy_path.as_ref()) else {
+            return;
+        };
+        let t = std::time::Instant::now();
+        if let Ok(conn) = open_cache_db(db_path) {
+            if !crate::config::is_archive() && !crate::config::is_standby() {
+                migrate_cache_jsonl(&conn, path);
+            }
+            crate::kv_db::prewarm_sqlite_file(db_path);
+            self.load_db(&conn);
+            drop(conn);
+        } else {
+            // Fallback to legacy JSONL if SQLite cannot be opened.
+            self.load(path);
+        }
+        eprintln!(
+            "[cache] {} verdicts loaded in {:.2}s",
+            self.len(),
+            t.elapsed().as_secs_f64()
+        );
     }
 
     fn ttl_for(&self, verdict: &str) -> i64 {
@@ -107,13 +140,13 @@ impl VerdictCache {
 
     fn load_db(&self, conn: &Connection) {
         let now = now_secs();
-        let mut g = self.inner.lock().unwrap();
         let Ok(mut st) =
-            conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache ORDER BY at")
+            conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache")
         else {
             return;
         };
         let Ok(mut rows) = st.query([]) else { return };
+        let mut items: Vec<(Sha, CachedVerdict)> = Vec::new();
         while let Ok(Some(r)) = rows.next() {
             let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
                 continue;
@@ -131,14 +164,22 @@ impl VerdictCache {
             if now - at > self.ttl_for(&verdict) {
                 continue;
             }
-            let v = CachedVerdict {
-                verdict,
-                threat,
-                detail,
-                score,
-                at,
-            };
-            if g.map.insert(sha, v).is_none() {
+            items.push((
+                sha,
+                CachedVerdict {
+                    verdict,
+                    threat,
+                    detail,
+                    score,
+                    at,
+                },
+            ));
+        }
+        items.sort_unstable_by(|a, b| a.1.at.cmp(&b.1.at));
+        let mut g = self.inner.lock().unwrap();
+        for (sha, v) in items {
+            if !g.map.contains_key(&sha) {
+                g.map.insert(sha, v);
                 g.order.push_back(sha);
             }
             while g.order.len() > self.max {
