@@ -1712,6 +1712,9 @@ pub fn ingest_behavior(
     events: &EventLog,
     payload: BehaviorTelemetryPayload,
 ) -> serde_json::Value {
+    if !payload.machine_id.trim().is_empty() {
+        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", payload.machine_id.trim()));
+    }
     let (is_malicious, is_suspicious) = behavior_severity(&payload);
 
     let verdict = if is_malicious {
@@ -1837,6 +1840,9 @@ pub fn ingest_flows(
     events: &EventLog,
     batch: &NetworkFlowBatch,
 ) -> serde_json::Value {
+    if !batch.machine_id.trim().is_empty() {
+        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", batch.machine_id.trim()));
+    }
     ingest_flows_with_lookup(store, events, batch, |flow| {
         crate::firewall_rules::lookup_tls_fingerprint(flow)
     })
@@ -2018,6 +2024,9 @@ pub fn ingest_system_report(
     payload: &serde_json::Value,
 ) -> serde_json::Value {
     let stored = store.add_system_report(payload);
+    if !stored.machine_id.trim().is_empty() {
+        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", stored.machine_id.trim()));
+    }
     let keepalive_detail = format!(
         "hostname={} os={} processes={} rootkit_findings={}",
         stored.hostname,
@@ -2258,6 +2267,9 @@ pub fn ingest_edr_events(
     events: &EventLog,
     batch: &EdrEventBatch,
 ) -> serde_json::Value {
+    if !batch.machine_id.trim().is_empty() {
+        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", batch.machine_id.trim()));
+    }
     let ingested = store.add_edr_events(&batch.machine_id, &batch.events);
     let mut hips_prompts: Vec<serde_json::Value> = Vec::new();
     for rec in &batch.events {
@@ -2385,6 +2397,9 @@ impl EdrTelemetryStore {
             ));
         }
         let machine = batch.machine_id.chars().take(128).collect::<String>();
+        if !machine.trim().is_empty() {
+            crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", machine.trim()));
+        }
         let records: Vec<crate::edr_db::KillchainRow> = batch
             .records
             .iter()

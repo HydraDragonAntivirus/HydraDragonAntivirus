@@ -2,6 +2,7 @@ mod alyzer;
 mod analyst_engine;
 mod analyzer;
 mod apk;
+mod app_stats;
 mod archive;
 mod archived;
 mod blacklist_removals;

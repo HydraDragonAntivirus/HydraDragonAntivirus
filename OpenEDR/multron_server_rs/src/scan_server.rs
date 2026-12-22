@@ -572,6 +572,8 @@ impl ScanServer {
             .route("/api/v1/insights/:sha256", get(handle_hash_insights))
             .route("/api/v1/insights/stats", get(handle_insights_stats))
             .route("/api/v1/dataset/stats", get(handle_dataset_stats))
+            .route("/api/v1/stats/ping", post(crate::app_stats::handle_app_stats_ping))
+            .route("/api/v1/stats/apps", get(crate::app_stats::handle_app_stats_get))
             .route("/api/v1/reviews", get(handle_public_reviews))
             .route("/api/v1/report/:sha256", get(handle_file_report))
             .route("/api/v1/similar/:sha256", get(handle_similar))
@@ -661,6 +663,9 @@ impl ScanServer {
             .layer(axum::middleware::from_fn_with_state(
                 Arc::clone(self),
                 ban_guard,
+            ))
+            .layer(axum::middleware::from_fn(
+                crate::app_stats::track_public_http,
             ))
             .layer(cors)
             .with_state(Arc::clone(self))
@@ -1502,6 +1507,7 @@ async fn session_loop(
     }
 
     *session.app.write().await = hello.client.chars().take(64).collect();
+    crate::app_stats::record_ping_bg(hello.client.clone(), format!("ip:{}", session.address));
     let pipeline = server.limits.pipeline().max(1);
 
     let mut encodings: Vec<&'static str> = Vec::with_capacity(2);
@@ -3212,6 +3218,10 @@ fn handle_url_report(
     out: &Out,
     msg: &ClientMessage,
 ) {
+    crate::app_stats::record_ping_bg(
+        "multron-download-manager".into(),
+        format!("ip:{}", session.address),
+    );
     let id = Some(msg.id);
     let Some(sha) = valid_sha(&msg.sha256) else {
         send_error(out, id, "invalid sha256");

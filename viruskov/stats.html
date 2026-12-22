@@ -489,6 +489,20 @@
       </div>
     </div>
 
+    <!-- ANONYMOUS APP USAGE PANEL -->
+    <div class="panel" id="appUsagePanel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title" id="appUsageTitle">Anonim Program Kullanım İstatistikleri</div>
+          <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;" id="appUsageDesc">Aktif istemcilerden otomatik derlenir; herkese açık istatistikte yalnızca anonim toplu tekil sayılar yayınlanır.</div>
+        </div>
+        <div class="mono" style="font-size:0.75rem; color:var(--accent-cyan);" id="appUsageTotals"></div>
+      </div>
+      <div class="ha-grid" id="appUsageGrid">
+        <div class="stat-card c-gray"><div class="stat-card-val">—</div><div class="stat-card-lbl">Yükleniyor…</div></div>
+      </div>
+    </div>
+
     <!-- MALWARE TYPES PANEL -->
     <div class="panel" id="typesPanel">
       <div class="panel-header">
@@ -1177,6 +1191,88 @@
         qBox.innerHTML = `<span style="color:var(--accent-red);">Bağlantı hatası: ${esc(e.message || '')}</span>`;
       }
     });
+    // Anonymous per-product active user stats (no PII stored or returned).
+    (function () {
+      const API = 'https://api.viruskov.com';
+      const grid = document.getElementById('appUsageGrid');
+      const totalsEl = document.getElementById('appUsageTotals');
+      const titleEl = document.getElementById('appUsageTitle');
+      const descEl = document.getElementById('appUsageDesc');
+      if (!grid) return;
+
+      const isEn = () => (document.documentElement.lang || 'tr').toLowerCase().startsWith('en');
+      const getAnonId = () => {
+        try {
+          let id = localStorage.getItem('vk_anon_id');
+          if (!id) {
+            const arr = new Uint8Array(16);
+            crypto.getRandomValues(arr);
+            id = Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+            localStorage.setItem('vk_anon_id', id);
+          }
+          return id;
+        } catch (_) { return ''; }
+      };
+
+      const render = (data) => {
+        const en = isEn();
+        if (titleEl) titleEl.textContent = en ? 'Anonymous Program Usage' : 'Anonim Program Kullanım İstatistikleri';
+        if (descEl) descEl.textContent = en
+          ? 'Automatically aggregated from active clients; public statistics expose only anonymous aggregate user counts.'
+          : 'Aktif istemcilerden otomatik derlenir; herkese açık istatistikte yalnızca anonim toplu tekil sayılar yayınlanır.';
+        const t = data.totals || {};
+        if (totalsEl) {
+          totalsEl.textContent = en
+            ? `24h: ${Number(t.active24h || 0)} · 30d: ${Number(t.active30d || 0)} · Total: ${Number(t.total || 0)}`
+            : `24s: ${Number(t.active24h || 0)} · 30g: ${Number(t.active30d || 0)} · Toplam: ${Number(t.total || 0)}`;
+        }
+        const apps = Array.isArray(data.apps) ? data.apps : [];
+        if (!apps.length) {
+          grid.innerHTML = `<div class="stat-card c-gray"><div class="stat-card-val">0</div><div class="stat-card-lbl">${en ? 'No data yet' : 'Henüz veri yok'}</div></div>`;
+          return;
+        }
+        const colors = {
+          'multron-wincleaner': 'c-green',
+          'multron-download-manager': 'c-cyan',
+          'openedr-cloud': 'c-red',
+          'viruskov-web': 'c-cyan',
+          'hydradragon-antivirus': 'c-red',
+          'other': 'c-gray'
+        };
+        grid.innerHTML = apps.map(a => {
+          const cls = colors[a.id] || 'c-gray';
+          const lbl = en
+            ? `24h: ${Number(a.active24h || 0)} · 7d: ${Number(a.active7d || 0)} · 30d: ${Number(a.active30d || 0)} · Total: ${Number(a.total || 0)}`
+            : `24s: ${Number(a.active24h || 0)} · 7g: ${Number(a.active7d || 0)} · 30g: ${Number(a.active30d || 0)} · Toplam: ${Number(a.total || 0)}`;
+          return `<div class="stat-card ${cls}">
+            <div class="stat-card-val">${Number(a.active30d || 0).toLocaleString()}</div>
+            <div class="stat-card-lbl" style="font-weight:700;color:#fff;margin-top:2px;">${esc(a.name)}</div>
+            <div class="mono" style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">${lbl}</div>
+          </div>`;
+        }).join('');
+      };
+
+      const load = async () => {
+        try {
+          const res = await fetch(`${API}/api/v1/stats/apps`, { cache: 'no-store' });
+          const data = await res.json();
+          if (res.ok && data.ok) render(data);
+        } catch (_) {}
+      };
+
+      // Send one anonymous ping for VirusKov Web.
+      const cid = getAnonId();
+      if (cid) {
+        fetch(`${API}/api/v1/stats/ping`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ app: 'viruskov-web', client_id: cid })
+        }).catch(() => {}).finally(load);
+      } else {
+        load();
+      }
+      window.addEventListener('viruskov_lang_changed', load);
+    })();
   </script>
 </body>
 </html>
