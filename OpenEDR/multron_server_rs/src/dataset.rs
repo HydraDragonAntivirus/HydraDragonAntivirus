@@ -312,11 +312,11 @@ struct Entry {
 
 /// Line of `dataset_index.jsonl` (digest cache).
 #[derive(Debug, Serialize, Deserialize)]
-struct CacheLine {
-    p: String,
-    s: u64,
-    m: u64,
-    h: String,
+pub(crate) struct CacheLine {
+    pub(crate) p: String,
+    pub(crate) s: u64,
+    pub(crate) m: u64,
+    pub(crate) h: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -933,6 +933,110 @@ impl Dataset {
         self.state_dir.join("dataset_index.db")
     }
 
+    fn cache_snap_file(&self) -> PathBuf {
+        self.state_dir.join("dataset_index.snap")
+    }
+
+    fn read_db_write_seq(conn: &rusqlite::Connection) -> u64 {
+        use rusqlite::OptionalExtension;
+        conn.query_row(
+            "SELECT value FROM meta WHERE key = 'write_seq'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
+    }
+
+    fn bump_db_write_seq(conn: &rusqlite::Connection) -> u64 {
+        let next = Self::read_db_write_seq(conn).saturating_add(1);
+        let _ = conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('write_seq', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![next.to_string()],
+        );
+        next
+    }
+
+    pub(crate) fn write_cache_snap(path: &Path, write_seq: u64, lines: &[CacheLine]) -> std::io::Result<()> {
+        use std::io::Write;
+        const MAGIC: &[u8; 8] = b"DSIX\x01\0\0\0";
+        let tmp = path.with_extension("snap.tmp");
+        let f = std::fs::File::create(&tmp)?;
+        let mut w = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
+        w.write_all(MAGIC)?;
+        w.write_all(&write_seq.to_le_bytes())?;
+        w.write_all(&(lines.len() as u64).to_le_bytes())?;
+        for c in lines {
+            let pb = c.p.as_bytes();
+            let hb = c.h.as_bytes();
+            w.write_all(&(pb.len() as u32).to_le_bytes())?;
+            w.write_all(pb)?;
+            w.write_all(&c.s.to_le_bytes())?;
+            w.write_all(&c.m.to_le_bytes())?;
+            w.write_all(&(hb.len() as u16).to_le_bytes())?;
+            w.write_all(hb)?;
+        }
+        w.flush()?;
+        drop(w);
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_cache_snap(
+        path: &Path,
+        expected_seq: u64,
+    ) -> Option<HashMap<String, (u64, u64, String)>> {
+        use std::io::Read;
+        const MAGIC: &[u8; 8] = b"DSIX\x01\0\0\0";
+        let f = std::fs::File::open(path).ok()?;
+        let mut r = BufReader::with_capacity(4 * 1024 * 1024, f);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic).ok()?;
+        if &magic != MAGIC {
+            return None;
+        }
+        let mut b8 = [0u8; 8];
+        r.read_exact(&mut b8).ok()?;
+        let snap_seq = u64::from_le_bytes(b8);
+        if snap_seq != expected_seq {
+            return None;
+        }
+        r.read_exact(&mut b8).ok()?;
+        let count = u64::from_le_bytes(b8) as usize;
+        let mut map = HashMap::with_capacity(count);
+        let mut b4 = [0u8; 4];
+        let mut b2 = [0u8; 2];
+        let mut buf = Vec::with_capacity(512);
+        for _ in 0..count {
+            r.read_exact(&mut b4).ok()?;
+            let plen = u32::from_le_bytes(b4) as usize;
+            if plen > 16 * 1024 {
+                return None;
+            }
+            buf.resize(plen, 0);
+            r.read_exact(&mut buf).ok()?;
+            let p = String::from_utf8(buf.clone()).ok()?;
+            r.read_exact(&mut b8).ok()?;
+            let s = u64::from_le_bytes(b8);
+            r.read_exact(&mut b8).ok()?;
+            let m = u64::from_le_bytes(b8);
+            r.read_exact(&mut b2).ok()?;
+            let hlen = u16::from_le_bytes(b2) as usize;
+            buf.resize(hlen, 0);
+            r.read_exact(&mut buf).ok()?;
+            let h = String::from_utf8(buf.clone()).ok()?;
+            map.insert(p, (s, m, h));
+        }
+        Some(map)
+    }
+
     fn open_cache_db(&self) -> rusqlite::Result<rusqlite::Connection> {
         let conn = rusqlite::Connection::open(self.cache_db_file())?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
@@ -1084,29 +1188,38 @@ impl Dataset {
     /// a timeout on its own helper: a dead mapped drive or sleeping USB root that used
     /// to block `is_dir()` for many seconds is treated as offline instead of stalling
     /// the whole index.
-    fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64) {
+    fn scan_index(&self) -> (HashMap<String, Vec<Entry>>, Vec<CacheLine>, u64, u64, bool) {
         let mut cache: HashMap<String, (u64, u64, String)> = HashMap::new();
         let mut fresh: Vec<CacheLine> = Vec::new();
+        let mut loaded_from_snap = false;
+        let snap_path = self.cache_snap_file();
         match self.open_cache_db() {
             Ok(conn) => {
                 if !crate::config::is_archive() && !crate::config::is_standby() {
                     self.migrate_cache_jsonl(&conn);
                 }
-                crate::kv_db::prewarm_sqlite_file(&self.cache_db_file());
-                let est = std::fs::metadata(self.cache_db_file())
-                    .map(|m| (m.len() / 180) as usize)
-                    .unwrap_or(0)
-                    .min(5_000_000);
-                cache.reserve(est);
-                fresh.reserve(est);
-                if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
-                    if let Ok(mut rows) = st.query([]) {
-                        while let Ok(Some(r)) = rows.next() {
-                            let Ok(p) = r.get::<_, String>(0) else { continue };
-                            let s = r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
-                            let m = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
-                            let Ok(h) = r.get::<_, String>(3) else { continue };
-                            cache.insert(p, (s, m, h));
+                let db_seq = Self::read_db_write_seq(&conn);
+                if let Some(snap_map) = Self::read_cache_snap(&snap_path, db_seq) {
+                    cache = snap_map;
+                    fresh.reserve(cache.len());
+                    loaded_from_snap = true;
+                } else {
+                    crate::kv_db::prewarm_sqlite_file(&self.cache_db_file());
+                    let est = std::fs::metadata(self.cache_db_file())
+                        .map(|m| (m.len() / 180) as usize)
+                        .unwrap_or(0)
+                        .min(5_000_000);
+                    cache.reserve(est);
+                    fresh.reserve(est);
+                    if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
+                        if let Ok(mut rows) = st.query([]) {
+                            while let Ok(Some(r)) = rows.next() {
+                                let Ok(p) = r.get::<_, String>(0) else { continue };
+                                let s = r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
+                                let m = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
+                                let Ok(h) = r.get::<_, String>(3) else { continue };
+                                cache.insert(p, (s, m, h));
+                            }
                         }
                     }
                 }
@@ -1419,8 +1532,21 @@ impl Dataset {
                 );
             }
         }
+        let cache_changed = hashed > 0
+            || fresh.len() != cache.len()
+            || fresh.iter().any(|c| match cache.get(&c.p) {
+                Some(&(s, m, ref h)) => s != c.s || m != c.m || h != &c.h,
+                None => true,
+            });
+        // First time without snapshot: materialize binary snapshot immediately so next startup is ~1s.
+        if !loaded_from_snap && !cache_changed && !crate::config::is_archive() && !crate::config::is_standby() {
+            if let Ok(conn) = self.open_cache_db() {
+                let db_seq = Self::read_db_write_seq(&conn);
+                let _ = Self::write_cache_snap(&snap_path, db_seq, &fresh);
+            }
+        }
         self.indexed_files.store(indexed_total, Ordering::Relaxed);
-        (map, fresh, hashed, empty)
+        (map, fresh, hashed, empty, cache_changed)
     }
 
     fn finalize_index(
@@ -1428,6 +1554,7 @@ impl Dataset {
         mut map: HashMap<String, Vec<Entry>>,
         fresh: &[CacheLine],
         prune_missing: bool,
+        cache_changed: bool,
         timing: Option<(std::time::Instant, u64, u64)>,
     ) {
         if prune_missing {
@@ -1437,23 +1564,32 @@ impl Dataset {
                 }
             }
         }
-        // Rewrite the SQLite cache with what exists now (drops deleted files).
-        if let Ok(conn) = self.open_cache_db() {
-            if let Ok(tx) = conn.unchecked_transaction() {
-                let _ = tx.execute("DELETE FROM files", []);
-                if let Ok(mut st) =
-                    tx.prepare_cached("INSERT INTO files (p, s, m, h) VALUES (?1, ?2, ?3, ?4)")
-                {
-                    for c in fresh {
-                        let _ = st.execute(rusqlite::params![c.p, c.s as i64, c.m as i64, c.h]);
+        // Skip the massive 458K-row DELETE + INSERT rewrite when nothing changed.
+        if cache_changed {
+            if let Ok(conn) = self.open_cache_db() {
+                let mut wrote_seq = None;
+                if let Ok(tx) = conn.unchecked_transaction() {
+                    let _ = tx.execute("DELETE FROM files", []);
+                    if let Ok(mut st) =
+                        tx.prepare_cached("INSERT INTO files (p, s, m, h) VALUES (?1, ?2, ?3, ?4)")
+                    {
+                        for c in fresh {
+                            let _ = st.execute(rusqlite::params![c.p, c.s as i64, c.m as i64, c.h]);
+                        }
+                    }
+                    let _ = tx.execute(
+                        "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        [],
+                    );
+                    let seq = Self::bump_db_write_seq(&tx);
+                    if tx.commit().is_ok() {
+                        wrote_seq = Some(seq);
                     }
                 }
-                let _ = tx.execute(
-                    "INSERT INTO meta (key, value) VALUES ('migrated_jsonl', '1')
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    [],
-                );
-                let _ = tx.commit();
+                if let Some(seq) = wrote_seq {
+                    let _ = Self::write_cache_snap(&self.cache_snap_file(), seq, fresh);
+                }
             }
         }
         let removed = if self.remove_dups.load(Ordering::Relaxed) {
@@ -1553,14 +1689,20 @@ impl Dataset {
     /// the conflicts already in the data, then writes the copies that waited.
     pub fn build_index(&self) {
         let started = std::time::Instant::now();
-        let (map, fresh, hashed, empty) = self.scan_index();
-        self.finalize_index(map, &fresh, false, Some((started, hashed, empty)));
+        let (map, fresh, hashed, empty, cache_changed) = self.scan_index();
+        self.finalize_index(
+            map,
+            &fresh,
+            false,
+            cache_changed,
+            Some((started, hashed, empty)),
+        );
     }
 
     /// Read-only index build for standby mode (no cache rewrite, dedupe, or moves).
     fn build_index_standby(&self) {
         let started = std::time::Instant::now();
-        let (map, fresh, hashed, empty) = self.scan_index();
+        let (map, fresh, hashed, empty, _cache_changed) = self.scan_index();
         let total = self.indexed_files.load(Ordering::Relaxed);
         *self.index.lock().unwrap() = map;
         self.ready.store(true, Ordering::Relaxed);
@@ -1580,7 +1722,7 @@ impl Dataset {
         };
         self.ready.store(false, Ordering::Relaxed);
         let map = std::mem::take(&mut *self.index.lock().unwrap());
-        self.finalize_index(map, &fresh, true, None);
+        self.finalize_index(map, &fresh, true, true, None);
     }
 
     /// Human verdicts (sha256, verdict) for files that may be in the datasets, e.g.
@@ -1745,6 +1887,7 @@ impl Dataset {
                 ) {
                     let _ = st.execute(rusqlite::params![p, s, m, sha]);
                 }
+                Self::bump_db_write_seq(&conn);
             }
             e.ours = is_ours(&target, &sha);
             e.path = target;

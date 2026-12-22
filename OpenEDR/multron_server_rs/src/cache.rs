@@ -106,26 +106,63 @@ impl VerdictCache {
         c
     }
 
-    /// Streams cached verdicts from SQLite (without slow unindexed SQL `ORDER BY at`).
+    /// Streams cached verdicts from binary snapshot `multron_cache.snap` when up to date,
+    /// otherwise from SQLite (without slow unindexed SQL `ORDER BY at`) and writes the snapshot.
     pub fn load_from_disk_now(&self) {
         let (Some(db_path), Some(path)) = (self.db_path.as_ref(), self.legacy_path.as_ref()) else {
             return;
         };
         let t = std::time::Instant::now();
+        let snap_path = db_path.with_extension("snap");
+        let mut used_snap = false;
+        let can_write_snap = !crate::config::is_archive() && !crate::config::is_standby();
         if let Ok(conn) = open_cache_db(db_path) {
-            if !crate::config::is_archive() && !crate::config::is_standby() {
+            if can_write_snap {
                 migrate_cache_jsonl(&conn, path);
             }
-            crate::kv_db::prewarm_sqlite_file(db_path);
-            self.load_db(&conn);
+            let db_seq = read_cache_write_seq(&conn);
+            if let Some(items) = read_cache_snap(&snap_path, db_seq, self.ttl_secs, self.unknown_ttl_secs) {
+                used_snap = true;
+                let mut g = self.inner.lock().unwrap();
+                for (sha, v) in items {
+                    if !g.map.contains_key(&sha) {
+                        g.map.insert(sha, v);
+                        g.order.push_back(sha);
+                    }
+                    while g.order.len() > self.max {
+                        if let Some(old) = g.order.pop_front() {
+                            g.map.remove(&old);
+                        }
+                    }
+                }
+            } else {
+                crate::kv_db::prewarm_sqlite_file(db_path);
+                let items = self.load_db_collect(&conn, db_path);
+                if can_write_snap && !items.is_empty() {
+                    let _ = write_cache_snap(&snap_path, db_seq, &items);
+                }
+                let mut g = self.inner.lock().unwrap();
+                for (sha, v) in items {
+                    if !g.map.contains_key(&sha) {
+                        g.map.insert(sha, v);
+                        g.order.push_back(sha);
+                    }
+                    while g.order.len() > self.max {
+                        if let Some(old) = g.order.pop_front() {
+                            g.map.remove(&old);
+                        }
+                    }
+                }
+            }
             drop(conn);
         } else {
             // Fallback to legacy JSONL if SQLite cannot be opened.
             self.load(path);
         }
         eprintln!(
-            "[cache] {} verdicts loaded in {:.2}s",
+            "[cache] {} verdicts loaded{} in {:.2}s",
             self.len(),
+            if used_snap { " (snapshot)" } else { "" },
             t.elapsed().as_secs_f64()
         );
     }
@@ -138,15 +175,21 @@ impl VerdictCache {
         }
     }
 
-    fn load_db(&self, conn: &Connection) {
+    fn load_db_collect(&self, conn: &Connection, db_path: &Path) -> Vec<(Sha, CachedVerdict)> {
         let now = now_secs();
+        let est = std::fs::metadata(db_path)
+            .map(|m| (m.len() / 160) as usize)
+            .unwrap_or(0)
+            .min(2_000_000);
         let Ok(mut st) =
             conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache")
         else {
-            return;
+            return Vec::new();
         };
-        let Ok(mut rows) = st.query([]) else { return };
-        let mut items: Vec<(Sha, CachedVerdict)> = Vec::new();
+        let Ok(mut rows) = st.query([]) else {
+            return Vec::new();
+        };
+        let mut items: Vec<(Sha, CachedVerdict)> = Vec::with_capacity(est);
         while let Ok(Some(r)) = rows.next() {
             let Ok(sha_blob) = r.get::<_, Vec<u8>>(0) else {
                 continue;
@@ -176,18 +219,7 @@ impl VerdictCache {
             ));
         }
         items.sort_unstable_by(|a, b| a.1.at.cmp(&b.1.at));
-        let mut g = self.inner.lock().unwrap();
-        for (sha, v) in items {
-            if !g.map.contains_key(&sha) {
-                g.map.insert(sha, v);
-                g.order.push_back(sha);
-            }
-            while g.order.len() > self.max {
-                if let Some(old) = g.order.pop_front() {
-                    g.map.remove(&old);
-                }
-            }
-        }
+        items
     }
 
     fn load(&self, path: &Path) -> usize {
@@ -331,6 +363,160 @@ impl VerdictCache {
     }
 }
 
+fn read_cache_write_seq(conn: &Connection) -> u64 {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'write_seq'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|s| s.parse::<u64>().ok())
+    .unwrap_or(0)
+}
+
+fn bump_cache_write_seq(conn: &Connection) {
+    let next = read_cache_write_seq(conn).saturating_add(1);
+    let _ = conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('write_seq', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![next.to_string()],
+    );
+}
+
+const CACHE_SNAP_MAGIC: &[u8; 8] = b"VCSN\x01\0\0\0";
+
+fn write_cache_snap(path: &Path, seq: u64, items: &[(Sha, CachedVerdict)]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("snap.tmp");
+    let f = File::create(&tmp)?;
+    let mut w = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
+    w.write_all(CACHE_SNAP_MAGIC)?;
+    w.write_all(&seq.to_le_bytes())?;
+    w.write_all(&(items.len() as u64).to_le_bytes())?;
+    for (sha, v) in items {
+        w.write_all(sha)?;
+        w.write_all(&v.at.to_le_bytes())?;
+        w.write_all(&v.score.to_le_bytes())?;
+        let vb = v.verdict.as_bytes();
+        w.write_all(&(vb.len() as u16).to_le_bytes())?;
+        w.write_all(vb)?;
+        match &v.threat {
+            None => w.write_all(&[0u8])?,
+            Some(s) => {
+                let b = s.as_bytes();
+                w.write_all(&[1u8])?;
+                w.write_all(&(b.len() as u16).to_le_bytes())?;
+                w.write_all(b)?;
+            }
+        }
+        match &v.detail {
+            None => w.write_all(&[0u8])?,
+            Some(s) => {
+                let b = s.as_bytes();
+                w.write_all(&[1u8])?;
+                w.write_all(&(b.len() as u32).to_le_bytes())?;
+                w.write_all(b)?;
+            }
+        }
+    }
+    w.flush()?;
+    drop(w);
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path)?;
+    }
+    Ok(())
+}
+
+fn read_cache_snap(
+    path: &Path,
+    expected_seq: u64,
+    ttl_secs: i64,
+    unknown_ttl_secs: i64,
+) -> Option<Vec<(Sha, CachedVerdict)>> {
+    use std::io::Read;
+    let f = File::open(path).ok()?;
+    let mut r = BufReader::with_capacity(4 * 1024 * 1024, f);
+    let mut magic = [0u8; 8];
+    r.read_exact(&mut magic).ok()?;
+    if &magic != CACHE_SNAP_MAGIC {
+        return None;
+    }
+    let mut b8 = [0u8; 8];
+    r.read_exact(&mut b8).ok()?;
+    if u64::from_le_bytes(b8) != expected_seq {
+        return None;
+    }
+    r.read_exact(&mut b8).ok()?;
+    let count = u64::from_le_bytes(b8) as usize;
+    let now = now_secs();
+    let mut items = Vec::with_capacity(count);
+    let mut b2 = [0u8; 2];
+    let mut b4 = [0u8; 4];
+    let mut b1 = [0u8; 1];
+    let mut buf = Vec::with_capacity(256);
+    for _ in 0..count {
+        let mut sha = [0u8; 32];
+        r.read_exact(&mut sha).ok()?;
+        r.read_exact(&mut b8).ok()?;
+        let at = i64::from_le_bytes(b8);
+        r.read_exact(&mut b8).ok()?;
+        let score = f64::from_le_bytes(b8);
+        r.read_exact(&mut b2).ok()?;
+        let vlen = u16::from_le_bytes(b2) as usize;
+        buf.resize(vlen, 0);
+        r.read_exact(&mut buf).ok()?;
+        let verdict = String::from_utf8(buf.clone()).ok()?;
+        r.read_exact(&mut b1).ok()?;
+        let threat = match b1[0] {
+            0 => None,
+            1 => {
+                r.read_exact(&mut b2).ok()?;
+                let len = u16::from_le_bytes(b2) as usize;
+                buf.resize(len, 0);
+                r.read_exact(&mut buf).ok()?;
+                Some(String::from_utf8(buf.clone()).ok()?)
+            }
+            _ => return None,
+        };
+        r.read_exact(&mut b1).ok()?;
+        let detail = match b1[0] {
+            0 => None,
+            1 => {
+                r.read_exact(&mut b4).ok()?;
+                let len = u32::from_le_bytes(b4) as usize;
+                if len > 1024 * 1024 {
+                    return None;
+                }
+                buf.resize(len, 0);
+                r.read_exact(&mut buf).ok()?;
+                Some(String::from_utf8(buf.clone()).ok()?)
+            }
+            _ => return None,
+        };
+        let ttl = if verdict == "unknown" {
+            unknown_ttl_secs
+        } else {
+            ttl_secs
+        };
+        if now - at <= ttl {
+            items.push((
+                sha,
+                CachedVerdict {
+                    verdict,
+                    threat,
+                    detail,
+                    score,
+                    at,
+                },
+            ));
+        }
+    }
+    Some(items)
+}
+
 fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(30))?;
@@ -458,10 +644,12 @@ fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
              at = excluded.at",
     );
     let del = tx.prepare_cached("DELETE FROM cache WHERE sha = ?1");
+    let mut mutated = false;
     if let (Ok(mut up), Ok(mut del)) = (up, del) {
         for msg in batch.drain(..) {
             match msg {
                 CacheMsg::Put(sha, v) => {
+                    mutated = true;
                     let _ = up.execute(params![
                         &sha[..],
                         v.verdict,
@@ -472,6 +660,7 @@ fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
                     ]);
                 }
                 CacheMsg::Delete(sha) => {
+                    mutated = true;
                     let _ = del.execute([&sha[..]]);
                 }
                 CacheMsg::Flush(_) => {}
@@ -479,6 +668,9 @@ fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
         }
     } else {
         batch.clear();
+    }
+    if mutated {
+        bump_cache_write_seq(&tx);
     }
     let _ = tx.commit();
 }

@@ -36,6 +36,8 @@ mod memwatch;
 mod missing_files;
 mod naming;
 mod offload;
+#[cfg(test)]
+mod perf_bench;
 mod private_samples;
 mod ratelimit;
 mod remote_console;
@@ -426,17 +428,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 crate::scan_server::warm_public_stats(&bg_srv);
                 bg_srv.edr_telemetry.run_warmup();
                 if !bg_archive {
-                    bg_eng.run_kept_scan(!bg_standby);
-                    bg_eng.ensure_kept_index();
+                    let kept_files = bg_eng.scan_and_build_kept_index(!bg_standby);
                     if let Some(ds) = crate::dataset::Dataset::from_config() {
                         let ds = Arc::new(ds);
                         let _ = bg_eng.dataset.set(Arc::clone(&ds));
                         ds.build_index();
                     }
                     archived::run_now();
-                }
-                bg_ti.run_similarity_warmups();
-                if !bg_archive {
+                    bg_ti.run_similarity_warmups();
                     let t_up = std::time::Instant::now();
                     if bg_standby {
                         let sigs_changed =
@@ -446,7 +445,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                             bg_eng.analyst.reload();
                         }
                     }
-                    startup_upkeep(&bg_eng, &bg_ti);
+                    startup_upkeep_with_kept(&bg_eng, &bg_ti, kept_files);
                     eprintln!(
                         "[upkeep] {} upkeep finished in {} ms",
                         if bg_standby {
@@ -456,6 +455,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                         },
                         t_up.elapsed().as_millis()
                     );
+                } else {
+                    bg_ti.run_similarity_warmups();
                 }
                 eprintln!(
                     "[startup-io] all background warm-ups finished in {:.1}s",
@@ -602,8 +603,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Kept-file and review-queue upkeep at start (legacy layouts, human verdicts,
-/// duplicates).
-fn startup_upkeep(engine: &Arc<EngineAdapter>, ti: &Arc<threat_intel::ThreatIntelStore>) {
+/// duplicates), reusing the single-pass `kept_files` vector so `multron_incoming`
+/// is never walked more than once.
+fn startup_upkeep_with_kept(
+    engine: &Arc<EngineAdapter>,
+    ti: &Arc<threat_intel::ThreatIntelStore>,
+    kept_files: Vec<engine_adapter::KeptFile>,
+) {
     // One-off: verdict history from the existing append-only logs (background).
     verdict_history::backfill_if_missing();
     engine.sort_legacy_kept(|sha| ti.get(sha).map(|i| i.verdict.to_string()));
@@ -621,11 +627,12 @@ fn startup_upkeep(engine: &Arc<EngineAdapter>, ti: &Arc<threat_intel::ThreatInte
     if pruned > 0 {
         eprintln!("[review] {pruned} queued files removed: their file is not on the server");
     }
-    let moved = engine.relabel_many(&ti.reviews.completed_verdicts());
+    let completed = ti.reviews.completed_verdicts();
+    let moved = engine.relabel_many(&completed);
     if moved > 0 {
         eprintln!("[engine] {moved} kept files moved to the folder of their human verdict");
     }
-    let (dups, bytes) = engine.dedupe_kept(|sha| {
+    let (dups, bytes) = engine.dedupe_kept_from(kept_files, |sha| {
         let (verdict, source, _) = ti.effective(&sha.to_ascii_lowercase());
         (source != "unseen").then_some(verdict)
     });
@@ -637,6 +644,6 @@ fn startup_upkeep(engine: &Arc<EngineAdapter>, ti: &Arc<threat_intel::ThreatInte
     }
     // ML dataset files follow human verdicts too (applied when the index is ready).
     if let Some(ds) = engine.dataset.get() {
-        ds.apply_human_verdicts(&ti.reviews.completed_verdicts());
+        ds.apply_human_verdicts(&completed);
     }
 }

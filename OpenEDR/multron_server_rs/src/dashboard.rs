@@ -3493,8 +3493,32 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
             }
         }
     } else {
-        // Filtered path: stream get_many in 1,000-row chunks so RAM stays bounded.
-        let queue = r.pending(usize::MAX);
+        // Filtered path: pre-filter cheap fields inside HumanReviewStore read lock
+        // before cloning, sorting, or querying threat_intel in 1,000-row chunks.
+        let need_folder = folder.is_some() || !not_folders.is_empty();
+        let queue = r.pending_filtered(|rv| {
+            if !need_folder {
+                if let Some(name) = rv.file_name.as_deref().filter(|s| !s.is_empty()) {
+                    let ext = file_ext(name);
+                    let ext_key = if ext.is_empty() { "-" } else { ext.as_str() };
+                    if !exts.is_empty() && !exts.iter().any(|e| e == ext_key) {
+                        return false;
+                    }
+                    if not_exts.iter().any(|e| e == ext_key) {
+                        return false;
+                    }
+                }
+                if !verdicts.is_empty() {
+                    if let Some(ev) = rv.engine_verdict.as_deref() {
+                        let ev_l = ev.to_ascii_lowercase();
+                        if !verdicts.contains(&ev_l) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        });
         let mut iter = queue.into_iter();
         loop {
             let chunk: Vec<_> = iter.by_ref().take(1_000).collect();

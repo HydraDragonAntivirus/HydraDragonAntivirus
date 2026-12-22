@@ -325,6 +325,57 @@ impl EngineAdapter {
         }
     }
 
+    /// Single-pass walk of `multron_incoming`: optionally cleans leftover temp files,
+    /// counts kept files & bytes (using `DirEntry::metadata` with zero extra `stat()`),
+    /// populates `self.kept_index`, and returns all discovered `KeptFile`s so callers
+    /// like `startup_upkeep` never re-walk the directory tree.
+    pub fn scan_and_build_kept_index(&self, remove_leftovers: bool) -> Vec<KeptFile> {
+        let Some(dir) = self.work_dir.as_ref() else {
+            return Vec::new();
+        };
+        let t = Instant::now();
+        for cat in KeptFile::CATEGORIES {
+            let _ = std::fs::create_dir_all(dir.join(cat));
+        }
+        if remove_leftovers {
+            delete_leftover_temp_files(dir);
+        }
+        let files = self.list_kept();
+        let mut bytes_other = 0u64;
+        let mut bytes_clean = 0u64;
+        let mut idx = std::collections::HashMap::with_capacity(files.len());
+        for k in &files {
+            if k.category == "clean" {
+                bytes_clean += k.size;
+            } else {
+                bytes_other += k.size;
+            }
+            idx.entry(k.sha256.clone()).or_insert_with(|| k.path.clone());
+        }
+        let total_files = files.len() as i64;
+        if bytes_other > 0 {
+            self.kept_bytes.fetch_add(bytes_other, Ordering::Relaxed);
+        }
+        if total_files > 0 {
+            self.kept_files.fetch_add(total_files, Ordering::Relaxed);
+        }
+        if bytes_clean > 0 {
+            self.kept_clean_bytes.fetch_add(bytes_clean, Ordering::Relaxed);
+        }
+        {
+            let mut g = self.kept_index.write().unwrap();
+            *g = Some(idx);
+        }
+        eprintln!(
+            "[startup] kept single-pass index: {} files ({:.1} MB, clean {:.1} MB) in {:.2}s",
+            total_files,
+            bytes_other as f64 / (1024.0 * 1024.0),
+            bytes_clean as f64 / (1024.0 * 1024.0),
+            t.elapsed().as_secs_f64()
+        );
+        files
+    }
+
     /// Counts kept files (and optionally deletes leftover temp uploads) synchronously.
     pub fn run_kept_scan(&self, remove_leftovers: bool) {
         let Some(dir) = self.work_dir.clone() else {
@@ -455,37 +506,36 @@ impl EngineAdapter {
             return Vec::new();
         };
         let mut out = Vec::new();
+        let mut push_dir = |rd: std::fs::ReadDir, cat: Option<&'static str>, check_file: bool| {
+            for e in rd.flatten() {
+                if check_file && !e.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(mut k) = KeptFile::parse(e.path(), cat) {
+                    k.size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    out.push(k);
+                }
+            }
+        };
         for cat in KeptFile::CATEGORIES {
-            if let Ok(rd) = std::fs::read_dir(dir.join(cat)) {
-                out.extend(
-                    rd.flatten()
-                        .filter_map(|e| KeptFile::parse(e.path(), Some(cat))),
-                );
+            let cat_dir = dir.join(cat);
+            if let Ok(rd) = std::fs::read_dir(&cat_dir) {
+                push_dir(rd, Some(cat), false);
             }
             // Sorted by ClamAV file type: `<category>/<type>/` (`sort_kept_by_type`).
-            for sub in type_dirs(&dir.join(cat)) {
+            for sub in type_dirs(&cat_dir) {
                 if let Ok(rd) = std::fs::read_dir(sub) {
-                    out.extend(
-                        rd.flatten()
-                            .filter_map(|e| KeptFile::parse(e.path(), Some(cat))),
-                    );
+                    push_dir(rd, Some(cat), false);
                 }
             }
         }
         // `threat/` from an earlier build that did not split malicious and suspicious
         // (sorted by `sort_legacy_kept`, malicious until then).
         if let Ok(rd) = std::fs::read_dir(dir.join(KeptFile::LEGACY_THREAT_DIR)) {
-            out.extend(
-                rd.flatten()
-                    .filter_map(|e| KeptFile::parse(e.path(), Some("malicious"))),
-            );
+            push_dir(rd, Some("malicious"), false);
         }
         if let Ok(rd) = std::fs::read_dir(dir) {
-            out.extend(
-                rd.flatten()
-                    .filter(|e| e.path().is_file())
-                    .filter_map(|e| KeptFile::parse(e.path(), None)),
-            );
+            push_dir(rd, None, true);
         }
         out
     }
@@ -630,9 +680,17 @@ impl EngineAdapter {
     /// in the folder of its current verdict stays; otherwise the plain one, then the
     /// newest. Returns (files removed, bytes freed).
     pub fn dedupe_kept(&self, verdict_of: impl Fn(&str) -> Option<String>) -> (u64, u64) {
+        self.dedupe_kept_from(self.list_kept(), verdict_of)
+    }
+
+    pub fn dedupe_kept_from(
+        &self,
+        files: Vec<KeptFile>,
+        verdict_of: impl Fn(&str) -> Option<String>,
+    ) -> (u64, u64) {
         let mut by_sha: std::collections::HashMap<String, Vec<KeptFile>> =
-            std::collections::HashMap::new();
-        for k in self.list_kept() {
+            std::collections::HashMap::with_capacity(files.len());
+        for k in files {
             by_sha.entry(k.sha256.clone()).or_default().push(k);
         }
         let (mut removed, mut bytes) = (0u64, 0u64);
@@ -920,15 +978,15 @@ impl EngineAdapter {
         true
     }
 
-    /// Kept files on disk per category: (category, files, bytes). Walks the folders,
-    /// so callers cache it.
+    /// Kept files on disk per category: (category, files, bytes). Uses `k.size`
+    /// collected during `read_dir` (zero extra `stat()` syscalls).
     pub fn kept_counts(&self) -> Vec<(&'static str, u64, u64)> {
         let mut out: Vec<(&'static str, u64, u64)> =
             KeptFile::CATEGORIES.iter().map(|c| (*c, 0, 0)).collect();
         for k in self.list_kept() {
             if let Some(e) = out.iter_mut().find(|e| e.0 == k.category) {
                 e.1 += 1;
-                e.2 += std::fs::metadata(&k.path).map(|m| m.len()).unwrap_or(0);
+                e.2 += k.size;
             }
         }
         out
@@ -952,15 +1010,34 @@ impl EngineAdapter {
         Some(len)
     }
 
-    /// Moves old-style `<prefix><SHA256>_<name>` files from the work folder root into the
-    /// category folders. `verdict_of` gives the recorded engine verdict, which splits the
-    /// old `threat_` files into malicious and suspicious. Run once at startup.
+    /// Moves old-style `<prefix><SHA256>_<name>` files from the work folder root (and
+    /// legacy `threat/`) into the category folders without re-walking category trees.
     pub fn sort_legacy_kept(&self, verdict_of: impl Fn(&str) -> Option<String>) {
         let Some(dir) = self.work_dir.as_ref() else {
             return;
         };
+        let mut legacy_files = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir.join(KeptFile::LEGACY_THREAT_DIR)) {
+            for e in rd.flatten() {
+                if let Some(k) = KeptFile::parse(e.path(), Some("malicious")) {
+                    legacy_files.push(k);
+                }
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(k) = KeptFile::parse(e.path(), None) {
+                    if k.legacy {
+                        legacy_files.push(k);
+                    }
+                }
+            }
+        }
         let (mut moved, mut left) = (0usize, 0usize);
-        for k in self.list_kept().into_iter().filter(|k| k.legacy) {
+        for k in legacy_files {
             let cat = match (k.category, verdict_of(&k.sha256).as_deref()) {
                 ("malicious", Some("suspicious")) => "suspicious",
                 (c, _) => c,
@@ -2137,6 +2214,8 @@ pub struct KeptFile {
     pub xz: bool,
     /// Old prefixed file still in the work folder root.
     pub legacy: bool,
+    /// File size in bytes captured during `read_dir` (0 when not populated).
+    pub size: u64,
 }
 
 impl KeptFile {
@@ -2189,6 +2268,7 @@ impl KeptFile {
             name: name.to_string(),
             xz,
             legacy: category_dir_of(&path).is_none(),
+            size: 0,
             path,
         })
     }

@@ -13,9 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
@@ -286,6 +286,14 @@ pub struct HumanReviewStore {
     /// Completed "clean" verdicts only, kept apart from `map` so scan-path
     /// `is_completed_clean` checks never contend with `enqueue` / `stats`.
     completed_clean: RwLock<std::collections::HashSet<Sha>>,
+    /// All completed review hashes so `completed_verdicts()`, `completed_overrides()`,
+    /// `recent_completed()`, and `public_stats_with()` iterate O(completed) instead of
+    /// scanning all 1.28M rows.
+    completed_shas: RwLock<std::collections::HashSet<Sha>>,
+    /// Pending hashes with `started_at.is_some()` (in progress).
+    in_progress_shas: RwLock<std::collections::HashSet<Sha>>,
+    /// Exact count of `ReviewStatus::Pending` rows currently in `map` (O(1) `pending_count`).
+    pending_total: AtomicUsize,
     /// Hashes an analyst removed from the queue (or whose review was deleted): the
     /// queue sync does not bring them back. A new real scan can still queue them.
     removed: RwLock<std::collections::HashSet<Sha>>,
@@ -293,12 +301,248 @@ pub struct HumanReviewStore {
     read_db: Mutex<Option<Connection>>,
     db_path: PathBuf,
     legacy_path: PathBuf,
+    snap_path: PathBuf,
     loaded: AtomicBool,
     /// Hashes mutated live while `load_all_from_db` is still streaming rows.
     dirty: Mutex<HashSet<Sha>>,
     version: AtomicU64,
     stats_cache: Mutex<Option<(u64, ReviewStats)>>,
     public_stats_cache: Mutex<Option<(u64, String, serde_json::Value)>>,
+}
+
+const SNAP_MAGIC: &[u8; 8] = b"HVSN\x01\0\0\0";
+const DELTA_COMPACT_THRESHOLD: usize = 50_000;
+
+fn snap_path_for(db_path: &Path) -> PathBuf {
+    db_path.with_extension("snap")
+}
+
+#[inline]
+fn wr_u8(w: &mut impl Write, v: u8) -> std::io::Result<()> {
+    w.write_all(&[v])
+}
+#[inline]
+fn wr_u64(w: &mut impl Write, v: u64) -> std::io::Result<()> {
+    w.write_all(&v.to_le_bytes())
+}
+#[inline]
+fn wr_str(w: &mut impl Write, s: &str) -> std::io::Result<()> {
+    let b = s.as_bytes();
+    w.write_all(&(b.len() as u32).to_le_bytes())?;
+    w.write_all(b)
+}
+#[inline]
+fn wr_opt_str(w: &mut impl Write, s: &Option<String>) -> std::io::Result<()> {
+    match s {
+        None => wr_u8(w, 0),
+        Some(v) => {
+            wr_u8(w, 1)?;
+            wr_str(w, v)
+        }
+    }
+}
+#[inline]
+fn wr_opt_i64(w: &mut impl Write, v: Option<i64>) -> std::io::Result<()> {
+    match v {
+        None => wr_u8(w, 0),
+        Some(x) => {
+            wr_u8(w, 1)?;
+            w.write_all(&x.to_le_bytes())
+        }
+    }
+}
+
+#[inline]
+fn rd_u8(r: &mut impl Read) -> std::io::Result<u8> {
+    let mut b = [0u8; 1];
+    r.read_exact(&mut b)?;
+    Ok(b[0])
+}
+#[inline]
+fn rd_u64(r: &mut impl Read) -> std::io::Result<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+#[inline]
+fn rd_str(r: &mut impl Read) -> std::io::Result<String> {
+    let mut lb = [0u8; 4];
+    r.read_exact(&mut lb)?;
+    let len = u32::from_le_bytes(lb) as usize;
+    if len > 16 * 1024 * 1024 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "string too long in snapshot",
+        ));
+    }
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)?;
+    String::from_utf8(buf)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+#[inline]
+fn rd_opt_str(r: &mut impl Read) -> std::io::Result<Option<String>> {
+    match rd_u8(r)? {
+        0 => Ok(None),
+        1 => Ok(Some(rd_str(r)?)),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid opt str tag",
+        )),
+    }
+}
+#[inline]
+fn rd_opt_i64(r: &mut impl Read) -> std::io::Result<Option<i64>> {
+    match rd_u8(r)? {
+        0 => Ok(None),
+        1 => {
+            let mut b = [0u8; 8];
+            r.read_exact(&mut b)?;
+            Ok(Some(i64::from_le_bytes(b)))
+        }
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid opt i64 tag",
+        )),
+    }
+}
+
+fn write_review_record(w: &mut impl Write, sha: &Sha, r: &HumanReview) -> std::io::Result<()> {
+    w.write_all(sha)?;
+    let flags = if r.status == ReviewStatus::Completed { 1u8 } else { 0u8 }
+        | if r.timed { 2u8 } else { 0u8 }
+        | if r.deleted { 4u8 } else { 0u8 };
+    wr_u8(w, flags)?;
+    wr_str(w, &r.source)?;
+    wr_str(w, &r.requested_at)?;
+    wr_opt_str(w, &r.engine_verdict)?;
+    wr_opt_str(w, &r.file_name)?;
+    wr_opt_str(w, &r.verdict)?;
+    wr_opt_str(w, &r.threat_name)?;
+    wr_str(w, &r.note)?;
+    wr_str(w, &r.internal_note)?;
+    wr_str(w, &r.analyst)?;
+    wr_opt_str(w, &r.reviewed_at)?;
+    wr_opt_i64(w, r.response_secs)?;
+    wr_opt_str(w, &r.started_at)?;
+    wr_str(w, &r.started_by)?;
+    wr_opt_i64(w, r.wait_secs)?;
+    wr_opt_i64(w, r.analysis_secs)?;
+    Ok(())
+}
+
+fn read_review_record(r: &mut impl Read) -> std::io::Result<(Sha, HumanReview)> {
+    let mut sha = [0u8; 32];
+    r.read_exact(&mut sha)?;
+    let flags = rd_u8(r)?;
+    let status = if (flags & 1) != 0 {
+        ReviewStatus::Completed
+    } else {
+        ReviewStatus::Pending
+    };
+    let timed = (flags & 2) != 0;
+    let deleted = (flags & 4) != 0;
+    let source = rd_str(r)?;
+    let requested_at = rd_str(r)?;
+    let engine_verdict = rd_opt_str(r)?;
+    let file_name = rd_opt_str(r)?;
+    let verdict = rd_opt_str(r)?;
+    let threat_name = rd_opt_str(r)?;
+    let note = rd_str(r)?;
+    let internal_note = rd_str(r)?;
+    let analyst = rd_str(r)?;
+    let reviewed_at = rd_opt_str(r)?;
+    let response_secs = rd_opt_i64(r)?;
+    let started_at = rd_opt_str(r)?;
+    let started_by = rd_str(r)?;
+    let wait_secs = rd_opt_i64(r)?;
+    let analysis_secs = rd_opt_i64(r)?;
+    Ok((
+        sha,
+        HumanReview {
+            sha256: hex::encode(sha),
+            status,
+            source,
+            requested_at,
+            engine_verdict,
+            file_name,
+            verdict,
+            threat_name,
+            note,
+            internal_note,
+            analyst,
+            reviewed_at,
+            response_secs,
+            started_at,
+            started_by,
+            timed,
+            wait_secs,
+            analysis_secs,
+            deleted,
+        },
+    ))
+}
+
+fn atomic_replace(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    if std::fs::rename(tmp, dst).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(dst);
+    std::fs::rename(tmp, dst)
+}
+
+fn parse_review_batch_parallel(
+    raw: Vec<(Sha, i64, String)>,
+) -> (Vec<(Sha, HumanReview)>, Vec<Sha>) {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    if raw.len() < 2_000 || workers == 1 {
+        let mut active = Vec::with_capacity(raw.len());
+        let mut rem = Vec::new();
+        for (sha, del, data) in raw {
+            if del != 0 {
+                rem.push(sha);
+            } else if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
+                active.push((sha, hr));
+            }
+        }
+        return (active, rem);
+    }
+    let chunk_len = raw.len().div_ceil(workers);
+    let mut parts: Vec<(Vec<(Sha, HumanReview)>, Vec<Sha>)> = Vec::with_capacity(workers);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = raw
+            .chunks(chunk_len)
+            .map(|slice| {
+                s.spawn(move || {
+                    let mut active = Vec::with_capacity(slice.len());
+                    let mut rem = Vec::new();
+                    for (sha, del, data) in slice {
+                        if *del != 0 {
+                            rem.push(*sha);
+                        } else if let Ok(hr) = serde_json::from_str::<HumanReview>(data) {
+                            active.push((*sha, hr));
+                        }
+                    }
+                    (active, rem)
+                })
+            })
+            .collect();
+        for h in handles {
+            if let Ok(p) = h.join() {
+                parts.push(p);
+            }
+        }
+    });
+    let mut active = Vec::with_capacity(raw.len());
+    let mut rem = Vec::new();
+    for (a, r) in parts {
+        active.extend(a);
+        rem.extend(r);
+    }
+    (active, rem)
 }
 
 fn open_review_db_readonly(path: &Path) -> rusqlite::Result<Connection> {
@@ -336,6 +580,12 @@ fn open_review_db(path: &Path) -> rusqlite::Result<Connection> {
              deleted INTEGER NOT NULL,
              data    TEXT NOT NULL
          ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS review_delta (
+             seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+             sha     BLOB NOT NULL,
+             deleted INTEGER NOT NULL,
+             data    TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
     Ok(conn)
@@ -436,14 +686,19 @@ impl HumanReviewStore {
             }
         };
         let read_db = open_review_db_readonly(&db_path).ok();
+        let snap_path = snap_path_for(&db_path);
         Self {
             map: RwLock::new(HashMap::new()),
             completed_clean: RwLock::new(HashSet::new()),
+            completed_shas: RwLock::new(HashSet::new()),
+            in_progress_shas: RwLock::new(HashSet::new()),
+            pending_total: AtomicUsize::new(0),
             removed: RwLock::new(HashSet::new()),
             db: Mutex::new(db),
             read_db: Mutex::new(read_db),
             db_path,
             legacy_path: path.to_path_buf(),
+            snap_path,
             loaded: AtomicBool::new(false),
             dirty: Mutex::new(HashSet::new()),
             version: AtomicU64::new(0),
@@ -458,14 +713,327 @@ impl HumanReviewStore {
         s
     }
 
-    /// Streams every row of `human_verdicts.db` into memory in lock-friendly batches.
+    fn apply_indexed_insert(
+        map: &mut HashMap<Sha, HumanReview>,
+        cc: &mut HashSet<Sha>,
+        comp: &mut HashSet<Sha>,
+        inprog: &mut HashSet<Sha>,
+        pending_delta: &mut isize,
+        sha: Sha,
+        hr: HumanReview,
+    ) {
+        if let Some(prev) = map.get(&sha) {
+            if prev.status == ReviewStatus::Pending {
+                *pending_delta -= 1;
+            }
+        }
+        if hr.is_completed() {
+            comp.insert(sha);
+            inprog.remove(&sha);
+            if hr.verdict.as_deref() == Some("clean") {
+                cc.insert(sha);
+            } else {
+                cc.remove(&sha);
+            }
+        } else {
+            comp.remove(&sha);
+            cc.remove(&sha);
+            if hr.status == ReviewStatus::Pending {
+                *pending_delta += 1;
+                if hr.started_at.is_some() {
+                    inprog.insert(sha);
+                } else {
+                    inprog.remove(&sha);
+                }
+            } else {
+                inprog.remove(&sha);
+            }
+        }
+        map.insert(sha, hr);
+    }
+
+    fn apply_indexed_remove(
+        map: &mut HashMap<Sha, HumanReview>,
+        cc: &mut HashSet<Sha>,
+        comp: &mut HashSet<Sha>,
+        inprog: &mut HashSet<Sha>,
+        removed: &mut HashSet<Sha>,
+        pending_delta: &mut isize,
+        sha: Sha,
+    ) {
+        if let Some(prev) = map.remove(&sha) {
+            if prev.status == ReviewStatus::Pending {
+                *pending_delta -= 1;
+            }
+        }
+        cc.remove(&sha);
+        comp.remove(&sha);
+        inprog.remove(&sha);
+        removed.insert(sha);
+    }
+
+    fn adjust_pending_total(&self, delta: isize) {
+        if delta > 0 {
+            self.pending_total.fetch_add(delta as usize, Ordering::Relaxed);
+        } else if delta < 0 {
+            let sub = (-delta) as usize;
+            let _ = self
+                .pending_total
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_sub(sub))
+                });
+        }
+    }
+
+    /// Writes a contiguous binary snapshot of the current in-memory reviews + removed set.
+    pub fn write_snapshot(&self, snap_seq: u64) -> std::io::Result<()> {
+        let tmp = self.snap_path.with_extension("snap.tmp");
+        let file = File::create(&tmp)?;
+        let mut w = BufWriter::with_capacity(4 * 1024 * 1024, file);
+        let removed_copy: Vec<Sha> = self.removed.read().unwrap().iter().copied().collect();
+        let map = self.map.read().unwrap();
+        w.write_all(SNAP_MAGIC)?;
+        wr_u64(&mut w, snap_seq)?;
+        wr_u64(&mut w, removed_copy.len() as u64)?;
+        wr_u64(&mut w, map.len() as u64)?;
+        for sha in &removed_copy {
+            w.write_all(sha)?;
+        }
+        for (sha, r) in map.iter() {
+            write_review_record(&mut w, sha, r)?;
+        }
+        drop(map);
+        w.flush()?;
+        drop(w);
+        atomic_replace(&tmp, &self.snap_path)
+    }
+
+    /// Attempts to load `human_verdicts.snap` sequentially and returns `Some(snap_seq)`.
+    fn try_load_snapshot(&self) -> Option<(u64, usize, usize)> {
+        let file = File::open(&self.snap_path).ok()?;
+        let mut r = BufReader::with_capacity(4 * 1024 * 1024, file);
+        let mut magic = [0u8; 8];
+        r.read_exact(&mut magic).ok()?;
+        if &magic != SNAP_MAGIC {
+            return None;
+        }
+        let snap_seq = rd_u64(&mut r).ok()?;
+        let removed_count = rd_u64(&mut r).ok()? as usize;
+        let active_count = rd_u64(&mut r).ok()? as usize;
+
+        let mut removed_vec = Vec::with_capacity(removed_count);
+        for _ in 0..removed_count {
+            let mut sha = [0u8; 32];
+            r.read_exact(&mut sha).ok()?;
+            removed_vec.push(sha);
+        }
+
+        const BATCH: usize = 10_000;
+        let mut batch = Vec::with_capacity(BATCH.min(active_count));
+        {
+            self.map.write().unwrap().reserve(active_count);
+            self.removed.write().unwrap().reserve(removed_count);
+            let dirty = self.dirty.lock().unwrap();
+            let mut rem = self.removed.write().unwrap();
+            let mut map = self.map.write().unwrap();
+            let mut cc = self.completed_clean.write().unwrap();
+            let mut comp = self.completed_shas.write().unwrap();
+            let mut inprog = self.in_progress_shas.write().unwrap();
+            let mut pd = 0isize;
+            for sha in removed_vec {
+                if !dirty.contains(&sha) {
+                    Self::apply_indexed_remove(
+                        &mut map,
+                        &mut cc,
+                        &mut comp,
+                        &mut inprog,
+                        &mut rem,
+                        &mut pd,
+                        sha,
+                    );
+                }
+            }
+            self.adjust_pending_total(pd);
+        }
+
+        let mut loaded_active = 0usize;
+        for _ in 0..active_count {
+            let (sha, hr) = read_review_record(&mut r).ok()?;
+            batch.push((sha, hr));
+            loaded_active += 1;
+            if batch.len() >= BATCH {
+                let dirty = self.dirty.lock().unwrap();
+                let mut map = self.map.write().unwrap();
+                let mut cc = self.completed_clean.write().unwrap();
+                let mut comp = self.completed_shas.write().unwrap();
+                let mut inprog = self.in_progress_shas.write().unwrap();
+                let mut rem = self.removed.write().unwrap();
+                let mut pd = 0isize;
+                for (s, h) in batch.drain(..) {
+                    if dirty.contains(&s) {
+                        continue;
+                    }
+                    rem.remove(&s);
+                    Self::apply_indexed_insert(
+                        &mut map,
+                        &mut cc,
+                        &mut comp,
+                        &mut inprog,
+                        &mut pd,
+                        s,
+                        h,
+                    );
+                }
+                self.adjust_pending_total(pd);
+            }
+        }
+        if !batch.is_empty() {
+            let dirty = self.dirty.lock().unwrap();
+            let mut map = self.map.write().unwrap();
+            let mut cc = self.completed_clean.write().unwrap();
+            let mut comp = self.completed_shas.write().unwrap();
+            let mut inprog = self.in_progress_shas.write().unwrap();
+            let mut rem = self.removed.write().unwrap();
+            let mut pd = 0isize;
+            for (s, h) in batch.drain(..) {
+                if dirty.contains(&s) {
+                    continue;
+                }
+                rem.remove(&s);
+                Self::apply_indexed_insert(
+                    &mut map,
+                    &mut cc,
+                    &mut comp,
+                    &mut inprog,
+                    &mut pd,
+                    s,
+                    h,
+                );
+            }
+            self.adjust_pending_total(pd);
+        }
+        Some((snap_seq, loaded_active, removed_count))
+    }
+
+    fn replay_delta_since(&self, snap_seq: u64) -> (u64, usize) {
+        let mut max_seq = snap_seq;
+        let mut applied = 0usize;
+        let Ok(conn) = open_review_db_readonly(&self.db_path) else {
+            return (max_seq, applied);
+        };
+        let mut raw_rows: Vec<(u64, Sha, i64, String)> = Vec::new();
+        if let Ok(mut st) = conn.prepare(
+            "SELECT seq, sha, deleted, data FROM review_delta WHERE seq > ?1 ORDER BY seq",
+        ) {
+            if let Ok(mut rows) = st.query(params![snap_seq as i64]) {
+                while let Ok(Some(r)) = rows.next() {
+                    let seq = r.get::<_, i64>(0).unwrap_or(0).max(0) as u64;
+                    let Ok(sha_blob) = r.get::<_, Vec<u8>>(1) else {
+                        continue;
+                    };
+                    let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
+                        continue;
+                    };
+                    let deleted = r.get::<_, i64>(2).unwrap_or(0);
+                    let data = r.get::<_, String>(3).unwrap_or_default();
+                    raw_rows.push((seq, sha, deleted, data));
+                }
+            }
+        }
+        if raw_rows.is_empty() {
+            return (max_seq, applied);
+        }
+        let dirty = self.dirty.lock().unwrap();
+        let mut map = self.map.write().unwrap();
+        let mut cc = self.completed_clean.write().unwrap();
+        let mut comp = self.completed_shas.write().unwrap();
+        let mut inprog = self.in_progress_shas.write().unwrap();
+        let mut rem = self.removed.write().unwrap();
+        let mut pd = 0isize;
+        for (seq, sha, del, data) in raw_rows {
+            if seq > max_seq {
+                max_seq = seq;
+            }
+            if dirty.contains(&sha) {
+                continue;
+            }
+            applied += 1;
+            if del != 0 {
+                Self::apply_indexed_remove(
+                    &mut map,
+                    &mut cc,
+                    &mut comp,
+                    &mut inprog,
+                    &mut rem,
+                    &mut pd,
+                    sha,
+                );
+            } else if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
+                rem.remove(&sha);
+                Self::apply_indexed_insert(
+                    &mut map,
+                    &mut cc,
+                    &mut comp,
+                    &mut inprog,
+                    &mut pd,
+                    sha,
+                    hr,
+                );
+            }
+        }
+        self.adjust_pending_total(pd);
+        (max_seq, applied)
+    }
+
+    fn current_delta_seq(&self) -> u64 {
+        let Ok(conn) = open_review_db_readonly(&self.db_path) else {
+            return 0;
+        };
+        conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM review_delta",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as u64
+    }
+
+    /// Streams every row of `human_verdicts.db` into memory:
+    /// - Fast path: sequential binary `human_verdicts.snap` + `review_delta` replay.
+    /// - First-run path: parallel JSON parse across CPU cores + write `human_verdicts.snap`.
     /// Safe to run on a background thread while live scans and analyst mutations proceed.
     pub fn load_all_from_db(&self) {
         if self.loaded.load(Ordering::Acquire) {
             return;
         }
-        const BATCH_SIZE: usize = 10_000;
         let t_load = std::time::Instant::now();
+        let can_write_snap = !crate::config::is_archive() && !crate::config::is_standby();
+
+        // Fast path: sequential binary snapshot + delta log replay.
+        if let Some((snap_seq, loaded_active, loaded_removed)) = self.try_load_snapshot() {
+            let (max_seq, delta_applied) = self.replay_delta_since(snap_seq);
+            self.dirty.lock().unwrap().clear();
+            self.loaded.store(true, Ordering::Release);
+            self.version.fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "[review] loaded {loaded_active} reviews ({loaded_removed} removed, {delta_applied} delta) from snapshot {} in {:.2}s",
+                self.snap_path.display(),
+                t_load.elapsed().as_secs_f64()
+            );
+            if can_write_snap && delta_applied >= DELTA_COMPACT_THRESHOLD {
+                if self.write_snapshot(max_seq).is_ok() {
+                    if let Some(conn) = self.db.lock().unwrap().as_ref() {
+                        let _ = conn.execute(
+                            "DELETE FROM review_delta WHERE seq <= ?1",
+                            params![max_seq as i64],
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        const BATCH_SIZE: usize = 20_000;
         let est = std::fs::metadata(&self.db_path)
             .map(|m| (m.len() / 450) as usize)
             .unwrap_or(0)
@@ -477,44 +1045,66 @@ impl HumanReviewStore {
         let mut loaded_rows = 0usize;
         let mut loaded_removed = 0usize;
         let mut used_sqlite = false;
+        let snap_seq_at_start = if self.db_path.is_file() {
+            self.current_delta_seq()
+        } else {
+            0
+        };
 
         if self.db_path.is_file() {
             crate::kv_db::prewarm_sqlite_file(&self.db_path);
             match open_review_db_readonly(&self.db_path) {
                 Ok(conn) => {
                     used_sqlite = true;
-                    let mut batch_active: Vec<(Sha, HumanReview)> = Vec::with_capacity(BATCH_SIZE);
-                    let mut batch_removed: Vec<Sha> = Vec::with_capacity(256);
+                    let mut raw_batch: Vec<(Sha, i64, String)> = Vec::with_capacity(BATCH_SIZE);
 
-                    let flush = |active: &mut Vec<(Sha, HumanReview)>,
-                                 rem: &mut Vec<Sha>| {
-                        if active.is_empty() && rem.is_empty() {
+                    let flush = |raw: &mut Vec<(Sha, i64, String)>,
+                                 lr: &mut usize,
+                                 lrem: &mut usize| {
+                        if raw.is_empty() {
                             return;
                         }
+                        let owned = std::mem::take(raw);
+                        let (active, rem) = parse_review_batch_parallel(owned);
+                        *lr += active.len();
+                        *lrem += rem.len();
                         let dirty = self.dirty.lock().unwrap();
                         let mut map = self.map.write().unwrap();
                         let mut cc = self.completed_clean.write().unwrap();
+                        let mut comp = self.completed_shas.write().unwrap();
+                        let mut inprog = self.in_progress_shas.write().unwrap();
                         let mut removed = self.removed.write().unwrap();
-                        for sha in rem.drain(..) {
+                        let mut pd = 0isize;
+                        for sha in rem {
                             if dirty.contains(&sha) {
                                 continue;
                             }
-                            map.remove(&sha);
-                            cc.remove(&sha);
-                            removed.insert(sha);
+                            Self::apply_indexed_remove(
+                                &mut map,
+                                &mut cc,
+                                &mut comp,
+                                &mut inprog,
+                                &mut removed,
+                                &mut pd,
+                                sha,
+                            );
                         }
-                        for (sha, hr) in active.drain(..) {
+                        for (sha, hr) in active {
                             if dirty.contains(&sha) {
                                 continue;
                             }
                             removed.remove(&sha);
-                            if hr.is_completed() && hr.verdict.as_deref() == Some("clean") {
-                                cc.insert(sha);
-                            } else {
-                                cc.remove(&sha);
-                            }
-                            map.insert(sha, hr);
+                            Self::apply_indexed_insert(
+                                &mut map,
+                                &mut cc,
+                                &mut comp,
+                                &mut inprog,
+                                &mut pd,
+                                sha,
+                                hr,
+                            );
                         }
+                        self.adjust_pending_total(pd);
                     };
 
                     if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
@@ -526,23 +1116,20 @@ impl HumanReviewStore {
                                 let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
                                     continue;
                                 };
-                                let deleted = r.get::<_, i64>(1).unwrap_or(0) != 0;
-                                if deleted {
-                                    batch_removed.push(sha);
-                                    loaded_removed += 1;
-                                } else if let Ok(data) = r.get::<_, String>(2) {
-                                    if let Ok(hr) = serde_json::from_str::<HumanReview>(&data) {
-                                        batch_active.push((sha, hr));
-                                        loaded_rows += 1;
-                                    }
-                                }
-                                if batch_active.len() + batch_removed.len() >= BATCH_SIZE {
-                                    flush(&mut batch_active, &mut batch_removed);
+                                let deleted = r.get::<_, i64>(1).unwrap_or(0);
+                                let data = if deleted != 0 {
+                                    String::new()
+                                } else {
+                                    r.get::<_, String>(2).unwrap_or_default()
+                                };
+                                raw_batch.push((sha, deleted, data));
+                                if raw_batch.len() >= BATCH_SIZE {
+                                    flush(&mut raw_batch, &mut loaded_rows, &mut loaded_removed);
                                 }
                             }
                         }
                     }
-                    flush(&mut batch_active, &mut batch_removed);
+                    flush(&mut raw_batch, &mut loaded_rows, &mut loaded_removed);
                 }
                 Err(e) => {
                     eprintln!(
@@ -575,28 +1162,39 @@ impl HumanReviewStore {
                 let dirty = self.dirty.lock().unwrap();
                 let mut map = self.map.write().unwrap();
                 let mut cc = self.completed_clean.write().unwrap();
+                let mut comp = self.completed_shas.write().unwrap();
+                let mut inprog = self.in_progress_shas.write().unwrap();
                 let mut removed = self.removed.write().unwrap();
+                let mut pd = 0isize;
                 for (sha, item) in parsed {
                     if dirty.contains(&sha) {
                         continue;
                     }
                     match item {
-                        None => {
-                            map.remove(&sha);
-                            cc.remove(&sha);
-                            removed.insert(sha);
-                        }
+                        None => Self::apply_indexed_remove(
+                            &mut map,
+                            &mut cc,
+                            &mut comp,
+                            &mut inprog,
+                            &mut removed,
+                            &mut pd,
+                            sha,
+                        ),
                         Some(r) => {
                             removed.remove(&sha);
-                            if r.is_completed() && r.verdict.as_deref() == Some("clean") {
-                                cc.insert(sha);
-                            } else {
-                                cc.remove(&sha);
-                            }
-                            map.insert(sha, r);
+                            Self::apply_indexed_insert(
+                                &mut map,
+                                &mut cc,
+                                &mut comp,
+                                &mut inprog,
+                                &mut pd,
+                                sha,
+                                r,
+                            );
                         }
                     }
                 }
+                self.adjust_pending_total(pd);
             }
         }
 
@@ -608,6 +1206,16 @@ impl HumanReviewStore {
             self.db_path.display(),
             t_load.elapsed().as_secs_f64()
         );
+        if used_sqlite && can_write_snap && (loaded_rows > 0 || loaded_removed > 0) {
+            let t_snap = std::time::Instant::now();
+            if let Ok(()) = self.write_snapshot(snap_seq_at_start) {
+                eprintln!(
+                    "[review] wrote binary snapshot {} in {:.2}s",
+                    self.snap_path.display(),
+                    t_snap.elapsed().as_secs_f64()
+                );
+            }
+        }
     }
 
     /// Direct SQLite primary-key lookup used transparently while `loaded == false`.
@@ -659,10 +1267,21 @@ impl HumanReviewStore {
                         self.removed.write().unwrap().insert(sha);
                     }
                     Some(hr) => {
-                        if hr.is_completed() && hr.verdict.as_deref() == Some("clean") {
-                            self.completed_clean.write().unwrap().insert(sha);
-                        }
-                        self.map.write().unwrap().insert(sha, hr);
+                        let mut map = self.map.write().unwrap();
+                        let mut cc = self.completed_clean.write().unwrap();
+                        let mut comp = self.completed_shas.write().unwrap();
+                        let mut inprog = self.in_progress_shas.write().unwrap();
+                        let mut pd = 0isize;
+                        Self::apply_indexed_insert(
+                            &mut map,
+                            &mut cc,
+                            &mut comp,
+                            &mut inprog,
+                            &mut pd,
+                            sha,
+                            hr,
+                        );
+                        self.adjust_pending_total(pd);
                     }
                 }
             }
@@ -679,31 +1298,47 @@ impl HumanReviewStore {
     pub fn archive_ingest(&self, lines: &[String], reset: bool) {
         let mut map = self.map.write().unwrap();
         let mut completed_clean = self.completed_clean.write().unwrap();
+        let mut comp = self.completed_shas.write().unwrap();
+        let mut inprog = self.in_progress_shas.write().unwrap();
         let mut removed = self.removed.write().unwrap();
+        let mut pd = 0isize;
         if reset {
             map.clear();
             completed_clean.clear();
+            comp.clear();
+            inprog.clear();
             removed.clear();
+            self.pending_total.store(0, Ordering::Relaxed);
         }
         for line in lines {
             if let Ok(r) = serde_json::from_str::<HumanReview>(line) {
                 if let Some(sha) = parse_sha(&r.sha256) {
                     if r.deleted {
-                        map.remove(&sha);
-                        completed_clean.remove(&sha);
-                        removed.insert(sha);
+                        Self::apply_indexed_remove(
+                            &mut map,
+                            &mut completed_clean,
+                            &mut comp,
+                            &mut inprog,
+                            &mut removed,
+                            &mut pd,
+                            sha,
+                        );
                     } else {
                         removed.remove(&sha);
-                        if r.is_completed() && r.verdict.as_deref() == Some("clean") {
-                            completed_clean.insert(sha);
-                        } else {
-                            completed_clean.remove(&sha);
-                        }
-                        map.insert(sha, r);
+                        Self::apply_indexed_insert(
+                            &mut map,
+                            &mut completed_clean,
+                            &mut comp,
+                            &mut inprog,
+                            &mut pd,
+                            sha,
+                            r,
+                        );
                     }
                 }
             }
         }
+        self.adjust_pending_total(pd);
         self.bump_version();
     }
 
@@ -719,13 +1354,22 @@ impl HumanReviewStore {
             *db_guard = open_review_db(&self.db_path).ok();
         }
         if let Some(conn) = db_guard.as_ref() {
-            if let Ok(mut st) = conn.prepare_cached(
-                "INSERT INTO reviews (sha, deleted, data) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(sha) DO UPDATE SET
-                     deleted = excluded.deleted,
-                     data = excluded.data",
-            ) {
-                let _ = st.execute(params![&sha[..], r.deleted as i64, line]);
+            let del = r.deleted as i64;
+            if let Ok(tx) = conn.unchecked_transaction() {
+                if let Ok(mut st) = tx.prepare_cached(
+                    "INSERT INTO reviews (sha, deleted, data) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(sha) DO UPDATE SET
+                         deleted = excluded.deleted,
+                         data = excluded.data",
+                ) {
+                    let _ = st.execute(params![&sha[..], del, &line]);
+                }
+                if let Ok(mut ds) = tx.prepare_cached(
+                    "INSERT INTO review_delta (sha, deleted, data) VALUES (?1, ?2, ?3)",
+                ) {
+                    let _ = ds.execute(params![&sha[..], del, &line]);
+                }
+                let _ = tx.commit();
             }
         }
     }
@@ -831,6 +1475,7 @@ impl HumanReviewStore {
             };
             g.insert(sha, r.clone());
             self.removed.write().unwrap().remove(&sha);
+            self.pending_total.fetch_add(1, Ordering::Relaxed);
             r
         };
         self.bump_version();
@@ -950,6 +1595,7 @@ impl HumanReviewStore {
         let now = Utc::now();
         let review = {
             let mut g = self.map.write().unwrap();
+            let is_new = !g.contains_key(&sha);
             let r = g.entry(sha).or_insert_with(|| HumanReview {
                 sha256: sha_hex.to_lowercase(),
                 status: ReviewStatus::Pending,
@@ -971,6 +1617,9 @@ impl HumanReviewStore {
                 analysis_secs: None,
                 deleted: false,
             });
+            if is_new {
+                self.pending_total.fetch_add(1, Ordering::Relaxed);
+            }
             let requested = parse_time(&r.requested_at).unwrap_or(now);
             let previous = r.is_completed().then(|| r.verdict.clone()).flatten();
             crate::verdict_history::record(
@@ -982,7 +1631,13 @@ impl HumanReviewStore {
                 "analyst",
                 analyst.trim(),
             );
+            let was_pending = r.status == ReviewStatus::Pending;
             r.status = ReviewStatus::Completed;
+            if was_pending {
+                self.adjust_pending_total(-1);
+                self.in_progress_shas.write().unwrap().remove(&sha);
+            }
+            self.completed_shas.write().unwrap().insert(sha);
             {
                 let mut cc = self.completed_clean.write().unwrap();
                 if verdict == "clean" {
@@ -1035,6 +1690,7 @@ impl HumanReviewStore {
         let now = Utc::now();
         let review = {
             let mut g = self.map.write().unwrap();
+            let is_new = !g.contains_key(&sha);
             let r = g.entry(sha).or_insert_with(|| HumanReview {
                 sha256: sha_hex.to_lowercase(),
                 status: ReviewStatus::Pending,
@@ -1056,6 +1712,9 @@ impl HumanReviewStore {
                 analysis_secs: None,
                 deleted: false,
             });
+            if is_new {
+                self.pending_total.fetch_add(1, Ordering::Relaxed);
+            }
             if r.is_completed() {
                 return Err("this hash already has a verdict; edit it instead".into());
             }
@@ -1075,6 +1734,7 @@ impl HumanReviewStore {
             }
             r.started_by = analyst;
             r.timed = true;
+            self.in_progress_shas.write().unwrap().insert(sha);
             r.clone()
         };
         self.bump_version();
@@ -1095,6 +1755,7 @@ impl HumanReviewStore {
             r.started_at = None;
             r.started_by.clear();
             r.timed = false;
+            self.in_progress_shas.write().unwrap().remove(&sha);
             r.clone()
         };
         self.bump_version();
@@ -1109,7 +1770,15 @@ impl HumanReviewStore {
         self.ensure_seeded_before_mutate(sha);
         let removed = self.map.write().unwrap().remove(&sha);
         self.completed_clean.write().unwrap().remove(&sha);
+        self.completed_shas.write().unwrap().remove(&sha);
+        self.in_progress_shas.write().unwrap().remove(&sha);
         self.removed.write().unwrap().insert(sha);
+        if removed
+            .as_ref()
+            .is_some_and(|r| r.status == ReviewStatus::Pending)
+        {
+            self.adjust_pending_total(-1);
+        }
         self.bump_version();
         if let Some(mut r) = removed {
             if let Some(v) = r.verdict.as_deref().filter(|_| r.is_completed()) {
@@ -1132,69 +1801,102 @@ impl HumanReviewStore {
     }
 
     pub fn pending_count(&self) -> usize {
-        let ver = self.version.load(Ordering::Acquire);
-        if let Some((cv, ref cached)) = *self.stats_cache.lock().unwrap() {
-            if cv == ver {
-                return cached.pending;
-            }
-        }
-        let g = self.map.read().unwrap();
-        g.values()
-            .filter(|r| r.status == ReviewStatus::Pending)
-            .count()
+        self.pending_total.load(Ordering::Relaxed)
     }
 
-    /// Oldest first.
+    /// Oldest first. Uses O(N) partial selection when `limit < v.len()`.
     pub fn pending(&self, limit: usize) -> Vec<HumanReview> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let g = self.map.read().unwrap();
         let mut v: Vec<&HumanReview> = g
             .values()
             .filter(|r| r.status == ReviewStatus::Pending)
             .collect();
-        v.sort_by(|a, b| a.requested_at.cmp(&b.requested_at));
-        v.truncate(limit);
+        if limit < v.len() {
+            v.select_nth_unstable_by(limit, |a, b| a.requested_at.cmp(&b.requested_at));
+            v.truncate(limit);
+        }
+        v.sort_unstable_by(|a, b| a.requested_at.cmp(&b.requested_at));
         v.into_iter().cloned().collect()
     }
 
-    /// (SHA-256, verdict) of every completed review.
+    /// Pending reviews filtered in-place under a read lock (avoids cloning/sorting
+    /// hundreds of thousands of non-matching rows in the dashboard filtered queue).
+    pub fn pending_filtered(&self, mut keep: impl FnMut(&HumanReview) -> bool) -> Vec<HumanReview> {
+        let g = self.map.read().unwrap();
+        let mut v: Vec<&HumanReview> = g
+            .values()
+            .filter(|r| r.status == ReviewStatus::Pending && keep(r))
+            .collect();
+        v.sort_unstable_by(|a, b| a.requested_at.cmp(&b.requested_at));
+        v.into_iter().cloned().collect()
+    }
+
+    /// (SHA-256, verdict) of every completed review — O(completed) via `completed_shas`.
     pub fn completed_verdicts(&self) -> Vec<(String, String)> {
+        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
-        g.values()
-            .filter(|r| r.is_completed())
-            .filter_map(|r| Some((r.sha256.clone(), r.verdict.clone()?)))
+        comp.iter()
+            .filter_map(|sha| {
+                let r = g.get(sha)?;
+                if r.is_completed() {
+                    Some((r.sha256.clone(), r.verdict.clone()?))
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 
-    /// (hash, verdict, threat name) of every completed review: the statistics move
-    /// these files from their engine verdict to this one.
+    /// (hash, verdict, threat name) of every completed review — O(completed) via `completed_shas`.
     pub fn completed_overrides(&self) -> Vec<(Sha, Option<String>, Option<String>)> {
+        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
-        g.iter()
-            .filter(|(_, r)| r.is_completed())
-            .map(|(sha, r)| (*sha, r.verdict.clone(), r.threat_name.clone()))
+        comp.iter()
+            .filter_map(|sha| {
+                let r = g.get(sha)?;
+                r.is_completed()
+                    .then(|| (*sha, r.verdict.clone(), r.threat_name.clone()))
+            })
             .collect()
     }
 
-    /// Newest first.
+    /// Newest first — O(completed) + O(N) partial selection.
     pub fn recent_completed(&self, limit: usize) -> Vec<HumanReview> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
-        let mut v: Vec<&HumanReview> = g.values().filter(|r| r.is_completed()).collect();
-        v.sort_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
-        v.truncate(limit);
+        let mut v: Vec<&HumanReview> = comp
+            .iter()
+            .filter_map(|sha| g.get(sha).filter(|r| r.is_completed()))
+            .collect();
+        if limit < v.len() {
+            v.select_nth_unstable_by(limit, |a, b| b.reviewed_at.cmp(&a.reviewed_at));
+            v.truncate(limit);
+        }
+        v.sort_unstable_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
         v.into_iter().cloned().collect()
     }
 
-    /// Filtered newest-first completed reviews, avoiding cloning/fetching rows that
-    /// already fail the in-memory `verdict` / `source` filters.
+    /// Filtered newest-first completed reviews — O(completed) + O(N) partial selection.
     pub fn recent_completed_filtered(
         &self,
         verdict: Option<&str>,
         source: Option<&str>,
         limit: usize,
     ) -> Vec<HumanReview> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
-        let mut v: Vec<&HumanReview> = g
-            .values()
+        let mut v: Vec<&HumanReview> = comp
+            .iter()
+            .filter_map(|sha| g.get(sha))
             .filter(|r| {
                 if !r.is_completed() {
                     return false;
@@ -1216,8 +1918,11 @@ impl HumanReviewStore {
                 true
             })
             .collect();
-        v.sort_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
-        v.truncate(limit);
+        if limit < v.len() {
+            v.select_nth_unstable_by(limit, |a, b| b.reviewed_at.cmp(&a.reviewed_at));
+            v.truncate(limit);
+        }
+        v.sort_unstable_by(|a, b| b.reviewed_at.cmp(&a.reviewed_at));
         v.into_iter().cloned().collect()
     }
 
@@ -1242,6 +1947,7 @@ impl HumanReviewStore {
             }
         }
         const BULK_PER_SECOND: usize = 20;
+        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
         let now = Utc::now();
         let today = now.date_naive();
@@ -1254,8 +1960,8 @@ impl HumanReviewStore {
             mut ai_missed,
         ) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let mut ai_daily: HashMap<chrono::NaiveDate, usize> = HashMap::new();
-        let mut done: Vec<(&HumanReview, Option<DateTime<Utc>>)> = Vec::new();
-        for r in g.values().filter(|r| r.is_completed()) {
+        let mut done: Vec<(&HumanReview, Option<DateTime<Utc>>)> = Vec::with_capacity(comp.len());
+        for r in comp.iter().filter_map(|sha| g.get(sha).filter(|r| r.is_completed())) {
             let t = r.reviewed_at.as_deref().and_then(parse_time);
             if !ai_names.is_empty() && ai_names.contains(&r.analyst.trim().to_lowercase()) {
                 let v = r.verdict.as_deref().unwrap_or("");
@@ -1344,13 +2050,8 @@ impl HumanReviewStore {
                 missed_found += 1;
             }
         }
-        let (mut pending, mut in_progress) = (0usize, 0usize);
-        for r in g.values().filter(|r| !r.is_completed()) {
-            pending += 1;
-            if r.started_at.is_some() {
-                in_progress += 1;
-            }
-        }
+        let pending = self.pending_total.load(Ordering::Relaxed);
+        let in_progress = self.in_progress_shas.read().unwrap().len();
         let out = serde_json::json!({
             "reviewed": clean + suspicious + malicious,
             "reviewed_24h": last_24h,
