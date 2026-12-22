@@ -5418,8 +5418,8 @@ static bool ShouldDumpFileViaOwlyshield(const std::string& sPath, std::string& s
 	if (s_fnShouldEmulate == nullptr)
 	{
 		if (!s_loggedMissing.exchange(true))
-			LOGLVL(Detailed, "enricher: [DUMP] owlyshield_should_emulate_file unavailable; falling back to untrusted dump");
-		return true;
+			LOGLVL(Detailed, "enricher: [DUMP] owlyshield_should_emulate_file unavailable; skipping untrusted dump");
+		return false;
 	}
 
 	std::wstring wsPath = NormalizeToDosPath(Widen(sPath));
@@ -6782,8 +6782,11 @@ void EventEnricher::put(const Variant& vEventRef)
 	// an FLS "Absent"/"Unknown" used to keep known-clean images (the VirusKov cloud
 	// already answered Clean for them) in the dump queue on every event.
 	const bool isProcImageSelfTrusted = isProcFlsClean || isProcViruskovClean;
-	const bool isProcUntrusted = (procCached != 0 && !isProcImageSelfTrusted);
-	const bool shouldDumpUntrusted = isProcUntrusted || modRes.hasEvaluatedUnknownDll;
+	const bool cloudAnswered = !procDetail.sFls.empty() || !procDetail.sViruskov.empty();
+	// Cloud-wait: do not dump until a cloud verdict has arrived, and never dump a
+	// process that either cloud engine already cleared just because of an unknown DLL.
+	const bool isProcUntrusted = (procCached != 0 && cloudAnswered && !isProcImageSelfTrusted);
+	const bool shouldDumpUntrusted = isProcUntrusted || (!isProcImageSelfTrusted && cloudAnswered && modRes.hasEvaluatedUnknownDll);
 	if (!isProcessTrusted && DriverPortHips::s_dumpUntrusted.load(std::memory_order_relaxed) &&
 		DriverPortHips::s_dumpUntrustedHeuristic.load(std::memory_order_relaxed) && shouldDumpUntrusted)
 	{
