@@ -410,6 +410,7 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
     let mut batch: Vec<(String, String)> = Vec::with_capacity(5000);
     let mut total = 0usize;
     let mut skipped = 0usize;
+    let mut logged_err = false;
     let mut flush_ok = true;
     let flush = |batch: &mut Vec<(String, String)>| -> rusqlite::Result<()> {
         if batch.is_empty() {
@@ -446,7 +447,24 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
                     }
                 }
             }
-            Err(_) => {
+            Err(e) => {
+                if !logged_err {
+                    eprintln!("[url_intel] strict parse error (falling back to JSON value): {e}");
+                    logged_err = true;
+                }
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    if let Some(u) = v.get("url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                        batch.push((u.to_string(), trimmed.to_string()));
+                        total += 1;
+                        if batch.len() >= 5000 {
+                            if let Err(e2) = flush(&mut batch) {
+                                eprintln!("[url_intel] migrate flush error: {e2}");
+                                flush_ok = false;
+                            }
+                        }
+                        continue;
+                    }
+                }
                 skipped += 1;
             }
         }
