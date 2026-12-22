@@ -1093,11 +1093,12 @@ impl Dataset {
                     self.migrate_cache_jsonl(&conn);
                 }
                 crate::kv_db::prewarm_sqlite_file(&self.cache_db_file());
-                if let Ok(cnt) = conn.query_row("SELECT COUNT(*) FROM files", [], |r| r.get::<_, i64>(0)) {
-                    let guess = (cnt.max(0) as usize).min(50_000_000);
-                    cache.reserve(guess);
-                    fresh.reserve(guess);
-                }
+                let est = std::fs::metadata(self.cache_db_file())
+                    .map(|m| (m.len() / 180) as usize)
+                    .unwrap_or(0)
+                    .min(5_000_000);
+                cache.reserve(est);
+                fresh.reserve(est);
                 if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
                     if let Ok(mut rows) = st.query([]) {
                         while let Ok(Some(r)) = rows.next() {

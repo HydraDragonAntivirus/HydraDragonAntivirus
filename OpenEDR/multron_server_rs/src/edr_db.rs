@@ -296,6 +296,8 @@ fn query_rows<T: DeserializeOwned>(
 impl EdrDb {
     /// Opens (creating when missing) the database for reading and writing.
     pub fn open(path: &Path) -> Res<Self> {
+        let t_open = std::time::Instant::now();
+        eprintln!("[EDR] opening {}...", path.display());
         let conn = Connection::open(path)?;
         tune(&conn, WRITE_CACHE_KIB)?;
         ensure_wal_mode(&conn)?;
@@ -306,21 +308,6 @@ impl EdrDb {
             "journal_size_limit",
             crate::insight_db::WAL_SIZE_LIMIT,
         )?;
-        // WAL checkpoint is maintenance, not startup: do it on a background thread
-        // (used to block ScanServer::new for up to 5 s on a large WAL).
-        {
-            let bg_path = path.to_path_buf();
-            let _ = std::thread::Builder::new()
-                .name("edr-db-wal".into())
-                .spawn(move || {
-                    if let Ok(c) = Connection::open(&bg_path) {
-                        let _ = crate::insight_db::truncate_wal(
-                            &c,
-                            Duration::from_millis(500),
-                        );
-                    }
-                });
-        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS behaviors (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -463,11 +450,24 @@ impl EdrDb {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         tune(&read, READ_CACHE_KIB)?;
+        eprintln!(
+            "[EDR] {} ready in {:.2}s",
+            path.display(),
+            t_open.elapsed().as_secs_f64()
+        );
         Ok(Self {
             path: path.to_path_buf(),
             write: Mutex::new(conn),
             read: Mutex::new(read),
         })
+    }
+
+    /// Best-effort non-blocking PASSIVE WAL checkpoint (never stalls readers/writers).
+    pub fn checkpoint_passive(&self) {
+        if let Ok(c) = Connection::open(&self.path) {
+            let _ = c.busy_timeout(Duration::from_millis(500));
+            let _ = c.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
     }
 
     /// Opens an independent read-only WAL connection so bulk streaming exports never block live queries.

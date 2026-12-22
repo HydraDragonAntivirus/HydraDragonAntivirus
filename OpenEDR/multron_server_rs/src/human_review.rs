@@ -393,9 +393,13 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
 
 impl HumanReviewStore {
     pub fn new(path: &Path) -> Self {
-        let mut map = HashMap::new();
-        let mut removed = std::collections::HashSet::new();
         let db_path = path.with_extension("db");
+        let est = std::fs::metadata(&db_path)
+            .map(|m| (m.len() / 450) as usize)
+            .unwrap_or(0)
+            .min(3_000_000);
+        let mut map = HashMap::with_capacity(est);
+        let mut removed = std::collections::HashSet::new();
         let db = match open_review_db(&db_path) {
             Ok(conn) => {
                 if !crate::config::is_archive() && !crate::config::is_standby() {

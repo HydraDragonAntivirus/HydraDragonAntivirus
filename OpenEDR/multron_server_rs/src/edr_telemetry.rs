@@ -341,6 +341,60 @@ impl EdrTelemetryStore {
                     let Some(s) = weak.upgrade() else { return };
                     let Some(ref db) = s.db else { return };
                     let t = Instant::now();
+                    fn merge_recent<T>(
+                        target: &mut VecDeque<T>,
+                        fetched: Vec<T>,
+                        max_len: usize,
+                        id_of: impl Fn(&T) -> u64,
+                        next_id: &mut u64,
+                    ) {
+                        let mut seen = std::collections::HashSet::with_capacity(
+                            target.len() + fetched.len(),
+                        );
+                        let mut merged = Vec::with_capacity(target.len() + fetched.len());
+                        for item in target.drain(..).chain(fetched.into_iter()) {
+                            let id = id_of(&item);
+                            if seen.insert(id) {
+                                merged.push(item);
+                            }
+                        }
+                        merged.sort_unstable_by(|a, b| id_of(b).cmp(&id_of(a)));
+                        merged.truncate(max_len);
+                        if let Some(first) = merged.first() {
+                            *next_id = (*next_id).max(id_of(first));
+                        }
+                        *target = merged.into();
+                    }
+                    if let Ok(rows) = db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        let mut next_id = g.next_id;
+                        merge_recent(&mut g.behaviors, rows, MAX_STORED_BEHAVIORS, |b| b.id, &mut next_id);
+                        g.next_id = next_id;
+                    }
+                    if let Ok(rows) = db.flows(MAX_STORED_FLOWS, None) {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        let mut next_id = g.next_id;
+                        merge_recent(&mut g.flows, rows, MAX_STORED_FLOWS, |f| f.id, &mut next_id);
+                        g.next_id = next_id;
+                    }
+                    if let Ok(rows) = db.threats(MAX_STORED_THREATS) {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        let mut next_id = g.next_id;
+                        merge_recent(&mut g.threats, rows, MAX_STORED_THREATS, |x| x.id, &mut next_id);
+                        g.next_id = next_id;
+                    }
+                    if let Ok(rows) = db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        let mut next_id = g.next_id;
+                        merge_recent(&mut g.events, rows, MAX_STORED_EVENTS, |ev| ev.id, &mut next_id);
+                        g.next_id = next_id;
+                    }
+                    if let Ok(rows) = db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
+                        let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
+                        let mut next_id = g.next_id;
+                        merge_recent(&mut g.system_reports, rows, MAX_STORED_SYSTEM_REPORTS, |r| r.id, &mut next_id);
+                        g.next_id = next_id;
+                    }
                     if let Ok(stats) = db.stats() {
                         let mut g = s.inner.write().unwrap_or_else(|e| e.into_inner());
                         g.stats.total_behaviors =
@@ -372,8 +426,9 @@ impl EdrTelemetryStore {
                         }
                         kc.refreshed_at = Some(Instant::now());
                     }
+                    db.checkpoint_passive();
                     eprintln!(
-                        "[EDR] telemetry totals warmed in {:.1} s",
+                        "[EDR] telemetry warm-up finished in {:.2}s",
                         t.elapsed().as_secs_f64()
                     );
                 });
@@ -399,25 +454,27 @@ impl EdrTelemetryStore {
                 Err(e) => eprintln!("[EDR] could not count the telemetry history: {e}"),
             }
         }
-        match db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
-            Ok(rows) => inner.behaviors = rows.into(),
-            Err(e) => eprintln!("[EDR] could not read stored behaviors: {e}"),
-        }
-        match db.flows(MAX_STORED_FLOWS, None) {
-            Ok(rows) => inner.flows = rows.into(),
-            Err(e) => eprintln!("[EDR] could not read stored flows: {e}"),
-        }
-        match db.threats(MAX_STORED_THREATS) {
-            Ok(rows) => inner.threats = rows.into(),
-            Err(e) => eprintln!("[EDR] could not read stored threats: {e}"),
-        }
-        match db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
-            Ok(rows) => inner.events = rows.into(),
-            Err(e) => eprintln!("[EDR] could not read stored EDR events: {e}"),
-        }
-        match db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
-            Ok(rows) => inner.system_reports = rows.into(),
-            Err(e) => eprintln!("[EDR] could not read stored system reports: {e}"),
+        if !defer_stats {
+            match db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
+                Ok(rows) => inner.behaviors = rows.into(),
+                Err(e) => eprintln!("[EDR] could not read stored behaviors: {e}"),
+            }
+            match db.flows(MAX_STORED_FLOWS, None) {
+                Ok(rows) => inner.flows = rows.into(),
+                Err(e) => eprintln!("[EDR] could not read stored flows: {e}"),
+            }
+            match db.threats(MAX_STORED_THREATS) {
+                Ok(rows) => inner.threats = rows.into(),
+                Err(e) => eprintln!("[EDR] could not read stored threats: {e}"),
+            }
+            match db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
+                Ok(rows) => inner.events = rows.into(),
+                Err(e) => eprintln!("[EDR] could not read stored EDR events: {e}"),
+            }
+            match db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
+                Ok(rows) => inner.system_reports = rows.into(),
+                Err(e) => eprintln!("[EDR] could not read stored system reports: {e}"),
+            }
         }
         // A record that fails to reach the database takes its id from this counter;
         // keep it past the stored ones.

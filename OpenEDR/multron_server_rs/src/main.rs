@@ -241,11 +241,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
-    if !standby && !args.archive {
-        if let Some(d) = crate::dataset::Dataset::load() {
-            let _ = engine.dataset.set(d);
-        }
-    }
     let standby_archived = if standby && !args.archive {
         archived::start_standby()
     } else {
@@ -273,6 +268,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         preloaded_cache.len(),
         t_cache.elapsed().as_secs_f64()
     );
+    if !standby && !args.archive {
+        if let Some(d) = crate::dataset::Dataset::load() {
+            let _ = engine.dataset.set(d);
+        }
+    }
 
     // Standby: wait for the engine and all read-only preloads (calling the running server
     // every few seconds and following what it writes), then ask it to hand over and take

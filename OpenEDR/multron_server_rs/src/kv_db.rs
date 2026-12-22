@@ -48,15 +48,9 @@ pub fn prewarm_sqlite_file(db_path: &Path) {
         if !(MIN_PREWARM_BYTES..=MAX_PREWARM_BYTES).contains(&len) {
             return;
         }
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
-            opts.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
-        }
-        let Ok(mut f) = opts.open(path) else {
+        // Use standard cached read (not FILE_FLAG_SEQUENTIAL_SCAN) so Windows
+        // keeps the pages resident in the OS cache for the following SQLite scan.
+        let Ok(mut f) = std::fs::File::open(path) else {
             return;
         };
         loop {
