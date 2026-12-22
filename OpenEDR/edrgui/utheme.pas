@@ -60,6 +60,8 @@ type
 
   TSetWindowTheme = function(hwnd: HWND; pszSubAppName: PWideChar;
     pszSubIdList: PWideChar): HRESULT; stdcall;
+  TSetPreferredAppMode = function(appMode: Integer): Integer; stdcall;
+  TAllowDarkModeForWindow = function(hwnd: HWND; allow: BOOL): BOOL; stdcall;
 
   TLogoHelper = class
     class procedure PaintLogo(Sender: TObject);
@@ -100,6 +102,7 @@ type
     FTimer: TTimer;
     FButtons: TList;
     FListViews: TList;
+    FThemedCtls: TList;
     FDarkApplied: Boolean;
     procedure OnTick(Sender: TObject);
   public
@@ -107,6 +110,7 @@ type
     destructor Destroy; override;
     procedure RegisterButton(ABtn: TButton);
     procedure RegisterListView(ALV: TListView);
+    procedure RegisterThemedCtl(ACtl: TWinControl);
   end;
 
 function VkBg: TColor; inline; begin Result := RGBToColor(7, 10, 16); end;
@@ -142,11 +146,19 @@ procedure ApplyWinTheme(AHwnd: HWND; const AName: PWideChar);
 var
   Lib: HMODULE;
   Fn: TSetWindowTheme;
+  FnMode: TSetPreferredAppMode;
+  FnAllow: TAllowDarkModeForWindow;
 begin
   if AHwnd = 0 then Exit;
   Lib := LoadLibrary('uxtheme.dll');
   if Lib <> 0 then
   try
+    Pointer(FnMode) := GetProcAddress(Lib, MakeIntResourceA(135));
+    if Assigned(FnMode) then
+      FnMode(1); // AllowDark
+    Pointer(FnAllow) := GetProcAddress(Lib, MakeIntResourceA(133));
+    if Assigned(FnAllow) then
+      FnAllow(AHwnd, True);
     Pointer(Fn) := GetProcAddress(Lib, 'SetWindowTheme');
     if Assigned(Fn) then
       Fn(AHwnd, AName, nil);
@@ -512,6 +524,7 @@ begin
   FForm := TCustomForm(AOwner);
   FButtons := TList.Create;
   FListViews := TList.Create;
+  FThemedCtls := TList.Create;
   FTimer := TTimer.Create(Self);
   FTimer.Interval := 120;
   FTimer.OnTimer := @OnTick;
@@ -522,6 +535,7 @@ destructor TVkFormSkin.Destroy;
 begin
   FButtons.Free;
   FListViews.Free;
+  FThemedCtls.Free;
   inherited Destroy;
 end;
 
@@ -535,15 +549,27 @@ begin
   FListViews.Add(ALV);
 end;
 
+procedure TVkFormSkin.RegisterThemedCtl(ACtl: TWinControl);
+begin
+  FThemedCtls.Add(ACtl);
+end;
+
 procedure TVkFormSkin.OnTick(Sender: TObject);
 var
   i: Integer;
+  C: TWinControl;
 begin
   if (not FDarkApplied) and (FForm <> nil) and FForm.HandleAllocated then
   begin
     EnableDarkTitleBar(FForm);
     for i := 0 to FListViews.Count - 1 do
       StyleListViewNative(TListView(FListViews[i]));
+    for i := 0 to FThemedCtls.Count - 1 do
+    begin
+      C := TWinControl(FThemedCtls[i]);
+      if (C <> nil) and C.HandleAllocated then
+        ApplyWinTheme(C.Handle, '');
+    end;
     FDarkApplied := True;
   end;
   for i := 0 to FButtons.Count - 1 do
@@ -655,6 +681,10 @@ begin
       TRadioButton(C).Font.Color := VkText;
       TRadioButton(C).Font.Name := 'Segoe UI';
       TRadioButton(C).ParentFont := False;
+      if ASkin <> nil then
+        ASkin.RegisterThemedCtl(TWinControl(C));
+      if TRadioButton(C).HandleAllocated then
+        ApplyWinTheme(TRadioButton(C).Handle, '');
     end
     else if C is TCheckBox then
     begin
@@ -663,6 +693,10 @@ begin
       TCheckBox(C).Font.Color := VkText;
       TCheckBox(C).Font.Name := 'Segoe UI';
       TCheckBox(C).ParentFont := False;
+      if ASkin <> nil then
+        ASkin.RegisterThemedCtl(TWinControl(C));
+      if TCheckBox(C).HandleAllocated then
+        ApplyWinTheme(TCheckBox(C).Handle, '');
     end;
 
     if (C is TWinControl) and not (C is TPanel) then

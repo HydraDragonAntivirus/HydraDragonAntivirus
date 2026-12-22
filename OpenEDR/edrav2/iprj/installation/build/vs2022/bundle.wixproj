@@ -17,7 +17,7 @@
   <PropertyGroup>
     <OutputPath>$(CmdRootDir)\out\install\$(CmdOutDirName)\</OutputPath>
     <IntermediateOutputPath>$(CmdRootDir)\out\temp\$(CmdOutDirName)\$(OutputName)\</IntermediateOutputPath>
-    <DefineConstants>MsiPath=$(CmdRootDir)\out\install\$(CmdOutDirName)\installation.msi</DefineConstants>
+    <DefineConstants>MsiPath=$(CmdRootDir)\out\install\$(CmdOutDirName)\installation.msi;VcRedistPath=$(ProjectDir)..\..\..\..\..\edrgui\VC_redist.x64.exe</DefineConstants>
     <IncludeSearchPaths>..\..\src</IncludeSearchPaths>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">

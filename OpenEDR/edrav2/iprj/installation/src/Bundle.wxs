@@ -14,7 +14,29 @@
 			<bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" LicenseUrl="" />
 		</BootstrapperApplication>
 
+		<util:RegistrySearch Id="SearchVcRedistX64"
+		                     Variable="VcRedistX64Installed"
+		                     Root="HKLM"
+		                     Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+		                     Value="Installed"
+		                     Result="value"
+		                     Bitness="always64" />
+
 		<Chain>
+			<!-- Microsoft Visual C++ Redistributable (x64) prerequisite -->
+			<ExePackage Id="VcRedistX64"
+			            DisplayName="Microsoft Visual C++ 2015-2022 Redistributable (x64)"
+			            SourceFile="$(var.VcRedistPath)"
+			            InstallArguments="/install /quiet /norestart"
+			            RepairArguments="/repair /quiet /norestart"
+			            DetectCondition="VcRedistX64Installed = 1"
+			            Permanent="yes"
+			            Vital="yes"
+			            Compressed="yes">
+				<ExitCode Value="3010" Behavior="scheduleReboot" />
+				<ExitCode Value="1638" Behavior="success" />
+			</ExePackage>
+
 			<!-- Main OpenEDR MSI package -->
 			<MsiPackage Id="EdrAgentMsi" SourceFile="$(var.MsiPath)" Vital="yes" />
 		</Chain>

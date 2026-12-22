@@ -877,6 +877,8 @@ end;
 procedure TScanForm.ChkEnableCloudChange(Sender: TObject);
 begin
   ChkCloudFirst.Enabled := ChkEnableCloud.Checked;
+  if not ChkEnableCloud.Checked then
+    ChkCloudFirst.Checked := False;
 end;
 
 procedure TScanForm.CancelBtnClick(Sender: TObject);

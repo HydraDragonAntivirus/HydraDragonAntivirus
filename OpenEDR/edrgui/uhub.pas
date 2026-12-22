@@ -1096,11 +1096,29 @@ end;
 procedure THubForm.SetStatus(const AService, AProtection, AMitm, ACloud: string);
 var
   SLow, PLow, MLow, CLow: string;
+  SvcOffline: Boolean;
+  EffProt, EffMitm, EffCloud: string;
 begin
+  SLow := LowerCase(AService);
+  SvcOffline := (Pos('stop', SLow) > 0) or (Pos('off', SLow) > 0) or (Pos('not ', SLow) > 0);
+
+  if SvcOffline then
+  begin
+    EffProt := 'Offline';
+    EffMitm := 'Offline';
+    EffCloud := 'Offline';
+  end
+  else
+  begin
+    EffProt := AProtection;
+    EffMitm := AMitm;
+    EffCloud := ACloud;
+  end;
+
   FServiceText := AService;
-  FProtText := AProtection;
-  FMitmText := AMitm;
-  FCloudText := ACloud;
+  FProtText := EffProt;
+  FMitmText := EffMitm;
+  FCloudText := EffCloud;
 
   if FServiceCard <> nil then
   begin
@@ -1110,39 +1128,38 @@ begin
   end;
   if FProtCard <> nil then
   begin
-    FProtCard.Value := AProtection;
-    FProtCard.DotColor := StatusColor(AProtection, True);
-    FProtCard.PillText := PillForStatus(AProtection);
+    FProtCard.Value := EffProt;
+    FProtCard.DotColor := StatusColor(EffProt, True);
+    FProtCard.PillText := PillForStatus(EffProt);
   end;
   if FMitmCard <> nil then
   begin
-    FMitmCard.Value := AMitm;
-    FMitmCard.DotColor := StatusColor(AMitm, False);
-    FMitmCard.PillText := PillForStatus(AMitm);
+    FMitmCard.Value := EffMitm;
+    FMitmCard.DotColor := StatusColor(EffMitm, False);
+    FMitmCard.PillText := PillForStatus(EffMitm);
   end;
   if FCloudCard <> nil then
   begin
-    FCloudCard.Value := ACloud;
-    FCloudCard.DotColor := StatusColor(ACloud, True);
-    FCloudCard.PillText := PillForStatus(ACloud);
+    FCloudCard.Value := EffCloud;
+    FCloudCard.DotColor := StatusColor(EffCloud, True);
+    FCloudCard.PillText := PillForStatus(EffCloud);
   end;
 
-  SLow := LowerCase(AService);
-  PLow := LowerCase(AProtection);
-  MLow := LowerCase(AMitm);
-  CLow := LowerCase(ACloud);
+  PLow := LowerCase(EffProt);
+  MLow := LowerCase(EffMitm);
+  CLow := LowerCase(EffCloud);
 
   if FBtnPause <> nil then
-    FBtnPause.ToggledOn := Pos('pause', PLow) = 0;
+    FBtnPause.ToggledOn := (not SvcOffline) and (Pos('pause', PLow) = 0);
   if FBtnMitm <> nil then
-    FBtnMitm.ToggledOn := Pos('enable', MLow) > 0;
+    FBtnMitm.ToggledOn := (not SvcOffline) and (Pos('enable', MLow) > 0);
   if FBtnCloud <> nil then
-    FBtnCloud.ToggledOn := Pos('enable', CLow) > 0;
+    FBtnCloud.ToggledOn := (not SvcOffline) and (Pos('enable', CLow) > 0);
 
-  if Pos('pause', PLow) > 0 then
-    FHeroState := 2
-  else if (Pos('stop', SLow) > 0) or (Pos('off', SLow) > 0) or (Pos('not ', SLow) > 0) then
+  if SvcOffline then
     FHeroState := 3
+  else if Pos('pause', PLow) > 0 then
+    FHeroState := 2
   else if (Pos('run', SLow) > 0) or (Pos('active', PLow) > 0) then
     FHeroState := 1
   else
