@@ -222,7 +222,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let standby = handoff_from.is_some();
-    engine.start_kept_scan(!standby);
     if !standby {
         uptime::start();
     }
@@ -285,18 +284,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if !args.archive {
             eprintln!(
-                "[handoff] engine ready after {} s; waiting for kept index, datasets, archived, string whitelist and firewall rules before hand-over",
+                "[handoff] engine ready after {} s; loading firewall rules, hips model and yara classes before hand-over",
                 waited.elapsed().as_secs()
             );
-            let eng = Arc::clone(&engine);
             if let Err(e) = tokio::task::spawn_blocking(move || {
-                let t = std::time::Instant::now();
-                eprintln!("[startup] ensure_kept_index...");
-                eng.ensure_kept_index();
-                eprintln!("[startup] ensure_kept_index done in {:.2}s", t.elapsed().as_secs_f64());
-                let t = std::time::Instant::now();
-                string_wl::preload_readonly();
-                eprintln!("[startup] string_wl preload in {:.2}s", t.elapsed().as_secs_f64());
                 let t = std::time::Instant::now();
                 firewall_rules::preload();
                 eprintln!("[startup] firewall_rules preload in {:.2}s", t.elapsed().as_secs_f64());
@@ -383,29 +374,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         yara_classes::apply();
     }
     if !standby && !args.archive {
-        // Upkeep (dedupe/relabel kept files, review queue sync, legacy sort) is
-        // housekeeping over the kept-files folder: it does not gate scanning or the
-        // dashboard, and on a large folder it delayed startup by many seconds. Run
-        // it on its own thread after the engine is ready, next to the firewall
-        // rule preload, instead of blocking the listener start.
-        let upkeep_started = std::time::Instant::now();
-        let upkeep_engine = Arc::clone(&engine);
-        let upkeep_ti = Arc::clone(&threat_intel);
-        let _ = std::thread::Builder::new()
-            .name("startup-upkeep".into())
-            .spawn(move || {
-                while !upkeep_engine.ready() {
-                    if upkeep_engine.load_failed() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                startup_upkeep(&upkeep_engine, &upkeep_ti);
-                eprintln!(
-                    "[upkeep] startup upkeep finished in {} ms",
-                    upkeep_started.elapsed().as_millis()
-                );
-            });
         let _ = std::thread::Builder::new()
             .name("firewall-rules-load".into())
             .spawn(|| {
@@ -438,6 +406,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let bg_ti = Arc::clone(&threat_intel);
         let bg_srv = Arc::clone(&scan_server);
         let bg_archive = args.archive;
+        let mut bg_follow = takeover_follow.take();
+        let bg_standby = standby;
         let _ = std::thread::Builder::new()
             .name("startup-bg-io".into())
             .spawn(move || {
@@ -456,6 +426,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 crate::scan_server::warm_public_stats(&bg_srv);
                 bg_srv.edr_telemetry.run_warmup();
                 if !bg_archive {
+                    bg_eng.run_kept_scan(!bg_standby);
+                    bg_eng.ensure_kept_index();
                     if let Some(ds) = crate::dataset::Dataset::from_config() {
                         let ds = Arc::new(ds);
                         let _ = bg_eng.dataset.set(Arc::clone(&ds));
@@ -464,6 +436,27 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     archived::run_now();
                 }
                 bg_ti.run_similarity_warmups();
+                if !bg_archive {
+                    let t_up = std::time::Instant::now();
+                    if bg_standby {
+                        let sigs_changed =
+                            bg_follow.as_mut().is_some_and(|f| f.finish_heavy(&bg_ti));
+                        bg_eng.after_takeover();
+                        if sigs_changed {
+                            bg_eng.analyst.reload();
+                        }
+                    }
+                    startup_upkeep(&bg_eng, &bg_ti);
+                    eprintln!(
+                        "[upkeep] {} upkeep finished in {} ms",
+                        if bg_standby {
+                            "post-takeover"
+                        } else {
+                            "startup"
+                        },
+                        t_up.elapsed().as_millis()
+                    );
+                }
                 eprintln!(
                     "[startup-io] all background warm-ups finished in {:.1}s",
                     t_all.elapsed().as_secs_f64()
@@ -532,26 +525,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-        }
-        if !args.archive {
-            let started = std::time::Instant::now();
-            let ti = Arc::clone(&threat_intel);
-            let eng = Arc::clone(&engine);
-            let mut follow = takeover_follow;
-            let _ = std::thread::Builder::new()
-                .name("handoff-upkeep".into())
-                .spawn(move || {
-                    let sigs_changed = follow.as_mut().is_some_and(|f| f.finish_heavy(&ti));
-                    eng.after_takeover();
-                    if sigs_changed {
-                        eng.analyst.reload();
-                    }
-                    startup_upkeep(&eng, &ti);
-                    eprintln!(
-                        "[handoff] post-takeover upkeep finished in {} ms",
-                        started.elapsed().as_millis()
-                    );
-                });
         }
     }
 

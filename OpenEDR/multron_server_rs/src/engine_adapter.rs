@@ -325,37 +325,41 @@ impl EngineAdapter {
         }
     }
 
-    /// Counts kept files (and optionally deletes leftover temp uploads) in the
-    /// background so startup never blocks silently before `engine.start_loading()`.
-    pub fn start_kept_scan(self: &Arc<Self>, remove_leftovers: bool) {
+    /// Counts kept files (and optionally deletes leftover temp uploads) synchronously.
+    pub fn run_kept_scan(&self, remove_leftovers: bool) {
         let Some(dir) = self.work_dir.clone() else {
             return;
         };
+        let t = Instant::now();
+        let kept = remove_leftover_uploads(&dir, remove_leftovers);
+        if kept.0 > 0 {
+            self.kept_bytes.fetch_add(kept.0, Ordering::Relaxed);
+        }
+        if kept.1 > 0 {
+            self.kept_files.fetch_add(kept.1, Ordering::Relaxed);
+        }
+        if kept.2 > 0 {
+            self.kept_clean_bytes.fetch_add(kept.2, Ordering::Relaxed);
+        }
+        eprintln!(
+            "[startup] kept files counted: {} files ({:.1} MB, clean {:.1} MB) in {:.2}s",
+            kept.1,
+            kept.0 as f64 / (1024.0 * 1024.0),
+            kept.2 as f64 / (1024.0 * 1024.0),
+            t.elapsed().as_secs_f64()
+        );
+    }
+
+    /// Counts kept files (and optionally deletes leftover temp uploads) in the
+    /// background so startup never blocks silently before `engine.start_loading()`.
+    pub fn start_kept_scan(self: &Arc<Self>, remove_leftovers: bool) {
+        if self.work_dir.is_none() {
+            return;
+        }
         let adapter = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("kept-scan".into())
-            .spawn(move || {
-                let t = Instant::now();
-                let kept = remove_leftover_uploads(&dir, remove_leftovers);
-                if kept.0 > 0 {
-                    adapter.kept_bytes.fetch_add(kept.0, Ordering::Relaxed);
-                }
-                if kept.1 > 0 {
-                    adapter.kept_files.fetch_add(kept.1, Ordering::Relaxed);
-                }
-                if kept.2 > 0 {
-                    adapter
-                        .kept_clean_bytes
-                        .fetch_add(kept.2, Ordering::Relaxed);
-                }
-                eprintln!(
-                    "[startup] kept files counted: {} files ({:.1} MB, clean {:.1} MB) in {:.2}s",
-                    kept.1,
-                    kept.0 as f64 / (1024.0 * 1024.0),
-                    kept.2 as f64 / (1024.0 * 1024.0),
-                    t.elapsed().as_secs_f64()
-                );
-            });
+            .spawn(move || adapter.run_kept_scan(remove_leftovers));
     }
 
     /// Seamless update, after takeover: finishes the deferred ML dataset writes and
@@ -563,14 +567,20 @@ impl EngineAdapter {
         if self.kept_index.read().unwrap().is_some() {
             return;
         }
+        let t = Instant::now();
         let mut m = std::collections::HashMap::new();
         for k in self.list_kept() {
             m.entry(k.sha256).or_insert(k.path);
         }
+        let count = m.len();
         let mut g = self.kept_index.write().unwrap();
         if g.is_none() {
             *g = Some(m);
         }
+        eprintln!(
+            "[startup] kept_index built ({count} files) in {:.2}s",
+            t.elapsed().as_secs_f64()
+        );
     }
 
     /// Fast non-blocking lookup: checks `kept_index` only if already warm,
