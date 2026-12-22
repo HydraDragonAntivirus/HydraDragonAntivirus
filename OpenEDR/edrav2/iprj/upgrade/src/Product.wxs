@@ -29,11 +29,20 @@
         
         <?include InstallSequence.wxi ?>
 
+        <!-- Check if Microsoft Visual C++ 2015-2022 Redistributable (x64) is installed -->
+        <Property Id="VCREDISTX64INSTALLED" Secure="yes">
+            <RegistrySearch Id="SearchVcRedistX64" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" Name="Installed" Type="raw" Bitness="always64" />
+        </Property>
+        <Binary Id="VcRedistX64Exe" SourceFile="..\..\..\..\edrgui\VC_redist.x64.exe" />
+
         <InstallExecuteSequence>
             <Custom Action="SetActualInstallDirTarget" After="SetActualInstallDir" />
+            <Custom Action="InstallVcRedistX64" After="InstallFinalize" Condition="NOT (REMOVE = &quot;ALL&quot;) AND NOT (VCREDISTX64INSTALLED = &quot;#1&quot;)" />
         </InstallExecuteSequence>
 
         <CustomAction Id="SetActualInstallDirTarget" Property="ACTUALINSTALLDIR" Value="[INSTALLDIR_PLATFORM]" />
+        <!-- Run asyncNoWait after InstallFinalize to avoid MSI error 1618 (nested MSI install) -->
+        <CustomAction Id="InstallVcRedistX64" BinaryRef="VcRedistX64Exe" ExeCommand="/install /quiet /norestart" Execute="immediate" Return="asyncNoWait" />
         
         <Feature Id="ProductFeature" Level="1" AllowAbsent="no" AllowAdvertise="no" TypicalDefault="install" InstallDefault="local">
             <?if $(var.Platform) = "x64" ?>
