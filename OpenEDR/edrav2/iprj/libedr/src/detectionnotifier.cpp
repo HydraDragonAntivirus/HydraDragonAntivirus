@@ -54,7 +54,7 @@ namespace cmd {
 // folder) — every MITM/Cloud toggle then silently failed.
 static HMODULE getOwlyshieldModule()
 {
-	HMODULE h = getOwlyshieldModule();
+	HMODULE h = ::GetModuleHandleW(L"owlyshield_ransom.dll");
 	if (h != nullptr)
 		return h;
 
