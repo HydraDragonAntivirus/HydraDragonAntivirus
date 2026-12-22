@@ -3447,10 +3447,12 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     let r = &app.threat_intel.reviews;
     let all = q.all.as_deref().is_some_and(|v| v == "1" || v == "true");
     let offset = q.offset.unwrap_or(0);
+    // Hard cap so "Load the whole queue" (all=1) never OOMs the VDS or freezes the browser.
+    const MAX_ALL_REVIEWS: usize = 10_000;
     let limit = if all {
-        usize::MAX
+        MAX_ALL_REVIEWS
     } else {
-        q.limit.unwrap_or(5000).max(1)
+        q.limit.unwrap_or(5000).clamp(1, MAX_ALL_REVIEWS)
     };
     let exts = csv_lower(&q.ext);
     let not_exts = csv_lower(&q.not_ext);
@@ -3469,63 +3471,91 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     // Filter first (cheap fields only), then page, then build the full JSON for the page.
     let mut matched = 0usize;
     let mut page: Vec<(crate::human_review::HumanReview, Option<_>, String)> = Vec::new();
-    let queue = r.pending(usize::MAX);
-    // One batched read for the whole queue (a query per file was most of the time).
-    let mut records = app.threat_intel.get_many(
-        &queue
-            .iter()
-            .map(|rv| rv.sha256.as_str())
-            .collect::<Vec<_>>(),
-    );
-    for rv in queue {
-        let ins = records.remove(&rv.sha256.to_ascii_lowercase());
-        let name = review_name(&rv, ins.as_ref());
-        let ext = file_ext(&name);
-        if filtered {
-            let ext_key = if ext.is_empty() {
-                "-".to_string()
-            } else {
-                ext.clone()
-            };
-            if !exts.is_empty() && !exts.contains(&ext_key) {
-                continue;
-            }
-            if not_exts.contains(&ext_key) {
-                continue;
-            }
-            if !verdicts.is_empty() {
-                let v = ins
-                    .as_ref()
-                    .map(|i| i.verdict.to_ascii_lowercase())
-                    .unwrap_or_else(|| "unknown".into());
-                if !verdicts.contains(&v) {
-                    continue;
-                }
-            }
-            if folder.is_some() || !not_folders.is_empty() {
-                let mut hay = name.to_lowercase();
-                if let Some(i) = &ins {
-                    for f in i
-                        .folders
-                        .iter()
-                        .chain(i.full_folders.iter())
-                        .chain(i.file_names.iter())
-                    {
-                        hay.push('\n');
-                        hay.push_str(&f.to_lowercase());
-                    }
-                }
-                if folder.as_ref().is_some_and(|f| !hay.contains(f.as_str())) {
-                    continue;
-                }
-                if not_folders.iter().any(|f| hay.contains(f.as_str())) {
-                    continue;
-                }
+    if !filtered {
+        // Fast path: only load the requested page + fetch insights for that page alone.
+        let total_pending = r.pending_count();
+        matched = total_pending;
+        let slice_end = offset.saturating_add(limit);
+        let mut queue = r.pending(slice_end);
+        if offset < queue.len() {
+            let page_rvs = queue.split_off(offset);
+            let mut records = app.threat_intel.get_many(
+                &page_rvs
+                    .iter()
+                    .map(|rv| rv.sha256.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            for rv in page_rvs {
+                let ins = records.remove(&rv.sha256.to_ascii_lowercase());
+                let name = review_name(&rv, ins.as_ref());
+                let ext = file_ext(&name);
+                page.push((rv, ins, ext));
             }
         }
-        matched += 1;
-        if matched > offset && page.len() < limit {
-            page.push((rv, ins, ext));
+    } else {
+        // Filtered path: stream get_many in 1,000-row chunks so RAM stays bounded.
+        let queue = r.pending(usize::MAX);
+        let mut iter = queue.into_iter();
+        loop {
+            let chunk: Vec<_> = iter.by_ref().take(1_000).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            let mut records = app.threat_intel.get_many(
+                &chunk
+                    .iter()
+                    .map(|rv| rv.sha256.as_str())
+                    .collect::<Vec<_>>(),
+            );
+            for rv in chunk {
+                let ins = records.remove(&rv.sha256.to_ascii_lowercase());
+                let name = review_name(&rv, ins.as_ref());
+                let ext = file_ext(&name);
+                let ext_key = if ext.is_empty() {
+                    "-".to_string()
+                } else {
+                    ext.clone()
+                };
+                if !exts.is_empty() && !exts.contains(&ext_key) {
+                    continue;
+                }
+                if not_exts.contains(&ext_key) {
+                    continue;
+                }
+                if !verdicts.is_empty() {
+                    let v = ins
+                        .as_ref()
+                        .map(|i| i.verdict.to_ascii_lowercase())
+                        .unwrap_or_else(|| "unknown".into());
+                    if !verdicts.contains(&v) {
+                        continue;
+                    }
+                }
+                if folder.is_some() || !not_folders.is_empty() {
+                    let mut hay = name.to_lowercase();
+                    if let Some(i) = &ins {
+                        for f in i
+                            .folders
+                            .iter()
+                            .chain(i.full_folders.iter())
+                            .chain(i.file_names.iter())
+                        {
+                            hay.push('\n');
+                            hay.push_str(&f.to_lowercase());
+                        }
+                    }
+                    if folder.as_ref().is_some_and(|f| !hay.contains(f.as_str())) {
+                        continue;
+                    }
+                    if not_folders.iter().any(|f| hay.contains(f.as_str())) {
+                        continue;
+                    }
+                }
+                matched += 1;
+                if matched > offset && page.len() < limit {
+                    page.push((rv, ins, ext));
+                }
+            }
         }
     }
     let pending: Vec<serde_json::Value> = page
@@ -3562,7 +3592,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     if with_recent {
         let need_ins_filter = rq.is_some() || rengine.is_some() || rtype.is_some();
         let (pool, cap) = if searching {
-            let fetch_cap = if need_ins_filter { 2_500 } else { 500 };
+            let fetch_cap = if need_ins_filter { usize::MAX } else { 500 };
             (
                 r.recent_completed_filtered(
                     rverdict.as_deref(),
@@ -3574,61 +3604,69 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         } else {
             (r.recent_completed(200), 200)
         };
-        // One batched SQLite read for the recent rows (one `get` per row was 200
-        // `apply_pending` round-trips and 200 SQL queries per `/api/reviews` poll).
-        let pool_shas: Vec<String> = pool.iter().map(|rv| rv.sha256.to_ascii_lowercase()).collect();
-        let mut recent_ins = app.threat_intel.get_many(
-            &pool_shas.iter().map(String::as_str).collect::<Vec<_>>(),
-        );
-        for rv in pool {
-            if rverdict.as_ref().is_some_and(|v| {
-                rv.verdict.as_deref().map(str::to_lowercase).as_deref() != Some(v.as_str())
-            }) {
-                continue;
-            }
-            if rsource
-                .as_ref()
-                .is_some_and(|s| rv.source.to_lowercase() != *s)
-            {
-                continue;
-            }
-            let ins = recent_ins.remove(&rv.sha256.to_ascii_lowercase());
-            if let Some(e) = &rengine {
-                let cur = ins
-                    .as_ref()
-                    .map(|i| i.verdict.to_ascii_lowercase())
-                    .unwrap_or_else(|| "unknown".into());
-                if cur != *e {
-                    continue;
-                }
-            }
-            let ext = file_ext(&review_name(&rv, ins.as_ref()));
-            let kept = is_kept(&rv.sha256);
-            let mut v = review_row(app, &rv, ins, ext, kept);
-            // In this list the analyst's verdict gives the malware type.
-            v["classification"] = crate::scan_server::classification_json(
-                rv.verdict.as_deref().unwrap_or(""),
-                rv.threat_name.as_deref(),
-            );
-            if rtype.as_ref().is_some_and(|t| {
-                v["classification"]["category"]
-                    .as_str()
-                    .map(str::to_lowercase)
-                    .as_deref()
-                    != Some(t.as_str())
-            }) {
-                continue;
-            }
-            if let Some(needle) = &rq {
-                let mut hay = String::new();
-                json_text(&v, &mut hay);
-                if !hay.to_lowercase().contains(needle.as_str()) {
-                    continue;
-                }
-            }
-            recent.push(v);
-            if recent.len() >= cap {
+        // Stream get_many in 500-row chunks so searching covers 100% of completed
+        // verdicts without loading the entire insight DB into RAM at once.
+        let mut iter = pool.into_iter();
+        'chunks: loop {
+            let chunk: Vec<_> = iter.by_ref().take(500).collect();
+            if chunk.is_empty() {
                 break;
+            }
+            let chunk_shas: Vec<String> =
+                chunk.iter().map(|rv| rv.sha256.to_ascii_lowercase()).collect();
+            let mut recent_ins = app.threat_intel.get_many(
+                &chunk_shas.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            for rv in chunk {
+                if rverdict.as_ref().is_some_and(|v| {
+                    rv.verdict.as_deref().map(str::to_lowercase).as_deref() != Some(v.as_str())
+                }) {
+                    continue;
+                }
+                if rsource
+                    .as_ref()
+                    .is_some_and(|s| rv.source.to_lowercase() != *s)
+                {
+                    continue;
+                }
+                let ins = recent_ins.remove(&rv.sha256.to_ascii_lowercase());
+                if let Some(e) = &rengine {
+                    let cur = ins
+                        .as_ref()
+                        .map(|i| i.verdict.to_ascii_lowercase())
+                        .unwrap_or_else(|| "unknown".into());
+                    if cur != *e {
+                        continue;
+                    }
+                }
+                let ext = file_ext(&review_name(&rv, ins.as_ref()));
+                let kept = is_kept(&rv.sha256);
+                let mut v = review_row(app, &rv, ins, ext, kept);
+                // In this list the analyst's verdict gives the malware type.
+                v["classification"] = crate::scan_server::classification_json(
+                    rv.verdict.as_deref().unwrap_or(""),
+                    rv.threat_name.as_deref(),
+                );
+                if rtype.as_ref().is_some_and(|t| {
+                    v["classification"]["category"]
+                        .as_str()
+                        .map(str::to_lowercase)
+                        .as_deref()
+                        != Some(t.as_str())
+                }) {
+                    continue;
+                }
+                if let Some(needle) = &rq {
+                    let mut hay = String::new();
+                    json_text(&v, &mut hay);
+                    if !hay.to_lowercase().contains(needle.as_str()) {
+                        continue;
+                    }
+                }
+                recent.push(v);
+                if recent.len() >= cap {
+                    break 'chunks;
+                }
             }
         }
     }

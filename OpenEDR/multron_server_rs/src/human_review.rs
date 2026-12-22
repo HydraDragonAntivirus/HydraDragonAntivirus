@@ -898,6 +898,13 @@ impl HumanReviewStore {
         }
     }
 
+    pub fn pending_count(&self) -> usize {
+        let g = self.map.read().unwrap();
+        g.values()
+            .filter(|r| r.status == ReviewStatus::Pending)
+            .count()
+    }
+
     /// Oldest first.
     pub fn pending(&self, limit: usize) -> Vec<HumanReview> {
         let g = self.map.read().unwrap();
