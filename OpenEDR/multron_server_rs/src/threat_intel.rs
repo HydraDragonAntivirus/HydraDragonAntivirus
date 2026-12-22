@@ -388,7 +388,7 @@ pub struct ThreatIntelStore {
     /// TTL cache for `queue_coverage()` (a full scan of the verdict index).
     coverage_cache: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
     /// Deferred warm-up metadata (used by [`new_deferred`] + [`run_telemetry_warmup`]).
-    warm_snapshot_valid: std::sync::atomic::AtomicBool,
+    counts_synced: Arc<std::sync::atomic::AtomicBool>,
     warm_path: PathBuf,
     warm_started: std::time::Instant,
 }
@@ -442,10 +442,12 @@ impl ThreatIntelStore {
         };
         let hot = Arc::new(RwLock::new(HashMap::new()));
         let takeover_synced = Arc::new(Mutex::new(!crate::config::is_standby()));
+        let counts_synced = Arc::new(std::sync::atomic::AtomicBool::new(snapshot_valid));
         let writer = Some(start_batch_writer(
             Arc::clone(&db),
             Arc::clone(&hot),
             Arc::clone(&counts),
+            Arc::clone(&counts_synced),
             Arc::clone(&takeover_synced),
         ));
         let similarity_hash = if defer_background {
@@ -472,7 +474,7 @@ impl ThreatIntelStore {
             similarity_hash,
             stats_cache: Mutex::new(None),
             coverage_cache: Mutex::new(None),
-            warm_snapshot_valid: std::sync::atomic::AtomicBool::new(snapshot_valid),
+            counts_synced,
             warm_path,
             warm_started: started,
         });
@@ -494,26 +496,31 @@ impl ThreatIntelStore {
         *self.coverage_cache.lock().unwrap() = None;
     }
 
-    /// Runs `threat_insights.db` index creation, stale-column backfill, and recount.
+    /// Runs `threat_insights.db` index creation, stale-column backfill, and recount
+    /// (skipped completely when the persisted `counts_json` snapshot is still fresh).
     pub fn run_telemetry_warmup(&self) {
         let warm_standby = crate::config::is_standby();
         if !warm_standby {
             let t = std::time::Instant::now();
-            self.db.truncate_wal_now();
+            self.db.checkpoint_passive_now();
             self.db.ensure_indexes();
             eprintln!("[telemetry] indexes ready in {:.1} s", t.elapsed().as_secs_f64());
             fill_stale_columns(&self.db);
         }
-        let snapshot_valid = self
-            .warm_snapshot_valid
-            .load(std::sync::atomic::Ordering::Acquire);
-        let still_valid = snapshot_valid && snapshot_seq_matches(&self.db);
-        if !still_valid {
-            let c = recount(&self.db);
+        if let Some(c) = load_counts_snapshot(&self.db) {
+            if !self.counts_synced.load(std::sync::atomic::Ordering::Acquire) {
+                *self.counts.lock().unwrap() = c;
+            }
+            self.counts_synced
+                .store(true, std::sync::atomic::Ordering::Release);
+        } else {
+            resync(&self.db, &self.hot, &self.counts, false);
             if !warm_standby {
+                let c = self.counts.lock().unwrap().clone();
                 save_counts_snapshot(&self.db, &c);
             }
-            *self.counts.lock().unwrap() = c;
+            self.counts_synced
+                .store(true, std::sync::atomic::Ordering::Release);
         }
         self.invalidate_stats_caches();
         eprintln!(
@@ -859,7 +866,13 @@ impl ThreatIntelStore {
     /// are filled. The counts are counted again.
     pub fn resync_external(&self) {
         if !crate::config::is_standby() {
-            sync_after_takeover(&self.db, &self.hot, &self.counts, &self.takeover_synced);
+            sync_after_takeover(
+                &self.db,
+                &self.hot,
+                &self.counts,
+                &self.counts_synced,
+                &self.takeover_synced,
+            );
             return;
         }
         resync(&self.db, &self.hot, &self.counts, true);
@@ -2217,6 +2230,7 @@ fn sync_after_takeover(
     db: &crate::insight_db::InsightDb,
     hot: &RwLock<HashMap<Sha, ThreatInsight>>,
     counts: &Mutex<Counts>,
+    counts_synced: &std::sync::atomic::AtomicBool,
     synced: &Mutex<bool>,
 ) {
     let mut done = synced.lock().unwrap();
@@ -2225,7 +2239,16 @@ fn sync_after_takeover(
     }
     db.ensure_indexes();
     fill_stale_columns(db);
-    resync(db, hot, counts, true);
+    if let Some(c) = load_counts_snapshot(db) {
+        hot.write().unwrap().retain(|_, i| i.dirty);
+        *counts.lock().unwrap() = c;
+        counts_synced.store(true, std::sync::atomic::Ordering::Release);
+    } else {
+        resync(db, hot, counts, true);
+        let c = counts.lock().unwrap().clone();
+        save_counts_snapshot(db, &c);
+        counts_synced.store(true, std::sync::atomic::Ordering::Release);
+    }
     *done = true;
 }
 
@@ -2537,6 +2560,7 @@ fn start_batch_writer(
     db: Arc<crate::insight_db::InsightDb>,
     hot: Arc<RwLock<HashMap<Sha, ThreatInsight>>>,
     counts: Arc<Mutex<Counts>>,
+    counts_synced: Arc<std::sync::atomic::AtomicBool>,
     takeover_synced: Arc<Mutex<bool>>,
 ) -> mpsc::Sender<WriterMsg> {
     let (tx, rx) = mpsc::channel::<WriterMsg>();
@@ -2547,6 +2571,7 @@ fn start_batch_writer(
             // A standby fills the columns the old server left out once it has taken over.
             let mut filled = !crate::config::is_standby();
             let mut last_flush = std::time::Instant::now();
+            let mut last_snap = std::time::Instant::now();
             loop {
                 let first = match rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(m) => Some(m),
@@ -2580,14 +2605,23 @@ fn start_batch_writer(
                 for done in apply_waiters.drain(..) {
                     let _ = done.send(());
                 }
-                if (!flush_waiters.is_empty() || last_flush.elapsed() >= Duration::from_secs(2))
+                let explicit_flush = !flush_waiters.is_empty();
+                if (explicit_flush || last_flush.elapsed() >= Duration::from_secs(2))
                     && !crate::config::is_standby()
                 {
                     if !filled {
-                        sync_after_takeover(&db, &hot, &counts, &takeover_synced);
+                        sync_after_takeover(&db, &hot, &counts, &counts_synced, &takeover_synced);
                         filled = true;
                     }
-                    flush(&db, &hot);
+                    let wrote = flush(&db, &hot);
+                    if (wrote || explicit_flush)
+                        && counts_synced.load(std::sync::atomic::Ordering::Acquire)
+                        && (explicit_flush || last_snap.elapsed() >= Duration::from_secs(15))
+                    {
+                        let c = counts.lock().unwrap().clone();
+                        save_counts_snapshot(&db, &c);
+                        last_snap = std::time::Instant::now();
+                    }
                     last_flush = std::time::Instant::now();
                 }
                 for done in flush_waiters.drain(..) {
@@ -2604,11 +2638,13 @@ fn start_batch_writer(
 /// drops written ones beyond `HOT_MAX` (records waiting for the upload a hash check
 /// asked for stay while there is room: they carry `pending_uploads`, which is not
 /// written).
-fn flush(db: &crate::insight_db::InsightDb, hot: &RwLock<HashMap<Sha, ThreatInsight>>) {
+fn flush(db: &crate::insight_db::InsightDb, hot: &RwLock<HashMap<Sha, ThreatInsight>>) -> bool {
     let taken = take_dirty(&mut hot.write().unwrap());
     let rows = rows_of(&taken);
+    let wrote = !rows.is_empty();
     drop(taken);
     let failed = failed_rows(db, &rows);
+    let any_ok = wrote && failed.len() < rows.len();
     drop(rows);
     let mut g = hot.write().unwrap();
     for sha in failed {
@@ -2634,6 +2670,7 @@ fn flush(db: &crate::insight_db::InsightDb, hot: &RwLock<HashMap<Sha, ThreatInsi
     if g.capacity() > 4 * HOT_MAX && g.len() < HOT_MAX {
         g.shrink_to(HOT_MAX);
     }
+    any_ok
 }
 
 /// Records one IP/path sighting (at most `MAX_SIGHTINGS` entries per file).

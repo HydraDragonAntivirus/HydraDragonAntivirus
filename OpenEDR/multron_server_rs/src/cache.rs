@@ -120,9 +120,36 @@ impl VerdictCache {
             if can_write_snap {
                 migrate_cache_jsonl(&conn, path);
             }
-            let db_seq = read_cache_write_seq(&conn);
-            if let Some(items) = read_cache_snap(&snap_path, db_seq, self.ttl_secs, self.unknown_ttl_secs) {
+            if let Some((snap_seq, mut items)) =
+                read_cache_snap(&snap_path, self.ttl_secs, self.unknown_ttl_secs)
+            {
                 used_snap = true;
+                let (max_seq, delta_count, delta_rows) = read_cache_delta_since(&conn, snap_seq);
+                if delta_count > 0 {
+                    let now = now_secs();
+                    let mut map: HashMap<Sha, CachedVerdict> = items.drain(..).collect();
+                    for (sha, deleted, v_opt) in delta_rows {
+                        if deleted {
+                            map.remove(&sha);
+                        } else if let Some(v) = v_opt {
+                            if now - v.at <= self.ttl_for(&v.verdict) {
+                                map.insert(sha, v);
+                            } else {
+                                map.remove(&sha);
+                            }
+                        }
+                    }
+                    items = map.into_iter().collect();
+                    items.sort_unstable_by(|a, b| a.1.at.cmp(&b.1.at));
+                }
+                if can_write_snap && delta_count >= CACHE_DELTA_COMPACT_THRESHOLD {
+                    if write_cache_snap(&snap_path, max_seq, &items).is_ok() {
+                        let _ = conn.execute(
+                            "DELETE FROM cache_delta WHERE seq <= ?1",
+                            params![max_seq as i64],
+                        );
+                    }
+                }
                 let mut g = self.inner.lock().unwrap();
                 for (sha, v) in items {
                     if !g.map.contains_key(&sha) {
@@ -137,9 +164,15 @@ impl VerdictCache {
                 }
             } else {
                 crate::kv_db::prewarm_sqlite_file(db_path);
+                let max_seq = read_cache_delta_max_seq(&conn);
                 let items = self.load_db_collect(&conn, db_path);
                 if can_write_snap && !items.is_empty() {
-                    let _ = write_cache_snap(&snap_path, db_seq, &items);
+                    if write_cache_snap(&snap_path, max_seq, &items).is_ok() && max_seq > 0 {
+                        let _ = conn.execute(
+                            "DELETE FROM cache_delta WHERE seq <= ?1",
+                            params![max_seq as i64],
+                        );
+                    }
                 }
                 let mut g = self.inner.lock().unwrap();
                 for (sha, v) in items {
@@ -385,7 +418,71 @@ fn bump_cache_write_seq(conn: &Connection) {
     );
 }
 
-const CACHE_SNAP_MAGIC: &[u8; 8] = b"VCSN\x01\0\0\0";
+fn read_cache_delta_max_seq(conn: &Connection) -> u64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM cache_delta",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .unwrap_or(0)
+    .max(0) as u64
+}
+
+type CacheDeltaRow = (Sha, bool, Option<CachedVerdict>);
+
+fn read_cache_delta_since(conn: &Connection, snap_seq: u64) -> (u64, usize, Vec<CacheDeltaRow>) {
+    let mut max_seq = snap_seq;
+    let mut out = Vec::new();
+    let Ok(mut st) = conn.prepare(
+        "SELECT seq, sha, deleted, verdict, threat, detail, score, at
+         FROM cache_delta WHERE seq > ?1 ORDER BY seq",
+    ) else {
+        return (max_seq, 0, out);
+    };
+    let Ok(mut rows) = st.query(params![snap_seq as i64]) else {
+        return (max_seq, 0, out);
+    };
+    while let Ok(Some(r)) = rows.next() {
+        let seq = r.get::<_, i64>(0).unwrap_or(0).max(0) as u64;
+        if seq > max_seq {
+            max_seq = seq;
+        }
+        let Ok(sha_blob) = r.get::<_, Vec<u8>>(1) else {
+            continue;
+        };
+        let Ok(sha) = Sha::try_from(sha_blob.as_slice()) else {
+            continue;
+        };
+        let deleted = r.get::<_, i64>(2).unwrap_or(0) != 0;
+        if deleted {
+            out.push((sha, true, None));
+        } else {
+            let Ok(verdict) = r.get::<_, String>(3) else {
+                continue;
+            };
+            let threat: Option<String> = r.get(4).ok().flatten();
+            let detail: Option<String> = r.get(5).ok().flatten();
+            let score: f64 = r.get(6).unwrap_or(0.0);
+            let at: i64 = r.get(7).unwrap_or(0);
+            out.push((
+                sha,
+                false,
+                Some(CachedVerdict {
+                    verdict,
+                    threat,
+                    detail,
+                    score,
+                    at,
+                }),
+            ));
+        }
+    }
+    let count = out.len();
+    (max_seq, count, out)
+}
+
+const CACHE_SNAP_MAGIC: &[u8; 8] = b"VCSN\x02\0\0\0";
+const CACHE_DELTA_COMPACT_THRESHOLD: usize = 25_000;
 
 fn write_cache_snap(path: &Path, seq: u64, items: &[(Sha, CachedVerdict)]) -> std::io::Result<()> {
     use std::io::Write;
@@ -432,10 +529,9 @@ fn write_cache_snap(path: &Path, seq: u64, items: &[(Sha, CachedVerdict)]) -> st
 
 fn read_cache_snap(
     path: &Path,
-    expected_seq: u64,
     ttl_secs: i64,
     unknown_ttl_secs: i64,
-) -> Option<Vec<(Sha, CachedVerdict)>> {
+) -> Option<(u64, Vec<(Sha, CachedVerdict)>)> {
     use std::io::Read;
     let f = File::open(path).ok()?;
     let mut r = BufReader::with_capacity(4 * 1024 * 1024, f);
@@ -446,9 +542,7 @@ fn read_cache_snap(
     }
     let mut b8 = [0u8; 8];
     r.read_exact(&mut b8).ok()?;
-    if u64::from_le_bytes(b8) != expected_seq {
-        return None;
-    }
+    let snap_seq = u64::from_le_bytes(b8);
     r.read_exact(&mut b8).ok()?;
     let count = u64::from_le_bytes(b8) as usize;
     let now = now_secs();
@@ -514,7 +608,7 @@ fn read_cache_snap(
             ));
         }
     }
-    Some(items)
+    Some((snap_seq, items))
 }
 
 fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
@@ -544,6 +638,16 @@ fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
              score   REAL NOT NULL,
              at      INTEGER NOT NULL
          ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS cache_delta (
+             seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+             sha     BLOB NOT NULL,
+             deleted INTEGER NOT NULL,
+             verdict TEXT,
+             threat  TEXT,
+             detail  TEXT,
+             score   REAL NOT NULL DEFAULT 0.0,
+             at      INTEGER NOT NULL DEFAULT 0
+         );
          CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
     Ok(conn)
@@ -644,8 +748,12 @@ fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
              at = excluded.at",
     );
     let del = tx.prepare_cached("DELETE FROM cache WHERE sha = ?1");
+    let d_ins = tx.prepare_cached(
+        "INSERT INTO cache_delta (sha, deleted, verdict, threat, detail, score, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    );
     let mut mutated = false;
-    if let (Ok(mut up), Ok(mut del)) = (up, del) {
+    if let (Ok(mut up), Ok(mut del), Ok(mut d_ins)) = (up, del, d_ins) {
         for msg in batch.drain(..) {
             match msg {
                 CacheMsg::Put(sha, v) => {
@@ -658,10 +766,28 @@ fn flush_cache_batch(conn: &Connection, batch: &mut Vec<CacheMsg>) {
                         v.score,
                         v.at
                     ]);
+                    let _ = d_ins.execute(params![
+                        &sha[..],
+                        0i64,
+                        v.verdict,
+                        v.threat,
+                        v.detail,
+                        v.score,
+                        v.at
+                    ]);
                 }
                 CacheMsg::Delete(sha) => {
                     mutated = true;
                     let _ = del.execute([&sha[..]]);
+                    let _ = d_ins.execute(params![
+                        &sha[..],
+                        1i64,
+                        None::<String>,
+                        None::<String>,
+                        None::<String>,
+                        0.0f64,
+                        0i64
+                    ]);
                 }
                 CacheMsg::Flush(_) => {}
             }

@@ -266,6 +266,14 @@ impl InsightDb {
         }
     }
 
+    /// Best-effort non-blocking PASSIVE WAL checkpoint (never stalls startup).
+    pub fn checkpoint_passive_now(&self) {
+        if let Ok(c) = Connection::open(&self.path) {
+            let _ = c.busy_timeout(Duration::from_millis(500));
+            let _ = c.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+        }
+    }
+
     /// Creates any missing lookup indexes once (called after a seamless-update
     /// takeover, since standby skips schema writes while the old server runs).
     pub fn ensure_indexes(&self) {

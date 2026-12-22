@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, params, params_from_iter, types::Value as SqlValue};
@@ -66,6 +67,32 @@ pub struct EdrDb {
     path: PathBuf,
     write: Mutex<Connection>,
     read: Mutex<Connection>,
+    counters_ready: AtomicBool,
+}
+
+const COUNTER_KEYS: [&str; 10] = [
+    "total_behaviors",
+    "malicious_behaviors",
+    "suspicious_behaviors",
+    "total_flows",
+    "total_threats",
+    "total_events",
+    "total_sysops",
+    "total_system_reports",
+    "kc_shapes",
+    "kc_events",
+];
+
+fn bump_counter(conn: &Connection, name: &str, delta: i64) -> Res<()> {
+    if delta == 0 {
+        return Ok(());
+    }
+    conn.prepare_cached(
+        "INSERT INTO edr_counters (name, val) VALUES (?1, ?2)
+         ON CONFLICT(name) DO UPDATE SET val = val + excluded.val",
+    )?
+    .execute(params![name, delta])?;
+    Ok(())
 }
 
 fn tune(conn: &Connection, cache_kib: i64) -> Res<()> {
@@ -298,7 +325,7 @@ impl EdrDb {
     pub fn open(path: &Path) -> Res<Self> {
         let t_open = std::time::Instant::now();
         eprintln!("[EDR] opening {}...", path.display());
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         tune(&conn, WRITE_CACHE_KIB)?;
         ensure_wal_mode(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -356,7 +383,22 @@ impl EdrDb {
                  machine_id TEXT NOT NULL,
                  time_iso TEXT NOT NULL,
                  data TEXT NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS edr_meta (
+                 key   TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS edr_counters (
+                 name TEXT PRIMARY KEY,
+                 val  INTEGER NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS killchain_machine_stats (
+                 machine    TEXT PRIMARY KEY,
+                 shapes     INTEGER NOT NULL,
+                 events     INTEGER NOT NULL,
+                 first_seen TEXT,
+                 last_seen  TEXT
+             ) WITHOUT ROWID;",
         )?;
         // Per machine: how often it saw the event, when it uploaded it, and the
         // machine's own time of its first occurrence (the order of its kill
@@ -445,6 +487,45 @@ impl EdrDb {
                     });
             }
         }
+        let mut counters_ready = conn
+            .query_row(
+                "SELECT value FROM edr_meta WHERE key = 'counters_ready'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .as_deref()
+            == Some("1");
+        if !counters_ready {
+            let db_empty = conn
+                .query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM edr_events LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM killchain_events LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM behaviors LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM flows LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM threats LIMIT 1)
+                        AND NOT EXISTS(SELECT 1 FROM system_reports LIMIT 1)",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap_or(false);
+            if db_empty {
+                let tx = conn.transaction()?;
+                for key in COUNTER_KEYS {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO edr_counters (name, val) VALUES (?1, 0)",
+                        [key],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO edr_meta (key, value) VALUES ('counters_ready', '1')
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [],
+                )?;
+                tx.commit()?;
+                counters_ready = true;
+            }
+        }
         let read = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -459,7 +540,112 @@ impl EdrDb {
             path: path.to_path_buf(),
             write: Mutex::new(conn),
             read: Mutex::new(read),
+            counters_ready: AtomicBool::new(counters_ready),
         })
+    }
+
+    /// Backfills persistent O(1) counters + `killchain_machine_stats` once on first run
+    /// against an existing large DB. Safe to call repeatedly (`< 0.2 ms` fast path).
+    fn ensure_counters_ready(&self) -> Res<()> {
+        if self.counters_ready.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let already = conn
+            .query_row(
+                "SELECT value FROM edr_meta WHERE key = 'counters_ready'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .as_deref()
+            == Some("1");
+        if already {
+            self.counters_ready.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let t = std::time::Instant::now();
+        eprintln!("[EDR] building persistent O(1) telemetry counters (one-time)...");
+        let count_verdict = |verdict: &str| -> Res<i64> {
+            conn.query_row(
+                "SELECT COUNT(*) FROM behaviors WHERE verdict = ?1",
+                [verdict],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        let count_table = |table: &str| -> Res<i64> {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        let total_behaviors = count_table("behaviors")?;
+        let malicious_behaviors = count_verdict("malicious")?;
+        let suspicious_behaviors = count_verdict("suspicious")?;
+        let total_flows = count_table("flows")?;
+        let total_threats = count_table("threats")?;
+        let total_events = count_table("edr_events")?;
+        let total_sysops = conn.query_row(
+            "SELECT COUNT(*) FROM edr_events WHERE event_type >= 'AGENT_' AND event_type < 'AGENT`'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
+        let total_system_reports = count_table("system_reports")?;
+        let (kc_shapes, kc_events): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(count), 0) FROM killchain_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let machines: Vec<(String, i64, i64, Option<String>, Option<String>)> = {
+            let mut st = conn.prepare(
+                "SELECT machine, COUNT(*), COALESCE(SUM(count), 0), MIN(first_seen), MAX(last_seen)
+                 FROM killchain_machines GROUP BY machine",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            rows.collect::<Res<Vec<_>>>()?
+        };
+        let tx = conn.transaction()?;
+        for (name, val) in [
+            ("total_behaviors", total_behaviors),
+            ("malicious_behaviors", malicious_behaviors),
+            ("suspicious_behaviors", suspicious_behaviors),
+            ("total_flows", total_flows),
+            ("total_threats", total_threats),
+            ("total_events", total_events),
+            ("total_sysops", total_sysops),
+            ("total_system_reports", total_system_reports),
+            ("kc_shapes", kc_shapes),
+            ("kc_events", kc_events),
+        ] {
+            tx.execute(
+                "INSERT INTO edr_counters (name, val) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO UPDATE SET val = excluded.val",
+                params![name, val],
+            )?;
+        }
+        tx.execute("DELETE FROM killchain_machine_stats", [])?;
+        {
+            let mut ins = tx.prepare_cached(
+                "INSERT INTO killchain_machine_stats (machine, shapes, events, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (m, shapes, events, first_seen, last_seen) in machines {
+                ins.execute(params![m, shapes, events, first_seen, last_seen])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO edr_meta (key, value) VALUES ('counters_ready', '1')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )?;
+        tx.commit()?;
+        self.counters_ready.store(true, Ordering::Release);
+        eprintln!(
+            "[EDR] persistent O(1) telemetry counters ready in {:.1}s",
+            t.elapsed().as_secs_f64()
+        );
+        Ok(())
     }
 
     /// Best-effort non-blocking PASSIVE WAL checkpoint (never stalls readers/writers).
@@ -483,18 +669,29 @@ impl EdrDb {
 
     /// Writes `b` and returns its row id (the record's id).
     pub fn insert_behavior(&self, b: &StoredBehavior) -> Res<u64> {
-        let conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        conn.prepare_cached("INSERT INTO behaviors (verdict, search, data) VALUES (?1, ?2, ?3)")?
-            .execute(params![
-                b.verdict.to_ascii_lowercase(),
-                behavior_search_text(b),
-                to_json(b)?
-            ])?;
-        Ok(conn.last_insert_rowid() as u64)
+        let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let verdict = b.verdict.to_ascii_lowercase();
+        let tx = conn.transaction()?;
+        tx.prepare_cached("INSERT INTO behaviors (verdict, search, data) VALUES (?1, ?2, ?3)")?
+            .execute(params![&verdict, behavior_search_text(b), to_json(b)?])?;
+        let id = tx.last_insert_rowid() as u64;
+        if self.counters_ready.load(Ordering::Acquire) {
+            bump_counter(&tx, "total_behaviors", 1)?;
+            if verdict == "malicious" {
+                bump_counter(&tx, "malicious_behaviors", 1)?;
+            } else if verdict == "suspicious" {
+                bump_counter(&tx, "suspicious_behaviors", 1)?;
+            }
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Writes the flows in one transaction and sets each one's id to its row id.
     pub fn insert_flows(&self, flows: &mut [StoredFlow]) -> Res<()> {
+        if flows.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
         {
@@ -504,15 +701,24 @@ impl EdrDb {
                 f.id = tx.last_insert_rowid() as u64;
             }
         }
+        if self.counters_ready.load(Ordering::Acquire) {
+            bump_counter(&tx, "total_flows", flows.len() as i64)?;
+        }
         tx.commit()
     }
 
     /// Writes `t` and returns its row id (the record's id).
     pub fn insert_threat(&self, t: &StoredThreat) -> Res<u64> {
-        let conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        conn.prepare_cached("INSERT INTO threats (data) VALUES (?1)")?
+        let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.prepare_cached("INSERT INTO threats (data) VALUES (?1)")?
             .execute(params![to_json(t)?])?;
-        Ok(conn.last_insert_rowid() as u64)
+        let id = tx.last_insert_rowid() as u64;
+        if self.counters_ready.load(Ordering::Acquire) {
+            bump_counter(&tx, "total_threats", 1)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Writes raw lossless EDR events in a single transaction and sets each one's row id.
@@ -522,12 +728,16 @@ impl EdrDb {
         }
         let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
+        let mut sysops = 0i64;
         {
             let mut st = tx.prepare_cached(
                 "INSERT INTO edr_events (timestamp, time_iso, machine_id, event_type, pid, process_name, exe_path, search, data)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for ev in events.iter_mut() {
+                if ev.event_type.starts_with("AGENT_") {
+                    sysops += 1;
+                }
                 st.execute(params![
                     ev.timestamp as i64,
                     ev.time_iso,
@@ -542,17 +752,29 @@ impl EdrDb {
                 ev.id = tx.last_insert_rowid() as u64;
             }
         }
+        if self.counters_ready.load(Ordering::Acquire) {
+            bump_counter(&tx, "total_events", events.len() as i64)?;
+            if sysops > 0 {
+                bump_counter(&tx, "total_sysops", sysops)?;
+            }
+        }
         tx.commit()
     }
 
     /// Writes a system diagnostic report and returns its row id.
     pub fn insert_system_report(&self, r: &StoredSystemReport) -> Res<u64> {
-        let conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        conn.prepare_cached(
+        let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let tx = conn.transaction()?;
+        tx.prepare_cached(
             "INSERT INTO system_reports (machine_id, time_iso, data) VALUES (?1, ?2, ?3)",
         )?
         .execute(params![r.machine_id, r.time_iso, to_json(r)?])?;
-        Ok(conn.last_insert_rowid() as u64)
+        let id = tx.last_insert_rowid() as u64;
+        if self.counters_ready.load(Ordering::Acquire) {
+            bump_counter(&tx, "total_system_reports", 1)?;
+        }
+        tx.commit()?;
+        Ok(id)
     }
 
     /// Merges a kill chain upload: a new key is stored with its first event (`data`, the
@@ -568,7 +790,8 @@ impl EdrDb {
     ) -> Res<(u64, u64, u64)> {
         let mut conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
-        let (mut new, mut merged, mut added_events) = (0u64, 0u64, 0u64);
+        let (mut new, mut merged, mut added_events, mut machine_new_shapes) =
+            (0u64, 0u64, 0u64, 0i64);
         {
             let mut ins = tx.prepare_cached(
                 "INSERT INTO killchain_events (key, count, first_seen, last_seen, data, event_type, exe, search)
@@ -581,6 +804,9 @@ impl EdrDb {
                      search = CASE WHEN search = '' THEN excluded.search ELSE search END",
             )?;
             let mut exists = tx.prepare_cached("SELECT 1 FROM killchain_events WHERE key = ?1")?;
+            let mut mach_exists = tx.prepare_cached(
+                "SELECT 1 FROM killchain_machines WHERE key = ?1 AND machine = ?2",
+            )?;
             // The machine's own first occurrence (event_date/time) is set once;
             // a repeat only raises its count.
             let mut machine = tx.prepare_cached(
@@ -598,6 +824,9 @@ impl EdrDb {
                     merged += 1;
                 } else {
                     new += 1;
+                }
+                if !mach_exists.exists(params![&r.key, machine_id])? {
+                    machine_new_shapes += 1;
                 }
                 added_events = added_events.saturating_add(r.count);
                 ins.execute(params![
@@ -623,6 +852,9 @@ impl EdrDb {
             )?;
             for (key, count) in counts {
                 if bump.execute(params![key, *count as i64, now])? > 0 {
+                    if !mach_exists.exists(params![key, machine_id])? {
+                        machine_new_shapes += 1;
+                    }
                     added_events = added_events.saturating_add(*count);
                     machine.execute(params![
                         key,
@@ -635,18 +867,49 @@ impl EdrDb {
                 }
             }
         }
+        if self.counters_ready.load(Ordering::Acquire) {
+            if new > 0 {
+                bump_counter(&tx, "kc_shapes", new as i64)?;
+            }
+            if added_events > 0 {
+                bump_counter(&tx, "kc_events", added_events as i64)?;
+            }
+            if machine_new_shapes > 0 || added_events > 0 {
+                tx.prepare_cached(
+                    "INSERT INTO killchain_machine_stats (machine, shapes, events, first_seen, last_seen)
+                     VALUES (?1, ?2, ?3, ?4, ?4)
+                     ON CONFLICT(machine) DO UPDATE SET
+                         shapes = shapes + excluded.shapes,
+                         events = events + excluded.events,
+                         first_seen = COALESCE(first_seen, excluded.first_seen),
+                         last_seen = CASE WHEN last_seen IS NULL OR excluded.last_seen > last_seen THEN excluded.last_seen ELSE last_seen END",
+                )?
+                .execute(params![
+                    machine_id,
+                    machine_new_shapes,
+                    added_events as i64,
+                    now
+                ])?;
+            }
+        }
         tx.commit()?;
         Ok((new, merged, added_events))
     }
 
-    /// (distinct kill chain event shapes, events they stand for).
+    /// (distinct kill chain event shapes, events they stand for). O(1) persistent counter read.
     pub fn killchain_totals(&self) -> Res<(u64, u64)> {
+        self.ensure_counters_ready()?;
         let conn = self.read.lock().unwrap_or_else(|e| e.into_inner());
-        conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(count), 0) FROM killchain_events",
-            [],
-            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
-        )
+        let get = |name: &str| -> Res<u64> {
+            conn.query_row(
+                "SELECT val FROM edr_counters WHERE name = ?1",
+                [name],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n.max(0) as u64)
+            .or(Ok(0))
+        };
+        Ok((get("kc_shapes")?, get("kc_events")?))
     }
 
     /// Recent/filtered kill chain event shapes for dashboard browsing and inspection.
@@ -955,16 +1218,17 @@ impl EdrDb {
     pub fn killchain_machines(
         &self,
     ) -> Res<Vec<(String, u64, u64, Option<String>, Option<String>)>> {
+        self.ensure_counters_ready()?;
         let conn = self.read.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = conn.prepare(
-            "SELECT machine, COUNT(*), COALESCE(SUM(count), 0), MIN(first_seen), MAX(last_seen)
-             FROM killchain_machines GROUP BY machine ORDER BY MAX(last_seen) DESC, machine",
+            "SELECT machine, shapes, events, first_seen, last_seen
+             FROM killchain_machine_stats ORDER BY last_seen DESC, machine",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)? as u64,
-                r.get::<_, i64>(2)? as u64,
+                r.get::<_, i64>(1)?.max(0) as u64,
+                r.get::<_, i64>(2)?.max(0) as u64,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<String>>(4)?,
             ))
@@ -972,45 +1236,33 @@ impl EdrDb {
         rows.collect()
     }
 
-    /// Totals over the whole history, counted the way `EdrTelemetryStore` counts them
-    /// (any verdict other than malicious or suspicious is clean).
+    /// Totals over the whole history. O(1) persistent counter read.
     pub fn stats(&self) -> Res<EdrStats> {
+        self.ensure_counters_ready()?;
         let conn = self.read.lock().unwrap_or_else(|e| e.into_inner());
-        let count = |verdict: &str| -> Res<u64> {
-            conn.query_row(
-                "SELECT COUNT(*) FROM behaviors WHERE verdict = ?1",
-                [verdict],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n as u64)
-        };
-        let total = |table: &str| -> Res<u64> {
-            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .map(|n| n as u64)
-        };
-        let total_behaviors = total("behaviors")?;
-        let malicious_behaviors = count("malicious")?;
-        let suspicious_behaviors = count("suspicious")?;
-        let total_sysops = conn
-            .query_row(
-                "SELECT COUNT(*) FROM edr_events WHERE event_type >= 'AGENT_' AND event_type < 'AGENT`'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n as u64)?;
+        let mut map = std::collections::HashMap::<String, u64>::with_capacity(10);
+        let mut st = conn.prepare("SELECT name, val FROM edr_counters")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(0)?;
+            let val = r.get::<_, i64>(1)?.max(0) as u64;
+            map.insert(name, val);
+        }
+        let get = |k: &str| *map.get(k).unwrap_or(&0);
+        let total_behaviors = get("total_behaviors");
+        let malicious_behaviors = get("malicious_behaviors");
+        let suspicious_behaviors = get("suspicious_behaviors");
         Ok(EdrStats {
             total_behaviors,
             malicious_behaviors,
             suspicious_behaviors,
             clean_behaviors: total_behaviors
                 .saturating_sub(malicious_behaviors + suspicious_behaviors),
-            total_flows: total("flows")?,
-            total_threats: total("threats")?,
-            total_events: total("edr_events")?,
-            total_sysops,
-            total_system_reports: total("system_reports")?,
+            total_flows: get("total_flows"),
+            total_threats: get("total_threats"),
+            total_events: get("total_events"),
+            total_sysops: get("total_sysops"),
+            total_system_reports: get("total_system_reports"),
         })
     }
 

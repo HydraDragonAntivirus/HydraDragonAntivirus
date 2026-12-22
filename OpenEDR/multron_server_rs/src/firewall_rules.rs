@@ -124,7 +124,7 @@ impl RuleProto {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlIpMatcher {
     #[serde(default)]
     addresses: Vec<String>,
@@ -214,7 +214,7 @@ impl CompiledIpMatcher {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlPortMatcher {
     #[serde(default)]
     ports: Vec<u16>,
@@ -240,7 +240,7 @@ impl YamlPortMatcher {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlDomainMatcher {
     #[serde(default)]
     domains: Vec<String>,
@@ -277,7 +277,7 @@ impl YamlDomainMatcher {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlUrlMatcher {
     #[serde(default)]
     patterns: Vec<String>,
@@ -335,7 +335,7 @@ fn wildcard_match(pattern: &str, text: &str, subdomains: bool) -> bool {
     last.is_empty() || text[pos..].ends_with(last)
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlContentMatcher {
     #[serde(default)]
     literal: String,
@@ -343,7 +343,7 @@ struct YamlContentMatcher {
     case_insensitive: bool,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlHexContent {
     #[serde(default)]
     hex: String,
@@ -533,14 +533,14 @@ fn percent_decode(input: &[u8]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlRegexMatcher {
     pattern: String,
     #[serde(default)]
     case_insensitive: bool,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlJsonMatcher {
     key: String,
     #[serde(default)]
@@ -557,7 +557,7 @@ impl YamlJsonMatcher {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlDsizeMatcher {
     #[serde(default)]
     min: Option<usize>,
@@ -597,7 +597,7 @@ impl YamlDsizeMatcher {
     }
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlIsDataAt {
     #[serde(default)]
     offset: usize,
@@ -613,7 +613,7 @@ fn default_action() -> String {
     "block".to_string()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct YamlRule {
     name: String,
     #[serde(default)]
@@ -685,7 +685,7 @@ struct YamlRule {
 }
 
 /// One `flowbits:` entry of a Suricata-style rule (converted from emerging-all.rules).
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Serialize, Deserialize, Default, Clone)]
 struct YamlFlowbit {
     #[serde(default)]
     op: String,
@@ -693,7 +693,7 @@ struct YamlFlowbit {
     flag: String,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 struct YamlRuleFile {
     #[serde(default)]
     rules: Vec<YamlRule>,
@@ -1465,13 +1465,198 @@ pub fn build_index_from_yaml_str(yaml_body: &str) -> Result<FirewallRuleIndex, S
     Ok(compile_index(rules, rf.monitored_sites))
 }
 
-fn build_index() -> FirewallRuleIndex {
+#[derive(Serialize, Deserialize)]
+struct FirewallRuleCache {
+    version: u32,
+    files: Vec<(String, u64, u64)>, // (canonical_path, len, mtime_secs)
+    monitored_sites: Vec<String>,
+    rules: Vec<(bool, YamlRule)>, // (is_emerging, rule)
+}
+
+const FIREWALL_CACHE_VERSION: u32 = 1;
+
+fn file_fingerprint(path: &Path) -> Option<(String, u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let canon = std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    Some((canon, meta.len(), mtime))
+}
+
+fn collect_top_yaml_files(shipped_dir: &Path, analyst_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if shipped_dir.is_dir() {
+        let entry = shipped_dir.join("rules.yaml");
+        if entry.is_file() {
+            out.push(entry);
+        }
+        if let Ok(rd) = std::fs::read_dir(shipped_dir) {
+            let mut rest: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            rest.sort();
+            for p in rest {
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    if analyst_dir.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(analyst_dir) {
+            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for p in files {
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|x| x.to_str())
+                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
+                {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn try_load_rule_cache(
+    cache_path: &Path,
+    top_files: &[PathBuf],
+) -> Option<FirewallRuleCache> {
+    let f = std::fs::File::open(cache_path).ok()?;
+    let cache: FirewallRuleCache =
+        serde_json::from_reader(std::io::BufReader::with_capacity(4 * 1024 * 1024, f)).ok()?;
+    if cache.version != FIREWALL_CACHE_VERSION {
+        return None;
+    }
+    let cached_paths: HashSet<&str> = cache.files.iter().map(|(p, _, _)| p.as_str()).collect();
+    for p in top_files {
+        let (canon, _, _) = file_fingerprint(p)?;
+        if !cached_paths.contains(canon.as_str()) {
+            return None;
+        }
+    }
+    for (p, len, mtime) in &cache.files {
+        let (_, cur_len, cur_mtime) = file_fingerprint(Path::new(p))?;
+        if cur_len != *len || cur_mtime != *mtime {
+            return None;
+        }
+    }
+    Some(cache)
+}
+
+fn save_rule_cache(cache_path: &Path, cache: &FirewallRuleCache) {
+    let tmp = cache_path.with_extension("cache.tmp");
+    let Ok(f) = std::fs::File::create(&tmp) else {
+        return;
+    };
+    let mut w = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
+    if serde_json::to_writer(&mut w, cache).is_ok()
+        && std::io::Write::flush(&mut w).is_ok()
+    {
+        drop(w);
+        if std::fs::rename(&tmp, cache_path).is_err() {
+            let _ = std::fs::remove_file(cache_path);
+            let _ = std::fs::rename(&tmp, cache_path);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn compile_yaml_rules_parallel(
+    raw_rules: Vec<(bool, YamlRule)>,
+    push_site: &mut impl FnMut(&str),
+) -> Vec<CompiledRule> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let compiled: Vec<CompiledRule> = if raw_rules.len() < 1000 || workers == 1 {
+        raw_rules
+            .into_iter()
+            .filter_map(|(is_em, r)| {
+                let c = CompiledRule::from_yaml(r)?;
+                if !is_em && matches!(c.protocol, RuleProto::Http | RuleProto::Https) {
+                    if let Some(ref dm) = c.domain {
+                        for d in &dm.domains {
+                            push_site(d);
+                        }
+                    }
+                }
+                Some(c)
+            })
+            .collect()
+    } else {
+        let total = raw_rules.len();
+        let chunk_len = total.div_ceil(workers);
+        let mut iter = raw_rules.into_iter();
+        let mut chunks: Vec<Vec<(bool, YamlRule)>> = Vec::with_capacity(workers);
+        loop {
+            let c: Vec<_> = iter.by_ref().take(chunk_len).collect();
+            if c.is_empty() {
+                break;
+            }
+            chunks.push(c);
+        }
+        let mut parts = Vec::with_capacity(chunks.len());
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|chunk| {
+                    s.spawn(move || {
+                        chunk
+                            .into_iter()
+                            .filter_map(|(is_em, r)| {
+                                CompiledRule::from_yaml(r).map(|c| (is_em, c))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            for h in handles {
+                if let Ok(p) = h.join() {
+                    parts.push(p);
+                }
+            }
+        });
+        let mut out = Vec::with_capacity(total);
+        for p in parts {
+            for (is_em, c) in p {
+                if !is_em && matches!(c.protocol, RuleProto::Http | RuleProto::Https) {
+                    if let Some(ref dm) = c.domain {
+                        for d in &dm.domains {
+                            push_site(d);
+                        }
+                    }
+                }
+                out.push(c);
+            }
+        }
+        return out;
+    };
+    compiled
+}
+
+fn build_index_from_dirs(
+    shipped_dir: &Path,
+    analyst_dir: &Path,
+    cache_path: Option<&Path>,
+) -> (FirewallRuleIndex, bool) {
     let started = Instant::now();
-    let mut rules = Vec::new();
+    let top_files = collect_top_yaml_files(shipped_dir, analyst_dir);
     let mut monitored_sites = Vec::new();
     let mut seen_sites: HashSet<String> = HashSet::new();
-    let mut visited: HashSet<PathBuf> = HashSet::new();
-
     let mut push_site = |site: &str| {
         let clean = site.trim();
         if clean.is_empty() || clean == "*" || clean.eq_ignore_ascii_case("any") {
@@ -1482,45 +1667,94 @@ fn build_index() -> FirewallRuleIndex {
         }
     };
 
-    let shipped_dir = crate::sslbl::firewall_signatures_dir();
-    if shipped_dir.is_dir() {
-        let entry = shipped_dir.join("rules.yaml");
-        if entry.is_file() {
-            load_yaml_recursive(&entry, &mut visited, &mut rules, &mut push_site);
+    if let Some(cp) = cache_path {
+        if let Some(cached) = try_load_rule_cache(cp, &top_files) {
+            for site in cached.monitored_sites {
+                push_site(&site);
+            }
+            let rules = compile_yaml_rules_parallel(cached.rules, &mut push_site);
+            let index = compile_index(rules, monitored_sites);
+            eprintln!(
+                "[firewall] loaded {} active rules ({} monitored sites, {} fallback, cached) in {} ms",
+                index.rules.len(),
+                index.monitored_sites.len(),
+                index.fallback_rules.len(),
+                started.elapsed().as_millis()
+            );
+            return (index, true);
         }
-        if let Ok(rd) = std::fs::read_dir(&shipped_dir) {
-            let mut rest: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            rest.sort();
-            for p in rest {
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
-                {
-                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
+    }
+
+    let mut raw_rules: Vec<(bool, YamlRule)> = Vec::new();
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut fingerprints: Vec<(String, u64, u64)> = Vec::new();
+    {
+        let mut add_site = |site: &str| {
+            let clean = site.trim();
+            if clean.is_empty() || clean == "*" || clean.eq_ignore_ascii_case("any") {
+                return;
+            }
+            if seen_sites.insert(clean.to_ascii_lowercase()) {
+                monitored_sites.push(clean.to_string());
+            }
+        };
+        for p in &top_files {
+            load_yaml_recursive(
+                p,
+                &mut visited,
+                &mut fingerprints,
+                &mut raw_rules,
+                &mut add_site,
+            );
+        }
+    }
+
+    if let Some(cp) = cache_path {
+        if !crate::config::is_standby() && !crate::config::is_archive() && !raw_rules.is_empty() {
+            let tmp = cp.with_extension("cache.tmp");
+            if let Ok(f) = std::fs::File::create(&tmp) {
+                #[derive(Serialize)]
+                struct CacheRef<'a> {
+                    version: u32,
+                    files: &'a [(String, u64, u64)],
+                    monitored_sites: &'a [String],
+                    rules: &'a [(bool, YamlRule)],
+                }
+                let mut w = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
+                let ok = serde_json::to_writer(
+                    &mut w,
+                    &CacheRef {
+                        version: FIREWALL_CACHE_VERSION,
+                        files: &fingerprints,
+                        monitored_sites: &monitored_sites,
+                        rules: &raw_rules,
+                    },
+                )
+                .is_ok()
+                    && std::io::Write::flush(&mut w).is_ok();
+                drop(w);
+                if ok {
+                    if std::fs::rename(&tmp, cp).is_err() {
+                        let _ = std::fs::remove_file(cp);
+                        let _ = std::fs::rename(&tmp, cp);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
                 }
             }
         }
     }
 
-    let analyst_dir =
-        crate::human_review::analyst_dir().join(crate::analyst_engine::SigKind::Firewall.folder());
-    if analyst_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&analyst_dir) {
-            let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-            files.sort();
-            for p in files {
-                if p.is_file()
-                    && p.extension()
-                        .and_then(|x| x.to_str())
-                        .is_some_and(|x| x.eq_ignore_ascii_case("yaml"))
-                {
-                    load_yaml_recursive(&p, &mut visited, &mut rules, &mut push_site);
-                }
-            }
+    let mut add_site = |site: &str| {
+        let clean = site.trim();
+        if clean.is_empty() || clean == "*" || clean.eq_ignore_ascii_case("any") {
+            return;
         }
-    }
-
+        if seen_sites.insert(clean.to_ascii_lowercase()) {
+            monitored_sites.push(clean.to_string());
+        }
+    };
+    let rules = compile_yaml_rules_parallel(raw_rules, &mut add_site);
     let index = compile_index(rules, monitored_sites);
     eprintln!(
         "[firewall] loaded {} active rules ({} monitored sites, {} fallback) in {} ms",
@@ -1529,18 +1763,40 @@ fn build_index() -> FirewallRuleIndex {
         index.fallback_rules.len(),
         started.elapsed().as_millis()
     );
-    index
+    (index, false)
+}
+
+#[cfg(test)]
+pub(crate) fn bench_build_index_from_dirs(
+    shipped_dir: &Path,
+    analyst_dir: &Path,
+    cache_path: Option<&Path>,
+) -> (usize, bool) {
+    let (idx, cached) = build_index_from_dirs(shipped_dir, analyst_dir, cache_path);
+    (idx.rules.len(), cached)
+}
+
+fn build_index() -> FirewallRuleIndex {
+    let shipped_dir = crate::sslbl::firewall_signatures_dir();
+    let analyst_dir =
+        crate::human_review::analyst_dir().join(crate::analyst_engine::SigKind::Firewall.folder());
+    let cache_path = crate::config::app_dir().join("firewall_rules.cache");
+    build_index_from_dirs(&shipped_dir, &analyst_dir, Some(&cache_path)).0
 }
 
 fn load_yaml_recursive(
     path: &Path,
     visited: &mut HashSet<PathBuf>,
-    out_rules: &mut Vec<CompiledRule>,
+    fingerprints: &mut Vec<(String, u64, u64)>,
+    out_rules: &mut Vec<(bool, YamlRule)>,
     push_site: &mut impl FnMut(&str),
 ) {
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !visited.insert(key) {
         return;
+    }
+    if let Some(fp) = file_fingerprint(path) {
+        fingerprints.push(fp);
     }
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
@@ -1557,7 +1813,7 @@ fn load_yaml_recursive(
                 if let Some(target) = rest.split_whitespace().next() {
                     let inc_path = parent.join(target);
                     if inc_path.is_file() {
-                        load_yaml_recursive(&inc_path, visited, out_rules, push_site);
+                        load_yaml_recursive(&inc_path, visited, fingerprints, out_rules, push_site);
                     }
                 }
             } else {
@@ -1593,16 +1849,7 @@ fn load_yaml_recursive(
     }
 
     for r in parsed_rules {
-        if let Some(c) = CompiledRule::from_yaml(r) {
-            if !is_emerging && matches!(c.protocol, RuleProto::Http | RuleProto::Https) {
-                if let Some(ref dm) = c.domain {
-                    for d in &dm.domains {
-                        push_site(d);
-                    }
-                }
-            }
-            out_rules.push(c);
-        }
+        out_rules.push((is_emerging, r));
     }
 }
 

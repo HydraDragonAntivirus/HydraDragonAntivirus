@@ -467,3 +467,171 @@ fn bench_dataset_index_load() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore]
+fn bench_edr_db_warmup() {
+    let dir = make_temp_dir("edr");
+    let db_path = dir.join("edr_telemetry.db");
+    let db = crate::edr_db::EdrDb::open(&db_path).unwrap();
+    let mut events = Vec::with_capacity(1000);
+    for batch in 0..50u64 {
+        events.clear();
+        for i in 0..1000u64 {
+            let id = batch * 1000 + i;
+            events.push(crate::edr_telemetry::StoredEdrEvent {
+                id: 0,
+                timestamp: 1730000000 + id,
+                time_iso: "2026-12-23T00:00:00Z".into(),
+                machine_id: format!("m{}", id % 5),
+                event_type: if i % 10 == 0 {
+                    "AGENT_PROC".into()
+                } else {
+                    "LLE_FILE".into()
+                },
+                pid: (id % 5000) as u32,
+                process_name: "cmd.exe".into(),
+                exe_path: r"C:\Windows\System32\cmd.exe".into(),
+                details: None,
+                raw: serde_json::json!({"k": id}),
+            });
+        }
+        db.insert_edr_events(&mut events).unwrap();
+    }
+    let mut flows = Vec::with_capacity(1000);
+    for batch in 0..10u64 {
+        flows.clear();
+        for i in 0..1000u64 {
+            let id = batch * 1000 + i;
+            flows.push(crate::edr_telemetry::StoredFlow {
+                id: 0,
+                timestamp: 1730000000 + id,
+                time_iso: "2026-12-23T00:00:00Z".into(),
+                machine_id: "m0".into(),
+                pid: 100,
+                process_name: "svchost.exe".into(),
+                src_ip: "10.0.0.1".into(),
+                src_port: 12345,
+                dst_ip: "1.1.1.1".into(),
+                dst_port: 443,
+                protocol: "TCP".into(),
+                hostname: None,
+                dns_query: None,
+                url: None,
+                http_method: None,
+                ja3: None,
+                ja3s: None,
+            });
+        }
+        db.insert_flows(&mut flows).unwrap();
+    }
+    let mut kc_rows = Vec::with_capacity(1000);
+    for i in 0..10_000u64 {
+        kc_rows.push(crate::edr_db::KillchainRow {
+            key: format!("kc_key_{i}"),
+            count: (i % 5) + 1,
+            data: "{\"e\":1}".into(),
+            date: "20261223".into(),
+            time: "00:00:00".into(),
+            event_type: "LLE_PROC".into(),
+            exe: "cmd.exe".into(),
+            search: "cmd.exe".into(),
+        });
+    }
+    for chunk in kc_rows.chunks(1000) {
+        db.merge_killchain("m0", "2026-12-23T00:00:00Z", chunk, &[])
+            .unwrap();
+    }
+    drop(db);
+
+    // Measure legacy full-table SQL scans.
+    let conn = Connection::open(&db_path).unwrap();
+    let t_old = Instant::now();
+    let _: i64 = conn
+        .query_row("SELECT COUNT(*) FROM edr_events", [], |r| r.get(0))
+        .unwrap();
+    let _: i64 = conn
+        .query_row("SELECT COUNT(*) FROM flows", [], |r| r.get(0))
+        .unwrap();
+    let _: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM edr_events WHERE event_type >= 'AGENT_' AND event_type < 'AGENT`'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let _: (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(count), 0) FROM killchain_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let _: Vec<String> = conn
+        .prepare(
+            "SELECT machine FROM killchain_machines GROUP BY machine ORDER BY MAX(last_seen) DESC",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+    drop(conn);
+
+    // Measure new O(1) persistent counters.
+    let db2 = crate::edr_db::EdrDb::open(&db_path).unwrap();
+    let t_new = Instant::now();
+    let st = db2.stats().unwrap();
+    let kt = db2.killchain_totals().unwrap();
+    let km = db2.killchain_machines().unwrap();
+    let new_us = t_new.elapsed().as_secs_f64() * 1_000_000.0;
+    assert_eq!(st.total_events, 50_000);
+    assert_eq!(st.total_sysops, 5_000);
+    assert_eq!(st.total_flows, 10_000);
+    assert_eq!(kt.0, 10_000);
+    assert_eq!(km.len(), 1);
+    println!(
+        "[bench] edr_db_warmup (50k events, 10k flows, 10k kc): OLD scans={old_ms:.2} ms | NEW O(1)={new_us:.0} us ({:.0}x faster)",
+        (old_ms * 1000.0) / new_us.max(1.0)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore]
+fn bench_firewall_rules_cache() {
+    const N: usize = 10_000;
+    let dir = make_temp_dir("fw");
+    let shipped = dir.join("shipped");
+    let analyst = dir.join("analyst");
+    let cache = dir.join("firewall_rules.cache");
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::create_dir_all(&analyst).unwrap();
+    let mut yaml = String::from("rules:\n");
+    for i in 0..N {
+        yaml.push_str(&format!(
+            "  - name: rule_{i}\n    protocol: http\n    action: block\n    domain:\n      domains:\n        - bad{i}.example.com\n    url:\n      patterns:\n        - \"/c2/{i}/*\"\n"
+        ));
+    }
+    std::fs::write(shipped.join("rules.yaml"), &yaml).unwrap();
+
+    let t_cold = Instant::now();
+    let (n1, cached1) =
+        crate::firewall_rules::bench_build_index_from_dirs(&shipped, &analyst, Some(&cache));
+    let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(n1, N);
+    assert!(!cached1);
+
+    let t_warm = Instant::now();
+    let (n2, cached2) =
+        crate::firewall_rules::bench_build_index_from_dirs(&shipped, &analyst, Some(&cache));
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(n2, N);
+    assert!(cached2);
+    println!(
+        "[bench] firewall_rules ({N} rules): COLD yaml={cold_ms:.1} ms | NEW cache={warm_ms:.1} ms ({:.1}x faster)",
+        cold_ms / warm_ms.max(0.001)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
