@@ -2435,13 +2435,17 @@ mod tests {
         ds.build_index();
         assert_eq!(
             ds.status().conflicts,
-            1,
-            "the same content under both labels already"
+            0,
+            "same content under both labels is auto-resolved (clean copy moved out)"
         );
-        // The digest cache lets a second index reuse the hashes.
-        let cache =
-            std::fs::read_to_string(root.join("state").join("dataset_index.jsonl")).unwrap();
-        assert_eq!(cache.lines().count(), 2);
+        assert!(root.join("mal").join("m.exe").exists());
+        assert!(!root.join("clean").join("c.exe").exists());
+        // The SQLite digest cache lets a second index reuse the hashes.
+        let db = rusqlite::Connection::open(root.join("state").join("dataset_index.db")).unwrap();
+        let count: i64 = db
+            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2978,17 +2982,20 @@ mod tests {
             std::fs::read(root.join("mal_own").join("x (2).exe")).unwrap(),
             a
         );
-        // Content already under the verdict's label: the other copy is removed, not moved.
+        // Content already under both labels: build_index auto-resolves by keeping malware
+        // and moving clean out, so flipping the malware copy to clean moves `m.exe`.
         let (root2, ds2) = setup_sources("human2");
         std::fs::write(root2.join("mal_own").join("m.exe"), &a).unwrap();
         std::fs::write(root2.join("clean_own").join("c.exe"), &a).unwrap();
         ds2.build_index();
+        assert!(root2.join("mal_own").join("m.exe").exists());
+        assert!(!root2.join("clean_own").join("c.exe").exists());
         assert_eq!(ds2.apply_human_verdict(&sha(&a), Label::Clean), 1);
         assert!(!root2.join("mal_own").join("m.exe").exists());
         assert_eq!(
-            std::fs::read(root2.join("clean_own").join("c.exe")).unwrap(),
+            std::fs::read(root2.join("clean_own").join("m.exe")).unwrap(),
             a,
-            "the existing copy stays"
+            "moved malware copy now sits in clean_own"
         );
         assert_eq!(
             std::fs::read_dir(root2.join("clean_own")).unwrap().count(),
@@ -3009,7 +3016,7 @@ mod tests {
         // b: an original name and a <SHA>.exe copy the server wrote -> the original stays.
         std::fs::write(root.join("mal_own").join("original.exe"), &b).unwrap();
         std::fs::write(root.join("mal_own").join(format!("{}.exe", sha(&b))), &b).unwrap();
-        // c: under both labels -> a conflict, nothing removed.
+        // c: under both labels -> auto-resolved: malware copy stays, clean copy moved out.
         std::fs::write(root.join("mal_own").join("c.exe"), &c).unwrap();
         std::fs::write(root.join("clean_own").join("c.exe"), &c).unwrap();
         ds.build_index();
@@ -3027,10 +3034,10 @@ mod tests {
         );
         assert!(
             root.join("mal_own").join("c.exe").exists()
-                && root.join("clean_own").join("c.exe").exists()
+                && !root.join("clean_own").join("c.exe").exists()
         );
-        assert_eq!(ds.status().duplicates_removed, 3);
-        assert_eq!(ds.status().indexed_files, 4);
+        assert_eq!(ds.status().duplicates_removed, 4);
+        assert_eq!(ds.status().indexed_files, 3);
         let log = std::fs::read_to_string(ds.moves_file()).unwrap();
         assert_eq!(
             log.lines()

@@ -4920,9 +4920,10 @@ async fn handle_edr_upload(
         .unwrap_or_else(|| crate::config::app_dir().join("multron_incoming"));
     let mal_dir = work_dir.join("malicious");
     let _ = std::fs::create_dir_all(&mal_dir);
-    let dest_path = mal_dir.join(format!("{}_{}", sha, safe_name));
+    let sha_upper = sha.to_ascii_uppercase();
+    let dest_path = mal_dir.join(format!("{}_{}", sha_upper, safe_name));
 
-    if !server.engine.is_kept(&sha) {
+    if !server.engine.is_kept_fast(&sha_upper) {
         if let Err(e) = std::fs::write(&dest_path, &raw_bytes) {
             return json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -4930,12 +4931,12 @@ async fn handle_edr_upload(
                 "no-store",
             );
         }
-        server.engine.kept_index_set(&sha, &dest_path);
-        server.engine.kept_files.fetch_add(1, Ordering::Relaxed);
-        server
-            .engine
-            .kept_bytes
-            .fetch_add(raw_bytes.len() as u64, Ordering::Relaxed);
+        server.engine.record_kept_file(
+            &sha_upper,
+            &dest_path,
+            "malicious",
+            raw_bytes.len() as u64,
+        );
     }
 
     let detection = q

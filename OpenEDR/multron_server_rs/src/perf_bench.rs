@@ -259,6 +259,8 @@ fn bench_kept_files_walk() {
     let _ = eng.list_kept();
     let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
 
+    // Cold 1-pass (delete snap first so it actually walks).
+    let _ = std::fs::remove_file(dir.join("kept_index.snap"));
     let eng2 = crate::engine_adapter::EngineAdapter::new(
         Some(dir.clone()),
         false,
@@ -274,9 +276,125 @@ fn bench_kept_files_walk() {
     let files = eng2.scan_and_build_kept_index(false);
     let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(files.len(), N);
+
+    // Warm snapshot load.
+    let t_snap = Instant::now();
+    let eng3 = crate::engine_adapter::EngineAdapter::new(
+        Some(dir.clone()),
+        false,
+        true,
+        10,
+        true,
+        false,
+        10,
+        false,
+        10,
+    );
+    let snap_ms = t_snap.elapsed().as_secs_f64() * 1000.0;
+    let total_files: u64 = eng3.kept_counts().iter().map(|c| c.1).sum();
+    assert_eq!(total_files, N as u64);
+
+    // O(1) kept_counts() vs old list_kept().
+    let t_cnt_old = Instant::now();
+    let _ = eng3.list_kept();
+    let cnt_old_ms = t_cnt_old.elapsed().as_secs_f64() * 1000.0;
+    let t_cnt_new = Instant::now();
+    for _ in 0..1000 {
+        let _ = std::hint::black_box(eng3.kept_counts());
+    }
+    let cnt_new_us = t_cnt_new.elapsed().as_secs_f64() * 1_000.0; // us per call (1000 calls)
+
+    // O(1) find_kept() miss.
+    let missing_sha = "F".repeat(64);
+    let t_miss = Instant::now();
+    for _ in 0..1000 {
+        assert!(eng3.find_kept(&missing_sha).is_none());
+    }
+    let miss_us = t_miss.elapsed().as_secs_f64() * 1_000.0;
+
     println!(
-        "[bench] kept_files ({N} files): OLD 3-pass={old_ms:.1} ms | NEW 1-pass={new_ms:.1} ms ({:.1}x faster)",
-        old_ms / new_ms.max(0.001)
+        "[bench] kept_files ({N} files): OLD 3-pass={old_ms:.1} ms | NEW 1-pass={new_ms:.1} ms ({:.1}x) | NEW snap load={snap_ms:.1} ms ({:.1}x)",
+        old_ms / new_ms.max(0.001),
+        old_ms / snap_ms.max(0.001)
+    );
+    println!(
+        "[bench] kept_counts ({N} files): OLD walk={cnt_old_ms:.1} ms | NEW O(1)={cnt_new_us:.2} us/call | find_kept miss={miss_us:.2} us/call"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore]
+fn bench_keep_file_hot_path() {
+    const TOTAL: usize = 5_000;
+    const UNIQUE: usize = 500;
+    let dir = make_temp_dir("keep_hot");
+    let eng = crate::engine_adapter::EngineAdapter::new(
+        Some(dir.clone()),
+        false,
+        true,
+        10,
+        true,
+        true,
+        10,
+        false,
+        10,
+    );
+    let shas: Vec<String> = (0..UNIQUE)
+        .map(|i| hex::encode_upper(sha_bytes(i as u64 + 1000)))
+        .collect();
+    let payload = b"MZ\x90\x00test_pe_payload_bytes_for_keep_hot_path_benchmark";
+    let t0 = Instant::now();
+    for i in 0..TOTAL {
+        let sha = &shas[i % UNIQUE];
+        let res = crate::engine_adapter::ResultMessage {
+            r#type: "result".into(),
+            id: 0,
+            timestamp: None,
+            ecs: None,
+            event: None,
+            file: None,
+            antivirus: None,
+            threat_indicator: None,
+            rule: None,
+            verdict: "unknown".into(),
+            threat: None,
+            detail: None,
+            score: 0.0,
+            sha256: sha.clone(),
+            scan_ms: 0,
+            source: "scan".into(),
+            extracted_objects: Vec::new(),
+            signer: None,
+            detections: Vec::new(),
+        };
+        eng.enqueue_keep_or_remove_for_bench(payload, &res, sha, &format!("sample_{i}.exe"));
+    }
+    let enqueue_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    // Wait briefly for keep-writer to drain.
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    while eng.kept_files.load(std::sync::atomic::Ordering::Relaxed) < UNIQUE as i64
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Give keep-writer a moment to finish any trailing duplicate jobs (there must be none).
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let on_disk = eng.list_kept();
+    let mut seen = std::collections::HashSet::new();
+    let mut dups = 0usize;
+    for k in &on_disk {
+        if !seen.insert(k.sha256.clone()) {
+            dups += 1;
+        }
+    }
+    assert_eq!(dups, 0, "duplicate files written for the same SHA-256!");
+    assert_eq!(on_disk.len(), UNIQUE);
+    println!(
+        "[bench] keep_file_hot_path ({TOTAL} calls, {UNIQUE} unique): enqueue={enqueue_ms:.2} ms ({:.2} us/call), on_disk={}, dups={dups}",
+        enqueue_ms * 1000.0 / TOTAL as f64,
+        on_disk.len()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

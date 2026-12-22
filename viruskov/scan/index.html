@@ -7,7 +7,7 @@
   <title>VIRUSKOV | Live Threat Scanner &amp; URL Analysis Workbench</title>
   <meta name="description" data-i18n="scan_page.meta_desc" content="VirusKov EDR live file inspection, OpenTIP hash lookup, and pure Machine Learning (ML) + Dynamic Whitelist next-gen URL scanner.">
   <link rel="icon" type="image/svg+xml" href="../viruskov-fav.svg?v=20261014">
-  <script src="../i18n.js?v=16"></script>
+  <script src="../i18n.js?v=17"></script>
   <style>
     :root {
       --bg-base: #06090a;
@@ -372,7 +372,8 @@
 
           <p class="sc-fine">
             <span data-i18n="scan_page.privacy_note">Sitelerin görünümleri kalıcı depolanmaz; yalnızca canlı DNS/HTTP durumu sorgulanır.</span>
-            <a href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]%20URL" data-i18n="sc.fp">Yanlış sonuç bildir</a>
+            <a href="mailto:viruskov@viruskov.com?subject=[FP-REPORT]%20URL" data-i18n="sc.fp">Yanlış pozitif bildir (FP)</a>
+            <a href="mailto:viruskov@viruskov.com?subject=[FN-REPORT]%20URL" data-i18n="sc.fn">Yanlış negatif bildir (FN)</a>
             <a href="../eula.html" data-i18n="nav.eula">EULA &amp; Koşullar</a>
           </p>
 
@@ -455,10 +456,11 @@
       <aside class="sc-support">
         <div>
           <h2 class="vk-h3" data-i18n="sc.sup_title">Yanlış alarm mı, gözden kaçan bir tehdit mi?</h2>
-          <p class="vk-body" data-i18n="sc.sup_body">Konu satırına [FP-BİLDİRİMİ] ya da [FN-BİLDİRİMİ] ekleyip doğrudan proje liderine yazın. Aracı yok, bilet sistemi yok.</p>
+          <p class="vk-body" data-i18n="sc.sup_body">Konu satırına [FP-REPORT] ya da [FN-REPORT] ekleyip doğrudan proje liderine yazın. Aracı yok, bilet sistemi yok.</p>
         </div>
         <div class="sc-support-actions">
-          <a class="vk-btn vk-btn-ghost" href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]">viruskov@viruskov.com <span class="vk-arrow" aria-hidden="true">&rarr;</span></a>
+          <a class="vk-btn vk-btn-ghost" href="mailto:viruskov@viruskov.com?subject=[FP-REPORT]"><span data-i18n="sc.sup_fp">FP bildir ([FP-REPORT])</span> <span class="vk-arrow" aria-hidden="true">&rarr;</span></a>
+          <a class="vk-btn vk-btn-ghost" href="mailto:viruskov@viruskov.com?subject=[FN-REPORT]"><span data-i18n="sc.sup_fn">FN bildir ([FN-REPORT])</span> <span class="vk-arrow" aria-hidden="true">&rarr;</span></a>
           <a class="vk-btn vk-btn-text" href="../feed.html"><span data-i18n="sc.sup_feed">Günlük tehdit listesi</span> <span class="vk-arrow" aria-hidden="true">&rarr;</span></a>
         </div>
       </aside>
@@ -840,7 +842,10 @@
               <div class="sc-r-target">${esc(res.url)}</div>
               ${threatLine}
             </div>
-            <a class="vk-btn vk-btn-ghost" href="${esc(mailtoHref('[FP-BILDIRIMI]%20URL%20-%20' + encodeURIComponent(res.url)))}">${t('sc.fp', 'Report a wrong verdict')}</a>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <a class="vk-btn vk-btn-ghost" href="${esc(mailtoHref('[FP-REPORT]%20URL%20-%20' + encodeURIComponent(res.url)))}">${t('sc.fp', 'Report false positive (FP)')}</a>
+              <a class="vk-btn vk-btn-ghost" href="${esc(mailtoHref('[FN-REPORT]%20URL%20-%20' + encodeURIComponent(res.url)))}">${t('sc.fn', 'Report false negative (FN)')}</a>
+            </div>
           </div>
           <dl class="sc-r-kv">
             <div><dt>${t('scan.lbl_domain').replace(/:\s*$/, '')}</dt><dd>${esc(res.host)}</dd></div>
@@ -1086,7 +1091,7 @@
             <div><dt>${t('res.filesize').replace(/:\s*$/, '')}</dt><dd>${(size/1024).toFixed(1)} KB</dd></div>
             <div class="w"><dt>SHA-256</dt><dd class="m">${esc(sha)}</dd></div>
           </dl>
-          <p class="sc-r-note">${t('scan.file_fp_note')} <a href="${esc(mailtoHref('[FP-BILDIRIMI]%20' + encodeURIComponent(sha)))}">viruskov@viruskov.com</a></p>
+          <p class="sc-r-note">${t('scan.file_fp_note')} <a href="${esc(mailtoHref('[FP-REPORT]%20' + encodeURIComponent(sha)))}">[FP-REPORT]</a> &middot; <a href="${esc(mailtoHref('[FN-REPORT]%20' + encodeURIComponent(sha)))}">[FN-REPORT]</a></p>
         `;
 
         saveRecordToHistory(name, size, sha, verdict, res.antivirus ? res.antivirus.score : 0, threat, 'file');
@@ -1142,7 +1147,8 @@
         <div>
           <h4 data-i18n="vk.foot.support">Destek</h4>
           <ul>
-            <li><a href="mailto:viruskov@viruskov.com?subject=[FP-BILDIRIMI]" data-i18n="vk.foot.fp">Yanlış pozitif bildir</a></li>
+            <li><a href="mailto:viruskov@viruskov.com?subject=[FP-REPORT]" data-i18n="vk.foot.fp">Yanlış pozitif bildir</a></li>
+            <li><a href="mailto:viruskov@viruskov.com?subject=[FN-REPORT]" data-i18n="vk.foot.fn">Yanlış negatif bildir</a></li>
             <li><a href="mailto:viruskov@viruskov.com">viruskov@viruskov.com</a></li>
             <li><a href="../eula.html" data-i18n="vk.foot.eula">EULA &amp; koşullar</a></li>
             <li><a href="../openedr-eula.html" data-i18n="vk.foot.oeula">OpenEDR EULA</a></li>

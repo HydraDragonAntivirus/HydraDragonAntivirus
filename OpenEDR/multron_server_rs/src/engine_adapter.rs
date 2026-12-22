@@ -74,13 +74,16 @@ pub struct EngineStatus {
     pub reload_msg: String,
 }
 
-const KEEP_QUEUE_CAPACITY: usize = 64;
-const MAX_KEEP_QUEUE_BYTES: usize = 128 * 1024 * 1024;
+const KEEP_QUEUE_CAPACITY: usize = 4096;
+const MAX_KEEP_QUEUE_BYTES: usize = 256 * 1024 * 1024;
 const KEEP_TYPE_SNIFF_BYTES: usize = 1024 * 1024;
+const DISK_FREE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const KEPT_SNAP_MAGIC: &[u8; 8] = b"KPIX\x01\0\0\0";
 
 struct KeepJob {
     temp: Option<PathBuf>,
     data: Vec<u8>,
+    type_sniff: Vec<u8>,
     size: u64,
     is_pe_or_apk: bool,
     res: ResultMessage,
@@ -144,10 +147,18 @@ pub struct EngineAdapter {
     pub keep_clean_limit_bytes: u64,
     pub kept_clean_bytes: AtomicU64,
     pub kept_files: AtomicI64,
-    /// SHA-256 (upper case) -> path of every kept file, built on first use, so a file
-    /// that is already kept is not stored a second time under another name.
-    kept_index: RwLock<Option<std::collections::HashMap<String, PathBuf>>>,
+    /// SHA-256 (upper case) -> path of every kept file, always live so writes made
+    /// before startup scan completes are never dropped or stored a second time.
+    kept_index: RwLock<std::collections::HashMap<String, PathBuf>>,
+    /// True once `kept_index` was loaded from `kept_index.snap` or built by a walk.
+    kept_index_warm: AtomicBool,
+    /// Per-category `(files, bytes)` aligned with `KeptFile::CATEGORIES`.
+    kept_cat_counts: RwLock<[(u64, u64); 7]>,
     kept_index_build: std::sync::Mutex<()>,
+    /// Directories already created via `create_dir_all` so `keep-writer` avoids redundant syscalls.
+    created_dirs: RwLock<std::collections::HashSet<PathBuf>>,
+    /// Cached free disk space for `work_dir` (refreshed every 5s, decremented on write).
+    disk_free_cache: std::sync::Mutex<Option<(Instant, u64)>>,
     /// Analyst ClamAV / HydraDragonSig signatures (analyst_signatures/), run after the main scan.
     pub analyst: crate::analyst_engine::AnalystEngine,
     /// Rules folder the engine was loaded from; reused by `reload_all`.
@@ -179,7 +190,26 @@ impl EngineAdapter {
         // Doing either here blocked startup at ~1.8 MB RAM with zero output (before
         // engine.start_loading() could even begin) and risked deleting the old
         // server's in-flight uploads during a handoff standby.
-        let kept = (0u64, 0i64, 0u64);
+        let (kept_map, kept_cat_counts, kept_warm, kept) = match work_dir.as_deref() {
+            Some(d) => match try_load_kept_snap(d) {
+                Some((m, cats, other_b, clean_b)) => {
+                    let total_f = m.len() as i64;
+                    (m, cats, true, (other_b, total_f, clean_b))
+                }
+                None => (
+                    std::collections::HashMap::new(),
+                    [(0u64, 0u64); 7],
+                    false,
+                    (0u64, 0i64, 0u64),
+                ),
+            },
+            None => (
+                std::collections::HashMap::new(),
+                [(0u64, 0u64); 7],
+                false,
+                (0u64, 0i64, 0u64),
+            ),
+        };
         let dataset = OnceLock::new();
 
         let adapter = Arc::new(Self {
@@ -213,8 +243,12 @@ impl EngineAdapter {
             reloading: AtomicBool::new(false),
             reload_msg: RwLock::new(String::new()),
             kept_files: AtomicI64::new(kept.1),
-            kept_index: RwLock::new(None),
+            kept_index: RwLock::new(kept_map),
+            kept_index_warm: AtomicBool::new(kept_warm),
+            kept_cat_counts: RwLock::new(kept_cat_counts),
             kept_index_build: std::sync::Mutex::new(()),
+            created_dirs: RwLock::new(std::collections::HashSet::new()),
+            disk_free_cache: std::sync::Mutex::new(None),
             analyst: Default::default(),
         });
         let (tx, rx) = std::sync::mpsc::sync_channel::<KeepJob>(KEEP_QUEUE_CAPACITY);
@@ -228,6 +262,7 @@ impl EngineAdapter {
                         a.keep_or_remove_inner(
                             job.temp.as_deref(),
                             &job.data,
+                            &job.type_sniff,
                             job.size,
                             job.is_pe_or_apk,
                             &job.res,
@@ -292,10 +327,6 @@ impl EngineAdapter {
                         }
                         let _ = adapter.engine.set(Arc::new(RwLock::new(engine)));
                         eprintln!("[engine] ready in {} ms", elapsed);
-                        let warm = Arc::clone(&adapter);
-                        let _ = std::thread::Builder::new()
-                            .name("kept-index-warm".into())
-                            .spawn(move || warm.ensure_kept_index());
                     }
                     Err(_) => {
                         *adapter.error_msg.write().unwrap() = "engine failed to load (panic in init)".into();
@@ -335,7 +366,7 @@ impl EngineAdapter {
         };
         let t = Instant::now();
         for cat in KeptFile::CATEGORIES {
-            let _ = std::fs::create_dir_all(dir.join(cat));
+            self.ensure_dir_cached(&dir.join(cat));
         }
         if remove_leftovers {
             delete_leftover_temp_files(dir);
@@ -343,6 +374,7 @@ impl EngineAdapter {
         let files = self.list_kept();
         let mut bytes_other = 0u64;
         let mut bytes_clean = 0u64;
+        let mut cat_counts = [(0u64, 0u64); 7];
         let mut idx = std::collections::HashMap::with_capacity(files.len());
         for k in &files {
             if k.category == "clean" {
@@ -350,22 +382,27 @@ impl EngineAdapter {
             } else {
                 bytes_other += k.size;
             }
+            if let Some(ci) = cat_index(k.category) {
+                cat_counts[ci].0 += 1;
+                cat_counts[ci].1 += k.size;
+            }
             idx.entry(k.sha256.clone()).or_insert_with(|| k.path.clone());
         }
         let total_files = files.len() as i64;
-        if bytes_other > 0 {
-            self.kept_bytes.fetch_add(bytes_other, Ordering::Relaxed);
-        }
-        if total_files > 0 {
-            self.kept_files.fetch_add(total_files, Ordering::Relaxed);
-        }
-        if bytes_clean > 0 {
-            self.kept_clean_bytes.fetch_add(bytes_clean, Ordering::Relaxed);
-        }
         {
             let mut g = self.kept_index.write().unwrap();
-            *g = Some(idx);
+            // Keep any live entries recorded during the walk that weren't in the snapshot yet.
+            for (sha, path) in g.drain() {
+                idx.entry(sha).or_insert(path);
+            }
+            *g = idx;
         }
+        *self.kept_cat_counts.write().unwrap() = cat_counts;
+        self.kept_bytes.store(bytes_other, Ordering::Relaxed);
+        self.kept_files.store(total_files, Ordering::Relaxed);
+        self.kept_clean_bytes.store(bytes_clean, Ordering::Relaxed);
+        self.kept_index_warm.store(true, Ordering::Release);
+        save_kept_snap(dir, &files);
         eprintln!(
             "[startup] kept single-pass index: {} files ({:.1} MB, clean {:.1} MB) in {:.2}s",
             total_files,
@@ -545,6 +582,9 @@ impl EngineAdapter {
     /// Not in the index (put there by hand, by another build): walks once and remembers it.
     pub fn find_kept(&self, sha_upper: &str) -> Option<KeptFile> {
         let Some(path) = self.kept_path_of(sha_upper) else {
+            if self.kept_index_warm.load(Ordering::Acquire) {
+                return None;
+            }
             let k = self.find_kept_walk(sha_upper)?;
             self.kept_index_set(&k.sha256, &k.path);
             return Some(k);
@@ -589,11 +629,7 @@ impl EngineAdapter {
         if self.keep_pending.read().unwrap().contains(&sha) {
             return true;
         }
-        self.kept_index
-            .read()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|idx| idx.contains_key(&sha))
+        self.kept_index.read().unwrap().contains_key(&sha)
     }
 
     /// Fast in-memory check against `kept_index` (no per-file `Path::exists()` or
@@ -602,30 +638,49 @@ impl EngineAdapter {
     pub fn is_kept_in_index(&self, sha: &str) -> bool {
         self.ensure_kept_index();
         let sha = sha.to_ascii_uppercase();
-        self.kept_index
-            .read()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|idx| idx.contains_key(&sha))
+        self.kept_index.read().unwrap().contains_key(&sha)
     }
 
     pub fn ensure_kept_index(&self) {
-        if self.kept_index.read().unwrap().is_some() {
+        if self.kept_index_warm.load(Ordering::Acquire) {
             return;
         }
         let _build = self.kept_index_build.lock().unwrap();
-        if self.kept_index.read().unwrap().is_some() {
+        if self.kept_index_warm.load(Ordering::Acquire) {
             return;
         }
         let t = Instant::now();
-        let mut m = std::collections::HashMap::new();
-        for k in self.list_kept() {
-            m.entry(k.sha256).or_insert(k.path);
+        let files = self.list_kept();
+        let mut m = std::collections::HashMap::with_capacity(files.len());
+        let mut cat_counts = [(0u64, 0u64); 7];
+        let (mut bytes_other, mut bytes_clean) = (0u64, 0u64);
+        for k in &files {
+            if k.category == "clean" {
+                bytes_clean += k.size;
+            } else {
+                bytes_other += k.size;
+            }
+            if let Some(ci) = cat_index(k.category) {
+                cat_counts[ci].0 += 1;
+                cat_counts[ci].1 += k.size;
+            }
+            m.entry(k.sha256.clone()).or_insert_with(|| k.path.clone());
         }
         let count = m.len();
-        let mut g = self.kept_index.write().unwrap();
-        if g.is_none() {
-            *g = Some(m);
+        {
+            let mut g = self.kept_index.write().unwrap();
+            for (sha, path) in g.drain() {
+                m.entry(sha).or_insert(path);
+            }
+            *g = m;
+        }
+        *self.kept_cat_counts.write().unwrap() = cat_counts;
+        self.kept_bytes.store(bytes_other, Ordering::Relaxed);
+        self.kept_files.store(files.len() as i64, Ordering::Relaxed);
+        self.kept_clean_bytes.store(bytes_clean, Ordering::Relaxed);
+        self.kept_index_warm.store(true, Ordering::Release);
+        if let Some(dir) = self.work_dir.as_ref() {
+            save_kept_snap(dir, &files);
         }
         eprintln!(
             "[startup] kept_index built ({count} files) in {:.2}s",
@@ -633,45 +688,74 @@ impl EngineAdapter {
         );
     }
 
-    /// Fast non-blocking lookup: checks `kept_index` only if already warm,
-    /// so live scans right after `engine ready` never block on `list_kept()`.
-    fn kept_path_of_if_ready(&self, sha: &str) -> Option<PathBuf> {
+    /// Pure RAM lookup in `kept_index` with zero disk `stat()` syscalls.
+    fn kept_path_in_mem(&self, sha: &str) -> Option<PathBuf> {
         let sha = sha.to_ascii_uppercase();
-        let p = {
-            let g = self.kept_index.read().unwrap();
-            g.as_ref()?.get(&sha).cloned()
-        }?;
-        if p.exists() {
-            return Some(p);
-        }
-        if let Some(idx) = self.kept_index.write().unwrap().as_mut() {
-            idx.remove(&sha);
-        }
-        None
+        self.kept_index.read().unwrap().get(&sha).cloned()
     }
 
     fn kept_path_of(&self, sha: &str) -> Option<PathBuf> {
         let sha = sha.to_ascii_uppercase();
         self.ensure_kept_index();
-        let p = {
-            let g = self.kept_index.read().unwrap();
-            g.as_ref()?.get(&sha).cloned()
-        }?;
+        let p = self.kept_index.read().unwrap().get(&sha).cloned()?;
         if p.exists() {
             return Some(p);
         }
-        // Moved (offload, another build) or deleted: look again once.
-        if let Some(idx) = self.kept_index.write().unwrap().as_mut() {
-            idx.remove(&sha);
-        }
-        let k = self.find_kept_walk(&sha)?;
-        self.kept_index_set(&sha, &k.path);
-        Some(k.path)
+        // Removed externally: drop the stale entry without triggering a full HDD walk.
+        self.kept_index.write().unwrap().remove(&sha);
+        None
     }
 
     pub(crate) fn kept_index_set(&self, sha: &str, path: &Path) {
-        if let Some(idx) = self.kept_index.write().unwrap().as_mut() {
-            idx.insert(sha.to_ascii_uppercase(), path.to_path_buf());
+        self.kept_index
+            .write()
+            .unwrap()
+            .insert(sha.to_ascii_uppercase(), path.to_path_buf());
+    }
+
+    pub(crate) fn record_kept_file(&self, sha: &str, path: &Path, category: &str, size: u64) {
+        self.kept_index_set(sha, path);
+        if let Some(ci) = cat_index(category) {
+            let mut cats = self.kept_cat_counts.write().unwrap();
+            cats[ci].0 += 1;
+            cats[ci].1 += size;
+        }
+        let used = if category == "clean" {
+            &self.kept_clean_bytes
+        } else {
+            &self.kept_bytes
+        };
+        used.fetch_add(size, Ordering::Relaxed);
+        self.kept_files.fetch_add(1, Ordering::Relaxed);
+        self.note_disk_written(size);
+    }
+
+    fn ensure_dir_cached(&self, dir: &Path) {
+        if self.created_dirs.read().unwrap().contains(dir) {
+            return;
+        }
+        let _ = std::fs::create_dir_all(dir);
+        self.created_dirs.write().unwrap().insert(dir.to_path_buf());
+    }
+
+    fn cached_available_disk_space_bytes(&self, dir: &Path) -> Option<u64> {
+        {
+            let g = self.disk_free_cache.lock().unwrap();
+            if let Some((at, free)) = *g {
+                if at.elapsed() < DISK_FREE_CACHE_TTL {
+                    return Some(free);
+                }
+            }
+        }
+        let free = get_available_disk_space_bytes(dir)?;
+        *self.disk_free_cache.lock().unwrap() = Some((Instant::now(), free));
+        Some(free)
+    }
+
+    fn note_disk_written(&self, bytes: u64) {
+        let mut g = self.disk_free_cache.lock().unwrap();
+        if let Some((_, ref mut free)) = *g {
+            *free = free.saturating_sub(bytes);
         }
     }
 
@@ -695,9 +779,21 @@ impl EngineAdapter {
         }
         let (mut removed, mut bytes) = (0u64, 0u64);
         let mut updated = std::collections::HashMap::with_capacity(by_sha.len());
+        let mut cat_counts = [(0u64, 0u64); 7];
+        let (mut bytes_other, mut bytes_clean) = (0u64, 0u64);
         for (sha, copies) in by_sha {
             if copies.len() == 1 {
-                updated.insert(sha, copies.into_iter().next().unwrap().path);
+                let k = copies.into_iter().next().unwrap();
+                if k.category == "clean" {
+                    bytes_clean += k.size;
+                } else {
+                    bytes_other += k.size;
+                }
+                if let Some(ci) = cat_index(k.category) {
+                    cat_counts[ci].0 += 1;
+                    cat_counts[ci].1 += k.size;
+                }
+                updated.insert(sha, k.path);
                 continue;
             }
             let want = verdict_of(&sha).map(|v| KeptFile::category_for(&v));
@@ -712,19 +808,34 @@ impl EngineAdapter {
                         mtime(k),
                     )
                 })
-                .map(|k| k.path.clone())
+                .cloned()
             else {
                 continue;
             };
-            for k in copies.iter().filter(|k| k.path != keep) {
+            for k in copies.iter().filter(|k| k.path != keep.path) {
                 if let Some(n) = self.forget_kept(k) {
                     removed += 1;
                     bytes += n;
                 }
             }
-            updated.insert(sha, keep);
+            if keep.category == "clean" {
+                bytes_clean += keep.size;
+            } else {
+                bytes_other += keep.size;
+            }
+            if let Some(ci) = cat_index(keep.category) {
+                cat_counts[ci].0 += 1;
+                cat_counts[ci].1 += keep.size;
+            }
+            updated.insert(sha, keep.path);
         }
-        *self.kept_index.write().unwrap() = Some(updated);
+        let total = updated.len() as i64;
+        *self.kept_index.write().unwrap() = updated;
+        *self.kept_cat_counts.write().unwrap() = cat_counts;
+        self.kept_bytes.store(bytes_other, Ordering::Relaxed);
+        self.kept_files.store(total, Ordering::Relaxed);
+        self.kept_clean_bytes.store(bytes_clean, Ordering::Relaxed);
+        self.kept_index_warm.store(true, Ordering::Release);
         (removed, bytes)
     }
 
@@ -760,8 +871,12 @@ impl EngineAdapter {
     /// ClamAV file type (hydradragonclamav `.ftm` magic and built-in typing: `msexe`,
     /// `rar`, `html`, `text_ascii`, ...). None for an unknown type.
     fn file_type_folder(&self, data: &[u8]) -> Option<String> {
-        // YARA rule source: the engine's own YARA-X parser check (whole file parses).
-        if openedr_static::engine::is_yara_rule_source(data, "") {
+        // Skip full YARA-X parser check on tiny, huge, or binary files.
+        if data.len() >= 16
+            && data.len() <= 2 * 1024 * 1024
+            && !data[..data.len().min(512)].contains(&0)
+            && openedr_static::engine::is_yara_rule_source(data, "")
+        {
             return Some("yara_rules".to_string());
         }
         if let Some(t) = hydradragonsig_type(data) {
@@ -851,6 +966,13 @@ impl EngineAdapter {
                 used.fetch_add(data.len() as u64, Ordering::Relaxed);
             }
             sub_u64(used, xz_len);
+            if let Some(ci) = cat_index(k.category) {
+                let mut cats = self.kept_cat_counts.write().unwrap();
+                cats[ci].1 = cats[ci].1.saturating_sub(xz_len);
+                if !already {
+                    cats[ci].1 += data.len() as u64;
+                }
+            }
             r.unpacked += 1;
             r.bytes_added += (data.len() as u64).saturating_sub(xz_len);
         }
@@ -954,7 +1076,7 @@ impl EngineAdapter {
             None => dir.join(cat),
         };
         let target = cat_dir.join(k.file_name());
-        let _ = std::fs::create_dir_all(&cat_dir);
+        self.ensure_dir_cached(&cat_dir);
         if target.exists() {
             // Already there (the same SHA-256 and name): this one is a duplicate.
             self.forget_kept(k);
@@ -965,8 +1087,19 @@ impl EngineAdapter {
             return false;
         }
         self.kept_index_set(&k.sha256, &target);
+        let len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(k.size);
+        {
+            let mut cats = self.kept_cat_counts.write().unwrap();
+            if let Some(from_ci) = cat_index(k.category) {
+                cats[from_ci].0 = cats[from_ci].0.saturating_sub(1);
+                cats[from_ci].1 = cats[from_ci].1.saturating_sub(len);
+            }
+            if let Some(to_ci) = cat_index(cat) {
+                cats[to_ci].0 += 1;
+                cats[to_ci].1 += len;
+            }
+        }
         if (k.category == "clean") != (cat == "clean") {
-            let len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
             let (from, to) = if cat == "clean" {
                 (&self.kept_bytes, &self.kept_clean_bytes)
             } else {
@@ -978,18 +1111,14 @@ impl EngineAdapter {
         true
     }
 
-    /// Kept files on disk per category: (category, files, bytes). Uses `k.size`
-    /// collected during `read_dir` (zero extra `stat()` syscalls).
+    /// Kept files on disk per category: (category, files, bytes). O(1) in-memory read.
     pub fn kept_counts(&self) -> Vec<(&'static str, u64, u64)> {
-        let mut out: Vec<(&'static str, u64, u64)> =
-            KeptFile::CATEGORIES.iter().map(|c| (*c, 0, 0)).collect();
-        for k in self.list_kept() {
-            if let Some(e) = out.iter_mut().find(|e| e.0 == k.category) {
-                e.1 += 1;
-                e.2 += k.size;
-            }
-        }
-        out
+        let cats = *self.kept_cat_counts.read().unwrap();
+        KeptFile::CATEGORIES
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (*c, cats[i].0, cats[i].1))
+            .collect()
     }
 
     pub fn work_dir(&self) -> Option<&Path> {
@@ -998,7 +1127,7 @@ impl EngineAdapter {
 
     /// Deletes a kept file (it was moved elsewhere) and frees its quota. Returns the bytes freed.
     pub fn forget_kept(&self, k: &KeptFile) -> Option<u64> {
-        let len = std::fs::metadata(&k.path).map(|m| m.len()).unwrap_or(0);
+        let len = std::fs::metadata(&k.path).map(|m| m.len()).unwrap_or(k.size);
         std::fs::remove_file(&k.path).ok()?;
         let used = if k.category == "clean" {
             &self.kept_clean_bytes
@@ -1007,6 +1136,17 @@ impl EngineAdapter {
         };
         sub_u64(used, len);
         dec_i64(&self.kept_files);
+        if let Some(ci) = cat_index(k.category) {
+            let mut cats = self.kept_cat_counts.write().unwrap();
+            cats[ci].0 = cats[ci].0.saturating_sub(1);
+            cats[ci].1 = cats[ci].1.saturating_sub(len);
+        }
+        {
+            let mut idx = self.kept_index.write().unwrap();
+            if idx.get(&k.sha256).is_some_and(|p| p == &k.path) {
+                idx.remove(&k.sha256);
+            }
+        }
         Some(len)
     }
 
@@ -1044,6 +1184,9 @@ impl EngineAdapter {
             };
             let target = dir.join(cat).join(k.file_name());
             if !target.exists() && std::fs::rename(&k.path, &target).is_ok() {
+                if self.kept_index_warm.load(Ordering::Acquire) {
+                    self.kept_index_set(&k.sha256, &target);
+                }
                 moved += 1;
             } else {
                 left += 1;
@@ -1885,7 +2028,8 @@ impl EngineAdapter {
             }
             return;
         }
-        if let Some(existing) = self.kept_path_of_if_ready(sha) {
+        // Pure RAM check: zero disk `stat()` syscalls on scan worker threads.
+        if let Some(existing) = self.kept_path_in_mem(sha) {
             if let Some(k) = KeptFile::parse(existing.clone(), category_dir_of(&existing)) {
                 if k.category == category || (k.category.starts_with("xorfilter_") && !is_xorfilter)
                 {
@@ -1896,20 +2040,32 @@ impl EngineAdapter {
                 }
             }
         }
+        let sha_upper = sha.to_ascii_uppercase();
+        if !self.keep_pending.write().unwrap().insert(sha_upper.clone()) {
+            if let Some(p) = temp {
+                let _ = std::fs::remove_file(p);
+            }
+            return;
+        }
         if let Some(tx) = self.keep_tx.get() {
-            let (job_data, accounted_bytes) = if temp.is_some() {
-                (Vec::new(), 0)
+            let (job_data, type_sniff, accounted_bytes) = if temp.is_some() {
+                let sniff_len = if data.len() > 512 && data[..512].contains(&0) {
+                    data.len().min(4096)
+                } else {
+                    data.len().min(64 * 1024)
+                };
+                (Vec::new(), data[..sniff_len].to_vec(), 0)
             } else if self.try_reserve_keep_bytes(data.len()) {
-                (data.to_vec(), data.len())
+                (data.to_vec(), Vec::new(), data.len())
             } else {
-                self.keep_or_remove_inner(None, data, size, pe_or_apk, res, sha, name);
+                self.keep_or_remove_inner(None, data, &[], size, pe_or_apk, res, sha, name);
+                self.keep_pending.write().unwrap().remove(&sha_upper);
                 return;
             };
-            let sha_upper = sha.to_ascii_uppercase();
-            self.keep_pending.write().unwrap().insert(sha_upper.clone());
             let job = KeepJob {
                 temp,
                 data: job_data,
+                type_sniff,
                 size,
                 is_pe_or_apk: pe_or_apk,
                 res: res.clone(),
@@ -1922,23 +2078,35 @@ impl EngineAdapter {
                 Ok(()) => return,
                 Err(std::sync::mpsc::TrySendError::Full(mut job))
                 | Err(std::sync::mpsc::TrySendError::Disconnected(mut job)) => {
-                    self.keep_pending.write().unwrap().remove(&sha_upper);
                     let fallback_temp = job.temp.take();
+                    let sniff = std::mem::take(&mut job.type_sniff);
                     drop(job);
                     self.keep_or_remove_inner(
                         fallback_temp.as_deref(),
                         data,
+                        &sniff,
                         size,
                         pe_or_apk,
                         res,
                         sha,
                         name,
                     );
+                    self.keep_pending.write().unwrap().remove(&sha_upper);
                     return;
                 }
             }
         }
-        self.keep_or_remove_inner(temp.as_deref(), data, size, pe_or_apk, res, sha, name);
+        self.keep_or_remove_inner(
+            temp.as_deref(),
+            data,
+            &[],
+            size,
+            pe_or_apk,
+            res,
+            sha,
+            name,
+        );
+        self.keep_pending.write().unwrap().remove(&sha_upper);
     }
 
     /// Unknown, possible-clean (TLSH smart whitelist), suspicious and malicious (for
@@ -1947,6 +2115,17 @@ impl EngineAdapter {
     /// `suspicious/`, `malicious/`, `clean/`, each as `<SHA256>_<name>`. Clean files use
     /// their own quota (`--keep-clean-gb`), the rest share `--keep-unknown-gb`.
     /// When disk space is low, incoming files are automatically compressed using LZMA2 maximum preset (.xz).
+    #[cfg(test)]
+    pub(crate) fn enqueue_keep_or_remove_for_bench(
+        &self,
+        data: &[u8],
+        res: &ResultMessage,
+        sha: &str,
+        name: &str,
+    ) {
+        self.enqueue_keep_or_remove(None, data, res, sha, name);
+    }
+
     #[cfg(test)]
     fn keep_or_remove(
         &self,
@@ -1959,6 +2138,7 @@ impl EngineAdapter {
         self.keep_or_remove_inner(
             temp,
             data,
+            &[],
             data.len() as u64,
             is_pe_or_apk(data, name),
             res,
@@ -1967,10 +2147,12 @@ impl EngineAdapter {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn keep_or_remove_inner(
         &self,
         temp: Option<&Path>,
         data: &[u8],
+        type_sniff: &[u8],
         size: u64,
         pe_or_apk: bool,
         res: &ResultMessage,
@@ -1991,23 +2173,18 @@ impl EngineAdapter {
             return;
         }
 
-        let used = if category == "clean" {
-            &self.kept_clean_bytes
-        } else {
-            &self.kept_bytes
-        };
         // No quota: the samples are the dataset, a counter must not throw them away.
         // Dropped only when the disk itself is down to the low-disk threshold (kept when
         // the free space cannot be read). `used` / `limit` are only shown in the dashboard.
-        let disk_room = self
+        let free_bytes = self
             .work_dir
             .as_ref()
-            .and_then(|d| get_available_disk_space_bytes(d))
-            .map_or(true, |free| {
-                free > self.low_disk_threshold_bytes.saturating_add(size)
-            });
+            .and_then(|d| self.cached_available_disk_space_bytes(d));
+        let disk_room = free_bytes.map_or(true, |free| {
+            free > self.low_disk_threshold_bytes.saturating_add(size)
+        });
         let should_keep = wanted && disk_room;
-        if wanted && !should_keep && self.kept_path_of_if_ready(sha).is_none() {
+        if wanted && !should_keep && self.kept_path_in_mem(sha).is_none() {
             // Used to be dropped silently: say so, and remember why the file is missing.
             let detail = format!(
                 "{category}, {} KB, free disk space under {} GB",
@@ -2021,24 +2198,33 @@ impl EngineAdapter {
         if should_keep {
             // Already kept (under another name or in another category): keep that copy,
             // moved to the folder of this verdict, instead of storing a second one.
-            if let Some(existing) = self.kept_path_of_if_ready(sha) {
-                if let Some(k) = KeptFile::parse(existing.clone(), category_dir_of(&existing)) {
-                    // A file waiting for xorfilter verification stays there until an
-                    // analyst decides (an engine rescan does not move it out).
-                    if !k.category.starts_with("xorfilter_") || is_xorfilter {
-                        self.move_kept(&k, category);
+            if let Some(existing) = self.kept_path_in_mem(sha) {
+                if existing.exists() {
+                    if let Some(k) = KeptFile::parse(existing.clone(), category_dir_of(&existing)) {
+                        // A file waiting for xorfilter verification stays there until an
+                        // analyst decides (an engine rescan does not move it out).
+                        if !k.category.starts_with("xorfilter_") || is_xorfilter {
+                            self.move_kept(&k, category);
+                        }
                     }
+                    if let Some(p) = temp {
+                        let _ = std::fs::remove_file(p);
+                    }
+                    return;
+                } else {
+                    self.kept_index
+                        .write()
+                        .unwrap()
+                        .remove(&sha.to_ascii_uppercase());
                 }
-                if let Some(p) = temp {
-                    let _ = std::fs::remove_file(p);
-                }
-                return;
             }
             if let Some(dir) = &self.work_dir {
                 let name = if name.is_empty() { "file" } else { name };
                 // By ClamAV file type: `<category>/<type>/` (e.g. `malicious/msexe/`).
                 let file_type = if !data.is_empty() {
                     self.file_type_folder(data)
+                } else if !type_sniff.is_empty() {
+                    self.file_type_folder(type_sniff)
                 } else if let Some(p) = temp {
                     use std::io::Read;
                     std::fs::File::open(p).ok().and_then(|f| {
@@ -2055,9 +2241,9 @@ impl EngineAdapter {
                     Some(kind) => dir.join(category).join(kind),
                     None => dir.join(category),
                 };
-                let _ = std::fs::create_dir_all(&cat_dir);
+                self.ensure_dir_cached(&cat_dir);
                 let low_disk = self.compress_low_disk.load(Ordering::Relaxed)
-                    && is_disk_space_low(dir, self.low_disk_threshold_bytes);
+                    && free_bytes.is_some_and(|free| free <= self.low_disk_threshold_bytes);
 
                 if low_disk {
                     // PC has low disk space: compress with LZMA2 Max (Preset 9) into .xz
@@ -2070,9 +2256,7 @@ impl EngineAdapter {
                         };
                         if let Ok(compressed_len) = comp_res {
                             crate::missing_files::clear(sha);
-                            self.kept_index_set(sha, &target_xz);
-                            used.fetch_add(compressed_len, Ordering::Relaxed);
-                            self.kept_files.fetch_add(1, Ordering::Relaxed);
+                            self.record_kept_file(sha, &target_xz, category, compressed_len);
                             if let Some(p) = temp {
                                 let _ = std::fs::remove_file(p);
                             }
@@ -2090,9 +2274,7 @@ impl EngineAdapter {
                     };
                     if stored {
                         crate::missing_files::clear(sha);
-                        self.kept_index_set(sha, &target);
-                        used.fetch_add(size, Ordering::Relaxed);
-                        self.kept_files.fetch_add(1, Ordering::Relaxed);
+                        self.record_kept_file(sha, &target, category, size);
                         return;
                     }
                 }
@@ -3128,7 +3310,128 @@ fn get_available_disk_space_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 
+fn cat_index(cat: &str) -> Option<usize> {
+    KeptFile::CATEGORIES.iter().position(|c| *c == cat)
+}
+
+fn kept_snap_path(work_dir: &Path) -> PathBuf {
+    work_dir.join("kept_index.snap")
+}
+
+fn save_kept_snap(work_dir: &Path, files: &[KeptFile]) {
+    use std::io::Write;
+    let snap = kept_snap_path(work_dir);
+    let tmp = work_dir.join("kept_index.snap.tmp");
+    let Ok(f) = std::fs::File::create(&tmp) else {
+        return;
+    };
+    let mut w = std::io::BufWriter::with_capacity(1024 * 1024, f);
+    let mut count = 0u32;
+    let mut encoded: Vec<(&[u8], u8, u64, &[u8])> = Vec::with_capacity(files.len());
+    for k in files {
+        let Some(ci) = cat_index(k.category) else {
+            continue;
+        };
+        let Ok(rel) = k.path.strip_prefix(work_dir) else {
+            continue;
+        };
+        let Some(rel_str) = rel.to_str() else {
+            continue;
+        };
+        let sha_b = k.sha256.as_bytes();
+        let rel_b = rel_str.as_bytes();
+        if sha_b.len() > u8::MAX as usize || rel_b.len() > u16::MAX as usize {
+            continue;
+        }
+        encoded.push((sha_b, ci as u8, k.size, rel_b));
+        count = count.saturating_add(1);
+    }
+    let ok = (|| -> std::io::Result<()> {
+        w.write_all(KEPT_SNAP_MAGIC)?;
+        w.write_all(&count.to_le_bytes())?;
+        for (sha_b, ci, size, rel_b) in encoded {
+            w.write_all(&[sha_b.len() as u8])?;
+            w.write_all(sha_b)?;
+            w.write_all(&[ci])?;
+            w.write_all(&size.to_le_bytes())?;
+            w.write_all(&(rel_b.len() as u16).to_le_bytes())?;
+            w.write_all(rel_b)?;
+        }
+        w.flush()
+    })();
+    drop(w);
+    if ok.is_ok() {
+        let _ = std::fs::rename(&tmp, &snap);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+type KeptSnapData = (
+    std::collections::HashMap<String, PathBuf>,
+    [(u64, u64); 7],
+    u64,
+    u64,
+);
+
+fn try_load_kept_snap(work_dir: &Path) -> Option<KeptSnapData> {
+    let t = Instant::now();
+    let buf = std::fs::read(kept_snap_path(work_dir)).ok()?;
+    if buf.len() < 12 || &buf[..8] != KEPT_SNAP_MAGIC {
+        return None;
+    }
+    let count = u32::from_le_bytes(buf[8..12].try_into().ok()?) as usize;
+    let mut pos = 12usize;
+    let mut map = std::collections::HashMap::with_capacity(count);
+    let mut cat_counts = [(0u64, 0u64); 7];
+    let (mut other_bytes, mut clean_bytes) = (0u64, 0u64);
+    for _ in 0..count {
+        let sha_len = *buf.get(pos)? as usize;
+        pos += 1;
+        let sha = std::str::from_utf8(buf.get(pos..pos + sha_len)?).ok()?;
+        pos += sha_len;
+        let ci = *buf.get(pos)? as usize;
+        pos += 1;
+        if ci >= KeptFile::CATEGORIES.len() {
+            return None;
+        }
+        let size = u64::from_le_bytes(buf.get(pos..pos + 8)?.try_into().ok()?);
+        pos += 8;
+        let rel_len = u16::from_le_bytes(buf.get(pos..pos + 2)?.try_into().ok()?) as usize;
+        pos += 2;
+        let rel = std::str::from_utf8(buf.get(pos..pos + rel_len)?).ok()?;
+        pos += rel_len;
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        cat_counts[ci].0 += 1;
+        cat_counts[ci].1 += size;
+        if KeptFile::CATEGORIES[ci] == "clean" {
+            clean_bytes += size;
+        } else {
+            other_bytes += size;
+        }
+        map.entry(sha.to_string())
+            .or_insert_with(|| work_dir.join(rel_path));
+    }
+    if pos != buf.len() {
+        return None;
+    }
+    eprintln!(
+        "[startup] kept_index snapshot loaded ({} files) in {:.1} ms",
+        map.len(),
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    Some((map, cat_counts, other_bytes, clean_bytes))
+}
+
 /// Free space under the low-disk threshold (a full keep quota does not count).
+#[allow(dead_code)]
 fn is_disk_space_low(dir: &Path, low_disk_threshold_bytes: u64) -> bool {
     if let Some(free_bytes) = get_available_disk_space_bytes(dir) {
         if free_bytes <= low_disk_threshold_bytes {

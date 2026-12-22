@@ -856,30 +856,16 @@ async fn handle_index(req_headers: HeaderMap) -> Response {
     }
 }
 
-/// Kept-file counts walk multron_incoming; refreshed at most every 30 s.
-static KEPT_CACHE: std::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>> =
-    std::sync::Mutex::new(None);
-
+/// Kept-file counts are maintained in memory (O(1), zero disk I/O).
 async fn kept_counts_cached(engine: &Arc<EngineAdapter>) -> serde_json::Value {
-    if let Some((t, v)) = KEPT_CACHE.lock().unwrap().as_ref() {
-        if t.elapsed() < std::time::Duration::from_secs(30) {
-            return v.clone();
-        }
-    }
-    let eng = Arc::clone(engine);
-    let counts = tokio::task::spawn_blocking(move || eng.kept_counts())
-        .await
-        .unwrap_or_default();
     let mut v = serde_json::Map::new();
-    for (cat, files, bytes) in counts {
+    for (cat, files, bytes) in engine.kept_counts() {
         v.insert(
             cat.to_string(),
             serde_json::json!({ "files": files, "gb": bytes as f64 / (1024.0 * 1024.0 * 1024.0) }),
         );
     }
-    let v = serde_json::Value::Object(v);
-    *KEPT_CACHE.lock().unwrap() = Some((std::time::Instant::now(), v.clone()));
-    v
+    serde_json::Value::Object(v)
 }
 
 /// Files moved to the archive folders (`archived.rs`), refreshed at most every 30 s.
@@ -2077,7 +2063,6 @@ async fn handle_kept_dedupe(State(app): State<Arc<AppState>>) -> Response {
     .await;
     match r {
         Ok((n, bytes)) => {
-            *KEPT_CACHE.lock().unwrap() = None;
             info_event(
                 &app,
                 format!(
