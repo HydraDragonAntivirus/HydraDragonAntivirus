@@ -1625,6 +1625,7 @@ begin
   begin
     FHubForm := THubForm.Create(Application);
     FHubForm.OnClose := @HubFormClosed;
+    FHubForm.OnRequestExit := @MenuExitClick;
     FHubForm.OnOpenScanner := @MenuScannerClick;
     FHubForm.OnOpenQuarantine := @MenuQuarantineClick;
     FHubForm.OnOpenReputation := @MenuReputationClick;

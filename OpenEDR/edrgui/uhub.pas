@@ -18,7 +18,7 @@ unit UHub;
 interface
 
 uses
-  Windows, Classes, SysUtils, Math, Forms, Controls, Graphics, StdCtrls,
+  Windows, Classes, SysUtils, Math, Forms, Controls, Graphics, StdCtrls, Buttons,
   ExtCtrls, UTheme;
 
 type
@@ -86,6 +86,7 @@ type
   THubForm = class(TForm)
   private
     FHeroBox: TPaintBox;
+    FBtnExit: TSpeedButton;
     FAnimTimer: TTimer;
     FAnimPhase: Double;
     FPulseSamples: array[0..35] of Single;
@@ -110,6 +111,7 @@ type
     procedure Forward(Sender: TObject);
     procedure AnimTick(Sender: TObject);
     procedure HeroPaint(Sender: TObject);
+    procedure ExitClick(Sender: TObject);
     procedure SidebarPaint(Sender: TObject);
     procedure EnableWin11Effects;
     function StatusColor(const AText: string; APositiveIsGreen: Boolean): TColor;
@@ -123,6 +125,7 @@ type
   protected
     procedure CreateHandle; override;
   public
+    OnRequestExit: TNotifyEvent;
     OnOpenScanner: TNotifyEvent;
     OnOpenQuarantine: TNotifyEvent;
     OnOpenReputation: TNotifyEvent;
@@ -907,9 +910,17 @@ begin
   // Authentic VIRUSKOV logo at top-right
   DrawVirusKovLogo(
     PB.Canvas,
-    Classes.Rect(PB.Width - 146, 14, PB.Width - 18, 56),
+    Classes.Rect(PB.Width - 176, 14, PB.Width - 48, 56),
     Mix(CardBg, RingClr, 0.07)
   );
+end;
+
+procedure THubForm.ExitClick(Sender: TObject);
+begin
+  if Assigned(OnRequestExit) then
+    OnRequestExit(Self)
+  else
+    Close;
 end;
 
 function THubForm.MakeNavBtn(AParent: TWinControl; const ACaption, ASub: string;
@@ -1035,6 +1046,21 @@ begin
   FHeroBox.Width := 624;
   FHeroBox.Height := 146;
   FHeroBox.OnPaint := @HeroPaint;
+
+  // Keep an explicit close control beside the VirusKov wordmark.
+  FBtnExit := TSpeedButton.Create(Self);
+  FBtnExit.Parent := MainPnl;
+  FBtnExit.SetBounds(MainPnl.ClientWidth - 48, 18, 32, 30);
+  FBtnExit.Anchors := [akTop, akRight];
+  FBtnExit.Caption := '×';
+  FBtnExit.Font.Name := 'Segoe UI';
+  FBtnExit.Font.Height := -18;
+  FBtnExit.Font.Style := [fsBold];
+  FBtnExit.Font.Color := ClrCrimson;
+  FBtnExit.Flat := True;
+  FBtnExit.ShowHint := True;
+  FBtnExit.Hint := 'Exit dashboard';
+  FBtnExit.OnClick := @ExitClick;
 
   // 2x2 glowing KPI grid
   FServiceCard := MakeCard(MainPnl, 'EDR Service', FServiceText, 'Core telemetry daemon', 24, 188, 302, ClrCyan);
