@@ -105,10 +105,38 @@ fn ignore_ctrl_c() {
     }
 }
 
+/// Disables Windows Console QuickEdit mode so clicking or selecting text in cmd.exe
+/// cannot pause `WriteConsole` and freeze threads waiting on the global stdout/stderr lock.
+#[cfg(target_os = "windows")]
+fn disable_console_quick_edit() {
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const ENABLE_QUICK_EDIT_MODE: u32 = 0x0040;
+    const ENABLE_EXTENDED_FLAGS: u32 = 0x0080;
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> isize;
+        fn GetConsoleMode(h_console_handle: isize, lp_mode: *mut u32) -> i32;
+        fn SetConsoleMode(h_console_handle: isize, dw_mode: u32) -> i32;
+    }
+    unsafe {
+        let h = GetStdHandle(STD_INPUT_HANDLE);
+        if h == 0 || h == -1 {
+            return;
+        }
+        let mut mode: u32 = 0;
+        if GetConsoleMode(h, &mut mode) != 0 {
+            let new_mode = (mode & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS;
+            let _ = SetConsoleMode(h, new_mode);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "windows")]
-    ignore_ctrl_c();
+    {
+        ignore_ctrl_c();
+        disable_console_quick_edit();
+    }
 
     // Panics are written down too (a panic on another thread may not stop the server;
     // the updater only looks when it did stop).

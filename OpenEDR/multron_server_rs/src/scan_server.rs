@@ -2148,6 +2148,7 @@ fn enqueue_post_scan_report(
         let (tx, rx) = std::sync::mpsc::sync_channel::<PostScanReportJob>(REPORT_QUEUE_CAPACITY);
         let _ = std::thread::Builder::new()
             .name("report-builder".into())
+            .stack_size(16 * 1024 * 1024)
             .spawn(move || {
                 crate::scheduler::lower_thread_priority();
                 while let Ok(job) = rx.recv() {

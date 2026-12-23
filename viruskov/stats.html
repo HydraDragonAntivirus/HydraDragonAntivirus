@@ -7,7 +7,7 @@
   <title>VIRUSKOV &mdash; Canlı Tehdit Telemetrisi &amp; Tarama İstatistikleri</title>
   <meta name="description" content="VirusKov EDR & Antivirus küresel tehdit telemetrisi, canlı hash gözlemleri, algılama oranları ve Elasticsearch ECS 9.5.4 oturum tarama geçmişi.">
   <link rel="icon" type="image/svg+xml" href="viruskov-fav.svg?v=20261014">
-  <script src="i18n.js?v=16"></script>
+  <script src="i18n.js?v=18"></script>
   <style>
     :root {
       --bg-base: #06090a;
@@ -493,13 +493,13 @@
     <div class="panel" id="appUsagePanel">
       <div class="panel-header">
         <div>
-          <div class="panel-title" id="appUsageTitle">Anonim Program Kullanım İstatistikleri</div>
-          <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;" id="appUsageDesc">Aktif istemcilerden otomatik derlenir; herkese açık istatistikte yalnızca anonim toplu tekil sayılar yayınlanır.</div>
+          <div class="panel-title" id="appUsageTitle" data-i18n="usage.title">Anonim Program Kullanım İstatistikleri</div>
+          <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;" id="appUsageDesc" data-i18n="usage.desc">Aktif istemcilerden otomatik derlenir; herkese açık istatistikte yalnızca anonim toplu tekil sayılar yayınlanır.</div>
         </div>
         <div class="mono" style="font-size:0.75rem; color:var(--accent-cyan);" id="appUsageTotals"></div>
       </div>
       <div class="ha-grid" id="appUsageGrid">
-        <div class="stat-card c-gray"><div class="stat-card-val">—</div><div class="stat-card-lbl">Yükleniyor…</div></div>
+        <div class="stat-card c-gray"><div class="stat-card-val">—</div><div class="stat-card-lbl" data-i18n="usage.loading">Yükleniyor…</div></div>
       </div>
     </div>
 
@@ -1197,11 +1197,17 @@
       const API = 'https://api.viruskov.com';
       const grid = document.getElementById('appUsageGrid');
       const totalsEl = document.getElementById('appUsageTotals');
-      const titleEl = document.getElementById('appUsageTitle');
-      const descEl = document.getElementById('appUsageDesc');
       if (!grid) return;
 
-      const isEn = () => (document.documentElement.lang || 'tr').toLowerCase().startsWith('en');
+      let lastData = null;
+      const uT = (key, fb) => {
+        const v = window.ViruskovI18n ? window.ViruskovI18n.t(key) : null;
+        return v && v !== key ? v : fb;
+      };
+      const getLoc = () => {
+        const lang = (window.ViruskovI18n ? window.ViruskovI18n.getLang() : (document.documentElement.lang || 'tr')).toLowerCase();
+        return lang.startsWith('en') ? 'en-US' : 'tr-TR';
+      };
       const getAnonId = () => {
         try {
           let id = localStorage.getItem('vk_anon_id');
@@ -1216,20 +1222,17 @@
       };
 
       const render = (data) => {
-        const en = isEn();
-        if (titleEl) titleEl.textContent = en ? 'Anonymous Program Usage' : 'Anonim Program Kullanım İstatistikleri';
-        if (descEl) descEl.textContent = en
-          ? 'Automatically aggregated from active clients; public statistics expose only anonymous aggregate user counts.'
-          : 'Aktif istemcilerden otomatik derlenir; herkese açık istatistikte yalnızca anonim toplu tekil sayılar yayınlanır.';
+        const loc = getLoc();
         const t = data.totals || {};
         if (totalsEl) {
-          totalsEl.textContent = en
-            ? `24h: ${Number(t.active24h || 0)} · 30d: ${Number(t.active30d || 0)} · Total: ${Number(t.total || 0)}`
-            : `24s: ${Number(t.active24h || 0)} · 30g: ${Number(t.active30d || 0)} · Toplam: ${Number(t.total || 0)}`;
+          totalsEl.textContent = uT('usage.totals', '24s: {d24} · 30g: {d30} · Toplam: {tot}')
+            .replace('{d24}', Number(t.active24h || 0).toLocaleString(loc))
+            .replace('{d30}', Number(t.active30d || 0).toLocaleString(loc))
+            .replace('{tot}', Number(t.total || 0).toLocaleString(loc));
         }
         const apps = Array.isArray(data.apps) ? data.apps : [];
         if (!apps.length) {
-          grid.innerHTML = `<div class="stat-card c-gray"><div class="stat-card-val">0</div><div class="stat-card-lbl">${en ? 'No data yet' : 'Henüz veri yok'}</div></div>`;
+          grid.innerHTML = `<div class="stat-card c-gray"><div class="stat-card-val">0</div><div class="stat-card-lbl">${esc(uT('usage.empty', 'Henüz veri yok'))}</div></div>`;
           return;
         }
         const colors = {
@@ -1242,13 +1245,16 @@
         };
         grid.innerHTML = apps.map(a => {
           const cls = colors[a.id] || 'c-gray';
-          const lbl = en
-            ? `24h: ${Number(a.active24h || 0)} · 7d: ${Number(a.active7d || 0)} · 30d: ${Number(a.active30d || 0)} · Total: ${Number(a.total || 0)}`
-            : `24s: ${Number(a.active24h || 0)} · 7g: ${Number(a.active7d || 0)} · 30g: ${Number(a.active30d || 0)} · Toplam: ${Number(a.total || 0)}`;
+          const name = a.id === 'other' ? uT('usage.other', a.name) : a.name;
+          const lbl = uT('usage.card', '24s: {d24} · 7g: {d7} · 30g: {d30} · Toplam: {tot}')
+            .replace('{d24}', Number(a.active24h || 0).toLocaleString(loc))
+            .replace('{d7}', Number(a.active7d || 0).toLocaleString(loc))
+            .replace('{d30}', Number(a.active30d || 0).toLocaleString(loc))
+            .replace('{tot}', Number(a.total || 0).toLocaleString(loc));
           return `<div class="stat-card ${cls}">
-            <div class="stat-card-val">${Number(a.active30d || 0).toLocaleString()}</div>
-            <div class="stat-card-lbl" style="font-weight:700;color:#fff;margin-top:2px;">${esc(a.name)}</div>
-            <div class="mono" style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">${lbl}</div>
+            <div class="stat-card-val">${Number(a.active30d || 0).toLocaleString(loc)}</div>
+            <div class="stat-card-lbl" style="font-weight:700;color:#fff;margin-top:2px;">${esc(name)}</div>
+            <div class="mono" style="font-size:0.68rem;color:var(--text-muted);margin-top:4px;">${esc(lbl)}</div>
           </div>`;
         }).join('');
       };
@@ -1257,7 +1263,10 @@
         try {
           const res = await fetch(`${API}/api/v1/stats/apps`, { cache: 'no-store' });
           const data = await res.json();
-          if (res.ok && data.ok) render(data);
+          if (res.ok && data.ok) {
+            lastData = data;
+            render(data);
+          }
         } catch (_) {}
       };
 
@@ -1272,7 +1281,9 @@
       } else {
         load();
       }
-      window.addEventListener('viruskov_lang_changed', load);
+      window.addEventListener('viruskov_lang_changed', () => {
+        if (lastData) render(lastData);
+      });
     })();
   </script>
 </body>

@@ -281,6 +281,8 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
         .map(|d| d.with_timezone(&Utc))
 }
 
+/// Canonical lock order (must be obeyed everywhere to prevent AB-BA deadlocks):
+/// `dirty -> map -> completed_clean -> completed_shas -> in_progress_shas -> removed`.
 pub struct HumanReviewStore {
     map: RwLock<HashMap<Sha, HumanReview>>,
     /// Completed "clean" verdicts only, kept apart from `map` so scan-path
@@ -853,11 +855,11 @@ impl HumanReviewStore {
             self.map.write().unwrap().reserve(active_count);
             self.removed.write().unwrap().reserve(removed_count);
             let dirty = self.dirty.lock().unwrap();
-            let mut rem = self.removed.write().unwrap();
             let mut map = self.map.write().unwrap();
             let mut cc = self.completed_clean.write().unwrap();
             let mut comp = self.completed_shas.write().unwrap();
             let mut inprog = self.in_progress_shas.write().unwrap();
+            let mut rem = self.removed.write().unwrap();
             let mut pd = 0isize;
             for sha in removed_vec {
                 if !dirty.contains(&sha) {
@@ -1652,17 +1654,19 @@ impl HumanReviewStore {
             );
             let was_pending = r.status == ReviewStatus::Pending;
             r.status = ReviewStatus::Completed;
-            if was_pending {
-                self.adjust_pending_total(-1);
-                self.in_progress_shas.write().unwrap().remove(&sha);
-            }
-            self.completed_shas.write().unwrap().insert(sha);
             {
+                // Canonical lock order: map (held) -> completed_clean -> completed_shas -> in_progress_shas
                 let mut cc = self.completed_clean.write().unwrap();
                 if verdict == "clean" {
                     cc.insert(sha);
                 } else {
                     cc.remove(&sha);
+                }
+                drop(cc);
+                self.completed_shas.write().unwrap().insert(sha);
+                if was_pending {
+                    self.adjust_pending_total(-1);
+                    self.in_progress_shas.write().unwrap().remove(&sha);
                 }
             }
             r.verdict = Some(verdict);
@@ -1855,8 +1859,8 @@ impl HumanReviewStore {
 
     /// (SHA-256, verdict) of every completed review — O(completed) via `completed_shas`.
     pub fn completed_verdicts(&self) -> Vec<(String, String)> {
-        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
+        let comp = self.completed_shas.read().unwrap();
         comp.iter()
             .filter_map(|sha| {
                 let r = g.get(sha)?;
@@ -1871,8 +1875,8 @@ impl HumanReviewStore {
 
     /// (hash, verdict, threat name) of every completed review — O(completed) via `completed_shas`.
     pub fn completed_overrides(&self) -> Vec<(Sha, Option<String>, Option<String>)> {
-        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
+        let comp = self.completed_shas.read().unwrap();
         comp.iter()
             .filter_map(|sha| {
                 let r = g.get(sha)?;
@@ -1887,8 +1891,8 @@ impl HumanReviewStore {
         if limit == 0 {
             return Vec::new();
         }
-        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
+        let comp = self.completed_shas.read().unwrap();
         let mut v: Vec<&HumanReview> = comp
             .iter()
             .filter_map(|sha| g.get(sha).filter(|r| r.is_completed()))
@@ -1911,8 +1915,8 @@ impl HumanReviewStore {
         if limit == 0 {
             return Vec::new();
         }
-        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
+        let comp = self.completed_shas.read().unwrap();
         let mut v: Vec<&HumanReview> = comp
             .iter()
             .filter_map(|sha| g.get(sha))
@@ -1966,8 +1970,8 @@ impl HumanReviewStore {
             }
         }
         const BULK_PER_SECOND: usize = 20;
-        let comp = self.completed_shas.read().unwrap();
         let g = self.map.read().unwrap();
+        let comp = self.completed_shas.read().unwrap();
         let now = Utc::now();
         let today = now.date_naive();
         let (
@@ -2069,6 +2073,9 @@ impl HumanReviewStore {
                 missed_found += 1;
             }
         }
+        drop(done);
+        drop(comp);
+        drop(g);
         let pending = self.pending_total.load(Ordering::Relaxed);
         let in_progress = self.in_progress_shas.read().unwrap().len();
         let out = serde_json::json!({
@@ -2362,5 +2369,55 @@ mod public_probe {
         // no AI keys: everything is human, as before
         assert_eq!(st.public_stats_with(&HashSet::new())["reviewed"], 3);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn no_deadlock_complete_vs_completed_readers() {
+        let path = std::env::temp_dir().join(format!("hr_dl_{}.jsonl", std::process::id()));
+        let db_path = path.with_extension("db");
+        for p in [
+            path.clone(),
+            db_path.clone(),
+            db_path.with_extension("db-wal"),
+            db_path.with_extension("db-shm"),
+        ] {
+            let _ = std::fs::remove_file(&p);
+        }
+        let st = std::sync::Arc::new(HumanReviewStore::new(&path));
+        std::thread::scope(|s| {
+            let sw = std::sync::Arc::clone(&st);
+            s.spawn(move || {
+                for i in 0u32..500 {
+                    let h = format!("{:064x}", i);
+                    let _ = sw.complete(&h, "clean", None, "", "", "tester");
+                }
+            });
+            let sw2 = std::sync::Arc::clone(&st);
+            s.spawn(move || {
+                for i in 250u32..750 {
+                    let h = format!("{:064x}", i);
+                    let _ = sw2.complete(&h, "suspicious", None, "", "", "tester");
+                }
+            });
+            for _ in 0..2 {
+                let sr = std::sync::Arc::clone(&st);
+                s.spawn(move || {
+                    for _ in 0..500 {
+                        let _ = sr.completed_overrides();
+                        let _ = sr.completed_verdicts();
+                        let _ = sr.recent_completed(50);
+                        let _ = sr.public_stats();
+                    }
+                });
+            }
+        });
+        for p in [
+            path,
+            db_path.clone(),
+            db_path.with_extension("db-wal"),
+            db_path.with_extension("db-shm"),
+        ] {
+            let _ = std::fs::remove_file(&p);
+        }
     }
 }
