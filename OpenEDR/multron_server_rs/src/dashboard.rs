@@ -3293,6 +3293,9 @@ async fn handle_scan_queue(
 /// files (`all=1`: every one), as before.
 #[derive(Deserialize, Default)]
 struct ReviewsQuery {
+    /// Omit the pending queue payload when only refreshing verdict history/stats.
+    #[serde(default)]
+    pending: Option<String>,
     #[serde(default)]
     all: Option<String>,
     /// Skip this many (after filtering), oldest first.
@@ -3354,12 +3357,57 @@ fn csv_lower(v: &Option<String>) -> Vec<String> {
 async fn handle_reviews_list(
     State(app): State<Arc<AppState>>,
     Query(q): Query<ReviewsQuery>,
-) -> impl IntoResponse {
-    // Every step reads SQLite or stats kept files (the whole queue with `all=1`): off
-    // the async workers, so the other dashboard requests are not held up meanwhile.
-    let out = tokio::task::spawn_blocking(move || reviews_list(&app, q)).await;
+    headers: HeaderMap,
+) -> Response {
+    // Queue enrichment, JSON serialization and compression run off the async workers.
+    // Loading the full queue can be a large response; Brotli cuts repeated JSON keys
+    // substantially while leaving Chrome's fetch().json() contract unchanged.
+    let accept_encoding = headers
+        .get("accept-encoding")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let accepts = |name: &str| {
+        accept_encoding.split(',').any(|entry| {
+            let mut parts = entry.trim().split(';');
+            let coding = parts.next().unwrap_or("").trim();
+            let quality = parts
+                .find_map(|p| p.trim().strip_prefix("q="))
+                .and_then(|q| q.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            coding == name && quality > 0.0
+        })
+    };
+    let use_brotli = accepts("br");
+    let out = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<&'static str>), String> {
+        let value = reviews_list(&app, q);
+        if use_brotli {
+            let mut encoder = brotli::CompressorWriter::new(Vec::new(), 64 * 1024, 9, 22);
+            serde_json::to_writer(&mut encoder, &value).map_err(|e| e.to_string())?;
+            return Ok((encoder.into_inner(), Some("br")));
+        }
+        serde_json::to_vec(&value)
+            .map(|body| (body, None))
+            .map_err(|e| e.to_string())
+    })
+    .await;
     match out {
-        Ok(v) => Json(v).into_response(),
+        Ok(Ok((body, encoding))) => {
+            let mut response = Response::new(axum::body::Body::from(body));
+            let headers = response.headers_mut();
+            headers.insert("Content-Type", "application/json; charset=utf-8".parse().unwrap());
+            headers.insert("Cache-Control", "no-store".parse().unwrap());
+            headers.insert("Vary", "Accept-Encoding".parse().unwrap());
+            if let Some(encoding) = encoding {
+                headers.insert("Content-Encoding", encoding.parse().unwrap());
+            }
+            response
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "error": e})),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"ok": false, "error": e.to_string()})),
@@ -3431,13 +3479,12 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     }
     let r = &app.threat_intel.reviews;
     let all = q.all.as_deref().is_some_and(|v| v == "1" || v == "true");
+    let include_pending = !q.pending.as_deref().is_some_and(|v| v == "0" || v == "false");
     let offset = q.offset.unwrap_or(0);
-    // Hard cap so "Load the whole queue" (all=1) never OOMs the VDS or freezes the browser.
-    const MAX_ALL_REVIEWS: usize = 10_000;
     let limit = if all {
-        MAX_ALL_REVIEWS
+        usize::MAX
     } else {
-        q.limit.unwrap_or(5000).clamp(1, MAX_ALL_REVIEWS)
+        q.limit.unwrap_or(5000).clamp(1, 5000)
     };
     let exts = csv_lower(&q.ext);
     let not_exts = csv_lower(&q.not_ext);
@@ -3456,7 +3503,9 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     // Filter first (cheap fields only), then page, then build the full JSON for the page.
     let mut matched = 0usize;
     let mut page: Vec<(crate::human_review::HumanReview, Option<_>, String)> = Vec::new();
-    if !filtered {
+    if !include_pending {
+        // Recent verdict searches refresh independently from the already-loaded queue.
+    } else if !filtered {
         // Fast path: only load the requested page + fetch insights for that page alone.
         let total_pending = r.pending_count();
         matched = total_pending;

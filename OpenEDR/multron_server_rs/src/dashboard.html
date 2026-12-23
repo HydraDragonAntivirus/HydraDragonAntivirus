@@ -800,8 +800,9 @@
             </table>
           </div>
           <div class="ha-pager" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
-            <label class="chk"><input type="checkbox" id="haAll"> Load the whole queue</label>
+            <span class="hint" style="margin:0">Entire queue is loaded for search and filters; up to 5,000 rows per page.</span>
             <span class="spacer" style="flex:1"></span>
+            <button class="ghost" id="haQueueRefresh" style="width:auto;padding:3px 10px">Refresh queue</button>
             <button class="ghost" id="haPrev" style="width:auto;padding:3px 10px" disabled>&larr; Prev</button>
             <span class="hint" id="haPageInfo" style="margin:0"></span>
             <button class="ghost" id="haNext" style="width:auto;padding:3px 10px" disabled>Next &rarr;</button>
@@ -3362,7 +3363,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     document.querySelectorAll("[data-bulk]").forEach(b => { b.disabled = haSel.size === 0; });
   };
 
-  const HA_MAX_ROWS = 1500;
+  const HA_MAX_ROWS = 5000;
   // Malware type (server: naming::classify). "~" = guessed from an engine's own name.
   const haType = (c, long) => !c ? "" : c.category + (long && c.platform ? "." + c.platform : "") + (long && c.family ? "." + c.family : "");
   const haTypeTag = (c) => c ? ` <span class="tag t-info" title="${c.exact ? "Malware type from the name (Category.Platform.Family)" : "Malware type guessed from the engine's detection name"}">${haEsc((c.exact ? "" : "~") + haType(c, false))}</span>` : "";
@@ -3426,8 +3427,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     $("haNext").disabled = haPage >= pages - 1;
     $("haPageInfo").textContent = shown.length ? `${pStart + 1}–${Math.min(pEnd, shown.length)} of ${shown.length}${pages > 1 ? ` · page ${haPage + 1} / ${pages}` : ""}` : "";
     $("haRows").innerHTML = html || `<tr><td colspan="8" class="empty">${haPend.length ? "Nothing matches the filters." : "The queue is empty."}</td></tr>`;
-    $("haListHint").textContent = (pages > 1 ? `"Select all shown" selects all ${shown.length} matching files, on every page. ` : "") +
-      (haPendTotal > haPend.length ? `The server sent the oldest ${haPend.length} of ${haPendTotal} waiting files; tick "Load the whole queue" to get all of them.` : "");
+    $("haListHint").textContent = `Loaded ${haPend.length.toLocaleString()} of ${haPendTotal.toLocaleString()} waiting files. ` +
+      (pages > 1 ? `Showing up to ${HA_MAX_ROWS.toLocaleString()} per page; search and filters cover the full loaded queue. "Select all shown" selects all ${shown.length.toLocaleString()} matches across pages.` : "Search and filters cover the full loaded queue.");
     haSelUpdate();
   };
 
@@ -3455,7 +3456,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   ["haSearch", "haGroup", "haEngineF", "haSourceF"].forEach(id => $(id).addEventListener("input", () => { haPage = 0; haRender(); }));
   $("haPrev").onclick = () => { haPage--; haRender(); $("haRows").closest(".tablewrap").scrollTop = 0; };
   $("haNext").onclick = () => { haPage++; haRender(); $("haRows").closest(".tablewrap").scrollTop = 0; };
-  $("haAll").onchange = () => { haPage = 0; haLoad(); };
+  $("haQueueRefresh").onclick = () => { haPage = 0; haLoad(true); };
   $("haSelAll").onchange = () => { haFilter().forEach(r => $("haSelAll").checked ? haSel.add(r.sha256) : haSel.delete(r.sha256)); haRender(); };
   $("haSelNone").onclick = () => { haSel.clear(); haRender(); };
 
@@ -3543,30 +3544,37 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   HA_RECENT_CTL.forEach(id => $(id).addEventListener("input", haRenderRecent));
   // The list holds the 200 newest verdicts; a search or filter asks the server for every match.
   let haRecentTimer = null;
-  HA_RECENT_CTL.forEach(id => $(id).addEventListener("input", () => { clearTimeout(haRecentTimer); haRecentTimer = setTimeout(() => haLoad(), 400); }));
+  HA_RECENT_CTL.forEach(id => $(id).addEventListener("input", () => { clearTimeout(haRecentTimer); haRecentTimer = setTimeout(() => haLoad(false), 400); }));
 
-  let haLoadSeq = 0;
-  let haLoadCtrl = null;
-  const haLoad = async () => {
+  let haQueueLoadSeq = 0, haRecentLoadSeq = 0;
+  let haQueueLoadCtrl = null, haRecentLoadCtrl = null;
+  const haLoad = async (includeQueue = true) => {
     if ($("haDlg").open) return;
-    const seq = ++haLoadSeq;
-    if (haLoadCtrl) haLoadCtrl.abort();
-    haLoadCtrl = new AbortController();
-    const signal = haLoadCtrl.signal;
+    const queueRefresh = includeQueue ? $("haQueueRefresh") : null;
+    if (queueRefresh) { queueRefresh.disabled = true; queueRefresh.textContent = "Loading full queue…"; }
+    const seq = includeQueue ? ++haQueueLoadSeq : ++haRecentLoadSeq;
+    const previousCtrl = includeQueue ? haQueueLoadCtrl : haRecentLoadCtrl;
+    if (previousCtrl) previousCtrl.abort();
+    const ctrl = new AbortController();
+    if (includeQueue) haQueueLoadCtrl = ctrl; else haRecentLoadCtrl = ctrl;
+    const signal = ctrl.signal;
+    const isCurrent = () => seq === (includeQueue ? haQueueLoadSeq : haRecentLoadSeq);
     try {
       const qs = new URLSearchParams();
-      if ($("haAll").checked) qs.set("all", "1");
+      if (includeQueue) qs.set("all", "1");
+      else qs.set("pending", "0");
       [["recent_q", "haRecentSearch"], ["recent_verdict", "haRecentF"], ["recent_type", "haRecentType"], ["recent_engine", "haRecentEngine"], ["recent_source", "haRecentSource"]]
         .forEach(([k, id]) => { const val = $(id).value.trim(); if (val) qs.set(k, val); });
       const res = await fetch("/api/reviews" + (qs.toString() ? "?" + qs : ""), { cache: "no-store", signal });
-      if (seq !== haLoadSeq) return;
+      if (!isCurrent()) return;
       if (!res.ok) {
+        if (includeQueue) $("haRows").innerHTML = `<tr><td colspan="8" class="empty" style="color:var(--red)">Failed to load full queue (HTTP ${res.status}).</td></tr>`;
         if (!haRecentList.length)
           $("haRecentRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load verdicts (HTTP ${res.status}).</td></tr>`;
         return;
       }
       const d = await res.json();
-      if (seq !== haLoadSeq) return;
+      if (!isCurrent()) return;
       const st = d.stats || {};
       $("haStats").innerHTML =
         `<span>Waiting: <b>${st.pending ?? 0}</b></span>` +
@@ -3580,8 +3588,10 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       $("haAnalysts").innerHTML = (st.analysts || []).length ? st.analysts.map(a => `<tr><td><b>${haEsc(a.analyst)}</b></td><td class="num">${a.completed}</td><td class="num">${a.completed_7d}</td><td class="num">${a.in_progress || ""}</td><td class="num">${haDur(a.avg_analysis_secs)}</td><td class="num">${haDur(a.avg_response_secs)}</td><td class="num">${haDur(a.total_analysis_secs || null)}</td></tr>`).join("") : `<tr><td colspan="7" class="empty">No verdicts yet.</td></tr>`;
       const maxDay = Math.max(1, ...(st.daily || []).map(x => x.completed));
       $("haDaily").innerHTML = (st.daily || []).slice().reverse().map(x => `<tr><td class="mono">${x.date}</td><td><div style="display:flex;align-items:center;gap:8px"><div style="height:8px;border-radius:4px;background:var(--accent);width:${Math.round(120 * x.completed / maxDay)}px"></div>${x.completed}</div></td><td class="num">${haDur(x.avg_response_secs)}</td><td class="num">${haDur(x.avg_analysis_secs)}</td></tr>`).join("");
-      haPend = d.pending || [];
-      haPendTotal = st.pending || haPend.length;
+      if (includeQueue) {
+        haPend = d.pending || [];
+        haPendTotal = st.pending ?? haPend.length;
+      }
       // Engine verdict -> where those files are (queue / human verdict / removed by an analyst).
       const cov = d.coverage || {};
       $("haCoverage").innerHTML = Object.keys(cov).length ? "Engine verdicts in telemetry: " + Object.entries(cov).filter(([, c]) => c.total).map(([v, c]) =>
@@ -3589,20 +3599,26 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         (c.missing ? ` <button class="ghost" style="padding:1px 8px;font-size:11px" onclick="haRequeue('${v}', false)">Queue missing</button>` : "") +
         (c.removed ? ` <button class="ghost" style="padding:1px 8px;font-size:11px" onclick="haRequeue('${v}', true)">Queue removed too</button>` : "") + `</span>`).join(" &nbsp;|&nbsp; ") : "";
       haRecentList = d.recent || [];
-      const live = new Set(haPend.map(r => r.sha256));
-      [...haSel].forEach(s => { if (!live.has(s)) haSel.delete(s); });
+      if (includeQueue) {
+        const live = new Set(haPend.map(r => r.sha256));
+        [...haSel].forEach(s => { if (!live.has(s)) haSel.delete(s); });
+      }
       $("haQCount").textContent = st.pending ? `(${st.pending})` : "";
-      haRender();
+      if (includeQueue) haRender();
       haRenderRecent();
     } catch (e) {
       if (e && e.name === "AbortError") return;
-      if (seq === haLoadSeq && !haRecentList.length)
+      if (includeQueue && isCurrent())
+        $("haRows").innerHTML = `<tr><td colspan="8" class="empty" style="color:var(--red)">Failed to load full queue: ${haEsc(e?.message || e)}</td></tr>`;
+      if (isCurrent() && !haRecentList.length)
         $("haRecentRows").innerHTML = `<tr><td colspan="9" class="empty">Failed to load verdicts: ${haEsc(e?.message || e)}</td></tr>`;
+    } finally {
+      if (queueRefresh && isCurrent()) { queueRefresh.disabled = false; queueRefresh.textContent = "Refresh queue"; }
     }
   };
   window.haLoad = haLoad;
   const verdictsTab = document.querySelector('#haTabs button[data-tab="Recent"]');
-  if (verdictsTab) verdictsTab.addEventListener("click", () => { haPage = 0; haLoad(); });
+  if (verdictsTab) verdictsTab.addEventListener("click", () => { haPage = 0; haLoad(false); });
   window.haRequeue = async (verdict, withRemoved) => {
     if (withRemoved && !confirm(`Put every ${verdict} file without a human verdict back in the queue, also the ones removed from it earlier?`)) return;
     try { const r = await post("/api/reviews/requeue", { verdict, include_removed: withRemoved }); alert(`${r.queued} file(s) added to the queue.`); }
@@ -3837,8 +3853,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   };
   fetch("/api/folder-wl/status", { cache: "no-store" }).then(r => r.json()).then(st => { if (st.path) $("hfPath").value = st.path; hfShow(st); }).catch(() => {});
 
-  haLoad();
-  every(10000, () => { if (!document.hidden && !$("haTabQueue").hidden) return haLoad(); });
+  haLoad(true);
 
   // ---------------- Signature room ----------------
   let nbCurrent = "";

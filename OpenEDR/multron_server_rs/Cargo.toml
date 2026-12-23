@@ -48,6 +48,7 @@ fast-tlsh = "=0.1.10"
 flate2 = "1"
 lzma-rust2 = "0.21"
 # Brotli-compressed uploads from clients (pure Rust decoder; .NET has the encoder built in).
+brotli = "9"
 brotli-decompressor = "5"
 url = "2.5"
 # VirusKovAlyzer disassembler: x86 / x64 (iced-x86) and ARM / Thumb / ARM64
