@@ -5047,6 +5047,18 @@
 							{
 								"$operation": "imatch",
 								"pattern": "?*",
+								"args": [ "@event.process.id" ]
+							},
+							{
+								"$operation": "or",
+								"args": [
+									{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.abstractPath" ] },
+									{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.rawPath" ] }
+								]
+							},
+							{
+								"$operation": "imatch",
+								"pattern": "?*",
 								"args": [ "@event.file.abstractPath" ]
 							},
 							{
@@ -5097,8 +5109,10 @@
 							{ "name": "verdict", "value": 2 },
 							{ "name": "flsVerdict", "value": 2 },
 							{ "name": "process", "value": "@event.process" },
+							{ "name": "processImagePath", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "processes", "value": "@event.processes" },
 							{ "name": "file", "value": "@event.file" },
+							{ "name": "readTargetPath", "value": "@event.file.abstractPath" },
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
@@ -5116,6 +5130,8 @@
 					"condition": {
 						"$operation": "and",
 						"args": [
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.id" ] },
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.rawPath" ] },
 							{
 								"$operation": "!imatch",
 								"pattern": "?*",
@@ -5159,8 +5175,10 @@
 							{ "name": "verdict", "value": 2 },
 							{ "name": "flsVerdict", "value": 2 },
 							{ "name": "process", "value": "@event.process" },
+							{ "name": "processImagePath", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "processes", "value": "@event.processes" },
 							{ "name": "file", "value": "@event.file" },
+							{ "name": "readTargetPath", "value": "@event.file.rawPath" },
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },
@@ -5178,6 +5196,11 @@
 					"condition": {
 						"$operation": "and",
 						"args": [
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.id" ] },
+							{ "$operation": "or", "args": [
+								{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.abstractPath" ] },
+								{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.rawPath" ] }
+							] },
 							{
 								"$operation": "imatch",
 								"pattern": "?*",
@@ -5231,8 +5254,10 @@
 							{ "name": "verdict", "value": 2 },
 							{ "name": "flsVerdict", "value": 2 },
 							{ "name": "process", "value": "@event.process" },
+							{ "name": "processImagePath", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "processes", "value": "@event.processes" },
 							{ "name": "file", "value": "@event.file" },
+							{ "name": "readTargetPath", "value": "@event.file.abstractPath" },
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.abstractPath" },
@@ -5250,6 +5275,8 @@
 					"condition": {
 						"$operation": "and",
 						"args": [
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.id" ] },
+							{ "$operation": "imatch", "pattern": "?*", "args": [ "@event.process.imageFile.rawPath" ] },
 							{
 								"$operation": "!imatch",
 								"pattern": "?*",
@@ -5293,8 +5320,10 @@
 							{ "name": "verdict", "value": 2 },
 							{ "name": "flsVerdict", "value": 2 },
 							{ "name": "process", "value": "@event.process" },
+							{ "name": "processImagePath", "value": "@event.process.imageFile.rawPath" },
 							{ "name": "processes", "value": "@event.processes" },
 							{ "name": "file", "value": "@event.file" },
+							{ "name": "readTargetPath", "value": "@event.file.rawPath" },
 							{ "name": "time", "value": "@event.time" },
 							{ "name": "tickTime", "value": "@event.tickTime" },
 							{ "name": "quarantineTarget", "value": "@event.process.imageFile.rawPath" },

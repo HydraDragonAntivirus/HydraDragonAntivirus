@@ -138,6 +138,16 @@
 						"default": "<undefined>"
 					},
 					{
+						"item": "processImagePath",
+						"localPath": "processImagePath",
+						"default": "<undefined>"
+					},
+					{
+						"item": "readTargetPath",
+						"localPath": "readTargetPath",
+						"default": "<undefined>"
+					},
+					{
 						"item": "sourceParentPid",
 						"localPath": "process.parent.pid",
 						"default": "<undefined>"
