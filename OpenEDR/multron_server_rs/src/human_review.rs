@@ -1428,13 +1428,19 @@ impl HumanReviewStore {
         let Some(sha) = parse_sha(sha_hex) else {
             return false;
         };
-        if self.completed_clean.read().unwrap().contains(&sha) {
+        self.is_completed_clean_raw(&sha)
+    }
+
+    /// Allocation-free variant of [`is_completed_clean`] for hot loops (`smart_whitelist`).
+    /// Never locks `self.map` or clones `HumanReview`.
+    pub fn is_completed_clean_raw(&self, sha: &Sha) -> bool {
+        if self.completed_clean.read().unwrap().contains(sha) {
             return true;
         }
         if self.loaded.load(Ordering::Acquire) {
             return false;
         }
-        self.get_raw(&sha)
+        self.get_raw(sha)
             .is_some_and(|r| r.is_completed() && r.verdict.as_deref() == Some("clean"))
     }
 

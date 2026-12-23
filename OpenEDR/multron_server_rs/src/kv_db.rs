@@ -36,7 +36,9 @@ fn open_kv_conn(db_path: &Path) -> rusqlite::Result<Connection> {
 /// B-trees avoid thousands of random HDD seeks.
 pub fn prewarm_sqlite_file(db_path: &Path) {
     const MIN_PREWARM_BYTES: u64 = 64 * 1024;
-    const MAX_PREWARM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    // Cap OS page-cache prewarming at 256 MB so large multi-GB SQLite files do not
+    // pin gigabytes of RAM and starve other tools on the host.
+    const MAX_PREWARM_BYTES: u64 = 256 * 1024 * 1024;
     const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
     fn warm_one(path: &Path, buf: &mut [u8]) {

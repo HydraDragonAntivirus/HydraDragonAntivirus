@@ -339,6 +339,12 @@ impl LazySimilarity {
         self.inner
             .get_or_init(crate::similarity::SimilarityIndex::load)
     }
+
+    /// Non-blocking access for live scan paths: returns `None` while the index is still
+    /// loading in the background so scans never stall behind `OnceLock::get_or_init`.
+    pub fn try_get(&self) -> Option<&crate::similarity::SimilarityIndex> {
+        self.inner.get()
+    }
 }
 
 impl Default for LazySimilarity {

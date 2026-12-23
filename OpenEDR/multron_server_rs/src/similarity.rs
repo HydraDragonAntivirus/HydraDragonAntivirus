@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tlsh::{FuzzyHashType, Tlsh};
 
+use crate::cache::{Sha, parse_sha};
 pub use crate::fingerprint::SMART_WL_MAX_DIST;
 use crate::fingerprint::{RefLine, Structure, accept};
 /// "Similar files" shown to people.
@@ -106,7 +107,7 @@ fn analyst_tlsh_path() -> std::path::PathBuf {
 }
 
 struct Entry {
-    sha256: String,
+    sha256: Sha,
     tlsh: Tlsh,
     size: u64,
 }
@@ -115,7 +116,7 @@ struct Entry {
 /// does not clone a `Fingerprint` (sections, sets) for every one of the 205k refs:
 /// it is only inspected after the distance check.
 struct CorpusRef {
-    sha256: String,
+    sha256: Sha,
     tlsh: Tlsh,
     st: std::sync::Arc<Structure>,
 }
@@ -209,8 +210,8 @@ impl CorpusIndex {
 /// name: shown only).
 struct KnownTlsh {
     tlsh: Tlsh,
-    file: Option<String>,
-    threat: Option<String>,
+    file: Option<Box<str>>,
+    threat: Option<std::sync::Arc<str>>,
     /// Sample size in bytes; 0 = unknown (no size check).
     size: u64,
 }
@@ -451,20 +452,22 @@ impl FileIndex {
 pub struct SimilarityIndex {
     /// Verified benign corpus (`tlsh_signatures/tlsh_whitelist_refs.jsonl`).
     corpus_refs: RwLock<CorpusIndex>,
-    /// SHA-256 (lower case) of every corpus reference: exact copies are simply clean.
-    corpus_shas: RwLock<HashSet<String>>,
+    /// SHA-256 (raw 32-byte digest) of every corpus reference: exact copies are simply clean.
+    corpus_shas: RwLock<HashSet<Sha>>,
     /// `smart_whitelist` results by candidate SHA-256 (only the tri-state decision and
     /// reference details are cached, not the full report): rescans of the same file
     /// skip the TLSH scan and structure guard entirely.
-    smart_wl_cache: RwLock<HashMap<String, Option<(String, u32, String)>>>,
+    smart_wl_cache: RwLock<HashMap<Sha, Option<(Sha, u32, String)>>>,
     /// Parsed `Structure` cache for analyst-clean reference reports so repeated scans
     /// never re-read and re-parse the same JSON report from disk.
-    clean_struct_cache: RwLock<HashMap<String, Option<std::sync::Arc<Structure>>>>,
+    clean_struct_cache: RwLock<HashMap<Sha, Option<std::sync::Arc<Structure>>>>,
     /// Fingerprint of the last loaded corpus file so an engine reload with an unchanged
     /// corpus keeps the cached smart-whitelist decisions.
     corpus_fp: Mutex<Option<u64>>,
     files: RwLock<FileIndex>,
-    seen: RwLock<HashSet<String>>,
+    /// Dedup set used only when no SQLite writer is active (archive/test mode).
+    /// Live mode relies on `tlsh_index`'s SQLite PRIMARY KEY so 1.7M+ hashes are not duplicated in RAM.
+    seen: RwLock<HashSet<Sha>>,
     known_malware: RwLock<KnownList>,
     analyst_sigs: RwLock<Vec<AnalystSig>>,
     writer: Mutex<Option<rusqlite::Connection>>,
@@ -632,12 +635,16 @@ impl SimilarityIndex {
                 }
                 crate::kv_db::prewarm_sqlite_file(&db_path);
                 {
+                    let is_archive = crate::config::is_archive();
                     let mut files = idx.files.write().unwrap();
                     let mut seen = idx.seen.write().unwrap();
                     if let Ok(mut st) = conn.prepare("SELECT sha256, tlsh, size FROM tlsh_index") {
                         if let Ok(mut rows) = st.query([]) {
                             while let Ok(Some(r)) = rows.next() {
-                                let Ok(sha) = r.get::<_, String>(0) else {
+                                let Ok(sha_str) = r.get::<_, String>(0) else {
+                                    continue;
+                                };
+                                let Some(sha) = parse_sha(&sha_str) else {
                                     continue;
                                 };
                                 let Ok(t) = r.get::<_, String>(1) else {
@@ -647,7 +654,8 @@ impl SimilarityIndex {
                                 let Ok(tlsh) = t.parse::<Tlsh>() else {
                                     continue;
                                 };
-                                if seen.insert(sha.clone()) {
+                                // SQLite PRIMARY KEY guarantees uniqueness; keep `seen` only in archive mode.
+                                if !is_archive || seen.insert(sha) {
                                     files.push(Entry {
                                         sha256: sha,
                                         tlsh,
@@ -657,6 +665,7 @@ impl SimilarityIndex {
                             }
                         }
                     }
+                    files.all.shrink_to_fit();
                 }
                 if !crate::config::is_archive() {
                     *idx.writer.lock().unwrap() = Some(conn);
@@ -685,15 +694,18 @@ impl SimilarityIndex {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
             };
-            let (Some(sha), Some(t)) = (v["sha256"].as_str(), v["tlsh"].as_str()) else {
+            let (Some(sha_str), Some(t)) = (v["sha256"].as_str(), v["tlsh"].as_str()) else {
+                continue;
+            };
+            let Some(sha) = parse_sha(sha_str) else {
                 continue;
             };
             let Ok(tlsh) = t.parse::<Tlsh>() else {
                 continue;
             };
-            if seen.insert(sha.to_ascii_lowercase()) {
+            if seen.insert(sha) {
                 files.push(Entry {
-                    sha256: sha.to_ascii_lowercase(),
+                    sha256: sha,
                     tlsh,
                     size: v["size"].as_u64().unwrap_or(0),
                 });
@@ -820,7 +832,7 @@ impl SimilarityIndex {
             .iter()
             .filter(|r| matches!(r.st.as_ref(), Structure::Pe(fp) if fp.imphash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(imphash))))
             .take(limit)
-            .map(|r| r.sha256.clone())
+            .map(|r| hex::encode(r.sha256))
             .collect()
     }
 
@@ -836,19 +848,23 @@ impl SimilarityIndex {
                 let Ok(r) = serde_json::from_str::<RefLine>(&line) else {
                     continue;
                 };
+                let Some(sha) = parse_sha(&r.sha256) else {
+                    continue;
+                };
                 let Ok(t) = r.tlsh.parse::<Tlsh>() else {
                     continue;
                 };
                 let Some(st) = r.structure() else { continue };
                 v.push(CorpusRef {
-                    sha256: r.sha256.to_ascii_lowercase(),
+                    sha256: sha,
                     tlsh: t,
                     st: std::sync::Arc::new(st),
                 });
             }
         }
         let n = v.all.len();
-        *self.corpus_shas.write().unwrap() = v.all.iter().map(|r| r.sha256.clone()).collect();
+        v.all.shrink_to_fit();
+        *self.corpus_shas.write().unwrap() = v.all.iter().map(|r| r.sha256).collect();
         *self.corpus_refs.write().unwrap() = v;
         // Only references that actually changed invalidate the decisions; an engine
         // reload without a new corpus file keeps the cache (rescans stay cheap).
@@ -889,24 +905,31 @@ impl SimilarityIndex {
             more.sort();
             files.extend(more);
         }
-        let mut threats: HashMap<String, Option<String>> = HashMap::new(); // virus name -> threat
+        let mut threats: HashMap<String, std::sync::Arc<str>> = HashMap::new(); // virus name -> interned threat
         let mut list: Vec<KnownTlsh> = Vec::new();
         for path in files {
             let before = list.len();
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            for b in text.lines().filter_map(parse_blacklist_line) {
-                let threat = b.virus.as_ref().and_then(|v| {
-                    threats
-                        .entry(v.clone())
-                        .or_insert_with(|| Some(crate::naming::threat_from_name(v)))
-                        .clone()
-                });
-                list.push(KnownTlsh {
-                    tlsh: b.tlsh,
-                    file: b.file,
-                    threat,
-                    size: b.size,
-                });
+            if let Ok(f) = std::fs::File::open(&path) {
+                for line in BufReader::with_capacity(1 << 20, f)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    let Some(b) = parse_blacklist_line(&line) else {
+                        continue;
+                    };
+                    let threat = b.virus.as_ref().map(|v| {
+                        threats
+                            .entry(v.clone())
+                            .or_insert_with(|| std::sync::Arc::from(crate::naming::threat_from_name(v)))
+                            .clone()
+                    });
+                    list.push(KnownTlsh {
+                        tlsh: b.tlsh,
+                        file: b.file.map(String::into_boxed_str),
+                        threat,
+                        size: b.size,
+                    });
+                }
             }
             let named = list[before..].iter().filter(|k| k.threat.is_some()).count();
             eprintln!(
@@ -917,6 +940,7 @@ impl SimilarityIndex {
                 list.len() - before
             );
         }
+        list.shrink_to_fit();
         let n = list.len();
         *self.known_malware.write().unwrap() = KnownList::new(list);
         n
@@ -941,10 +965,10 @@ impl SimilarityIndex {
             .filter(|(_, _, d)| *d <= max)
             .min_by_key(|(i, _, d)| (*d, *i))
             .map(|(_, k, d)| BlacklistMatch {
-                threat: k.threat.clone().unwrap_or_default(),
+                threat: k.threat.as_deref().unwrap_or_default().to_string(),
                 distance: d,
                 tlsh: k.tlsh.to_string(),
-                file: k.file.clone().unwrap_or_default(),
+                file: k.file.as_deref().unwrap_or_default().to_string(),
             })
     }
 
@@ -955,26 +979,27 @@ impl SimilarityIndex {
         self.clean_struct_cache.write().unwrap().clear();
     }
 
-    fn cached_clean_structure(&self, sha: &str, loaded: &mut usize) -> Option<std::sync::Arc<Structure>> {
+    fn cached_clean_structure(&self, sha: &Sha, loaded: &mut usize) -> Option<std::sync::Arc<Structure>> {
         if let Some(hit) = self.clean_struct_cache.read().unwrap().get(sha) {
             return hit.clone();
         }
         *loaded += 1;
-        let parsed = crate::reports::load(sha)
+        let hex = hex::encode(sha);
+        let parsed = crate::reports::load(&hex)
             .as_ref()
             .and_then(Structure::from_report)
             .map(std::sync::Arc::new);
-        const MAX_CLEAN_STRUCTS: usize = 50_000;
+        const MAX_CLEAN_STRUCTS: usize = 4_000;
         let mut c = self.clean_struct_cache.write().unwrap();
         if c.len() >= MAX_CLEAN_STRUCTS {
             c.clear();
         }
-        c.insert(sha.to_string(), parsed.clone());
+        c.insert(*sha, parsed.clone());
         parsed
     }
 
-    fn remember_smart_wl(&self, sha: String, decision: Option<(String, u32, String)>) {
-        const MAX_ENTRIES: usize = 200_000;
+    fn remember_smart_wl(&self, sha: Sha, decision: Option<(Sha, u32, String)>) {
+        const MAX_ENTRIES: usize = 50_000;
         let mut c = self.smart_wl_cache.write().unwrap();
         if c.len() >= MAX_ENTRIES {
             c.clear();
@@ -990,14 +1015,14 @@ impl SimilarityIndex {
 
     /// The file itself (same SHA-256) is in the verified benign corpus.
     pub fn in_benign_corpus(&self, sha256: &str) -> bool {
-        self.corpus_shas
-            .read()
-            .unwrap()
-            .contains(&sha256.to_ascii_lowercase())
+        let Some(sha) = parse_sha(sha256) else {
+            return false;
+        };
+        self.corpus_shas.read().unwrap().contains(&sha)
     }
 
     pub fn tlsh_of(&self, sha256: &str) -> Option<String> {
-        let sha = sha256.to_ascii_lowercase();
+        let sha = parse_sha(sha256)?;
         self.files
             .read()
             .unwrap()
@@ -1009,17 +1034,24 @@ impl SimilarityIndex {
 
     /// Adds a file once (called after its static report is built).
     pub fn add(&self, sha256: &str, tlsh: &str, size: u64) {
-        let sha = sha256.to_ascii_lowercase();
+        let Some(sha) = parse_sha(sha256) else { return };
         let Ok(t) = tlsh.parse::<Tlsh>() else { return };
-        if !self.seen.write().unwrap().insert(sha.clone()) {
-            return;
-        }
-        if let Some(conn) = self.writer.lock().unwrap().as_ref() {
-            if let Ok(mut st) = conn.prepare_cached(
-                "INSERT OR IGNORE INTO tlsh_index (sha256, tlsh, size) VALUES (?1, ?2, ?3)",
-            ) {
-                let _ = st.execute(rusqlite::params![sha, tlsh, size as i64]);
+        let sha_hex = hex::encode(sha);
+        let inserted = {
+            let mut w = self.writer.lock().unwrap();
+            if let Some(conn) = w.as_mut() {
+                conn.prepare_cached(
+                    "INSERT OR IGNORE INTO tlsh_index (sha256, tlsh, size) VALUES (?1, ?2, ?3)",
+                )
+                .and_then(|mut st| st.execute(rusqlite::params![sha_hex, tlsh, size as i64]))
+                .map(|n| n > 0)
+                .unwrap_or(false)
+            } else {
+                self.seen.write().unwrap().insert(sha)
             }
+        };
+        if !inserted {
+            return;
         }
         self.files.write().unwrap().push(Entry {
             sha256: sha,
@@ -1039,16 +1071,16 @@ impl SimilarityIndex {
         let Ok(q) = tlsh.parse::<Tlsh>() else {
             return Vec::new();
         };
-        let ex = exclude_sha.to_ascii_lowercase();
+        let ex = parse_sha(exclude_sha);
         let mut out: Vec<SimilarFile> = self
             .files
             .read()
             .unwrap()
             .near(&q, max_dist)
             .into_iter()
-            .filter(|(_, e, _)| e.sha256 != ex)
+            .filter(|(_, e, _)| ex != Some(e.sha256))
             .map(|(_, e, d)| SimilarFile {
-                sha256: e.sha256.clone(),
+                sha256: hex::encode(e.sha256),
                 distance: d,
                 tlsh: e.tlsh.to_string(),
                 size: e.size,
@@ -1068,8 +1100,8 @@ impl SimilarityIndex {
                     size: 0,
                     verdict: "malicious".into(),
                     verdict_source: "tlsh_blacklist".into(),
-                    threat_name: k.threat.clone(),
-                    file_name: k.file.clone(),
+                    threat_name: k.threat.as_deref().map(str::to_string),
+                    file_name: k.file.as_deref().map(str::to_string),
                 });
             }
         }
@@ -1080,24 +1112,24 @@ impl SimilarityIndex {
 
     /// Analyst-clean files within the smart-whitelist distance, closest first.
     /// Distance first: a TLSH compare is a few table lookups, while `is_clean` looks
-    /// up (and copies) a human review, which on every one of hundreds of thousands
-    /// of indexed files made this the slowest part of a scan.
+    /// up a human review, which on every one of hundreds of thousands of indexed files
+    /// made this the slowest part of a scan.
     pub fn clean_references(
         &self,
         tlsh: &str,
-        is_clean: impl Fn(&str) -> bool,
-    ) -> Vec<(String, u32)> {
+        is_clean: impl Fn(&Sha) -> bool,
+    ) -> Vec<(Sha, u32)> {
         let Ok(q) = tlsh.parse::<Tlsh>() else {
             return Vec::new();
         };
-        let mut v: Vec<(String, u32)> = self
+        let mut v: Vec<(Sha, u32)> = self
             .files
             .read()
             .unwrap()
             .near(&q, SMART_WL_MAX_DIST)
             .into_iter()
             .filter(|(_, e, _)| is_clean(&e.sha256))
-            .map(|(_, e, d)| (e.sha256.clone(), d))
+            .map(|(_, e, d)| (e.sha256, d))
             .collect();
         v.sort_by_key(|x| x.1);
         v.truncate(8);
@@ -1129,7 +1161,7 @@ pub struct SmartWlTrace {
 pub fn smart_whitelist(
     index: &SimilarityIndex,
     candidate: &Value,
-    is_analyst_clean: impl Fn(&str) -> bool,
+    is_analyst_clean: impl Fn(&Sha) -> bool,
     trace: &mut SmartWlTrace,
 ) -> Option<(String, u32, String)> {
     let hashes = &candidate["hashes"];
@@ -1139,18 +1171,17 @@ pub fn smart_whitelist(
 
     // Same candidate bytes -> same report -> same answer: a rescan of a file already
     // decided needs neither the index scan nor the corpus scan.
-    let cand_sha = candidate["hashes"]["sha256"]
-        .as_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !cand_sha.is_empty() {
-        if let Some(hit) = index.smart_wl_cache.read().unwrap().get(&cand_sha) {
-            return hit.clone();
+    let cand_sha = hashes["sha256"].as_str().and_then(parse_sha);
+    if let Some(sha) = cand_sha {
+        if let Some(hit) = index.smart_wl_cache.read().unwrap().get(&sha) {
+            return hit
+                .as_ref()
+                .map(|(ref_sha, d, msg)| (hex::encode(ref_sha), *d, msg.clone()));
         }
     }
 
     // (distance, sha, structure, origin)
-    let mut refs: Vec<(u32, String, std::sync::Arc<Structure>, &'static str)> = Vec::new();
+    let mut refs: Vec<(u32, Sha, std::sync::Arc<Structure>, &'static str)> = Vec::new();
     let t = std::time::Instant::now();
     trace.indexed = index.files.read().unwrap().all.len();
     let mut clean = index.clean_references(tlsh, is_analyst_clean);
@@ -1175,7 +1206,7 @@ pub fn smart_whitelist(
         for (d, r) in corpus_hits {
             refs.push((
                 d,
-                r.sha256.clone(),
+                r.sha256,
                 std::sync::Arc::clone(&r.st),
                 "benign reference corpus",
             ));
@@ -1195,17 +1226,14 @@ pub fn smart_whitelist(
                 } else {
                     "TLSH"
                 };
-                let decision = Some((
-                    sha.clone(),
-                    d,
-                    format!(
-                        "Smart whitelist: {what} distance {d} to {origin} {sha}; structure unchanged"
-                    ),
-                ));
-                if !cand_sha.is_empty() {
-                    index.remember_smart_wl(cand_sha, decision.clone());
+                let sha_hex = hex::encode(sha);
+                let msg = format!(
+                    "Smart whitelist: {what} distance {d} to {origin} {sha_hex}; structure unchanged"
+                );
+                if let Some(cs) = cand_sha {
+                    index.remember_smart_wl(cs, Some((sha, d, msg.clone())));
                 }
-                return decision;
+                return Some((sha_hex, d, msg));
             }
             Err(r) => last_reason = r,
         }
@@ -1213,8 +1241,8 @@ pub fn smart_whitelist(
     if !last_reason.is_empty() {
         eprintln!("[similarity] smart whitelist refused: {last_reason}");
     }
-    if !cand_sha.is_empty() {
-        index.remember_smart_wl(cand_sha, None);
+    if let Some(cs) = cand_sha {
+        index.remember_smart_wl(cs, None);
     }
     None
 }
@@ -1258,7 +1286,7 @@ mod tests {
                 continue;
             };
             files.push(Entry {
-                sha256: format!("{i:064x}"),
+                sha256: parse_sha(&format!("{i:064x}")).unwrap(),
                 tlsh,
                 size: 0,
             });
@@ -1270,7 +1298,7 @@ mod tests {
                 g.push(e);
             }
         }
-        let clean = |sha: &str| u64::from_str_radix(&sha[48..], 16).unwrap() % 1000 == 0;
+        let clean = |sha: &Sha| (sha[31] as u64 + ((sha[30] as u64) << 8)) % 1000 == 0;
         let lookups = std::cell::Cell::new(0usize);
         let t = std::time::Instant::now();
         let got = index.clean_references(query, |sha| {
@@ -1281,7 +1309,7 @@ mod tests {
 
         // Same answer as checking every file's review first.
         let q = query.parse::<Tlsh>().unwrap();
-        let mut want: Vec<(String, u32)> = index
+        let mut want: Vec<(Sha, u32)> = index
             .files
             .read()
             .unwrap()
@@ -1290,7 +1318,7 @@ mod tests {
             .filter(|e| clean(&e.sha256))
             .filter_map(|e| {
                 let d = q.compare(&e.tlsh);
-                (d <= SMART_WL_MAX_DIST).then(|| (e.sha256.clone(), d))
+                (d <= SMART_WL_MAX_DIST).then_some((e.sha256, d))
             })
             .collect();
         want.sort_by_key(|x| x.1);
@@ -1333,7 +1361,7 @@ mod tests {
                 continue;
             };
             index.push(Entry {
-                sha256: format!("{i:064x}"),
+                sha256: parse_sha(&format!("{i:064x}")).unwrap(),
                 tlsh,
                 size: 0,
             });

@@ -2248,7 +2248,9 @@ fn enqueue_post_scan_report(
                     if let Some(rep) = report.as_ref() {
                         crate::reports::save(rep);
                         if let Some(t) = rep.hashes.similarity_tlsh() {
-                            ti.similarity.add(&rep.hashes.sha256, t, rep.size);
+                            if let Some(sim) = ti.similarity.try_get() {
+                                sim.add(&rep.hashes.sha256, t, rep.size);
+                            }
                         }
                     }
                 }
@@ -2919,10 +2921,13 @@ pub fn apply_analyst_tlsh(
     trace: &TiTrace,
     res: &mut ResultMessage,
 ) {
+    let Some(sim) = ti.similarity.try_get() else {
+        return;
+    };
     if !matches!(
         res.verdict.as_str(),
         "unknown" | "possible_clean" | "suspicious"
-    ) || !ti.similarity.has_analyst_sigs()
+    ) || !sim.has_analyst_sigs()
     {
         return;
     }
@@ -2935,8 +2940,8 @@ pub fn apply_analyst_tlsh(
         return;
     };
     let hit = trace.step("server:ti_analyst_tlsh", |d| {
-        *d = format!("{} signatures", ti.similarity.analyst_sig_count());
-        ti.similarity.analyst_match(q, &res.sha256)
+        *d = format!("{} signatures", sim.analyst_sig_count());
+        sim.analyst_match(q, &res.sha256)
     });
     let Some((sig, d)) = hit else { return };
     crate::engine_adapter::apply_analyst_hit(
@@ -2976,10 +2981,13 @@ pub fn apply_tlsh_blacklist(
     trace: &TiTrace,
     res: &mut ResultMessage,
 ) {
+    let Some(sim) = ti.similarity.try_get() else {
+        return;
+    };
     if !matches!(
         res.verdict.as_str(),
         "unknown" | "possible_clean" | "suspicious"
-    ) || !ti.similarity.has_named_malware()
+    ) || !sim.has_named_malware()
     {
         return;
     }
@@ -2992,8 +3000,8 @@ pub fn apply_tlsh_blacklist(
         return;
     };
     let hit = trace.step("server:ti_tlsh_blacklist", |d| {
-        *d = format!("{} named digests", ti.similarity.named_malware_count());
-        ti.similarity.blacklist_match(q)
+        *d = format!("{} named digests", sim.named_malware_count());
+        sim.blacklist_match(q)
     });
     let Some(m) = hit else { return };
     let info = format!(
@@ -3224,10 +3232,13 @@ pub fn apply_smart_whitelist(
     if res.verdict != "unknown" || !(data.starts_with(b"MZ") || data.starts_with(b"PK\x03\x04")) {
         return None;
     }
+    let Some(sim) = ti.similarity.try_get() else {
+        return None;
+    };
     // The exact file is in the verified benign corpus: that is a known file, not a
     // look-alike, so it is clean (possible_clean is for TLSH neighbours only).
     if trace.step("server:ti_benign_corpus", |_| {
-        ti.similarity.in_benign_corpus(&res.sha256)
+        sim.in_benign_corpus(&res.sha256)
     }) {
         crate::engine_adapter::mark_clean(
             res,
@@ -3255,7 +3266,7 @@ pub fn apply_smart_whitelist(
     // Nothing to match against: no verified benign corpus and no analyst-clean file
     // means the smart whitelist cannot accept anything, so skip the whole step (its
     // report serialization and reference scans) and return the report for the caller.
-    if ti.similarity.corpus_is_empty() && !ti.reviews.has_completed_clean() {
+    if sim.corpus_is_empty() && !ti.reviews.has_completed_clean() {
         return Some(rep);
     }
     if let Ok(cand) = trace.step("server:ti_report_json", |_| serde_json::to_value(&rep)) {
@@ -3263,9 +3274,9 @@ pub fn apply_smart_whitelist(
         let decision = trace.step("server:ti_smart_whitelist", |d| {
             let mut t = crate::similarity::SmartWlTrace::default();
             let decision = crate::similarity::smart_whitelist(
-                &ti.similarity,
+                sim,
                 &cand,
-                |sha| reviews.completed(sha).and_then(|r| r.verdict).as_deref() == Some("clean"),
+                |sha| reviews.is_completed_clean_raw(sha),
                 &mut t,
             );
             let ms = |x: Duration| x.as_secs_f64() * 1000.0;
@@ -5719,6 +5730,9 @@ pub fn similar_files(
     sha: &str,
     limit: usize,
 ) -> Vec<crate::similarity::SimilarFile> {
+    let Some(sim) = ti.similarity.try_get() else {
+        return Vec::new();
+    };
     let tlsh = crate::reports::load(sha)
         .and_then(|r| {
             r["hashes"]["dex_tlsh"]
@@ -5726,11 +5740,9 @@ pub fn similar_files(
                 .or(r["hashes"]["tlsh"].as_str())
                 .map(str::to_string)
         })
-        .or_else(|| ti.similarity.tlsh_of(sha));
+        .or_else(|| sim.tlsh_of(sha));
     let Some(tlsh) = tlsh else { return Vec::new() };
-    let mut list = ti
-        .similarity
-        .nearest(&tlsh, crate::similarity::SIMILAR_MAX_DIST, limit, sha);
+    let mut list = sim.nearest(&tlsh, crate::similarity::SIMILAR_MAX_DIST, limit, sha);
     crate::similarity::fill_verdicts(&mut list, &|h: &str| ti.effective(h));
     list
 }
