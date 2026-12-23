@@ -4764,8 +4764,6 @@ fn write_atomfilter_cache(file: &Path, stamp: &[u8; 32], db: &crate::atomfilter:
             }
         });
     if spawned.is_err() {
-        rust_timing_log!(
-            "atomfilter_build :: cache {file_disp} not written: thread spawn failed"
-        );
+        rust_timing_log!("atomfilter_build :: cache {file_disp} not written: thread spawn failed");
     }
 }

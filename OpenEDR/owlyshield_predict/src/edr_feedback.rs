@@ -721,9 +721,8 @@ pub(crate) fn rustls_https_get(
             };
             let mut stream = rustls::StreamOwned::new(conn, tcp);
 
-            let mut req = format!(
-                "GET {path_and_query} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n"
-            );
+            let mut req =
+                format!("GET {path_and_query} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n");
             let mut has_ua = false;
             for (k, v) in headers {
                 if k.eq_ignore_ascii_case("user-agent") {
@@ -736,7 +735,10 @@ pub(crate) fn rustls_https_get(
             }
             req.push_str("\r\n");
 
-            if let Err(e) = stream.write_all(req.as_bytes()).and_then(|_| stream.flush()) {
+            if let Err(e) = stream
+                .write_all(req.as_bytes())
+                .and_then(|_| stream.flush())
+            {
                 last_err = Some(format!("rustls_get: send: {e}"));
                 continue;
             }
@@ -781,12 +783,16 @@ pub(crate) fn rustls_https_get(
             return Err(last_err.unwrap_or_else(|| "rustls_get: connect failed".into()));
         };
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if let Some(loc) = head.lines().filter_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.trim()
-                    .eq_ignore_ascii_case("location")
-                    .then(|| v.trim().to_string())
-            }).next() {
+            if let Some(loc) = head
+                .lines()
+                .filter_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("location")
+                        .then(|| v.trim().to_string())
+                })
+                .next()
+            {
                 current = loc;
                 continue;
             }
