@@ -2758,6 +2758,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   $("uiVerdict").onchange = updateUrlInsights;
   every(10000, updateUrlInsights);
   updateUrlInsights();
+  const urlVerdictsTab = document.querySelector('#haTabs button[data-tab="Urls"]');
+  if (urlVerdictsTab) urlVerdictsTab.addEventListener("click", updateUrlInsights);
 
   const updateInsightsStats = async () => {
     try {
@@ -3577,6 +3579,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     }
   };
   window.haLoad = haLoad;
+  const verdictsTab = document.querySelector('#haTabs button[data-tab="Recent"]');
+  if (verdictsTab) verdictsTab.addEventListener("click", () => { haPage = 0; haLoad(); });
   window.haRequeue = async (verdict, withRemoved) => {
     if (withRemoved && !confirm(`Put every ${verdict} file without a human verdict back in the queue, also the ones removed from it earlier?`)) return;
     try { const r = await post("/api/reviews/requeue", { verdict, include_removed: withRemoved }); alert(`${r.queued} file(s) added to the queue.`); }
@@ -5559,6 +5563,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       $("vaDocs").innerHTML = `<option value="">Open files (${d.open.length})…</option>` + d.open.map(o => `<option value="${esc(o.source)}">${esc(o.name)} · ${size(o.size)}</option>`).join("");
     } catch (_) {}
   }
+  const vaTabButton = document.querySelector('#haTabs button[data-tab="Alyzer"]');
+  if (vaTabButton) vaTabButton.addEventListener("click", refreshDocs);
   $("vaVt").onclick = () => { if (doc && doc.virustotal) window.open(doc.virustotal, "_blank", "noopener"); };
   $("vaVk").onclick = () => { if (doc && doc.viruskov) window.open(doc.viruskov, "_blank", "noopener"); };
   // The scan just run here wins over the cached engine result (it is not kept in the cache).

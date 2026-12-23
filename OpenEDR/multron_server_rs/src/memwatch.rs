@@ -79,6 +79,7 @@ pub fn report(srv: &ScanServer) -> serde_json::Value {
         "loadedMB": mb(loaded),
         "scanLiveMB": mb(live),
         "uploadBuffersMB": mb(srv.budget.in_use_bytes()),
+        "keepQueue": srv.engine.keep_queue_stats(),
         "components": comps.iter().map(component_json).collect::<Vec<_>>(),
         "scanning": ns,
         "waiting": nw,

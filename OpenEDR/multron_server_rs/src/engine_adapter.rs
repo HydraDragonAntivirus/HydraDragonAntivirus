@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
@@ -74,9 +75,11 @@ pub struct EngineStatus {
     pub reload_msg: String,
 }
 
-const KEEP_QUEUE_CAPACITY: usize = 4096;
+// Keep small-file bursts off scan workers. Queued file bytes remain independently
+// capped below, so this raises metadata capacity without allowing an unbounded RAM queue.
+const KEEP_QUEUE_CAPACITY: usize = 16_384;
 const MAX_KEEP_QUEUE_BYTES: usize = 256 * 1024 * 1024;
-const KEEP_TYPE_SNIFF_BYTES: usize = 1024 * 1024;
+const KEEP_TYPE_SNIFF_BYTES: usize = 16 * 1024;
 const DISK_FREE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 const KEPT_SNAP_MAGIC: &[u8; 8] = b"KPIX\x01\0\0\0";
 
@@ -86,10 +89,12 @@ struct KeepJob {
     type_sniff: Vec<u8>,
     size: u64,
     is_pe_or_apk: bool,
-    res: ResultMessage,
+    verdict: String,
+    xorfilter_hit: bool,
     sha: String,
     name: String,
     queued_bytes: Arc<AtomicUsize>,
+    queued_jobs: Arc<AtomicUsize>,
     accounted_bytes: usize,
 }
 
@@ -99,7 +104,19 @@ impl Drop for KeepJob {
             self.queued_bytes
                 .fetch_sub(self.accounted_bytes, Ordering::Relaxed);
         }
+        self.queued_jobs.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+/// Queue pressure and synchronous disk fallback totals, exposed by `/api/memory`.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepQueueStats {
+    pub pending_jobs: usize,
+    pub pending_bytes: usize,
+    pub full_fallbacks: u64,
+    pub memory_fallbacks: u64,
+    pub synchronous_fallback_ms: u64,
 }
 
 pub struct EngineAdapter {
@@ -110,6 +127,10 @@ pub struct EngineAdapter {
     file_seq: AtomicI64,
     keep_tx: OnceLock<std::sync::mpsc::SyncSender<KeepJob>>,
     keep_queued_bytes: Arc<AtomicUsize>,
+    keep_queued_jobs: Arc<AtomicUsize>,
+    keep_full_fallbacks: AtomicU64,
+    keep_memory_fallbacks: AtomicU64,
+    keep_sync_fallback_ms: AtomicU64,
     keep_pending: RwLock<std::collections::HashSet<String>>,
     malicious_sha256_xf: RwLock<Option<BinaryFuse32Filter>>,
     malicious_sha1_xf: RwLock<Option<BinaryFuse32Filter>>,
@@ -220,6 +241,10 @@ impl EngineAdapter {
             file_seq: AtomicI64::new(0),
             keep_tx: OnceLock::new(),
             keep_queued_bytes: Arc::new(AtomicUsize::new(0)),
+            keep_queued_jobs: Arc::new(AtomicUsize::new(0)),
+            keep_full_fallbacks: AtomicU64::new(0),
+            keep_memory_fallbacks: AtomicU64::new(0),
+            keep_sync_fallback_ms: AtomicU64::new(0),
             keep_pending: RwLock::new(std::collections::HashSet::new()),
             malicious_sha256_xf: RwLock::new(None),
             malicious_sha1_xf: RwLock::new(None),
@@ -265,7 +290,8 @@ impl EngineAdapter {
                             &job.type_sniff,
                             job.size,
                             job.is_pe_or_apk,
-                            &job.res,
+                            &job.verdict,
+                            job.xorfilter_hit,
                             &job.sha,
                             &job.name,
                         );
@@ -1963,14 +1989,26 @@ impl EngineAdapter {
         name: &str,
         size: u64,
         pe_or_apk: bool,
-        res: &ResultMessage,
+        verdict: &str,
+        xorfilter_hit: bool,
     ) -> (&'static str, bool, bool) {
-        let is_threat = res.verdict == "malicious" || res.verdict == "suspicious";
-        let is_unknown = res.verdict == "unknown";
-        let is_clean = res.verdict == "clean";
-        let is_possible_clean = res.verdict == "possible_clean";
-        let category = KeptFile::category_for_result(res);
-        let is_xorfilter = category.starts_with("xorfilter_");
+        // Keep jobs need only the final label and XOR-filter bit. Cloning the full
+        // ResultMessage here used to duplicate JSON, detections, and extracted objects
+        // for every queued file, even though storage routing reads only these two fields.
+        let is_threat = verdict == "malicious" || verdict == "suspicious";
+        let is_unknown = verdict == "unknown";
+        let is_clean = verdict == "clean";
+        let is_possible_clean = verdict == "possible_clean";
+        let category = if xorfilter_hit {
+            match verdict {
+                "clean" => "xorfilter_clean",
+                "malicious" | "suspicious" => "xorfilter_malicious",
+                _ => KeptFile::category_for(verdict),
+            }
+        } else {
+            KeptFile::category_for(verdict)
+        };
+        let is_xorfilter = xorfilter_hit;
         if Self::is_memory_dump_artifact(name) {
             return (
                 category,
@@ -2009,6 +2047,18 @@ impl EngineAdapter {
         }
     }
 
+    /// Queue depth and time spent in the rare synchronous compatibility path.
+    /// A growing fallback counter means the writer cannot keep up with the disk.
+    pub fn keep_queue_stats(&self) -> KeepQueueStats {
+        KeepQueueStats {
+            pending_jobs: self.keep_queued_jobs.load(Ordering::Relaxed),
+            pending_bytes: self.keep_queued_bytes.load(Ordering::Relaxed),
+            full_fallbacks: self.keep_full_fallbacks.load(Ordering::Relaxed),
+            memory_fallbacks: self.keep_memory_fallbacks.load(Ordering::Relaxed),
+            synchronous_fallback_ms: self.keep_sync_fallback_ms.load(Ordering::Relaxed),
+        }
+    }
+
     /// Offloads sample keeping to the background `keep-writer` thread so scan workers
     /// never block on `file_type_folder` classification or disk I/O after returning a verdict.
     fn enqueue_keep_or_remove(
@@ -2021,8 +2071,14 @@ impl EngineAdapter {
     ) {
         let size = data.len() as u64;
         let pe_or_apk = is_pe_or_apk(data, name);
-        let (category, is_xorfilter, wanted) =
-            self.keep_category_and_wanted_meta(name, size, pe_or_apk, res);
+        let xorfilter_hit = is_xorfilter_result(res);
+        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted_meta(
+            name,
+            size,
+            pe_or_apk,
+            &res.verdict,
+            xorfilter_hit,
+        );
         if !wanted
             || crate::archived::is_archived(sha, category)
             || crate::sample_deletions::blocks_storing(sha)
@@ -2056,32 +2112,53 @@ impl EngineAdapter {
                 let sniff_len = if data.len() > 512 && data[..512].contains(&0) {
                     data.len().min(4096)
                 } else {
-                    data.len().min(64 * 1024)
+                    data.len().min(KEEP_TYPE_SNIFF_BYTES)
                 };
                 (Vec::new(), data[..sniff_len].to_vec(), 0)
             } else if self.try_reserve_keep_bytes(data.len()) {
                 (data.to_vec(), Vec::new(), data.len())
             } else {
-                self.keep_or_remove_inner(None, data, &[], size, pe_or_apk, res, sha, name);
+                let started = Instant::now();
+                self.keep_memory_fallbacks.fetch_add(1, Ordering::Relaxed);
+                self.keep_or_remove_inner(
+                    None,
+                    data,
+                    &[],
+                    size,
+                    pe_or_apk,
+                    &res.verdict,
+                    xorfilter_hit,
+                    sha,
+                    name,
+                );
+                self.keep_sync_fallback_ms.fetch_add(
+                    started.elapsed().as_millis() as u64,
+                    Ordering::Relaxed,
+                );
                 self.keep_pending.write().unwrap().remove(&sha_upper);
                 return;
             };
+            self.keep_queued_jobs.fetch_add(1, Ordering::Relaxed);
             let job = KeepJob {
                 temp,
                 data: job_data,
                 type_sniff,
                 size,
                 is_pe_or_apk: pe_or_apk,
-                res: res.clone(),
+                verdict: res.verdict.clone(),
+                xorfilter_hit,
                 sha: sha.to_string(),
                 name: name.to_string(),
                 queued_bytes: Arc::clone(&self.keep_queued_bytes),
+                queued_jobs: Arc::clone(&self.keep_queued_jobs),
                 accounted_bytes,
             };
             match tx.try_send(job) {
                 Ok(()) => return,
                 Err(std::sync::mpsc::TrySendError::Full(mut job))
                 | Err(std::sync::mpsc::TrySendError::Disconnected(mut job)) => {
+                    let started = Instant::now();
+                    self.keep_full_fallbacks.fetch_add(1, Ordering::Relaxed);
                     let fallback_temp = job.temp.take();
                     let sniff = std::mem::take(&mut job.type_sniff);
                     drop(job);
@@ -2091,24 +2168,36 @@ impl EngineAdapter {
                         &sniff,
                         size,
                         pe_or_apk,
-                        res,
+                        &res.verdict,
+                        xorfilter_hit,
                         sha,
                         name,
+                    );
+                    self.keep_sync_fallback_ms.fetch_add(
+                        started.elapsed().as_millis() as u64,
+                        Ordering::Relaxed,
                     );
                     self.keep_pending.write().unwrap().remove(&sha_upper);
                     return;
                 }
             }
         }
+        let started = Instant::now();
+        self.keep_memory_fallbacks.fetch_add(1, Ordering::Relaxed);
         self.keep_or_remove_inner(
             temp.as_deref(),
             data,
             &[],
             size,
             pe_or_apk,
-            res,
+            &res.verdict,
+            xorfilter_hit,
             sha,
             name,
+        );
+        self.keep_sync_fallback_ms.fetch_add(
+            started.elapsed().as_millis() as u64,
+            Ordering::Relaxed,
         );
         self.keep_pending.write().unwrap().remove(&sha_upper);
     }
@@ -2139,13 +2228,15 @@ impl EngineAdapter {
         sha: &str,
         name: &str,
     ) {
+        let xorfilter_hit = is_xorfilter_result(res);
         self.keep_or_remove_inner(
             temp,
             data,
             &[],
             data.len() as u64,
             is_pe_or_apk(data, name),
-            res,
+            &res.verdict,
+            xorfilter_hit,
             sha,
             name,
         );
@@ -2159,12 +2250,18 @@ impl EngineAdapter {
         type_sniff: &[u8],
         size: u64,
         pe_or_apk: bool,
-        res: &ResultMessage,
+        verdict: &str,
+        xorfilter_hit: bool,
         sha: &str,
         name: &str,
     ) {
-        let (category, is_xorfilter, wanted) =
-            self.keep_category_and_wanted_meta(name, size, pe_or_apk, res);
+        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted_meta(
+            name,
+            size,
+            pe_or_apk,
+            verdict,
+            xorfilter_hit,
+        );
         // Moved by hand to an archive folder under this category (archived_dirs.json):
         // remembered there, never stored here again. Deleted on request: not again
         // either, unless the dashboard turned "never store deleted samples again" off.
@@ -2269,12 +2366,28 @@ impl EngineAdapter {
                     }
                 } else {
                     let target = cat_dir.join(format!("{}_{}", sha, name));
-                    let stored = if target.exists() {
-                        false
-                    } else if let Some(p) = temp {
+                    let stored = if let Some(p) = temp {
+                        // Rename is already an atomic existence check on the target.
                         std::fs::rename(p, &target).is_ok()
                     } else {
-                        std::fs::write(&target, data).is_ok()
+                        // Avoid a separate metadata round-trip before every small-file write.
+                        // create_new preserves the old no-overwrite behavior atomically.
+                        match std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&target)
+                        {
+                            Ok(mut file) => {
+                                if file.write_all(data).is_ok() {
+                                    true
+                                } else {
+                                    drop(file);
+                                    let _ = std::fs::remove_file(&target);
+                                    false
+                                }
+                            }
+                            Err(_) => false,
+                        }
                     };
                     if stored {
                         crate::missing_files::clear(sha);
