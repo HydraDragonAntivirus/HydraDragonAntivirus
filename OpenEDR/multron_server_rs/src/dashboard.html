@@ -1285,6 +1285,8 @@
         <button class="primary" id="vaOpen">Open</button>
         <select id="vaDocs" title="Files open in VirusKovAlyzer"><option value="">Open files…</option></select>
         <button class="ghost" id="vaScan" disabled>Scan with engine</button>
+        <button class="ghost" id="vaHuman" disabled title="Open this SHA-256 in the human verdict panel">Open in human analysis</button>
+        <button class="ghost bad" id="vaDelete" disabled title="Delete the kept sample and static report; the verdict remains">Delete sample…</button>
         <button class="ghost" id="vaVt" disabled title="Open this file on VirusTotal (by SHA-256; nothing is uploaded)">VirusTotal ↗</button>
         <button class="ghost" id="vaVk" disabled title="Open this file's report on viruskov.com (by SHA-256; nothing is uploaded)">viruskov.com ↗</button>
         <button class="ghost" id="vaFp" disabled title="False positive: turn off the signature that detects this file (from the last engine result or the scan just run here)">Turn off signature…</button>
@@ -2935,6 +2937,21 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     box.appendChild(div);
   }
 
+  window.deleteSampleBySha = async (hash, name) => {
+    const reason = await window.askDlg({
+      title: `Delete sample${name ? " " + name : ""}`,
+      sha: hash,
+      html: SAMPLE_DELETE_HTML,
+      label: "Reason",
+      placeholder: "Why is it deleted? (owner request, personal data, ...)",
+      required: true,
+      ok: "Delete sample",
+      danger: true,
+    });
+    if (reason === null) return null;
+    return post("/api/samples/delete", { sha256: hash, reason });
+  };
+
   $("hashSearchBtn").onclick = async () => {
     const hash = $("hashSearchInput").value.trim().toLowerCase();
     if (!hash || hash.length !== 64) {
@@ -3489,6 +3506,11 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     if (note != null) $("haNote").value = note;
     if (internal != null) $("haInternal").value = internal;
     $("haNote").focus();
+  };
+  window.haFileContext = () => {
+    const sha = ($("haSha").value || "").trim().toLowerCase();
+    const r = haPend.find(x => x.sha256 === sha) || haRecentList.find(x => x.sha256 === sha);
+    return { sha, name: r ? haName(r) : "" };
   };
   window.haEdit = (i) => { const r = haRecentList[i]; if (r) window.haFill(r.sha256, r.verdict, r.threat_name || "", r.note || "", r.internal_note || ""); };
 
@@ -5131,6 +5153,14 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   const ROWS = "#haRows tr.it, #haRecentRows tr[data-sha], #rsRows tr[data-sha], #sqRows tr[data-sha], #etScans tr[data-sha], #feed tr[data-sha], #srcFiles tr[data-sha], #rhList tr[data-sha]";
   const EDR_ROWS = "#haEdrBehaviorRows tr[data-edr-kind], #haEdrThreatRows tr[data-edr-kind], #haEdrEventRows tr[data-edr-kind], #haEdrKillchainRows tr[data-edr-kind], #haEdrFlowRows tr[data-edr-kind], #haEdrSysopRows tr[data-edr-kind], #haEdrSysReportRows tr[data-edr-kind]";
   let menu = null;
+  const fileContextActions = new Map();
+  window.registerFileContextAction = (action) => {
+    if (!action || !/^ext-[a-z0-9_-]{1,44}$/.test(action.id || "") || typeof action.run !== "function") {
+      throw new Error("A file context action needs an ext- id and run(ctx) function.");
+    }
+    if (fileContextActions.has(action.id)) throw new Error(`File context action already registered: ${action.id}`);
+    fileContextActions.set(action.id, action);
+  };
   const toast = (msg) => {
     let t = document.getElementById("ctxToast");
     if (!t) { t = document.createElement("div"); t.id = "ctxToast"; document.body.appendChild(t); }
@@ -5181,6 +5211,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       ["v-suspicious", "!", "Verdict: suspicious…"],
       ["v-malicious", "&#10007;", "Verdict: malicious…"],
     );
+    for (const action of fileContextActions.values()) {
+      list.push([action.id, action.icon || "•", action.label || action.id, action.enabled === false]);
+    }
     if (includeQueueOps) {
       list.push(["dismiss", "&#8722;", "Remove from queue", !inQueue]);
     }
@@ -5243,6 +5276,11 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const act = ev.target.closest(".mi")?.dataset.act;
       if (!act) return;
       close();
+      const extension = fileContextActions.get(act);
+      if (extension) {
+        try { await extension.run(ctx); } catch (e) { toast(e.message || String(e)); }
+        return;
+      }
       if (act === "copyurl") {
         if (ctx.url) copy(ctx.url, "URL");
         return;
@@ -5403,6 +5441,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       } catch (e) { toast(e.message); }
     };
   };
+  window.showFileContextMenu = (x, y, ctx) => show(x, y, ctx);
   document.addEventListener("contextmenu", (e) => {
     if (e.shiftKey) return;
     if (e.target.closest("input, textarea, a")) return;
@@ -5430,6 +5469,23 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         },
       });
       return;
+    }
+    const vaArea = e.target.closest("#vaTitle, #vaPaneOverview, #vaPanePe, #vaPaneImports, #vaPaneStrings, #vaPaneHex, #vaPaneDisasm, #vaPaneDecomp, #vaPaneArchive");
+    if (vaArea && typeof window.vaFileContext === "function") {
+      const ctx = window.vaFileContext();
+      if (/^[0-9a-f]{64}$/i.test(ctx.sha || "")) {
+        e.preventDefault();
+        show(e.clientX, e.clientY, { ...ctx, inQueue: false, folders: [], edr: null });
+        return;
+      }
+    }
+    if (e.target.closest("#haInfo") && typeof window.haFileContext === "function") {
+      const ctx = window.haFileContext();
+      if (/^[0-9a-f]{64}$/i.test(ctx.sha || "")) {
+        e.preventDefault();
+        show(e.clientX, e.clientY, { ...ctx, inQueue: true, folders: [], edr: null });
+        return;
+      }
     }
     const shaEl = e.target.closest(".ui-sha-ctx[data-sha]");
     if (shaEl) {
@@ -5557,6 +5613,31 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     $("vaSrc").value = sha;
     open({ sha256: sha });
   };
+  window.vaFileContext = () => ({
+    sha: (((doc || {}).report || {}).hashes || {}).sha256 || "",
+    name: (doc || {}).name || "",
+  });
+  $("vaHuman").onclick = () => {
+    const sha = doc && doc.report && doc.report.hashes && doc.report.hashes.sha256;
+    if (!sha || typeof window.haFill !== "function") return;
+    window.haFill(sha);
+    $("humanAnalysis").scrollIntoView({ behavior: "smooth" });
+  };
+  $("vaDelete").onclick = async () => {
+    const sha = doc && doc.report && doc.report.hashes && doc.report.hashes.sha256;
+    if (!sha || typeof window.deleteSampleBySha !== "function") return;
+    const btn = $("vaDelete");
+    btn.disabled = true;
+    try {
+      const result = await window.deleteSampleBySha(sha, doc.name);
+      if (!result) return;
+      msg(`Deleted ${result.deletion.removed.length} kept file(s). The verdict and telemetry stay.`);
+    } catch (e) {
+      msg(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
   async function refreshDocs() {
     try {
       const d = await api("/api/alyzer/list");
@@ -5576,6 +5657,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
 
   function setDoc(d) {
     doc = d; edits = new Map(); undoStack = []; cur = 0; anchor = null; nib = 0; pane = "hex"; chunks.clear(); strLoaded = false; disLoaded = false; disHist = []; decLoaded = false; arcLoaded = false;
+    $("vaHuman").disabled = !(d.report && d.report.hashes && d.report.hashes.sha256);
+    $("vaDelete").disabled = !(d.report && d.report.hashes && d.report.hashes.sha256);
     $("vaDecRows").innerHTML = ""; $("vaArcRows").innerHTML = ""; $("vaArcHeur").innerHTML = "";
     const r = d.report || {};
     sections = [];
@@ -6657,6 +6740,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         <td style="font-size:11.5px;color:var(--muted)">${haEsc(dateStr)}</td>
         <td style="text-align:right">
           <button class="ghost" onclick="window.makeSamplePublic && window.makeSamplePublic('${haEsc(sha)}')" style="padding:3px 8px;font-size:11.5px" title="Remove private status (make public)">Make public</button>
+          <button class="ghost bad" onclick="window.deletePrivateSample && window.deletePrivateSample('${haEsc(sha)}','${haEsc(item.file_name || "")}')" style="padding:3px 8px;font-size:11.5px;margin-left:4px" title="Delete the kept sample and static report">Delete sample…</button>
         </td>
       </tr>`;
     }).join("");
@@ -6678,6 +6762,18 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     try {
       await post("/api/private-samples", { sha256: sha, private: false, note: "", analyst: haAnalystName() });
       toast("Sample is now public");
+      listPrivateSamples();
+    } catch (e) {
+      alert("Error: " + e.message);
+    }
+  };
+
+  window.deletePrivateSample = async function(sha, name) {
+    if (typeof window.deleteSampleBySha !== "function") return;
+    try {
+      const result = await window.deleteSampleBySha(sha, name);
+      if (!result) return;
+      toast(`Deleted ${result.deletion.removed.length} kept file(s)`);
       listPrivateSamples();
     } catch (e) {
       alert("Error: " + e.message);

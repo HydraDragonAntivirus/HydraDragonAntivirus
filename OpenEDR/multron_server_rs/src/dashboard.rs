@@ -4079,21 +4079,44 @@ async fn handle_review_save(
     Json(mut b): Json<ReviewSaveBody>,
 ) -> Response {
     apply_analyst(&who, &mut b.analyst);
+    let sha = b.sha256.trim().to_owned();
+    let verdict = b.verdict.clone();
     let threat = if b.threat_name.trim().is_empty() {
         None
     } else {
-        Some(b.threat_name.as_str())
+        Some(b.threat_name.clone())
     };
-    match app.threat_intel.reviews.complete(
-        b.sha256.trim(),
-        &b.verdict,
-        threat,
-        &b.note,
-        &b.internal_note,
-        &b.analyst,
-    ) {
+    let app_for_save = Arc::clone(&app);
+    let note = b.note;
+    let internal_note = b.internal_note;
+    let analyst = b.analyst;
+    let completed = tokio::task::spawn_blocking(move || {
+        let result = app_for_save.threat_intel.reviews.complete(
+            &sha,
+            &verdict,
+            threat.as_deref(),
+            &note,
+            &internal_note,
+            &analyst,
+        );
+        if result.is_ok() {
+            app_for_save.threat_intel.similarity.clear_smart_wl_cache();
+        }
+        result
+    })
+    .await;
+    let completed = match completed {
+        Ok(result) => result,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": format!("review worker failed: {e}")})),
+            )
+                .into_response();
+        }
+    };
+    match completed {
         Ok(r) => {
-            app.threat_intel.similarity.clear_smart_wl_cache();
             if let Some(v) = r.verdict.clone() {
                 let (eng, ti, sha) = (
                     Arc::clone(&app.engine),
