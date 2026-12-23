@@ -1597,6 +1597,25 @@
         </div>
       </div>
 
+      <div id="haEdrBulkBar" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:8px;background:var(--panel2);border:1px solid var(--border);border-radius:8px">
+        <b id="haEdrSelectedCount">0 selected</b>
+        <button class="ghost" id="haEdrSelectVisible" type="button" style="padding:5px 9px;font-size:12px">Select visible</button>
+        <button class="ghost" id="haEdrClearSelected" type="button" style="padding:5px 9px;font-size:12px">Clear selection</button>
+        <select id="haEdrBulkAction" style="font-size:12px;max-width:230px">
+          <option value="">Bulk action…</option>
+          <option value="clean">Whitelist selected (clean)</option>
+          <option value="malicious">Blacklist selected (malicious)</option>
+          <option value="suspicious">Mark selected suspicious</option>
+          <option value="dismiss">Remove selected pending reviews</option>
+          <option value="false_positive">Report selected false positive</option>
+          <option value="false_negative">Report selected false negative</option>
+          <option value="true_positive">Report selected true positive</option>
+          <option value="true_negative">Report selected true negative</option>
+          <option value="unknown">Report selected unknown</option>
+        </select>
+        <button class="primary" id="haEdrApplyBulk" type="button" style="padding:5px 10px;font-size:12px">Apply to selected</button>
+      </div>
+
       <!-- Behaviors Table Section -->
       <div id="haEdrSecBehaviors">
         <div class="tablewrap ha-table" style="max-height:560px">
@@ -3412,7 +3431,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         const folders = [...(r.full_folders || []), ...(r.folders || [])].join("\n");
         html += `<tr class="it${haSel.has(r.sha256) ? " sel" : ""}${haCur === r.sha256 ? " cur" : ""}" data-sha="${r.sha256}">
           <td><input type="checkbox" data-sel="${r.sha256}" ${haSel.has(r.sha256) ? "checked" : ""}></td>
-          <td class="file" title="${haEsc((r.file_names || [haName(r)]).join("\n") + "\n" + r.sha256)}"><b>${haEsc(haName(r) || r.sha256.slice(0, 16) + "…")}</b>${r.source === "user" ? ' <span class="tag t-connect">user</span>' : r.source === "false_positive" ? ' <span class="tag t-connect">false positive report</span>' : r.source === "false_negative" ? ' <span class="tag t-connect">false negative report</span>' : ""}${r.signer ? `<div class="sgline">${haSigner(r, false)}</div>` : ""}</td>
+          <td class="file" title="${haEsc((r.file_names || [haName(r)]).join("\n") + "\n" + r.sha256)}"><b>${haEsc(haName(r) || r.sha256.slice(0, 16) + "…")}</b>${r.source === "user" ? ' <span class="tag t-connect">user</span>' : r.source === "false_positive" ? ' <span class="tag t-connect">false positive report</span>' : r.source === "false_negative" ? ' <span class="tag t-connect">false negative report</span>' : r.source === "true_positive" ? ' <span class="tag t-connect">true positive report</span>' : r.source === "true_negative" ? ' <span class="tag t-connect">true negative report</span>' : r.source === "unknown" ? ' <span class="tag t-connect">unknown report</span>' : ""}${r.signer ? `<div class="sgline">${haSigner(r, false)}</div>` : ""}</td>
           <td class="eng" title="${haEsc(r.engine_detail || r.current_threat || "")}">${haVTag(eng)}${haTypeTag(r.classification)}${(r.detections || []).length ? sigChips(r.detections, 3) : r.engine_detail || r.current_threat ? `<div class="engd">${haEsc(r.engine_detail || r.current_threat)}</div>` : ""}</td>
           <td class="num">${r.seen_count || 0}</td>
           <td class="num">${haSize(r.file_size)}</td>
@@ -5266,6 +5285,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         items.push(
           ["edr-mark-fp", "&#128686;", "Report false positive (human analysis)\u2026"],
           ["edr-mark-fn", "&#128302;", "Report false negative (human analysis)\u2026"],
+          ["edr-mark-tp", "&#9989;", "Report true positive (human analysis)\u2026"],
+          ["edr-mark-tn", "&#128994;", "Report true negative (human analysis)\u2026"],
+          ["edr-mark-unknown", "?", "Report unknown (human analysis)\u2026"],
           ["sep"]
         );
       }
@@ -5329,10 +5351,10 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           if (edr.machine && typeof window.edrFilterBy === "function") window.edrFilterBy(edr.machine);
           return;
         }
-        if (act === "edr-mark-fp" || act === "edr-mark-fn") {
+        if (["edr-mark-fp", "edr-mark-fn", "edr-mark-tp", "edr-mark-tn", "edr-mark-unknown"].includes(act)) {
           (async () => {
-            const label = act === "edr-mark-fp" ? "false_positive" : "false_negative";
-            const title = act === "edr-mark-fp" ? "Report false positive" : "Report false negative";
+            const label = ({ "edr-mark-fp": "false_positive", "edr-mark-fn": "false_negative", "edr-mark-tp": "true_positive", "edr-mark-tn": "true_negative", "edr-mark-unknown": "unknown" })[act];
+            const title = `Report ${label.replace("_", " ")}`;
             let note = "";
             if (typeof window.askDlg === "function") {
               try {
@@ -7067,6 +7089,51 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if (o.machine) attrs.push(`data-machine="${edrEsc(o.machine)}"`);
       return attrs.join(" ");
     };
+    const edrSelectedRecords = new Map();
+    const edrUpdateSelectedCount = () => {
+      const el = $("haEdrSelectedCount");
+      if (el) el.textContent = `${edrSelectedRecords.size.toLocaleString()} selected`;
+    };
+    const edrDecorateRows = (tbody) => {
+      if (!tbody) return;
+      const head = tbody.closest("table")?.querySelector("thead tr");
+      if (head && !head.querySelector("[data-edr-select-head]")) {
+        const th = document.createElement("th");
+        th.dataset.edrSelectHead = "1";
+        th.style.width = "34px";
+        th.textContent = "Select";
+        head.prepend(th);
+      }
+      for (const tr of tbody.querySelectorAll("tr[data-edr-kind][data-edr-idx]")) {
+        if (tr.querySelector(".edr-bulk-select-cell")) continue;
+        const sha = edrHex64(tr.dataset.sha);
+        if (!sha) continue;
+        const td = document.createElement("td");
+        td.className = "edr-bulk-select-cell";
+        td.style.width = "34px";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.className = "edr-bulk-select";
+        input.style.width = "auto";
+        input.checked = edrSelectedRecords.has(sha);
+        input.title = `Select ${sha}`;
+        input.addEventListener("click", e => e.stopPropagation());
+        input.addEventListener("change", () => {
+          if (input.checked) {
+            const kind = tr.dataset.edrKind;
+            const record = window.edrGetRow(kind, Number(tr.dataset.edrIdx)) || {};
+            edrSelectedRecords.set(sha, {
+              sha256: sha, kind, row: record,
+              file_name: record.file_name || record.process_name || record.event_type || record.event || "",
+              machine_id: record.machine_id || "",
+            });
+          } else edrSelectedRecords.delete(sha);
+          edrUpdateSelectedCount();
+        });
+        td.appendChild(input);
+        tr.prepend(td);
+      }
+    };
     const edrCopy = (text, what) => {
       if (typeof window.ctxCopy === "function") return window.ctxCopy(text, what);
       try { navigator.clipboard.writeText(text); } catch (_) {}
@@ -7168,7 +7235,31 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         b.onclick = onClick;
         footEl.appendChild(b);
       };
+      const reportEdrLabel = async (label) => {
+        const labels = { false_positive: "false positive", false_negative: "false negative", true_positive: "true positive", true_negative: "true negative", unknown: "unknown" };
+        let note = "";
+        if (typeof window.askDlg === "function") {
+          try {
+            note = await window.askDlg({ title: `Report ${labels[label]}`, sha, label: "Reason (optional; sent to Human Analysis)", ok: "Send report" });
+          } catch (_) {}
+          if (note === null) return;
+        }
+        try {
+          const d = await api("/api/v1/edr/telemetry/mark", {
+            sha256: sha, label, note: note || "",
+            file_name: row.process_name || row.file_name || "",
+            machine_id: row.machine_id || "", kind,
+          });
+          dlg.close();
+          toast(d.queued === false ? "Already queued or completed." : "Report sent to Human Analysis.");
+        } catch (err) { toast("Report failed: " + err.message); }
+      };
       if (sha) {
+        addBtn("Report false positive…", "ghost", () => reportEdrLabel("false_positive"));
+        addBtn("Report false negative…", "ghost", () => reportEdrLabel("false_negative"));
+        addBtn("Report true positive…", "ghost", () => reportEdrLabel("true_positive"));
+        addBtn("Report true negative…", "ghost", () => reportEdrLabel("true_negative"));
+        addBtn("Report unknown…", "ghost", () => reportEdrLabel("unknown"));
         addBtn("Open in VirusKovAlyzer", "primary", () => {
           dlg.close();
           if (typeof window.vaOpenSha === "function") window.vaOpenSha(sha);
@@ -7592,12 +7683,78 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       edrViewInFlight = true;
       try {
         await v.load();
+        const section = $(v.sec);
+        if (section) section.querySelectorAll("tbody").forEach(edrDecorateRows);
       } finally {
         edrViewInFlight = false;
       }
     }
 
     window.refreshEdrTelemetry = refreshActiveView;
+    const edrBulkPost = async (url, payload) => {
+      const res = await fetch(url, {
+        method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json", "X-Multron-Dashboard": "1" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    };
+    $("haEdrSelectVisible").onclick = () => {
+      const view = edrViews.find(v => v.key === edrActiveSub);
+      const section = view && $(view.sec);
+      if (section) section.querySelectorAll(".edr-bulk-select").forEach(cb => {
+        if (!cb.checked) { cb.checked = true; cb.dispatchEvent(new Event("change")); }
+      });
+    };
+    $("haEdrClearSelected").onclick = () => {
+      edrSelectedRecords.clear();
+      document.querySelectorAll(".edr-bulk-select").forEach(cb => { cb.checked = false; });
+      edrUpdateSelectedCount();
+    };
+    $("haEdrApplyBulk").onclick = async () => {
+      const action = $("haEdrBulkAction").value;
+      const selected = [...edrSelectedRecords.values()];
+      if (!action) { window.toast?.("Choose a bulk action first."); return; }
+      if (!selected.length) { window.toast?.("Select at least one EDR row with a SHA-256."); return; }
+      if (selected.length > 1000) { window.toast?.("Select at most 1,000 EDR rows per action."); return; }
+      let threatName = "";
+      if (action === "malicious") {
+        threatName = prompt("Threat name for the blacklist verdict:", "Malware.Generic.EDR");
+        if (threatName === null) return;
+        if (!threatName.trim()) { window.toast?.("A threat name is required."); return; }
+      }
+      if (!confirm(`${action.replaceAll("_", " ")} ${selected.length} selected EDR file(s)?`)) return;
+      try {
+        if (["clean", "malicious", "suspicious", "dismiss"].includes(action)) {
+          const d = await edrBulkPost("/api/reviews/bulk", {
+            sha256s: selected.map(x => x.sha256), verdict: action,
+            threat_name: threatName, analyst: haAnalystName(),
+            note: `Bulk verdict from EDR telemetry (${selected.length} hashes)`,
+            internal_note: `EDR bulk action; view=${edrActiveSub}`,
+            override_conflicts: true,
+          });
+          window.toast?.(`${d.written || 0} updated, ${d.skipped || 0} skipped, ${d.failed || 0} failed.`);
+        } else {
+          let ok = 0, failed = 0;
+          for (let i = 0; i < selected.length; i += 8) {
+            const batch = selected.slice(i, i + 8);
+            const outcomes = await Promise.allSettled(batch.map(x => edrBulkPost("/api/v1/edr/telemetry/mark", {
+              sha256: x.sha256, label: action, file_name: x.file_name,
+              machine_id: x.machine_id, kind: x.kind,
+              note: `Bulk ${action.replaceAll("_", " ")} report from EDR telemetry`,
+              analyst: haAnalystName(),
+            })));
+            for (const result of outcomes) result.status === "fulfilled" ? ok++ : failed++;
+          }
+          window.toast?.(`${ok} reports sent, ${failed} failed.`);
+        }
+        edrSelectedRecords.clear();
+        edrUpdateSelectedCount();
+        await refreshActiveView();
+      } catch (err) { window.toast?.("Bulk EDR action failed: " + err.message); }
+    };
 
     for (const v of edrViews) {
       if ($(v.btn)) $(v.btn).onclick = () => {

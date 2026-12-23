@@ -512,6 +512,13 @@ fn quarantine_file_impl(file_path: *const u8, len: u32, detection: &str) -> i32 
         ));
         return OWLY_QUARANTINE_ERROR;
     }
+    if !has_confirmed_static_malicious(src) {
+        Logging::warning(&format!(
+            "[Owlyshield FFI] Quarantine refused without explicit static malicious verdict: {}",
+            src.display()
+        ));
+        return OWLY_QUARANTINE_ERROR;
+    }
 
     match crate::windows::quarantine::quarantine_path(src, detection) {
         Ok(dst) => {
@@ -920,6 +927,12 @@ fn scan_file_named(path_buf: &std::path::PathBuf) -> (i32, String) {
         Some("Clean") => (1, String::new()),
         _ => (0, String::new()),
     }
+}
+
+/// True only when the local static engine returns an explicit malicious verdict.
+/// Used as the final gate by every manual and remote quarantine entry point.
+pub fn has_confirmed_static_malicious(path: &std::path::Path) -> bool {
+    scan_file_named(&path.to_path_buf()).0 == 2
 }
 
 /// Static-indicator file verdict via the local static engine.

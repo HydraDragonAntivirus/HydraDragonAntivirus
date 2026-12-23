@@ -4374,11 +4374,9 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 	if (::GetFileAttributesW(Widen(dos).c_str()) == INVALID_FILE_ATTRIBUTES)
 		return true;
 
-	// A blacklisted path holding a file again is the malware coming back.
-	// This used to return early ("sync path already handled it"), so a
-	// re-dropped file at a known path was never quarantined again. It is
-	// now convicted unless the engines positively vouch for the new content
-	// (Clean = FLS clean / trusted signer), whatever its hash is.
+	// A previously quarantined path is only a reason to rescan. It is not
+	// evidence that new content at that path is malicious: require this scan
+	// to return malicious/suspicious before taking any action on the file.
 	const bool bKnownPath = DetectionNotifier::isKnownMalware(dos, "");
 	if (bKnownPath && DetectionNotifier::isProtectionPaused())
 		return true; // training: keep the sample, and don't re-alert every event
@@ -4395,7 +4393,15 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 				<< "> now holds clean content (" << sThreat << "); not quarantining"));
 			return true;
 		}
-		if ((nScan != 2 && nScan != 3) || sThreat.empty())
+		const int nStaticScan = DetectionNotifier::scanFileWithStaticEngine(dos);
+		if (nStaticScan != 2)
+		{
+			LOGLVL(Warning, FMT("enricher: [ASYNC RESCAN] known-malware path <" << dos
+				<< "> has no explicit malicious static verdict (verdict=" << nStaticScan
+				<< "); skipping quarantine for current content"));
+			return true;
+		}
+		if (sThreat.empty())
 			sThreat = "Blacklist.KnownMalwarePath";
 	}
 	// Suspicious (3) goes on like Malicious, as on the sync path.
@@ -5869,11 +5875,15 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 			}
 		}
 
-		// Suspicious is acted on like Malicious: stop, quarantine, roll back.
-		// (It used to be alert + driver block-list only, leaving the file on
-		// disk.) The name keeps saying which one it was.
-		if (r == 2 || r == 3)
+		// Behavior/cloud findings remain observable, but remediation requires
+		// an independent explicit malicious verdict from the static engine.
+		// Suspicious or behavioral-only results do not kill, quarantine, or roll back.
+		const bool bStaticConfirmedMalicious = (r == 2 || r == 3)
+			&& DetectionNotifier::scanFileWithStaticEngine(dos) == 2;
+		if ((r == 2 || r == 3) && bStaticConfirmedMalicious)
 		{
+		// Static confirmation is required before any stop/quarantine/rollback.
+		// (The previous behavior acted on Suspicious/cloud-only results too.)
 			if (sThreat.empty())
 				sThreat = r == 2 ? "Malware.LocalDetection" : "Static.Suspicious";
 
@@ -5988,6 +5998,12 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 
 				ZeroTrust::recordThreatDetection();
 			}
+		}
+		else if (r == 2 || r == 3)
+		{
+			LOGLVL(Warning, FMT("enricher: [UNFILTERED SCAN] EDR finding <" << sThreat
+				<< "> on <" << dos << "> was telemetry-only; static engine did not confirm malicious verdict"));
+			vEvent.put("staticVerdictConfirmed", false);
 		}
 
 
@@ -6968,7 +6984,8 @@ void EventEnricher::put(const Variant& vEventRef)
 						vEvent.put("usbSimilarityRatio", similarity);
 						vParams.put("usbSimilarityRatio", similarity);
 
-						if (similarity >= 75)
+						if (similarity >= 75 && DetectionNotifier::scanFileWithStaticEngine(
+							string::convertWCharToUtf8(wsDestPath)) == 2)
 						{
 							LOGLVL(Critical, FMT("enricher: [USB WORM DETECTED] Process <" << sProcPath
 								<< "> replicated to USB <" << Narrow(wsDestPath)

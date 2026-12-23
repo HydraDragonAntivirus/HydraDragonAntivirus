@@ -2768,13 +2768,13 @@ pub fn spawn_handoff_watchdog(app: Arc<AppState>) {
 /// A false-positive / false-negative mark on an EDR telemetry record (behaviors,
 /// raw events, killchain or threats), made by a human analyst from the dashboard.
 /// The report lands in the human analysis queue with source
-/// "false_positive"/"false_negative" (HumanReview), and once the analyst
+/// "false_positive"/"false_negative"/"true_positive"/"true_negative"/"unknown" (HumanReview), and once the analyst
 /// completes it the verdict overrides the engine for that hash everywhere
 /// (known_opts answers the completed review before any cache or engine look).
 #[derive(Deserialize)]
 pub struct EdrTelemetryMarkBody {
     pub sha256: String,
-    /// "false_positive" or "false_negative".
+    /// One of the four confusion-matrix labels, or "unknown".
     pub label: String,
     #[serde(default)]
     pub note: String,
@@ -2798,44 +2798,53 @@ async fn handle_edr_telemetry_mark(
 ) -> Response {
     apply_analyst(&who, &mut b.analyst);
     let sha = b.sha256.trim().to_ascii_lowercase();
-    let (source, label_text, needs_detected) = match b.label.trim() {
-        "false_positive" => (crate::human_review::FP_SOURCE, "False-positive report", true),
-        "false_negative" => (crate::human_review::FN_SOURCE, "False-negative report", false),
+    let (source, label_text, expected) = match b.label.trim() {
+        "false_positive" => (crate::human_review::FP_SOURCE, "False-positive report", "detected"),
+        "false_negative" => (crate::human_review::FN_SOURCE, "False-negative report", "not_detected"),
+        "true_positive" => (crate::human_review::TP_SOURCE, "True-positive report", "detected"),
+        "true_negative" => (crate::human_review::TN_SOURCE, "True-negative report", "clean"),
+        "unknown" => (crate::human_review::UNKNOWN_SOURCE, "Unknown report", "any"),
         other => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": format!("label must be false_positive or false_negative, got {}", other)})),
+                Json(serde_json::json!({"error": format!("label must be false_positive, false_negative, true_positive, true_negative or unknown, got {}", other)})),
             )
                 .into_response()
         }
     };
-    let Some(insight) = app.threat_intel.get(&sha) else {
+    let insight = app.threat_intel.get(&sha);
+    if insight.is_none() && expected != "any" {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "scan the file first; only files seen by VirusKov can be reported"})),
         )
             .into_response();
-    };
-    let detected = insight.verdict == "malicious" || insight.verdict == "suspicious";
-    if needs_detected && !detected {
+    }
+    let detected = insight.as_ref().is_some_and(|i| i.verdict == "malicious" || i.verdict == "suspicious");
+    if expected == "detected" && !detected {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "only files detected as malicious or suspicious can be reported as false positives"})),
+            Json(serde_json::json!({"error": "true-positive and false-positive reports require a malicious or suspicious engine verdict"})),
         )
             .into_response();
     }
-    if !needs_detected && detected {
+    if expected == "not_detected" && detected {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "this file is already detected; only files the engine did not detect can be reported as false negatives"})),
+            Json(serde_json::json!({"error": "false-negative reports require a file the engine did not detect"})),
+        )
+            .into_response();
+    }
+    if expected == "clean" && !insight.as_ref().is_some_and(|i| i.verdict == "clean") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "true-negative reports require a clean engine verdict"})),
         )
             .into_response();
     }
     let name: String = if b.file_name.trim().is_empty() {
-        insight
-            .file_names
-            .first()
-            .map(|n| n.to_string())
+        insight.as_ref()
+            .and_then(|i| i.file_names.first().map(|n| n.to_string()))
             .unwrap_or_default()
     } else {
         b.file_name.trim().chars().take(260).collect()
@@ -2861,7 +2870,7 @@ async fn handle_edr_telemetry_mark(
             }
         )
     };
-    let verdict = insight.verdict.to_string();
+    let verdict = insight.as_ref().map(|i| i.verdict.as_str());
     let analyst = if b.analyst.is_empty() {
         "analyst".to_string()
     } else {
@@ -2871,7 +2880,7 @@ async fn handle_edr_telemetry_mark(
         &sha,
         source,
         label_text,
-        Some(&verdict),
+        verdict,
         if name.is_empty() {
             None
         } else {

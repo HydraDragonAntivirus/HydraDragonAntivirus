@@ -33,6 +33,9 @@ pub const AUTO_QUEUE_VERDICTS: [&str; 4] = ["malicious", "suspicious", "unknown"
 
 pub const FP_SOURCE: &str = "false_positive";
 pub const FN_SOURCE: &str = "false_negative";
+pub const TP_SOURCE: &str = "true_positive";
+pub const TN_SOURCE: &str = "true_negative";
+pub const UNKNOWN_SOURCE: &str = "unknown";
 pub const REPORT_COMMENT_MAX: usize = 500;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

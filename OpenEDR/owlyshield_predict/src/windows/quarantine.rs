@@ -884,7 +884,8 @@ pub extern "C" fn owlyshield_quarantine_restore(
 /// same delete path automatic quarantine uses.
 /// Returns 0 on success, -1 bad arguments, -2 I/O/quarantine failure,
 /// -3 refused: protected Windows system file (System32/SysWOW64/explorer.exe),
-/// -4 the file is on the user's exclusion list.
+/// -4 the file is on the user's exclusion list, -5 static engine did not confirm
+/// the file as malicious.
 #[unsafe(no_mangle)]
 pub extern "C" fn owlyshield_quarantine_add(
     path_ptr: *const u16,
@@ -908,6 +909,13 @@ pub extern "C" fn owlyshield_quarantine_add(
             src.display()
         ));
         return -3;
+    }
+    if !crate::ffi::has_confirmed_static_malicious(&src) {
+        Logging::warning(&format!(
+            "[Quarantine] Manual quarantine refused without static malicious verdict: {}",
+            src.display()
+        ));
+        return -5;
     }
     let label = utf16_str(label_ptr, label_len)
         .map(|s| s.trim().to_string())

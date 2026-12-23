@@ -446,6 +446,7 @@ begin
     0: Result := True;
     -3: AError := 'Refused: protected Windows system file.';
     -4: AError := 'File is on the trusted exclusions list; remove the exclusion first.';
+    -5: AError := 'Static engine did not confirm this file as malicious; manual quarantine was refused.';
     -2: AError := 'Could not quarantine (file is locked, permission denied, or I/O error): ' + full;
   else
     AError := 'Quarantine failed (error code ' + IntToStr(res) + '): ' + full;

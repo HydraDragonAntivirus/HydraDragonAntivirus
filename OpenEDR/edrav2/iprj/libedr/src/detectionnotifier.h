@@ -76,6 +76,8 @@ public:
 	/// Returns 2 for malicious (with threat name in sThreatNameOut), 1 for safe, 0 for clean/unknown.
 	///
 	static int scanFileWithLocalEngines(const std::string& sUtf8Path, std::string& sThreatNameOut);
+	/// Static engine only: 2=malicious, 3=suspicious, 1=clean, 0=unknown/unavailable.
+	static int scanFileWithStaticEngine(const std::string& sUtf8Path, std::string* pThreatNameOut = nullptr);
 
 	///
 	/// What each cloud said for one scan (scanFileWithLocalEngines merges them

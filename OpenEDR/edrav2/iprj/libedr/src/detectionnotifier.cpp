@@ -2399,6 +2399,15 @@ int DetectionNotifier::scanFileWithLocalEngines(const std::string& sUtf8Path, st
 	return scanFileWithLocalEngines(sUtf8Path, sThreatNameOut, nullptr, false);
 }
 
+int DetectionNotifier::scanFileWithStaticEngine(const std::string& sUtf8Path, std::string* pThreatNameOut)
+{
+	std::string threat;
+	const int verdict = staticScanVerdictName(sUtf8Path, threat);
+	if (pThreatNameOut)
+		*pThreatNameOut = std::move(threat);
+	return verdict;
+}
+
 static const char* FlsVerdictName(int nCv)
 {
 	switch (nCv)
@@ -3333,22 +3342,6 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 			}
 		}
 
-			// Sync process verdict to OwlyShield Rust engine
-			if (nGid > 0 && nVerdict > 0)
-			{
-				HMODULE hOwly = getOwlyshieldModule();
-				if (!hOwly) hOwly = getOwlyshieldModule();
-				if (hOwly)
-				{
-					typedef int32_t (*UpdateVerdictFn)(uint32_t, uint8_t);
-					auto fnUpdate = (UpdateVerdictFn)::GetProcAddress(hOwly, "owlyshield_update_process_verdict");
-					if (fnUpdate)
-					{
-						fnUpdate(static_cast<uint32_t>(nGid), static_cast<uint8_t>(nVerdict));
-					}
-				}
-			}
-
 			// Check trust flags: should_trust_viruskov_cloud & should_trust_comodo_fls_cloud
 			bool bShouldTrustViruskovCloud = true;
 			if (auto optTrustVk = variant::getByPathSafe(vEvent, "should_trust_viruskov_cloud"))
@@ -3380,6 +3373,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 
 			std::string sScanThreatName;
 			bool bFlsMalicious = false;
+			bool bStaticConfirmedMalicious = false;
 
 			if (!sPath.empty())
 			{
@@ -3396,6 +3390,10 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 				{
 					nSigScan = scanFileWithLocalEngines(sPathForSig, sThreatTmp, &sigDetail);
 				}
+				std::string sStaticThreat;
+				bStaticConfirmedMalicious = staticScanVerdictName(sPathForSig, sStaticThreat) == 2;
+				if (bStaticConfirmedMalicious && sThreatTmp.empty())
+					sThreatTmp = sStaticThreat;
 
 				if (sigDetail.sFls == "Malicious" || sigDetail.nFlsVerdict == 2)
 					bFlsMalicious = true;
@@ -3440,6 +3438,24 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 					LOGLVL(Critical, FMT("detnotif: FLS Verdict is FAIL/ERROR (4). Suppressing immediate kill/quarantine for <" << sPath << "> until FLS cloud recovers."));
 					sPath.clear();
 					nGid = 0;
+				}
+			}
+
+			// EDR behavior/rule detections remain visible in telemetry, but they
+			// cannot update driver verdicts or trigger remediation unless the
+			// independent static scan confirms the file as malicious.
+			if (nVerdict > 0 && !bStaticConfirmedMalicious)
+				LOGLVL(Critical, FMT("detnotif: static-verdict gate held remediation for EDR detection <" << sPath << "> verdict=" << nVerdict));
+			if (nGid > 0 && nVerdict > 0 && bStaticConfirmedMalicious)
+			{
+				HMODULE hOwly = getOwlyshieldModule();
+				if (!hOwly) hOwly = getOwlyshieldModule();
+				if (hOwly)
+				{
+					typedef int32_t (*UpdateVerdictFn)(uint32_t, uint8_t);
+					auto fnUpdate = (UpdateVerdictFn)::GetProcAddress(hOwly, "owlyshield_update_process_verdict");
+					if (fnUpdate)
+						fnUpdate(static_cast<uint32_t>(nGid), static_cast<uint8_t>(nVerdict));
 				}
 			}
 
@@ -3547,7 +3563,7 @@ Variant DetectionNotifier::execute(Variant vCommand, Variant vParams){
 		if (!sTitle.empty())
 			vEvent.put("title", sTitle);
 			
-			if (!s_fProtectionPaused.load())
+			if (!s_fProtectionPaused.load() && bStaticConfirmedMalicious)
 			{
 				// 0. PUM revert (policy "registryRevert"): restore the values the
 				// GID changed before it is killed. nGid is already 0 here when the
