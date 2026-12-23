@@ -1151,6 +1151,10 @@ impl<T: Clone + Send + 'static> SwrCache<T> {
         }
     }
 
+    fn clear(&'static self) {
+        *self.value.lock().unwrap() = None;
+    }
+
     fn get_or_warm(
         &'static self,
         server: &Arc<ScanServer>,
@@ -1233,9 +1237,28 @@ static HUMAN_STATS: SwrCache<serde_json::Value> = SwrCache::new();
 static DATASET_STATS: SwrCache<serde_json::Value> = SwrCache::new();
 const PUBLIC_STATS_MAX_AGE: Duration = Duration::from_secs(60);
 
+/// Drops all cached public statistics so the next warm/request recomputes fresh merged values.
+pub fn invalidate_public_stats() {
+    INTEL_STATS.clear();
+    ABSENT_UNKNOWN.clear();
+    TYPE_STATS.clear();
+    HUMAN_STATS.clear();
+    DATASET_STATS.clear();
+}
+
+/// Recomputes `ABSENT_UNKNOWN` immediately after `kept_index` finishes warming.
+pub fn refresh_absent_unknown(server: &Arc<ScanServer>) {
+    if !server.threat_intel.reviews.is_loaded() || !server.engine.is_kept_index_warm() {
+        return;
+    }
+    ABSENT_UNKNOWN.clear();
+    let _ = cached_absent_unknown(server);
+}
+
 /// Fills every public-statistics cache on a background thread, so the first website
 /// visitor after a start gets numbers at once instead of waiting for the walks.
 pub fn warm_public_stats(server: &Arc<ScanServer>) {
+    invalidate_public_stats();
     let srv = Arc::clone(server);
     let _ = std::thread::Builder::new()
         .name("public-stats-warm".into())
@@ -1271,15 +1294,18 @@ pub fn cached_type_stats(server: &Arc<ScanServer>) -> serde_json::Value {
 /// quota, offloaded). They are left out of the public statistics: nothing was analysed.
 /// Cached for 60 s like the type statistics.
 fn cached_absent_unknown(server: &Arc<ScanServer>) -> usize {
-    if !server.engine.is_kept_index_warm() {
-        return 0;
+    if !server.engine.is_kept_index_warm() || !server.threat_intel.reviews.is_loaded() {
+        return server.threat_intel.last_absent_unknown();
     }
     ABSENT_UNKNOWN.get(server, PUBLIC_STATS_MAX_AGE, |s| {
-        s.threat_intel
+        let n = s
+            .threat_intel
             .unknown_hashes()
             .iter()
             .filter(|h| !s.engine.is_kept_in_index(h))
-            .count()
+            .count();
+        s.threat_intel.remember_absent_unknown(n);
+        n
     })
 }
 
@@ -1299,39 +1325,75 @@ fn cached_intel_stats(server: &Arc<ScanServer>) -> crate::threat_intel::ThreatIn
 }
 
 async fn handle_insights_stats(State(server): State<Arc<ScanServer>>) -> Response {
-    // Never block HTTP callers on cold startup HDD scans: return cached/default values
-    // immediately while `public-stats` warms the cache in the background.
-    let stats = INTEL_STATS.get_or_warm(
-        &server,
-        PUBLIC_STATS_MAX_AGE,
-        crate::threat_intel::ThreatIntelStats::default,
-        |s| s.threat_intel.stats(),
-    );
-    let absent = if server.engine.is_kept_index_warm() {
-        ABSENT_UNKNOWN
-            .get_or_warm(&server, PUBLIC_STATS_MAX_AGE, || 0, |s| {
-                s.threat_intel
-                    .unknown_hashes()
-                    .iter()
-                    .filter(|h| !s.engine.is_kept_in_index(h))
-                    .count()
-            })
-            .min(stats.unknown_count)
+    // Never block HTTP callers on cold startup HDD scans, and never serve/cache raw
+    // unmerged engine counts while human reviews are still loading from disk.
+    let reviews_ready = server.threat_intel.reviews.is_loaded();
+    let (stats, absent, types, human, cache_control) = if !reviews_ready {
+        let stats = server
+            .threat_intel
+            .last_effective_stats()
+            .unwrap_or_default();
+        let absent = server
+            .threat_intel
+            .last_absent_unknown()
+            .min(stats.unknown_count);
+        (
+            stats,
+            absent,
+            serde_json::json!({}),
+            serde_json::json!({}),
+            "no-store",
+        )
     } else {
-        0
+        let stats = INTEL_STATS.get_or_warm(
+            &server,
+            PUBLIC_STATS_MAX_AGE,
+            || {
+                server
+                    .threat_intel
+                    .last_effective_stats()
+                    .unwrap_or_default()
+            },
+            |s| s.threat_intel.stats(),
+        );
+        let absent = if server.engine.is_kept_index_warm() {
+            ABSENT_UNKNOWN
+                .get_or_warm(
+                    &server,
+                    PUBLIC_STATS_MAX_AGE,
+                    || server.threat_intel.last_absent_unknown(),
+                    |s| {
+                        let n = s
+                            .threat_intel
+                            .unknown_hashes()
+                            .iter()
+                            .filter(|h| !s.engine.is_kept_in_index(h))
+                            .count();
+                        s.threat_intel.remember_absent_unknown(n);
+                        n
+                    },
+                )
+                .min(stats.unknown_count)
+        } else {
+            server
+                .threat_intel
+                .last_absent_unknown()
+                .min(stats.unknown_count)
+        };
+        let types = TYPE_STATS.get_or_warm(
+            &server,
+            PUBLIC_STATS_MAX_AGE,
+            || serde_json::json!({}),
+            |s| s.threat_intel.type_stats(7),
+        );
+        let human = HUMAN_STATS.get_or_warm(
+            &server,
+            PUBLIC_STATS_MAX_AGE,
+            || serde_json::json!({}),
+            |s| s.threat_intel.reviews.public_stats(),
+        );
+        (stats, absent, types, human, "public, max-age=5")
     };
-    let types = TYPE_STATS.get_or_warm(
-        &server,
-        PUBLIC_STATS_MAX_AGE,
-        || serde_json::json!({}),
-        |s| s.threat_intel.type_stats(7),
-    );
-    let human = HUMAN_STATS.get_or_warm(
-        &server,
-        PUBLIC_STATS_MAX_AGE,
-        || serde_json::json!({}),
-        |s| s.threat_intel.reviews.public_stats(),
-    );
     let response = serde_json::json!({
         "status": "success",
         "engine": ENGINE_NAME,
@@ -1342,14 +1404,14 @@ async fn handle_insights_stats(State(server): State<Arc<ScanServer>>) -> Respons
         "types": public_type_stats(types),
         "telemetry": {
             // Unknown hashes without a file on the server are not counted.
-            "total_unique_hashes": stats.total_unique_hashes - absent,
+            "total_unique_hashes": stats.total_unique_hashes.saturating_sub(absent),
             "total_sightings": stats.total_sightings,
             "verdicts": {
                 "malicious": stats.malicious_count,
                 "suspicious": stats.suspicious_count,
                 "clean": stats.clean_count,
                 "possible_clean": stats.possible_clean_count,
-                "unknown": stats.unknown_count - absent,
+                "unknown": stats.unknown_count.saturating_sub(absent),
             }
         }
     });
@@ -1358,7 +1420,7 @@ async fn handle_insights_stats(State(server): State<Arc<ScanServer>>) -> Respons
         [
             ("Content-Type", "application/json"),
             ("Access-Control-Allow-Origin", "*"),
-            ("Cache-Control", "public, max-age=5"),
+            ("Cache-Control", cache_control),
         ],
         serde_json::to_string_pretty(&response).unwrap(),
     )

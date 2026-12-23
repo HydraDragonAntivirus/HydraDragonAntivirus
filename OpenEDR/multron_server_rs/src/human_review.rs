@@ -1019,6 +1019,10 @@ impl HumanReviewStore {
         .max(0) as u64
     }
 
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::Acquire)
+    }
+
     /// Streams every row of `human_verdicts.db` into memory:
     /// - Fast path: sequential binary `human_verdicts.snap` + `review_delta` replay.
     /// - First-run path: parallel JSON parse across CPU cores + write `human_verdicts.snap`.

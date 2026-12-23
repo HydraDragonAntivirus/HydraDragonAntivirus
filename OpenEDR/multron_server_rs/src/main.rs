@@ -457,6 +457,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 bg_srv.edr_telemetry.run_warmup();
                 if !bg_archive {
                     let kept_files = bg_eng.scan_and_build_kept_index(!bg_standby);
+                    crate::scan_server::refresh_absent_unknown(&bg_srv);
                     if let Some(ds) = crate::dataset::Dataset::from_config() {
                         let ds = Arc::new(ds);
                         let _ = bg_eng.dataset.set(Arc::clone(&ds));

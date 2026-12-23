@@ -292,7 +292,7 @@ impl RestRateLimiter {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreatIntelStats {
     pub total_unique_hashes: usize,
     pub total_sightings: u64,
@@ -387,6 +387,10 @@ pub struct ThreatIntelStore {
     stats_cache: Mutex<Option<(std::time::Instant, ThreatIntelStats)>>,
     /// TTL cache for `queue_coverage()` (a full scan of the verdict index).
     coverage_cache: Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    /// Last merged effective stats (including completed human reviews) and absent-unknown count,
+    /// persisted in `threat_insights.db` meta so cold restarts never flash raw unmerged numbers.
+    last_effective_stats: Mutex<Option<ThreatIntelStats>>,
+    last_absent_unknown: Mutex<Option<usize>>,
     /// Deferred warm-up metadata (used by [`new_deferred`] + [`run_telemetry_warmup`]).
     counts_synced: Arc<std::sync::atomic::AtomicBool>,
     warm_path: PathBuf,
@@ -423,6 +427,8 @@ impl ThreatIntelStore {
         let snapshot = load_counts_snapshot(&db);
         let snapshot_valid = snapshot.is_some();
         let counts = Arc::new(Mutex::new(snapshot.unwrap_or_default()));
+        let effective_snapshot = load_effective_stats_snapshot(&db);
+        let absent_snapshot = load_absent_unknown_snapshot(&db);
         let warm_path = db_path_for(&target_path, archive);
         let reviews = if defer_background {
             HumanReviewStore::new_deferred(
@@ -474,6 +480,8 @@ impl ThreatIntelStore {
             similarity_hash,
             stats_cache: Mutex::new(None),
             coverage_cache: Mutex::new(None),
+            last_effective_stats: Mutex::new(effective_snapshot),
+            last_absent_unknown: Mutex::new(absent_snapshot),
             counts_synced,
             warm_path,
             warm_started: started,
@@ -1825,10 +1833,36 @@ impl ThreatIntelStore {
         out
     }
 
+    pub fn last_effective_stats(&self) -> Option<ThreatIntelStats> {
+        self.last_effective_stats.lock().unwrap().clone()
+    }
+
+    pub fn last_absent_unknown(&self) -> usize {
+        self.last_absent_unknown.lock().unwrap().unwrap_or(0)
+    }
+
+    pub fn remember_absent_unknown(&self, absent: usize) {
+        let changed = {
+            let mut g = self.last_absent_unknown.lock().unwrap();
+            if *g == Some(absent) {
+                false
+            } else {
+                *g = Some(absent);
+                true
+            }
+        };
+        if changed {
+            save_absent_unknown_snapshot(&self.db, absent);
+        }
+    }
+
     /// `stats()` behind a short TTL cache (for the dashboard poll). `ttl` is chosen
     /// by the caller so tests and public statistics can ask for fresh numbers while
     /// the once-a-second header poll reuses the last snapshot.
     pub fn stats_cached(self: &Arc<Self>, ttl: Duration) -> ThreatIntelStats {
+        if !self.reviews.is_loaded() {
+            return self.last_effective_stats().unwrap_or_default();
+        }
         let stale = {
             let guard = self.stats_cache.lock().unwrap();
             if let Some((t, s)) = guard.as_ref() {
@@ -1870,6 +1904,10 @@ impl ThreatIntelStore {
     }
 
     pub fn stats(&self) -> ThreatIntelStats {
+        // Never compute or cache unmerged raw engine counts while reviews are still loading.
+        if !self.reviews.is_loaded() {
+            return self.last_effective_stats().unwrap_or_default();
+        }
         self.apply_pending();
         let Counts {
             hashes,
@@ -1889,12 +1927,12 @@ impl ThreatIntelStore {
                 if let Some(n) = by_verdict.get_mut(e) {
                     *n = n.saturating_sub(1);
                 }
-                *by_verdict.entry(v.clone()).or_default() += 1;
+                *by_verdict.entry(v.to_ascii_lowercase()).or_default() += 1;
             }
         }
         let n = |v: &str| by_verdict.get(v).copied().unwrap_or(0) as usize;
         let named: usize = KNOWN_VERDICTS.iter().map(|v| n(v)).sum();
-        ThreatIntelStats {
+        let out = ThreatIntelStats {
             total_unique_hashes: hashes as usize,
             total_sightings: sightings,
             malicious_count: n("malicious"),
@@ -1902,7 +1940,22 @@ impl ThreatIntelStore {
             clean_count: n("clean"),
             possible_clean_count: n("possible_clean"),
             unknown_count: (hashes as usize).saturating_sub(named),
+        };
+        if self.counts_synced.load(std::sync::atomic::Ordering::Acquire) {
+            let changed = {
+                let mut g = self.last_effective_stats.lock().unwrap();
+                if g.as_ref() == Some(&out) {
+                    false
+                } else {
+                    *g = Some(out.clone());
+                    true
+                }
+            };
+            if changed {
+                save_effective_stats_snapshot(&self.db, &out);
+            }
         }
+        out
     }
 }
 
@@ -2180,6 +2233,31 @@ fn save_counts_snapshot(db: &crate::insight_db::InsightDb, c: &Counts) {
     };
     let _ = db.set_meta("counts_json", &json);
     let _ = db.set_meta("counts_seq", &seq.to_string());
+}
+
+fn load_effective_stats_snapshot(db: &crate::insight_db::InsightDb) -> Option<ThreatIntelStats> {
+    serde_json::from_str::<ThreatIntelStats>(&db.meta("effective_stats_json")?).ok()
+}
+
+fn save_effective_stats_snapshot(db: &crate::insight_db::InsightDb, s: &ThreatIntelStats) {
+    if crate::config::is_standby() || crate::config::is_archive() {
+        return;
+    }
+    let Ok(json) = serde_json::to_string(s) else {
+        return;
+    };
+    let _ = db.set_meta("effective_stats_json", &json);
+}
+
+fn load_absent_unknown_snapshot(db: &crate::insight_db::InsightDb) -> Option<usize> {
+    db.meta("effective_absent_unknown")?.parse::<usize>().ok()
+}
+
+fn save_absent_unknown_snapshot(db: &crate::insight_db::InsightDb, absent: usize) {
+    if crate::config::is_standby() || crate::config::is_archive() {
+        return;
+    }
+    let _ = db.set_meta("effective_absent_unknown", &absent.to_string());
 }
 
 /// Engine verdict counts of every record, from SQLite.
@@ -3435,6 +3513,49 @@ mod store_tests {
             private()
         );
         drop(ti);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_reviews_do_not_expose_raw_unmerged_stats() {
+        let tag = "deferred_stats_guard";
+        let dir = std::env::temp_dir().join(format!("ti_store_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("threat_insights.jsonl");
+        let h = sha(9_001);
+        {
+            let ti = ThreatIntelStore::new(Some(path.clone()));
+            ti.record(&h, "unknown", None, Some("u.bin"), Some(42), 0.0);
+            assert!(ti.flush(Duration::from_secs(30)));
+            ti.reviews
+                .complete(&h, "clean", None, "", "", "tester")
+                .unwrap();
+            ti.resync();
+            let c = ti.counts.lock().unwrap().clone();
+            save_counts_snapshot(&ti.db, &c);
+            ti.counts_synced
+                .store(true, std::sync::atomic::Ordering::Release);
+            let st = ti.stats();
+            assert_eq!(st.clean_count, 1);
+            assert_eq!(st.unknown_count, 0);
+            assert!(ti.db.meta("effective_stats_json").is_some());
+        }
+        {
+            let ti = ThreatIntelStore::new_deferred(Some(path));
+            assert!(!ti.reviews.is_loaded());
+            let st = ti.stats();
+            assert_eq!(
+                st.clean_count, 1,
+                "must serve persisted effective stats, not raw unmerged counts"
+            );
+            assert_eq!(st.unknown_count, 0);
+            ti.reviews.load_all_from_db();
+            let st2 = ti.stats();
+            assert_eq!(st2.clean_count, 1);
+            assert_eq!(st2.unknown_count, 0);
+            ti.reviews.remove(&h);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
