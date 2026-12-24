@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::HashSet, error::Error, fmt, num::NonZeroUsize};
 
-use remu64_uc::{
+use rsemu_uc::{
     MemType, RegisterX86, Unicorn,
     remu64_const::{Arch, HookType, Mode, Prot, uc_error},
 };

@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use hydradragonemu::remu64_uc::{RegisterX86, Unicorn};
+use hydradragonemu::rsemu_uc::{RegisterX86, Unicorn};
 use hydradragonemu::unpacker::engine::{ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint};
 use hydradragonemu::unpacker::vm::DevirtConfig;
 
@@ -78,7 +78,7 @@ fn main() {
         let _ = uc.mem_map(
             scratch,
             0x1000,
-            hydradragonemu::remu64_uc::remu64_const::Prot::ALL,
+            hydradragonemu::rsemu_uc::remu64_const::Prot::ALL,
         );
         let _ = uc.mem_write(scratch, MARKER);
         let _ = uc.mem_write(ret_slot + 0x100, MARKER);

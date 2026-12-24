@@ -17,7 +17,7 @@ version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
 dependencies = [
- "gimli 0.34.0",
+ "gimli 0.34.1",
 ]
 
 [[package]]
@@ -295,14 +295,8 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec 0.8.0",
+ "bit-vec",
 ]
-
-[[package]]
-name = "bit-vec"
-version = "0.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
 
 [[package]]
 name = "bit-vec"
@@ -510,9 +504,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cfg_aliases"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
@@ -1577,9 +1571,9 @@ dependencies = [
 
 [[package]]
 name = "gimli"
-version = "0.34.0"
+version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
+checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "globset"
@@ -1719,8 +1713,7 @@ dependencies = [
  "nsis",
  "pefile-rs",
  "rand",
- "remu64",
- "remu64-uc",
+ "rsemu-uc",
  "serde",
  "sevenz-rust2",
  "tempfile",
@@ -3301,22 +3294,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "remu64"
-version = "0.1.0"
-dependencies = [
- "bit-vec 0.6.3",
- "bitflags 2.13.2",
- "iced-x86",
-]
-
-[[package]]
-name = "remu64-uc"
-version = "2.1.5"
-dependencies = [
- "remu64",
-]
-
-[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3385,6 +3362,72 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
+]
+
+[[package]]
+name = "rsemu-core"
+version = "0.2.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0cdf40c160e12ecbcaa465fc212649a32c74f7811932e660bf8bd978c20cc2"
+
+[[package]]
+name = "rsemu-cpu-arm"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2cef95622acbbe419b6923c544c3f181766a3d02b7fc32de998a5bce60f31b4"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit",
+]
+
+[[package]]
+name = "rsemu-cpu-x86"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21710a64a2933d1dceba25498ca0eabe7787e2e1f56cbb1a8b12daaee2ec8f03"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit",
+]
+
+[[package]]
+name = "rsemu-float"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0d43d037910ae9e8d6a5beeef50ea6dc5745cd80e9dd87ba44abd3c129ac5d8"
+
+[[package]]
+name = "rsemu-ir"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f836cd684872e853b9dabd73c5ccabdb20819f4d0f06582cd888876d40f42a48"
+dependencies = [
+ "rsemu-core",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64546bc106ff1ee69db187940b63cd78c6a6e820f4bf8e2c4081035072f7b2c2"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
+]
+
+[[package]]
+name = "rsemu-uc"
+version = "0.1.0"
+dependencies = [
+ "rsemu-core",
+ "rsemu-cpu-arm",
+ "rsemu-cpu-x86",
+ "rsemu-float",
+ "rsemu-ir",
 ]
 
 [[package]]

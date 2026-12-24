@@ -1,0 +1,698 @@
+//! `rsemu-uc` — Unicorn-compatible pure-Rust emulator facade built on the
+//! `rsemu` crates: `rsemu-core`'s `AddressSpace`/region model for memory, and
+//! the `rsemu-cpu-x86` and `rsemu-cpu-arm` interpreters for execution.
+//!
+//! The public surface mirrors the subset of the Unicorn API used by
+//! `hydradragonemu` (`Arch`, `Mode`, `Prot`, `Register*`, `Unicorn`, hooks).
+//! Memory is a real `rsemu_core::space::AddressSpace` populated with RAM
+//! regions, and execution is a step loop over the chosen rsemu CPU core with
+//! the hook bridge firing code/memory callbacks around each step.
+#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
+
+pub mod sys;
+pub mod remu64_const;
+pub use remu64_const::*;
+
+pub use rsemu_core;
+pub use rsemu_cpu_arm;
+pub use rsemu_cpu_x86;
+pub use rsemu_float;
+pub use rsemu_ir;
+
+mod cpu;
+
+use std::cell::UnsafeCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use cpu::Core;
+use rsemu_core::exec::observe::{
+    AccessKinds, AccessObserver, AccessWatch, MemAccess, Verdict,
+};
+use rsemu_core::space::{
+    AddressSpace, MappingId, MemAttrs, Perms, RamStore, Region, UnassignedPolicy,
+};
+
+pub const API_MAJOR: u64 = 2;
+pub const API_MINOR: u64 = 1;
+pub const VERSION_MAJOR: u64 = 2;
+pub const VERSION_MINOR: u64 = 1;
+pub const VERSION_PATCH: u64 = 3;
+pub const VERSION_EXTRA: u64 = 255;
+pub const SECOND_SCALE: u64 = 1_000_000;
+pub const MILLISECOND_SCALE: u64 = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UcHookId(pub u64);
+
+type CodeCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a>;
+type MemCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
+type IntrCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, u32) + 'a>;
+type InvalidCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>) -> bool + 'a>;
+type SysCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>) + 'a>;
+
+enum HookEntry<'a, D> {
+    Code { begin: u64, end: u64, cb: CodeCb<'a, D> },
+    Mem { kind: i32, begin: u64, end: u64, cb: MemCb<'a, D> },
+    Intr(IntrCb<'a, D>),
+    Invalid(InvalidCb<'a, D>),
+    Sys { begin: u64, end: u64, cb: SysCb<'a, D> },
+}
+
+struct RegionEntry {
+    size: u64,
+    perms: Perms,
+    mapping: MappingId,
+}
+
+/// An observer that logs every guest data access into a shared queue so the
+/// facade can replay Unicorn's `UC_HOOK_MEM_READ`/`UC_HOOK_MEM_WRITE` callbacks
+/// after the instruction retires.
+struct AccessRecorder {
+    log: Arc<Mutex<Vec<MemAccess>>>,
+}
+
+impl std::fmt::Debug for AccessRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccessRecorder")
+    }
+}
+
+impl AccessObserver for AccessRecorder {
+    fn access(&self, access: &MemAccess) -> Verdict {
+        if let Ok(mut log) = self.log.lock() {
+            log.push(*access);
+        }
+        Verdict::Continue
+    }
+}
+
+pub struct Inner<'a, D: 'a> {
+    arch: Arch,
+    mode: Mode,
+    data: D,
+    space: Arc<AddressSpace>,
+    core: Core,
+    regions: BTreeMap<u64, RegionEntry>,
+    hooks: Vec<(UcHookId, HookEntry<'a, D>)>,
+    next_id: u64,
+    stopped: bool,
+    extra_regs: HashMap<i32, u64>,
+    access_log: Arc<Mutex<Vec<MemAccess>>>,
+}
+
+pub struct Unicorn<'a, D: 'a> {
+    inner: Rc<UnsafeCell<Inner<'a, D>>>,
+}
+
+fn perm_from_prot(prot: Prot) -> Perms {
+    let mut p = Perms::NONE;
+    if prot.0 & Prot::READ.0 != 0 {
+        p = p.union(Perms::READ);
+    }
+    if prot.0 & Prot::WRITE.0 != 0 {
+        p = p.union(Perms::WRITE);
+    }
+    if prot.0 & Prot::EXEC.0 != 0 {
+        p = p.union(Perms::EXEC);
+    }
+    p
+}
+
+fn prot_from_perms(p: Perms) -> i32 {
+    let mut out = 0;
+    if p.contains(Perms::READ) {
+        out |= Prot::READ.0;
+    }
+    if p.contains(Perms::WRITE) {
+        out |= Prot::WRITE.0;
+    }
+    if p.contains(Perms::EXEC) {
+        out |= Prot::EXEC.0;
+    }
+    out
+}
+
+impl<'a> Unicorn<'a, ()> {
+    pub fn new(arch: Arch, mode: Mode) -> Result<Unicorn<'a, ()>, uc_error> {
+        Self::new_with_data(arch, mode, ())
+    }
+}
+
+impl<'a, D: 'a> Unicorn<'a, D> {
+    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<Unicorn<'a, D>, uc_error> {
+        let space = Arc::new(
+            AddressSpace::new("rsemu-uc", 64).with_unassigned(UnassignedPolicy::ZEROS.logged()),
+        );
+        let core = Core::new(arch, mode, &space)?;
+        let access_log = Arc::new(Mutex::new(Vec::new()));
+        let recorder = AccessRecorder {
+            log: access_log.clone(),
+        };
+        let watch = AccessWatch::everything(AccessKinds::ALL, Arc::new(recorder));
+        let _ = core.set_access_watch(Some(watch));
+        Ok(Unicorn {
+            inner: Rc::new(UnsafeCell::new(Inner {
+                arch,
+                mode,
+                data,
+                space,
+                core,
+                regions: BTreeMap::new(),
+                hooks: Vec::new(),
+                next_id: 1,
+                stopped: false,
+                extra_regs: HashMap::new(),
+                access_log,
+            })),
+        })
+    }
+
+    #[inline]
+    fn inner_mut(&mut self) -> &mut Inner<'a, D> {
+        // SAFETY: the Rc is owned uniquely by this facade handle while no
+        // callback is borrowing it; re-entrant hook callbacks go through the
+        // same cell by design (Unicorn's callbacks are `&mut` re-entrant).
+        unsafe { &mut *self.inner.get() }
+    }
+
+    #[inline]
+    fn inner_ref(&self) -> &Inner<'a, D> {
+        // SAFETY: see `inner_mut`.
+        unsafe { &*self.inner.get() }
+    }
+
+    pub fn get_data(&self) -> &D {
+        &self.inner_ref().data
+    }
+
+    pub fn get_data_mut(&mut self) -> &mut D {
+        &mut self.inner_mut().data
+    }
+
+    pub fn get_arch(&self) -> Arch {
+        self.inner_ref().arch
+    }
+
+    pub fn reg_read<T: Into<i32>>(&self, regid: T) -> Result<u64, uc_error> {
+        let id = regid.into();
+        let inner = self.inner_ref();
+        if inner.extra_regs.contains_key(&id) {
+            // Core-backed registers win once the core has a value, but
+            // writing an unknown register stores here.
+            let value = inner.core.reg_read(id, &inner.extra_regs);
+            if value != 0 {
+                return Ok(value);
+            }
+        }
+        Ok(inner.core.reg_read(id, &inner.extra_regs))
+    }
+
+    pub fn reg_write<T: Into<i32>>(&mut self, regid: T, value: u64) -> Result<(), uc_error> {
+        let id = regid.into();
+        let inner = self.inner_mut();
+        let space = inner.space.clone();
+        inner
+            .core
+            .reg_write(id, value, &mut inner.extra_regs, &space);
+        Ok(())
+    }
+
+    pub fn reg_write_long<T: Into<i32>>(&self, regid: T, value: &[u8]) -> Result<(), uc_error> {
+        let id = regid.into();
+        let inner = unsafe { &mut *self.inner.get() };
+        if let Core::X86(ref core, _) = inner.core {
+            cpu::x86_write_table_reg(core, id, value, &mut inner.extra_regs);
+            return Ok(());
+        }
+        let mut v = 0u64;
+        for (i, b) in value.iter().take(8).enumerate() {
+            v |= (*b as u64) << (i * 8);
+        }
+        inner.extra_regs.insert(id, v);
+        Ok(())
+    }
+
+    pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
+        if size == 0 {
+            return Err(uc_error::ARG);
+        }
+        let inner = self.inner_mut();
+        let end = address.checked_add(size).ok_or(uc_error::MAP)?;
+        for (&base, entry) in inner.regions.iter() {
+            let r_end = base.saturating_add(entry.size);
+            if address < r_end && end > base {
+                return Err(uc_error::MAP);
+            }
+        }
+        let store = Arc::new(RamStore::new(size));
+        let region = Region::ram(format!("ram@{address:#x}"), store);
+        let perms_rs = perm_from_prot(perms);
+        let mapping = inner
+            .space
+            .topology()
+            .map_with_perms(region, address, perms_rs)
+            .map_err(|_| uc_error::MAP)?;
+        inner.regions.insert(
+            address,
+            RegionEntry {
+                size,
+                perms: perms_rs,
+                mapping,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn mem_unmap(&mut self, address: u64, size: u64) -> Result<(), uc_error> {
+        let inner = self.inner_mut();
+        let end = address.checked_add(size).ok_or(uc_error::ARG)?;
+        let mut bases: Vec<u64> = Vec::new();
+        for (base, entry) in inner.regions.iter() {
+            let r_end = base.saturating_add(entry.size);
+            if address < r_end && end > *base {
+                bases.push(*base);
+            }
+        }
+        if bases.is_empty() {
+            return Err(uc_error::MAP);
+        }
+        for base in bases {
+            if let Some(entry) = inner.regions.remove(&base) {
+                let _ = inner.space.topology().unmap(entry.mapping);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mem_protect(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
+        let inner = self.inner_mut();
+        let perms_rs = perm_from_prot(perms);
+        let mut found = false;
+        for (&base, entry) in inner.regions.iter_mut() {
+            let r_end = base.saturating_add(entry.size);
+            if address <= base && address.saturating_add(size) >= r_end {
+                let _ = inner.space.topology().reprotect(entry.mapping, perms_rs);
+                entry.perms = perms_rs;
+                found = true;
+            }
+        }
+        if found {
+            Ok(())
+        } else {
+            Err(uc_error::MAP)
+        }
+    }
+
+    pub fn mem_read(&self, address: u64, buf: &mut [u8]) -> Result<(), uc_error> {
+        let inner = self.inner_ref();
+        inner
+            .space
+            .read_bytes(address, buf, MemAttrs::DEBUG)
+            .map_err(|_| uc_error::READ_UNMAPPED)
+    }
+
+    pub fn mem_read_as_vec(&self, address: u64, size: usize) -> Result<Vec<u8>, uc_error> {
+        let mut buf = vec![0u8; size];
+        self.mem_read(address, &mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn mem_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), uc_error> {
+        let inner = self.inner_mut();
+        inner
+            .space
+            .write_bytes(address, bytes, MemAttrs::DEBUG)
+            .map_err(|_| uc_error::WRITE_UNMAPPED)
+    }
+
+    pub fn mem_regions(&self) -> Result<Vec<MemRegion>, uc_error> {
+        let inner = self.inner_ref();
+        let mut out = Vec::new();
+        for (&base, entry) in inner.regions.iter() {
+            out.push(MemRegion {
+                begin: base,
+                end: base.saturating_add(entry.size),
+                perms: prot_from_perms(entry.perms) as u32,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn emu_start(
+        &mut self,
+        begin: u64,
+        until: u64,
+        timeout: u64,
+        count: usize,
+    ) -> Result<(), uc_error> {
+        let rc = Rc::clone(&self.inner);
+        {
+            let inner = unsafe { &mut *rc.get() };
+            inner.stopped = false;
+            inner.core.set_pc(begin);
+            if let Ok(inner) = inner.access_log.lock().as_deref_mut() {
+                let _ = inner;
+            }
+            if let Ok(mut log) = inner.access_log.lock() {
+                log.clear();
+            }
+        }
+        let start = Instant::now();
+        let mut executed: usize = 0;
+        loop {
+            // Stop conditions checked before an instruction retires.
+            let (pc, stopped) = {
+                let inner = unsafe { &mut *rc.get() };
+                (inner.core.pc(), inner.stopped)
+            };
+            if stopped {
+                break;
+            }
+            if until != 0 && pc == until && pc != begin {
+                break;
+            }
+            if count != 0 && executed >= count {
+                break;
+            }
+            if timeout != 0 {
+                let elapsed_us = start.elapsed().as_micros() as u64;
+                if elapsed_us >= timeout {
+                    break;
+                }
+            }
+
+            let size = instruction_size(&rc, pc);
+            // Fire code and syscall hooks for the instruction at `pc`.
+            fire_code_hooks(&rc, pc, size);
+            if unsafe { &*rc.get() }.stopped {
+                break;
+            }
+
+            let unassigned_before = {
+                let inner = unsafe { &mut *rc.get() };
+                inner.space.unassigned_log().count
+            };
+            let used = {
+                let inner = unsafe { &mut *rc.get() };
+                inner.core.step()
+            };
+            executed += 1;
+
+            // Replay observed memory accesses into memory hooks.
+            fire_mem_hooks(&rc);
+            // Check unassigned accesses and give invalid-memory hooks a chance.
+            let log = {
+                let inner = unsafe { &mut *rc.get() };
+                inner.space.unassigned_log()
+            };
+            if log.count > unassigned_before {
+                let mem_type = if log.last_was_write {
+                    MemType::WRITE_UNMAPPED
+                } else {
+                    MemType::READ_UNMAPPED
+                };
+                let handled = fire_invalid_mem_hooks(&rc, mem_type, log.last_addr, 1);
+                if !handled {
+                    unsafe { &mut *rc.get() }.stopped = true;
+                    return Err(uc_error::EXCEPTION);
+                }
+            }
+            if used == 0 && until == 0 && count == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn emu_stop(&mut self) -> Result<(), uc_error> {
+        self.inner_mut().stopped = true;
+        Ok(())
+    }
+
+    pub fn ctl_remove_cache(&mut self, _address: u64, _end: u64) -> Result<(), uc_error> {
+        Ok(())
+    }
+
+    pub fn add_code_hook<F>(&mut self, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a,
+    {
+        self.push_hook(HookEntry::Code {
+            begin,
+            end,
+            cb: Box::new(callback),
+        })
+    }
+
+    pub fn add_block_hook<F>(&mut self, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a,
+    {
+        self.push_hook(HookEntry::Code {
+            begin,
+            end,
+            cb: Box::new(callback),
+        })
+    }
+
+    pub fn add_mem_hook<F>(
+        &mut self,
+        hook_type: HookType,
+        begin: u64,
+        end: u64,
+        callback: F,
+    ) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>, MemType, u64, usize, i64) -> bool + 'a,
+    {
+        self.push_hook(HookEntry::Mem {
+            kind: hook_type.0,
+            begin,
+            end,
+            cb: Box::new(callback),
+        })
+    }
+
+    pub fn add_intr_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>, u32) + 'a,
+    {
+        self.push_hook(HookEntry::Intr(Box::new(callback)))
+    }
+
+    pub fn add_insn_invalid_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>) -> bool + 'a,
+    {
+        self.push_hook(HookEntry::Invalid(Box::new(callback)))
+    }
+
+    pub fn add_insn_sys_hook<F>(
+        &mut self,
+        _insn_type: X86Insn,
+        begin: u64,
+        end: u64,
+        callback: F,
+    ) -> Result<UcHookId, uc_error>
+    where
+        F: FnMut(&mut Unicorn<'a, D>) + 'a,
+    {
+        self.push_hook(HookEntry::Sys {
+            begin,
+            end,
+            cb: Box::new(callback),
+        })
+    }
+
+    fn push_hook(&mut self, entry: HookEntry<'a, D>) -> Result<UcHookId, uc_error> {
+        let inner = self.inner_mut();
+        let id = UcHookId(inner.next_id);
+        inner.next_id += 1;
+        inner.hooks.push((id, entry));
+        Ok(id)
+    }
+
+    pub fn remove_hook(&mut self, hook_id: UcHookId) -> Result<(), uc_error> {
+        self.inner_mut().hooks.retain(|(id, _)| *id != hook_id);
+        Ok(())
+    }
+}
+
+fn range_matches(begin: u64, end: u64, address: u64) -> bool {
+    (begin == 0 || address >= begin) && (end == 0 || address <= end)
+}
+
+fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> Unicorn<'a, D> {
+    Unicorn {
+        inner: Rc::clone(rc),
+    }
+}
+
+fn instruction_size<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> u32 {
+    let inner = unsafe { &*rc.get() };
+    match &inner.core {
+        Core::X86(cpu, _) => {
+            let regs = cpu.regs();
+            let list = cpu.disassemble(regs.cs, pc, 1);
+            list.first().map(|d| d.len as u32).unwrap_or(1)
+        }
+        Core::Arm(_) => 4,
+        Core::A64(_) => 4,
+    }
+}
+
+fn fire_code_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64, size: u32) {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    let is_syscall = looks_like_syscall(inner, pc);
+    for (_, entry) in inner.hooks.iter_mut() {
+        match entry {
+            HookEntry::Code { begin, end, cb } => {
+                if range_matches(*begin, *end, pc) {
+                    cb(&mut uc, pc, size);
+                }
+            }
+            HookEntry::Sys { begin, end, cb } => {
+                if is_syscall && range_matches(*begin, *end, pc) {
+                    cb(&mut uc);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn looks_like_syscall<'a, D>(inner: &Inner<'a, D>, pc: u64) -> bool {
+    if let Core::X86(..) = inner.core {
+        let mut buf = [0u8; 2];
+        if inner.space.read_bytes(pc, &mut buf, MemAttrs::DEBUG).is_ok() {
+            return buf == [0x0f, 0x05] || buf == [0xcd, 0x2e];
+        }
+    }
+    false
+}
+
+fn fire_mem_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) {
+    let accesses: Vec<MemAccess> = {
+        let inner = unsafe { &*rc.get() };
+        let mut log = match inner.access_log.lock() {
+            Ok(l) => l,
+            Err(_) => return,
+        };
+        std::mem::take(&mut *log)
+    };
+    if accesses.is_empty() {
+        return;
+    }
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    for access in accesses {
+        let mem_type = if access.is_store() {
+            MemType::WRITE
+        } else {
+            MemType::READ
+        };
+        let type_bit = if access.is_store() {
+            HookType::MEM_WRITE.0
+        } else {
+            HookType::MEM_READ.0
+        };
+        let addr = access.address();
+        let size = access.width() as usize;
+        let value = access.value().unwrap_or(0) as i64;
+        for (_, entry) in inner.hooks.iter_mut() {
+            if let HookEntry::Mem {
+                kind,
+                begin,
+                end,
+                cb,
+            } = entry
+            {
+                if *kind & type_bit != 0 && range_matches(*begin, *end, addr) {
+                    cb(&mut uc, mem_type, addr, size, value);
+                }
+            }
+        }
+    }
+}
+
+fn fire_invalid_mem_hooks<'a, D>(
+    rc: &Rc<UnsafeCell<Inner<'a, D>>>,
+    mem_type: MemType,
+    addr: u64,
+    size: usize,
+) -> bool {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    let mut handled = false;
+    let type_bit = match mem_type {
+        MemType::READ_UNMAPPED => HookType::MEM_READ_UNMAPPED.0,
+        MemType::WRITE_UNMAPPED => HookType::MEM_WRITE_UNMAPPED.0,
+        _ => HookType::MEM_FETCH_UNMAPPED.0,
+    };
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Mem {
+            kind,
+            begin,
+            end,
+            cb,
+        } = entry
+        {
+            if *kind & type_bit != 0 && range_matches(*begin, *end, addr) {
+                if cb(&mut uc, mem_type, addr, size, 0) {
+                    handled = true;
+                }
+            }
+        }
+    }
+    handled
+}
+
+// Minimal Context stub (Unicorn context save/restore not used by the port).
+pub struct Context {
+    _private: (),
+}
+
+impl Context {
+    pub const fn is_initialized(&self) -> bool {
+        true
+    }
+    pub fn reg_read<T: Into<i32>>(&self, _regid: T) -> Result<u64, uc_error> {
+        Ok(0)
+    }
+    pub fn reg_write<T: Into<i32>>(&mut self, _regid: T, _value: u64) -> Result<(), uc_error> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_and_reads_memory() {
+        let mut uc: Unicorn<'_, ()> = Unicorn::new(Arch::X86, Mode::MODE_32).unwrap();
+        uc.mem_map(0x1000, 0x1000, Prot::ALL).unwrap();
+        uc.mem_write(0x1000, b"hello").unwrap();
+        let mut buf = [0u8; 5];
+        uc.mem_read(0x1000, &mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+    }
+
+    #[test]
+    fn steps_x86_instruction_with_code_hook() {
+        let mut hits = 0usize;
+        let mut uc: Unicorn<'_, ()> = Unicorn::new(Arch::X86, Mode::MODE_32).unwrap();
+        uc.mem_map(0x1000, 0x1000, Prot::ALL).unwrap();
+        // mov eax, 0x11223344 ; nop
+        uc.mem_write(0x1000, &[0xb8, 0x44, 0x33, 0x22, 0x11, 0x90])
+            .unwrap();
+        uc.add_code_hook(0, 0, |_uc, _addr, _size| hits += 1).unwrap();
+        uc.reg_write(RegisterX86::EIP as i32, 0x1000).unwrap();
+        uc.emu_start(0x1000, 0x1006, 0, 2).unwrap();
+        assert_eq!(uc.reg_read(RegisterX86::EAX as i32).unwrap(), 0x1122_3344);
+    }
+}

@@ -12,8 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # CPU emulation: links directly to our shipped unicorn.dll (OpenMalwareScannerPortable/unicorn.dll)
 # without invoking CMake/Ninja/bindgen on the unicorn-engine-rs C submodule.
-remu64-uc = { path = "remu64-uc" }
-remu64 = { path = "../remu64/remu64" }
+rsemu-uc = { path = "rsemu-uc" }
 
 # Bitfield flags for VFS object flags (FsFlags)
 bitflags = "2.13.0"

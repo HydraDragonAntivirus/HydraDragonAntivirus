@@ -24,7 +24,7 @@ use super::rules::{
 use crate::unpacker::engine::{Sample, UnpackerEngine};
 use std::cell::RefCell;
 use std::rc::Rc;
-use remu64_uc::{Prot, Unicorn};
+use rsemu_uc::{Prot, Unicorn};
 
 const DEFAULT_MAX_BLOCKS: u64 = 5_000_000;
 /// Unchanged bytes allowed inside one restored run (keeps runs few and short).

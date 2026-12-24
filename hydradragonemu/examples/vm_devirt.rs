@@ -633,13 +633,13 @@ fn main() {
         let is_64 = eng.is_64();
         if rva_override.is_some() {
             if let Some(uc) = eng.emu_mut() {
-                if let Ok(rsp) = uc.reg_read(remu64_uc::RegisterX86::RSP as i32) {
+                if let Ok(rsp) = uc.reg_read(rsemu_uc::RegisterX86::RSP as i32) {
                     let ret_slot = rsp.saturating_sub(if is_64 { 8 } else { 4 });
                     let _ = uc.mem_write(
                         ret_slot,
                         &ENTRY_RETURN_ADDR.to_le_bytes()[..if is_64 { 8 } else { 4 }],
                     );
-                    let _ = uc.reg_write(remu64_uc::RegisterX86::RSP as i32, ret_slot);
+                    let _ = uc.reg_write(rsemu_uc::RegisterX86::RSP as i32, ret_slot);
                 }
             }
         }

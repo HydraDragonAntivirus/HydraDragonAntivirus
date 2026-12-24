@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
-use remu64_uc::remu64_const::{
+use rsemu_uc::remu64_const::{
     Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
-use remu64_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
+use rsemu_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -2179,7 +2179,7 @@ impl UnpackerEngine {
             ));
             uc.mem_write(GDT_ADDR, &gdt)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write GDT: {:?}", e)))?;
-            let gdtr = remu64_uc::remu64_const::uc_x86_mmr {
+            let gdtr = rsemu_uc::remu64_const::uc_x86_mmr {
                 selector: 0,
                 base: GDT_ADDR,
                 limit: 31,
@@ -2187,7 +2187,7 @@ impl UnpackerEngine {
             };
             let gdtr_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    (&gdtr as *const remu64_uc::remu64_const::uc_x86_mmr).cast::<u8>(),
+                    (&gdtr as *const rsemu_uc::remu64_const::uc_x86_mmr).cast::<u8>(),
                     std::mem::size_of_val(&gdtr),
                 )
             };

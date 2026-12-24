@@ -1,0 +1,13 @@
+[package]
+name = "rsemu-uc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Unicorn-compatible pure-Rust emulator layer on top of rsemu (x86, ARM, AArch64)"
+
+[dependencies]
+rsemu-core = "0.2.13"
+rsemu-ir = "0.2"
+rsemu-float = "0.2"
+rsemu-cpu-x86 = { version = "0.4.9", features = ["cpu-x86"] }
+rsemu-cpu-arm = { version = "0.4.21", features = ["cpu-arm-a64", "cpu-arm-aprofile", "cpu-arm-v7m"] }

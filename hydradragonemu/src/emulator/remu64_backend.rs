@@ -1,16 +1,18 @@
-// emulator/remu64_backend.rs — CPU emulator backend on remu64 (pure Rust x86).
+// emulator/remu64_backend.rs — CPU emulator backend on `rsemu-uc` (pure Rust
+// Unicorn-compatible facade over rsemu-cpu-x86 / rsemu-core AddressSpace).
 //
 // Ported from the Unicorn (C) backend to `remu64`, keeping the `Emulator` trait
-// contract used by the scanner. remu64 emulates x86-16/32/64 in pure Rust.
+// contract used by the scanner. The engine is now the rsemu-based `rsemu-uc`
+// crate, which emulates x86-16/32/64 in pure Rust.
 
 use super::{CodeHookFn, EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, MemHookFn};
 use crate::error::{AvError, AvResult};
 use crate::filetype::Pe32File;
-use remu64::hooks::{HookAction, HookManager};
-use remu64::memory::{MemoryTrait as _, OwnedMemory, Permission};
-use remu64::{Engine, EngineMode, Register};
+use rsemu_uc::remu64_const::{Arch, HookType as UcHookType, Mode, Prot};
+use rsemu_uc::{RegisterX86, UcHookId, Unicorn};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use remu64_uc::RegisterX86;
+use std::rc::Rc;
 
 const STACK_ADDR: u64 = 0x7F00_0000;
 const STACK_SIZE: u64 = 0x0010_0000;
@@ -21,104 +23,123 @@ fn page_align(n: u64) -> u64 {
     (n + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)
 }
 
-fn map_perms(prot: u32) -> Permission {
-    let mut p = Permission::NONE;
-    if prot & 1 != 0 { p |= Permission::READ; }
-    if prot & 2 != 0 { p |= Permission::WRITE; }
-    if prot & 4 != 0 { p |= Permission::EXEC; }
-    p
+fn map_prot(prot: u32) -> Prot {
+    let mut p = 0;
+    if prot & 1 != 0 { p |= Prot::READ.0; }
+    if prot & 2 != 0 { p |= Prot::WRITE.0; }
+    if prot & 4 != 0 { p |= Prot::EXEC.0; }
+    Prot(p)
 }
 
-fn map_reg(reg: u32) -> Option<Register> {
-    use remu64_uc::RegisterX86 as R;
+fn map_reg(reg: u32) -> Option<RegisterX86> {
+    use rsemu_uc::RegisterX86 as R;
     let r = reg as i32;
     Some(match r {
-        x if x == R::RAX as i32 => Register::RAX,
-        x if x == R::RBX as i32 => Register::RBX,
-        x if x == R::RCX as i32 => Register::RCX,
-        x if x == R::RDX as i32 => Register::RDX,
-        x if x == R::RSI as i32 => Register::RSI,
-        x if x == R::RDI as i32 => Register::RDI,
-        x if x == R::RBP as i32 => Register::RBP,
-        x if x == R::RSP as i32 => Register::RSP,
-        x if x == R::R8 as i32 => Register::R8,
-        x if x == R::R9 as i32 => Register::R9,
-        x if x == R::R10 as i32 => Register::R10,
-        x if x == R::R11 as i32 => Register::R11,
-        x if x == R::R12 as i32 => Register::R12,
-        x if x == R::R13 as i32 => Register::R13,
-        x if x == R::R14 as i32 => Register::R14,
-        x if x == R::R15 as i32 => Register::R15,
-        x if x == R::RIP as i32 => Register::RIP,
-        x if x == R::RFLAGS as i32 => Register::RFLAGS,
-        x if x == R::EAX as i32 => Register::EAX,
-        x if x == R::EBX as i32 => Register::EBX,
-        x if x == R::ECX as i32 => Register::ECX,
-        x if x == R::EDX as i32 => Register::EDX,
-        x if x == R::ESI as i32 => Register::ESI,
-        x if x == R::EDI as i32 => Register::EDI,
-        x if x == R::EBP as i32 => Register::EBP,
-        x if x == R::ESP as i32 => Register::ESP,
-        x if x == R::EIP as i32 => Register::RIP,
-        x if x == R::EFLAGS as i32 => Register::RFLAGS,
-        x if x == R::AX as i32 => Register::AX,
-        x if x == R::BX as i32 => Register::BX,
-        x if x == R::CX as i32 => Register::CX,
-        x if x == R::DX as i32 => Register::DX,
-        x if x == R::SI as i32 => Register::SI,
-        x if x == R::DI as i32 => Register::DI,
-        x if x == R::BP as i32 => Register::BP,
-        x if x == R::SP as i32 => Register::SP,
-        x if x == R::AL as i32 => Register::AL,
-        x if x == R::BL as i32 => Register::BL,
-        x if x == R::CL as i32 => Register::CL,
-        x if x == R::DL as i32 => Register::DL,
+        x if x == R::RAX as i32 => R::RAX,
+        x if x == R::RBX as i32 => R::RBX,
+        x if x == R::RCX as i32 => R::RCX,
+        x if x == R::RDX as i32 => R::RDX,
+        x if x == R::RSI as i32 => R::RSI,
+        x if x == R::RDI as i32 => R::RDI,
+        x if x == R::RBP as i32 => R::RBP,
+        x if x == R::RSP as i32 => R::RSP,
+        x if x == R::R8 as i32 => R::R8,
+        x if x == R::R9 as i32 => R::R9,
+        x if x == R::R10 as i32 => R::R10,
+        x if x == R::R11 as i32 => R::R11,
+        x if x == R::R12 as i32 => R::R12,
+        x if x == R::R13 as i32 => R::R13,
+        x if x == R::R14 as i32 => R::R14,
+        x if x == R::R15 as i32 => R::R15,
+        x if x == R::RIP as i32 => R::RIP,
+        x if x == R::RFLAGS as i32 => R::RFLAGS,
+        x if x == R::EAX as i32 => R::EAX,
+        x if x == R::EBX as i32 => R::EBX,
+        x if x == R::ECX as i32 => R::ECX,
+        x if x == R::EDX as i32 => R::EDX,
+        x if x == R::ESI as i32 => R::ESI,
+        x if x == R::EDI as i32 => R::EDI,
+        x if x == R::EBP as i32 => R::EBP,
+        x if x == R::ESP as i32 => R::ESP,
+        x if x == R::EIP as i32 => R::EIP,
+        x if x == R::EFLAGS as i32 => R::EFLAGS,
+        x if x == R::AX as i32 => R::AX,
+        x if x == R::BX as i32 => R::BX,
+        x if x == R::CX as i32 => R::CX,
+        x if x == R::DX as i32 => R::DX,
+        x if x == R::SI as i32 => R::SI,
+        x if x == R::DI as i32 => R::DI,
+        x if x == R::BP as i32 => R::BP,
+        x if x == R::SP as i32 => R::SP,
+        x if x == R::AL as i32 => R::AL,
+        x if x == R::BL as i32 => R::BL,
+        x if x == R::CL as i32 => R::CL,
+        x if x == R::DL as i32 => R::DL,
         _ => return None,
     })
 }
 
-struct HookRunner<'a> {
-    code_hooks: &'a mut Vec<(u64, CodeHookFn)>,
-    mem_hooks: &'a mut Vec<(u64, HookType, MemHookFn)>,
-}
-
-impl HookManager<OwnedMemory> for HookRunner<'_> {
-    fn on_code(&mut self, _engine: &mut Engine<OwnedMemory>, address: u64, size: usize) -> remu64::Result<HookAction> {
-        for (_, hook) in self.code_hooks.iter_mut() {
-            hook(address, size as u32);
-        }
-        Ok(HookAction::Continue)
-    }
-
-    fn on_mem_fault(&mut self, _engine: &mut Engine<OwnedMemory>, address: u64, size: usize) -> remu64::Result<bool> {
-        let mut handled = false;
-        for (_, _kind, hook) in self.mem_hooks.iter_mut() {
-            if hook(address, size, 0) {
-                handled = true;
-            }
-        }
-        Ok(handled)
-    }
-}
-
 pub struct Remu64Emulator {
-    engine: Engine<OwnedMemory>,
+    uc: Unicorn<'static, ()>,
     observers: Vec<(HookHandle, Box<dyn EmulObserver>)>,
-    code_hooks: Vec<(u64, CodeHookFn)>,
-    mem_hooks: Vec<(u64, HookType, MemHookFn)>,
+    code_hooks: Rc<RefCell<Vec<(u64, CodeHookFn)>>>,
+    mem_hooks: Rc<RefCell<Vec<(u64, HookType, MemHookFn)>>>,
     next_handle: u64,
     handles: HashMap<u64, bool>,
+    _hook_ids: Vec<UcHookId>,
 }
 
 impl Remu64Emulator {
     pub fn new() -> AvResult<Self> {
+        let mut uc: Unicorn<'static, ()> =
+            Unicorn::new(Arch::X86, Mode::MODE_32).map_err(|e| {
+                AvError::EmulatorInternal {
+                    reason: format!("create rsemu x86-32 instance: {e}"),
+                }
+            })?;
+        let code_hooks: Rc<RefCell<Vec<(u64, CodeHookFn)>>> = Rc::new(RefCell::new(Vec::new()));
+        let mem_hooks: Rc<RefCell<Vec<(u64, HookType, MemHookFn)>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let ch = code_hooks.clone();
+        let code_id = uc
+            .add_code_hook(0, 0, move |_uc, address, size| {
+                if let Ok(mut hooks) = ch.try_borrow_mut() {
+                    for (_, hook) in hooks.iter_mut() {
+                        hook(address, size);
+                    }
+                }
+            })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("add code hook: {e}"),
+            })?;
+        let mh = mem_hooks.clone();
+        let mem_id = uc
+            .add_mem_hook(UcHookType::MEM_ALL, 0, 0, move |_uc, _ty, address, size, value| {
+                let mut handled = false;
+                if let Ok(mut hooks) = mh.try_borrow_mut() {
+                    for (_id, kind, hook) in hooks.iter_mut() {
+                        if matches!(
+                            kind,
+                            HookType::MemReadInvalid | HookType::MemWriteInvalid | HookType::MemInvalid
+                        ) && hook(address, size, value)
+                        {
+                            handled = true;
+                        }
+                    }
+                }
+                handled
+            })
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("add mem hook: {e}"),
+            })?;
         Ok(Self {
-            engine: Engine::new(EngineMode::Mode32),
+            uc,
             observers: Vec::new(),
-            code_hooks: Vec::new(),
-            mem_hooks: Vec::new(),
+            code_hooks,
+            mem_hooks,
             next_handle: 1,
             handles: HashMap::new(),
+            _hook_ids: vec![code_id, mem_id],
         })
     }
 
@@ -133,15 +154,27 @@ impl Remu64Emulator {
         let base = addr & !(PAGE_SIZE - 1);
         let end = page_align(addr + aligned);
         let span = end - base;
-        let _ = self.engine.memory.map(base, span as usize, map_perms(perms));
+        self.uc
+            .mem_map(base, span, map_prot(perms))
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("mem_map @{base:#x}+{span:#x}: {e:?}"),
+            })?;
         Ok(())
     }
 
     fn setup_stack(&mut self, stack_addr: u64, stack_size: u64) -> AvResult<()> {
         self.map_region(stack_addr, stack_size, 7)?;
         let esp = stack_addr + stack_size / 2;
-        self.engine.reg_write(Register::ESP, esp);
-        self.engine.reg_write(Register::EBP, esp);
+        self.uc
+            .reg_write(RegisterX86::ESP, esp)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write ESP: {e:?}"),
+            })?;
+        self.uc
+            .reg_write(RegisterX86::EBP, esp)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write EBP: {e:?}"),
+            })?;
         Ok(())
     }
 
@@ -162,7 +195,7 @@ impl Remu64Emulator {
 
 impl Default for Remu64Emulator {
     fn default() -> Self {
-        Self::new().expect("failed to create remu64 x86-32 instance")
+        Self::new().expect("failed to create rsemu x86-32 instance")
     }
 }
 
@@ -171,27 +204,34 @@ impl Emulator for Remu64Emulator {
         let r = map_reg(reg).ok_or_else(|| AvError::EmulatorInternal {
             reason: format!("unsupported register {reg}"),
         })?;
-        Ok(self.engine.reg_read(r))
+        self.uc.reg_read(r).map_err(|e| AvError::EmulatorInternal {
+            reason: format!("reg_read: {e:?}"),
+        })
     }
 
     fn write_register(&mut self, reg: u32, value: u64) -> AvResult<()> {
         let r = map_reg(reg).ok_or_else(|| AvError::EmulatorInternal {
             reason: format!("unsupported register {reg}"),
         })?;
-        self.engine.reg_write(r, value);
-        Ok(())
+        self.uc
+            .reg_write(r, value)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("reg_write: {e:?}"),
+            })
     }
 
     fn read_memory(&self, addr: u64, size: usize) -> AvResult<Vec<u8>> {
         let mut buf = vec![0u8; size];
-        self.engine.memory.read(addr, &mut buf).map_err(|e| AvError::EmulatorInternal {
-            reason: format!("mem_read @{addr:#x}: {e:?}"),
+        self.uc.mem_read(addr, &mut buf).map_err(|e| {
+            AvError::EmulatorInternal {
+                reason: format!("mem_read @{addr:#x}: {e:?}"),
+            }
         })?;
         Ok(buf)
     }
 
     fn write_memory(&mut self, addr: u64, data: &[u8]) -> AvResult<()> {
-        self.engine.memory.write(addr, data).map_err(|e| AvError::EmulatorInternal {
+        self.uc.mem_write(addr, data).map_err(|e| AvError::EmulatorInternal {
             reason: format!("mem_write @{addr:#x}: {e:?}"),
         })
     }
@@ -211,17 +251,25 @@ impl Emulator for Remu64Emulator {
     ) -> AvResult<()> {
         let code_size = page_align(code.len() as u64);
         self.map_region(mapped_addr, code_size, 7)?;
-        self.engine.memory.write(mapped_addr, code).map_err(|e| AvError::EmulatorInternal {
-            reason: format!("write code: {e:?}"),
-        })?;
+        self.uc
+            .mem_write(mapped_addr, code)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write code: {e:?}"),
+            })?;
         let eff_stack = if stack_reserve > 0 { stack_reserve as u64 } else { STACK_SIZE };
         self.setup_stack(STACK_ADDR, eff_stack)?;
         self.notify_starting()?;
         let end_addr = mapped_addr + code.len() as u64;
-        let mut runner = HookRunner { code_hooks: &mut self.code_hooks, mem_hooks: &mut self.mem_hooks };
-        let result = self.engine.emu_start_with_hooks(start_addr, end_addr, TIMEOUT_US, max_instructions as usize, &mut runner);
+        let result = self.uc.emu_start(
+            start_addr,
+            end_addr,
+            TIMEOUT_US,
+            max_instructions as usize,
+        );
         self.notify_stopped()?;
-        result.map_err(|e| AvError::EmulatorInternal { reason: format!("emu_start: {e:?}") })
+        result.map_err(|e| AvError::EmulatorInternal {
+            reason: format!("emu_start: {e:?}"),
+        })
     }
 
     fn emulate_pe32(
@@ -235,9 +283,11 @@ impl Emulator for Remu64Emulator {
         let raw = pe.raw_data();
         let image_size = page_align(raw.len() as u64);
         self.map_region(image_base, image_size, 7)?;
-        self.engine.memory.write(image_base, raw).map_err(|e| AvError::EmulatorInternal {
-            reason: format!("write PE: {e:?}"),
-        })?;
+        self.uc
+            .mem_write(image_base, raw)
+            .map_err(|e| AvError::EmulatorInternal {
+                reason: format!("write PE: {e:?}"),
+            })?;
         let start_addr = match origin {
             EmulateOrigin::FromImageBase => image_base + rva_offset as u64,
             EmulateOrigin::FromEntryPoint => pe.entry_point_va() as u64 + rva_offset as u64,
@@ -245,10 +295,16 @@ impl Emulator for Remu64Emulator {
         self.setup_stack(STACK_ADDR, STACK_SIZE)?;
         self.notify_starting()?;
         let end_addr = image_base + image_size;
-        let mut runner = HookRunner { code_hooks: &mut self.code_hooks, mem_hooks: &mut self.mem_hooks };
-        let result = self.engine.emu_start_with_hooks(start_addr, end_addr, TIMEOUT_US, max_instructions as usize, &mut runner);
+        let result = self.uc.emu_start(
+            start_addr,
+            end_addr,
+            TIMEOUT_US,
+            max_instructions as usize,
+        );
         self.notify_stopped()?;
-        result.map_err(|e| AvError::EmulatorInternal { reason: format!("emu_start PE: {e:?}") })
+        result.map_err(|e| AvError::EmulatorInternal {
+            reason: format!("emu_start PE: {e:?}"),
+        })
     }
 
     fn add_observer(&mut self, observer: Box<dyn EmulObserver>) -> AvResult<HookHandle> {
@@ -264,7 +320,7 @@ impl Emulator for Remu64Emulator {
 
     fn add_code_hook(&mut self, hook: CodeHookFn) -> AvResult<HookHandle> {
         let handle = self.alloc_handle();
-        self.code_hooks.push((handle.0, hook));
+        self.code_hooks.borrow_mut().push((handle.0, hook));
         self.handles.insert(handle.0, true);
         Ok(handle)
     }
@@ -274,15 +330,20 @@ impl Emulator for Remu64Emulator {
             return Err(AvError::InvalidArgument);
         }
         let handle = self.alloc_handle();
-        self.mem_hooks.push((handle.0, hook_type, hook));
+        self.mem_hooks
+            .borrow_mut()
+            .push((handle.0, hook_type, hook));
         self.handles.insert(handle.0, false);
         Ok(handle)
     }
 
     fn remove_hook(&mut self, handle: HookHandle) -> AvResult<()> {
         match self.handles.remove(&handle.0) {
-            Some(true) => self.code_hooks.retain(|(h, _)| *h != handle.0),
-            Some(false) => self.mem_hooks.retain(|(h, _, _)| *h != handle.0),
+            Some(true) => self.code_hooks.borrow_mut().retain(|(h, _)| *h != handle.0),
+            Some(false) => self
+                .mem_hooks
+                .borrow_mut()
+                .retain(|(h, _, _)| *h != handle.0),
             None => {}
         }
         Ok(())

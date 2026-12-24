@@ -1,7 +1,7 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
-use remu64_uc::Unicorn;
+use rsemu_uc::Unicorn;
 
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 
@@ -872,23 +872,23 @@ fn build_dump_bytes(
 
     // 1. Fix OEP from current instruction pointer
     let ip = match uc.get_arch() {
-        remu64_uc::remu64_const::Arch::X86 => {
+        rsemu_uc::remu64_const::Arch::X86 => {
             if is_pe64 {
-                uc.reg_read(remu64_uc::RegisterX86::RIP)
+                uc.reg_read(rsemu_uc::RegisterX86::RIP)
                     .map_err(|e| UnpackerError::EmulatorError(format!("failed to read RIP: {e}")))?
                     as u64
             } else {
-                uc.reg_read(remu64_uc::RegisterX86::EIP)
+                uc.reg_read(rsemu_uc::RegisterX86::EIP)
                     .map_err(|e| UnpackerError::EmulatorError(format!("failed to read EIP: {e}")))?
                     as u64
             }
         }
-        remu64_uc::remu64_const::Arch::ARM => uc
-            .reg_read(remu64_uc::RegisterARM::PC)
+        rsemu_uc::remu64_const::Arch::ARM => uc
+            .reg_read(rsemu_uc::RegisterARM::PC)
             .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
             as u64,
-        remu64_uc::remu64_const::Arch::ARM64 => uc
-            .reg_read(remu64_uc::RegisterARM64::PC)
+        rsemu_uc::remu64_const::Arch::ARM64 => uc
+            .reg_read(rsemu_uc::RegisterARM64::PC)
             .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
             as u64,
         _ => base_addr,

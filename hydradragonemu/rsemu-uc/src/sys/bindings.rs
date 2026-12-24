@@ -4393,51 +4393,51 @@ pub struct ControlType(pub ::core::ffi::c_int);
 pub struct uc_context {
     _unused: [u8; 0],
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_version(
         major: *mut ::core::ffi::c_uint,
         minor: *mut ::core::ffi::c_uint,
     ) -> ::core::ffi::c_uint;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_arch_supported(arch: Arch) -> bool;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_open(arch: Arch, mode: Mode, uc: *mut *mut uc_engine) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_close(uc: *mut uc_engine) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_query(uc: *mut uc_engine, type_: Query, result: *mut usize) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_ctl(uc: *mut uc_engine, control: ControlType, ...) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_errno(uc: *mut uc_engine) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_strerror(code: uc_error) -> *const ::core::ffi::c_char;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_write(
         uc: *mut uc_engine,
@@ -4445,8 +4445,8 @@ unsafe extern "C" {
         value: *const ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_read(
         uc: *mut uc_engine,
@@ -4454,8 +4454,8 @@ unsafe extern "C" {
         value: *mut ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_write2(
         uc: *mut uc_engine,
@@ -4464,8 +4464,8 @@ unsafe extern "C" {
         size: *mut usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_read2(
         uc: *mut uc_engine,
@@ -4474,8 +4474,8 @@ unsafe extern "C" {
         size: *mut usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_write_batch(
         uc: *mut uc_engine,
@@ -4484,8 +4484,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_read_batch(
         uc: *mut uc_engine,
@@ -4494,8 +4494,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_write_batch2(
         uc: *mut uc_engine,
@@ -4505,8 +4505,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_reg_read_batch2(
         uc: *mut uc_engine,
@@ -4516,8 +4516,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_write(
         uc: *mut uc_engine,
@@ -4526,8 +4526,8 @@ unsafe extern "C" {
         size: u64,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_read(
         uc: *mut uc_engine,
@@ -4536,8 +4536,8 @@ unsafe extern "C" {
         size: u64,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_vmem_read(
         uc: *mut uc_engine,
@@ -4547,8 +4547,8 @@ unsafe extern "C" {
         size: usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_vmem_write(
         uc: *mut uc_engine,
@@ -4558,8 +4558,8 @@ unsafe extern "C" {
         size: usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_vmem_translate(
         uc: *mut uc_engine,
@@ -4568,8 +4568,8 @@ unsafe extern "C" {
         paddress: *mut u64,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_emu_start(
         uc: *mut uc_engine,
@@ -4579,13 +4579,13 @@ unsafe extern "C" {
         count: usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_emu_stop(uc: *mut uc_engine) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_hook_add(
         uc: *mut uc_engine,
@@ -4598,8 +4598,8 @@ unsafe extern "C" {
         ...
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_hook_del(uc: *mut uc_engine, hh: uc_hook) -> uc_error;
 }
@@ -4638,13 +4638,13 @@ impl ::core::ops::BitAndAssign for ContextMode {
 #[repr(transparent)]
 #[derive(Debug, Copy, Clone, Hash, PartialOrd, Ord, PartialEq, Eq)]
 pub struct ContextMode(pub ::core::ffi::c_int);
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_map(uc: *mut uc_engine, address: u64, size: u64, perms: u32) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_map_ptr(
         uc: *mut uc_engine,
@@ -4654,8 +4654,8 @@ unsafe extern "C" {
         ptr: *mut ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mmio_map(
         uc: *mut uc_engine,
@@ -4667,18 +4667,18 @@ unsafe extern "C" {
         user_data_write: *mut ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_unmap(uc: *mut uc_engine, address: u64, size: u64) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_protect(uc: *mut uc_engine, address: u64, size: u64, perms: u32) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_mem_regions(
         uc: *mut uc_engine,
@@ -4686,23 +4686,23 @@ unsafe extern "C" {
         count: *mut u32,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_alloc(uc: *mut uc_engine, context: *mut *mut uc_context) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_free(mem: *mut ::core::ffi::c_void) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_save(uc: *mut uc_engine, context: *mut uc_context) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_write(
         ctx: *mut uc_context,
@@ -4710,8 +4710,8 @@ unsafe extern "C" {
         value: *const ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_read(
         ctx: *mut uc_context,
@@ -4719,8 +4719,8 @@ unsafe extern "C" {
         value: *mut ::core::ffi::c_void,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_write2(
         ctx: *mut uc_context,
@@ -4729,8 +4729,8 @@ unsafe extern "C" {
         size: *mut usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_read2(
         ctx: *mut uc_context,
@@ -4739,8 +4739,8 @@ unsafe extern "C" {
         size: *mut usize,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_write_batch(
         ctx: *mut uc_context,
@@ -4749,8 +4749,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_read_batch(
         ctx: *mut uc_context,
@@ -4759,8 +4759,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_write_batch2(
         ctx: *mut uc_context,
@@ -4770,8 +4770,8 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_reg_read_batch2(
         ctx: *mut uc_context,
@@ -4781,18 +4781,18 @@ unsafe extern "C" {
         count: ::core::ffi::c_int,
     ) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_restore(uc: *mut uc_engine, context: *mut uc_context) -> uc_error;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_size(uc: *mut uc_engine) -> usize;
 }
-#[cfg_attr(windows, link(name = "unicorn", kind = "raw-dylib"))]
-#[cfg_attr(not(windows), link(name = "unicorn"))]
+
+
 unsafe extern "C" {
     pub fn uc_context_free(context: *mut uc_context) -> uc_error;
 }

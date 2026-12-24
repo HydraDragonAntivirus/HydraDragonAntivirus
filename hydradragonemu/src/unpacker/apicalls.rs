@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use remu64_uc::{Prot, Unicorn};
+use rsemu_uc::{Prot, Unicorn};
 
 /// String argument encoding type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2774,7 +2774,7 @@ pub fn handle_api_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remu64_uc::{Arch, Mode, Prot, Unicorn};
+    use rsemu_uc::{Arch, Mode, Prot, Unicorn};
 
     #[test]
     fn test_normalize_api_name() {

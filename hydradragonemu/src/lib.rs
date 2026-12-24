@@ -13,7 +13,7 @@
 
 /// The Unicorn bindings this crate is built with (register ids for callers that drive
 /// `UnpackerEngine::emu_mut`).
-pub use remu64_uc;
+pub use rsemu_uc;
 
 pub mod disinfect;
 pub mod emulator;
