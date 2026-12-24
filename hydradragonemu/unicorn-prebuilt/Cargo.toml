@@ -5,6 +5,9 @@ edition = "2024"
 license = "GPL-2.0"
 description = "Prebuilt dynamic FFI bindings to HydraDragon's shipped unicorn.dll (no CMake/Ninja/bindgen C build)"
 
+[dependencies]
+remu64 = { path = "../../remu64/remu64" }
+
 [features]
 default = ["arch_all"]
 dynamic_linkage = []
