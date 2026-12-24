@@ -50,6 +50,7 @@ const WAL_CHECKPOINT_PAGES: i64 = 10_000;
 
 const KILLCHAIN_INDEXES: &str =
     "CREATE INDEX IF NOT EXISTS killchain_machines_machine ON killchain_machines(machine);
+     CREATE INDEX IF NOT EXISTS killchain_machines_key ON killchain_machines(key);
      CREATE INDEX IF NOT EXISTS killchain_events_first_seen_key ON killchain_events(first_seen, key);
      CREATE INDEX IF NOT EXISTS killchain_events_last_seen_key ON killchain_events(last_seen DESC, key DESC);
      CREATE INDEX IF NOT EXISTS killchain_events_type_last ON killchain_events(event_type, last_seen DESC);

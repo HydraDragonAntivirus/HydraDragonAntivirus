@@ -7222,6 +7222,14 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
 
     const edrEsc = (x) => String(x ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const edrCache = { behaviors: [], threats: [], events: [], killchain: [], flows: [], sysops: [], reports: [] };
+    // Slow EDR queries must never hold the dashboard: cap every request with a timeout.
+    const edrFetch = (url, ms = 8000) => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), ms);
+      return fetch(url, { cache: "no-store", signal: ctl.signal }).finally(() => clearTimeout(timer));
+    };
+    const edrErrMsg = (e) => (e && e.name === "AbortError") ? "timeout (server busy)" : ((e && e.message) || String(e || "error"));
+    let lastEdrStatsAt = 0;
     const edrHex64 = (v) => {
       const s = String(v ?? "").trim().toLowerCase();
       return /^[0-9a-f]{64}$/.test(s) ? s : "";
@@ -7473,9 +7481,11 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if ($("edrEventsExportGz")) $("edrEventsExportGz").href = "/api/v1/edr/telemetry/events/export" + buildQs("", "", evFiltered, true);
     }
 
-    async function loadEdrStats() {
+    async function loadEdrStats(force) {
       if (edrStatsInFlight) return;
+      if (!force && Date.now() - lastEdrStatsAt < 12000) return;
       edrStatsInFlight = true;
+      lastEdrStatsAt = Date.now();
       try {
         const sel = $("edrKcMachine");
         if (sel && !sel.dataset.bound) {
@@ -7486,9 +7496,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           });
         }
         const [statsRes, kcRes, kmRes] = await Promise.allSettled([
-          fetch("/api/v1/edr/telemetry/stats", { cache: "no-store" }),
-          fetch("/api/v1/edr/telemetry/killchain/stats", { cache: "no-store" }),
-          sel ? fetch("/api/v1/edr/telemetry/killchain/machines", { cache: "no-store" }) : Promise.resolve(null),
+          edrFetch("/api/v1/edr/telemetry/stats"),
+          edrFetch("/api/v1/edr/telemetry/killchain/stats"),
+          sel ? edrFetch("/api/v1/edr/telemetry/killchain/machines") : Promise.resolve(null),
         ]);
         if (statsRes.status === "fulfilled" && statsRes.value && statsRes.value.ok) {
           const d = await statsRes.value.json();
@@ -7538,7 +7548,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       try {
         const risk = $("haEdrRiskF") ? $("haEdrRiskF").value : "all";
         const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
-        const res = await fetch(`/api/v1/edr/telemetry/behaviors?limit=150&risk=${encodeURIComponent(risk)}&q=${encodeURIComponent(q)}`, { cache: "no-store" });
+        const res = await edrFetch(`/api/v1/edr/telemetry/behaviors?limit=150&risk=${encodeURIComponent(risk)}&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const items = data.behaviors || [];
@@ -7597,7 +7607,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if (!tbody) return;
       try {
         const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
-        const res = await fetch(`/api/v1/edr/telemetry/flows?limit=250&q=${encodeURIComponent(q)}`, { cache: "no-store" });
+        const res = await edrFetch(`/api/v1/edr/telemetry/flows?limit=250&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const items = data.flows || [];
@@ -7638,7 +7648,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       try {
         const et = ($("haEdrEventTypeF") ? $("haEdrEventTypeF").value : "").trim();
         const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
-        const res = await fetch(`/api/v1/edr/telemetry/events?limit=250&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`, { cache: "no-store" });
+        const res = await edrFetch(`/api/v1/edr/telemetry/events?limit=250&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const items = data.events || [];
@@ -7683,9 +7693,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         const mach = ($("edrKcMachine") ? $("edrKcMachine").value : "").trim();
         const et = ($("haEdrEventTypeF") ? $("haEdrEventTypeF").value : "").trim();
         const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
-        const res = await fetch(
-          `/api/v1/edr/telemetry/killchain?limit=250&machine=${encodeURIComponent(mach)}&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`,
-          { cache: "no-store" }
+        const res = await edrFetch(
+          `/api/v1/edr/telemetry/killchain?limit=250&machine=${encodeURIComponent(mach)}&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`
         );
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -7737,8 +7746,8 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       try {
         const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
         const [evRes, repRes] = await Promise.all([
-          fetch(`/api/v1/edr/telemetry/events?limit=200&sysops=true&q=${encodeURIComponent(q)}`, { cache: "no-store" }),
-          fetch("/api/v1/edr/telemetry/system-reports?limit=50", { cache: "no-store" }),
+          edrFetch(`/api/v1/edr/telemetry/events?limit=200&sysops=true&q=${encodeURIComponent(q)}`),
+          edrFetch("/api/v1/edr/telemetry/system-reports?limit=50"),
         ]);
         if (tbody && evRes.ok) {
           const items = (await evRes.json()).events || [];
@@ -7783,7 +7792,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const tbody = $("haEdrThreatRows");
       if (!tbody) return;
       try {
-        const res = await fetch("/api/v1/edr/telemetry/threats?limit=150", { cache: "no-store" });
+        const res = await edrFetch("/api/v1/edr/telemetry/threats?limit=150");
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         const items = data.threats || [];
@@ -7838,7 +7847,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
 
     async function refreshActiveView() {
       syncExportLinks();
-      loadEdrStats();
+      loadEdrStats(false);
       if (edrViewInFlight) return;
       const v = edrViews.find(x => x.key === edrActiveSub);
       if (!v) return;
@@ -7962,28 +7971,24 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     const edrTabBtn = document.querySelector('#haTabs button[data-tab="EdrTelemetry"]');
     if (edrTabBtn) {
       edrTabBtn.addEventListener("click", () => {
+        loadEdrStats(true);
         refreshActiveView();
       });
     }
 
-    // Auto refresh interval (paused while context menu, inspect dialog, or text selection is active)
+    // Auto refresh interval (only while the EDR tab is visible, and paused while a
+    // context menu, inspect dialog or text selection is active).
     setInterval(() => {
       const edrTab = $("haTabEdrTelemetry");
+      if (!edrTab || edrTab.hidden) return;
       const sel = window.getSelection ? window.getSelection() : null;
-      const hasSelInEdr = !!(sel && !sel.isCollapsed && sel.anchorNode && edrTab && edrTab.contains(sel.anchorNode));
+      const hasSelInEdr = !!(sel && !sel.isCollapsed && sel.anchorNode && edrTab.contains(sel.anchorNode));
       const inspecting = !!(document.getElementById("ctxMenu") || ($("edrInspectDlg") && $("edrInspectDlg").open) || hasSelInEdr);
-      if (edrTab && !edrTab.hidden && $("haEdrAuto") && $("haEdrAuto").checked && !inspecting) {
+      if ($("haEdrAuto") && $("haEdrAuto").checked && !inspecting) {
         edrHiddenTick = 0;
         refreshActiveView();
-      } else {
-        edrHiddenTick = (edrHiddenTick + 1) % 5;
-        if ((edrTab && !edrTab.hidden) || edrHiddenTick === 0) {
-          loadEdrStats();
-        }
       }
     }, 3000);
-
-    loadEdrStats();
   })();
 })();
 </script>

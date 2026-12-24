@@ -29,6 +29,9 @@
       need_upload: 'Bu sekme için önce "Buluta Yükle & Motor Analizi" ile kendi dosyanı yükle.',
       tab_archive: 'Arşiv',
       tab_scan: 'Motor Tarama',
+      tab_jsdeobf: 'JS Deobfuscate',
+      jsdeobf_none: 'Bilinen bir obfuscation deseni bulunamadı; orijinal kod gösteriliyor.',
+      jsdeobf_trunc: 'Dosya büyük olduğu için ilk 2 MB deobfuscate edildi.',
       status_too_big: 'Dosya çok büyük (en fazla 64 MB).',
       tab_hex: 'Hex / Bytes',
       tab_strings: 'Strings',
@@ -84,6 +87,9 @@
       need_upload: 'Click "Upload to Cloud & Analyze" first to run this engine tab on your file.',
       tab_archive: 'Archive',
       tab_scan: 'Engine Scan',
+      tab_jsdeobf: 'JS Deobfuscate',
+      jsdeobf_none: 'No known obfuscation pattern found; showing the original code.',
+      jsdeobf_trunc: 'File is large; only the first 2 MB was deobfuscated.',
       status_too_big: 'File is too large (max 64 MB).',
       tab_hex: 'Hex / Bytes',
       tab_strings: 'Strings',
@@ -362,6 +368,108 @@
       .catch(function (e) { renderPre('Error: ' + e.message); });
   }
 
+  // ---- client-side JavaScript deobfuscation (zero-upload) ----
+  function litVal(lit) {
+    var inner = lit.slice(1, -1);
+    var q = lit.charAt(0);
+    if (q === "'") inner = inner.replace(/\\"/g, '"').replace(/(^|[^\\])'/g, "$1\\'");
+    return decodeEsc(inner);
+  }
+  function decodeEsc(s) {
+    return String(s).replace(/\\(x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|[0-7]{1,3}|[\s\S])/g, function (m, e) {
+      if (e.charAt(0) === 'x') return String.fromCharCode(parseInt(e.slice(1), 16));
+      if (e.charAt(0) === 'u') {
+        var hex = e.charAt(1) === '{' ? e.slice(2, -1) : e.slice(1);
+        var cp = parseInt(hex, 16);
+        try { return String.fromCodePoint(cp); } catch (_) { return m; }
+      }
+      if (/^[0-7]/.test(e)) return String.fromCharCode(parseInt(e, 8));
+      switch (e) {
+        case 'n': return '\n'; case 'r': return '\r'; case 't': return '\t';
+        case 'b': return '\b'; case 'f': return '\f'; case 'v': return '\v';
+        default: return e;
+      }
+    });
+  }
+  function unpackPacker(src) {
+    var out = src;
+    for (var pass = 0; pass < 3; pass++) {
+      var m = out.match(/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[a-z]\s*\)[\s\S]{0,2000}?\}\s*\(\s*(['"])([\s\S]*?)\1\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])([\s\S]*?)\5\s*\.split\s*\(\s*(['"])\|\7\s*\)/);
+      if (!m) break;
+      var payload = decodeEsc(m[2]);
+      var base = parseInt(m[3], 10) || 62;
+      var count = parseInt(m[4], 10) || 0;
+      var words = decodeEsc(m[6]).split('|');
+      var ALPHA = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      var encBase = function (n) {
+        if (base <= 36) return n.toString(base);
+        var s = '';
+        do { s = ALPHA.charAt(n % 62) + s; n = Math.floor(n / 62); } while (n > 0);
+        return s;
+      };
+      for (var c = count - 1; c >= 0; c--) {
+        if (words[c]) {
+          try {
+            payload = payload.replace(new RegExp('\\b' + encBase(c) + '\\b', 'g'), words[c]);
+          } catch (_) {}
+        }
+      }
+      out = payload;
+    }
+    return out;
+  }
+  function jsDeobfuscate(src) {
+    var code = src;
+    var mods = 0;
+    var packed = unpackPacker(code);
+    if (packed !== code) { code = packed; mods++; }
+    var prev;
+    for (var pass = 0; pass < 8; pass++) {
+      prev = code;
+      code = code.replace(/\bString\.fromCharCode\s*\(([^()]*)\)/g, function (m, args) {
+        var nums = args.split(',').map(function (x) { return parseInt(x.trim(), 10); });
+        if (!nums.length || nums.some(function (n) { return isNaN(n) || n < 0 || n > 0x10ffff; })) return m;
+        try { return JSON.stringify(String.fromCharCode.apply(null, nums)); } catch (_) { return m; }
+      });
+      code = code.replace(/\batob\s*\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\)/g, function (m, lit) {
+        try {
+          var raw = litVal(lit);
+          var bin = atob(raw);
+          var bytes = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          var txt = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+          if (/^[\x09\x0a\x0d\x20-\x7e\u00a0-\uffff]*$/.test(txt)) return JSON.stringify(txt);
+        } catch (_) {}
+        return m;
+      });
+      code = code.replace(/\bunescape\s*\(\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\)/g, function (m, lit) {
+        try { return JSON.stringify(decodeURIComponent(decodeEsc(litVal(lit)))); } catch (_) { return m; }
+      });
+      // Fold string concatenation: "a" + "b" -> "ab"
+      code = code.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')\s*\+\s*("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g, function (m, a, b) {
+        return JSON.stringify(litVal(a) + litVal(b));
+      });
+      // Decode escapes inside every string literal
+      code = code.replace(/("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g, function (lit) {
+        var v = litVal(lit);
+        return JSON.stringify(v);
+      });
+      if (code === prev) break;
+      mods++;
+    }
+    return { code: code, changed: mods > 0 || code !== src };
+  }
+  function renderJsDeobf() {
+    if (!state.bytes) { renderPre(t('need_file')); return; }
+    var note = '';
+    var cap = 2 * 1024 * 1024;
+    var view = state.bytes;
+    if (view.length > cap) { view = view.subarray(0, cap); note = t('jsdeobf_trunc') + '\n\n'; }
+    var src = new TextDecoder('utf-8', { fatal: false }).decode(view);
+    var res = jsDeobfuscate(src);
+    renderPre((res.changed ? '' : t('jsdeobf_none') + '\n\n') + note + res.code);
+  }
+
   function runActiveTab() {
     var tab = state.activeTab;
     $('vaHexBar').hidden = tab !== 'hex';
@@ -371,6 +479,7 @@
     else if (tab === 'strings') renderStrings();
     else if (tab === 'search') renderSearch();
     else if (tab === 'entropy') renderEntropy();
+    else if (tab === 'jsdeobf') renderJsDeobf();
     else runCloudTab(tab);
   }
 
