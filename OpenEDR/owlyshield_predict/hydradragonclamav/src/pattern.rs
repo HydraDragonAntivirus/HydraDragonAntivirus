@@ -992,59 +992,61 @@ impl Pattern {
         let mut run_len = 0usize;
         let mut in_run = false;
         let len = self.instructions.len();
-        let consider = |start: usize, rlen: usize, best: &mut Option<(i32, usize, usize, usize, usize)>| {
-            if rlen < 2 {
-                return;
-            }
-            let Some((min, max)) = self.prefix_range_to(start) else {
-                return;
+        let consider =
+            |start: usize, rlen: usize, best: &mut Option<(i32, usize, usize, usize, usize)>| {
+                if rlen < 2 {
+                    return;
+                }
+                let Some((min, max)) = self.prefix_range_to(start) else {
+                    return;
+                };
+                if min >= max || max - min > 4096 {
+                    return;
+                }
+                let span = max - min;
+                // Same scoring rules as `literal_run_score`, read through the
+                // `Instructions` store (which may be inline/pure/complex).
+                let mut seen = [false; 256];
+                let mut distinct = 0i32;
+                let mut all_zero = true;
+                let mut all_ff = true;
+                let first = (self.instructions.get_u16(start) & 0xff) as u8;
+                let mut all_same = true;
+                for k in 0..rlen {
+                    let b = (self.instructions.get_u16(start + k) & 0xff) as u8;
+                    if !seen[b as usize] {
+                        seen[b as usize] = true;
+                        distinct += 1;
+                    }
+                    if b != 0x00 {
+                        all_zero = false;
+                    }
+                    if b != 0xff {
+                        all_ff = false;
+                    }
+                    if b != first {
+                        all_same = false;
+                    }
+                }
+                let mut score = rlen as i32 * 6 + (distinct - 1) * 3;
+                if all_zero || all_ff {
+                    score -= 1000;
+                } else if all_same {
+                    score -= 500;
+                }
+                let cand = (score, span, start, min, max);
+                let better = match best {
+                    None => true,
+                    Some((bs, bspan, bstart, _, _)) => {
+                        score > *bs
+                            || (score == *bs
+                                && (span < *bspan || (span == *bspan && start < *bstart)))
+                    }
+                };
+                if better {
+                    *best = Some(cand);
+                }
             };
-            if min >= max || max - min > 4096 {
-                return;
-            }
-            let span = max - min;
-            // Same scoring rules as `literal_run_score`, read through the
-            // `Instructions` store (which may be inline/pure/complex).
-            let mut seen = [false; 256];
-            let mut distinct = 0i32;
-            let mut all_zero = true;
-            let mut all_ff = true;
-            let first = (self.instructions.get_u16(start) & 0xff) as u8;
-            let mut all_same = true;
-            for k in 0..rlen {
-                let b = (self.instructions.get_u16(start + k) & 0xff) as u8;
-                if !seen[b as usize] {
-                    seen[b as usize] = true;
-                    distinct += 1;
-                }
-                if b != 0x00 {
-                    all_zero = false;
-                }
-                if b != 0xff {
-                    all_ff = false;
-                }
-                if b != first {
-                    all_same = false;
-                }
-            }
-            let mut score = rlen as i32 * 6 + (distinct - 1) * 3;
-            if all_zero || all_ff {
-                score -= 1000;
-            } else if all_same {
-                score -= 500;
-            }
-            let cand = (score, span, start, min, max);
-            let better = match best {
-                None => true,
-                Some((bs, bspan, bstart, _, _)) => {
-                    score > *bs
-                        || (score == *bs && (span < *bspan || (span == *bspan && start < *bstart)))
-                }
-            };
-            if better {
-                *best = Some(cand);
-            }
-        };
         for i in 0..len {
             let meta = self.instructions.get_u16(i) & CLI_MATCH_METADATA;
             if meta == CLI_MATCH_CHAR {
@@ -2812,7 +2814,11 @@ mod tests {
             }
             i += 1;
         }
-        assert!(hints.len() > 4_000, "need enough hints, got {}", hints.len());
+        assert!(
+            hints.len() > 4_000,
+            "need enough hints, got {}",
+            hints.len()
+        );
         assert!(hints.len() * (max_prefix - min_prefix + 1) > 16_384);
 
         let ranges = [(0usize, data.len())];

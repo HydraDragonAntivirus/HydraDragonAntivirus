@@ -65,9 +65,13 @@ fn is_own_companion_process(pid: u32) -> bool {
 /// explorer.exe MLE_PSW_STEALER false positive kept closing File Explorer) and
 /// a heuristic verdict on one of them is always a false positive.
 pub fn protected_system_path_reason(path: &Path) -> Option<String> {
-    let norm = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let norm = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     let base = norm.rsplit('\\').next().unwrap_or("");
-    let in_windows = norm.starts_with(r"c:\windows\\") || norm.starts_with(r"\\?\c:\windows\\")
+    let in_windows = norm.starts_with(r"c:\windows\\")
+        || norm.starts_with(r"\\?\c:\windows\\")
         || norm.contains("\\windows\\");
     if !in_windows {
         return None;
