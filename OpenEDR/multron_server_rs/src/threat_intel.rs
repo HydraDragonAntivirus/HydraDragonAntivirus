@@ -518,11 +518,17 @@ impl ThreatIntelStore {
             let t = std::time::Instant::now();
             self.db.checkpoint_passive_now();
             self.db.ensure_indexes();
-            eprintln!("[telemetry] indexes ready in {:.1} s", t.elapsed().as_secs_f64());
+            eprintln!(
+                "[telemetry] indexes ready in {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
             fill_stale_columns(&self.db);
         }
         if let Some(c) = load_counts_snapshot(&self.db) {
-            if !self.counts_synced.load(std::sync::atomic::Ordering::Acquire) {
+            if !self
+                .counts_synced
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
                 *self.counts.lock().unwrap() = c;
             }
             self.counts_synced
@@ -548,7 +554,10 @@ impl ThreatIntelStore {
     pub fn run_tlsh_warmup(&self) {
         let t = std::time::Instant::now();
         let _ = self.similarity.get();
-        eprintln!("[startup] tlsh_index warmed in {:.2}s", t.elapsed().as_secs_f64());
+        eprintln!(
+            "[startup] tlsh_index warmed in {:.2}s",
+            t.elapsed().as_secs_f64()
+        );
     }
 
     pub fn run_similarity_warmups(&self) {
@@ -1209,7 +1218,10 @@ impl ThreatIntelStore {
             if !is_edr_origin_review(&rv) {
                 continue;
             }
-            if !matches!(rv.verdict.as_deref(), Some("malicious") | Some("suspicious")) {
+            if !matches!(
+                rv.verdict.as_deref(),
+                Some("malicious") | Some("suspicious")
+            ) {
                 continue;
             }
             let sha = rv.sha256.to_ascii_lowercase();
@@ -1220,9 +1232,7 @@ impl ThreatIntelStore {
             let edr_named = self.get(&sha).is_some_and(|i| {
                 i.threat_name.as_deref().map_or(true, |t| {
                     let l = t.to_ascii_lowercase();
-                    l.contains("edr")
-                        || l.contains("openedr")
-                        || l.starts_with("malware.generic")
+                    l.contains("edr") || l.contains("openedr") || l.starts_with("malware.generic")
                 })
             });
             if edr_named {
@@ -1982,8 +1992,7 @@ impl ThreatIntelStore {
                     .name("stats-refresh".into())
                     .spawn(move || {
                         let fresh = me.stats();
-                        *me.stats_cache.lock().unwrap() =
-                            Some((std::time::Instant::now(), fresh));
+                        *me.stats_cache.lock().unwrap() = Some((std::time::Instant::now(), fresh));
                         REFRESHING.store(false, std::sync::atomic::Ordering::Release);
                     });
             }
@@ -2032,7 +2041,10 @@ impl ThreatIntelStore {
             possible_clean_count: n("possible_clean"),
             unknown_count: (hashes as usize).saturating_sub(named),
         };
-        if self.counts_synced.load(std::sync::atomic::Ordering::Acquire) {
+        if self
+            .counts_synced
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             let changed = {
                 let mut g = self.last_effective_stats.lock().unwrap();
                 if g.as_ref() == Some(&out) {
@@ -2240,7 +2252,10 @@ fn is_edr_origin_review(rv: &crate::human_review::HumanReview) -> bool {
     let s = rv.source.to_ascii_lowercase();
     s.starts_with("openedr")
         || rv.note.to_ascii_lowercase().contains("edr telemetry")
-        || rv.internal_note.to_ascii_lowercase().contains("edr bulk action")
+        || rv
+            .internal_note
+            .to_ascii_lowercase()
+            .contains("edr bulk action")
 }
 
 /// Logs a failed SQLite call; `None` then.

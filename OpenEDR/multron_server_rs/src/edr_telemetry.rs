@@ -347,9 +347,7 @@ impl EdrTelemetryStore {
             id_of: impl Fn(&T) -> u64,
             next_id: &mut u64,
         ) {
-            let mut seen = std::collections::HashSet::with_capacity(
-                target.len() + fetched.len(),
-            );
+            let mut seen = std::collections::HashSet::with_capacity(target.len() + fetched.len());
             let mut merged = Vec::with_capacity(target.len() + fetched.len());
             for item in target.drain(..).chain(fetched.into_iter()) {
                 let id = id_of(&item);
@@ -367,7 +365,13 @@ impl EdrTelemetryStore {
         if let Ok(rows) = db.behaviors(MAX_STORED_BEHAVIORS, None, None) {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let mut next_id = g.next_id;
-            merge_recent(&mut g.behaviors, rows, MAX_STORED_BEHAVIORS, |b| b.id, &mut next_id);
+            merge_recent(
+                &mut g.behaviors,
+                rows,
+                MAX_STORED_BEHAVIORS,
+                |b| b.id,
+                &mut next_id,
+            );
             g.next_id = next_id;
         }
         if let Ok(rows) = db.flows(MAX_STORED_FLOWS, None) {
@@ -379,19 +383,37 @@ impl EdrTelemetryStore {
         if let Ok(rows) = db.threats(MAX_STORED_THREATS) {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let mut next_id = g.next_id;
-            merge_recent(&mut g.threats, rows, MAX_STORED_THREATS, |x| x.id, &mut next_id);
+            merge_recent(
+                &mut g.threats,
+                rows,
+                MAX_STORED_THREATS,
+                |x| x.id,
+                &mut next_id,
+            );
             g.next_id = next_id;
         }
         if let Ok(rows) = db.edr_events(MAX_STORED_EVENTS, None, None, false, None) {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let mut next_id = g.next_id;
-            merge_recent(&mut g.events, rows, MAX_STORED_EVENTS, |ev| ev.id, &mut next_id);
+            merge_recent(
+                &mut g.events,
+                rows,
+                MAX_STORED_EVENTS,
+                |ev| ev.id,
+                &mut next_id,
+            );
             g.next_id = next_id;
         }
         if let Ok(rows) = db.system_reports(MAX_STORED_SYSTEM_REPORTS) {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let mut next_id = g.next_id;
-            merge_recent(&mut g.system_reports, rows, MAX_STORED_SYSTEM_REPORTS, |r| r.id, &mut next_id);
+            merge_recent(
+                &mut g.system_reports,
+                rows,
+                MAX_STORED_SYSTEM_REPORTS,
+                |r| r.id,
+                &mut next_id,
+            );
             g.next_id = next_id;
         }
         if let Ok(stats) = db.stats() {
@@ -415,7 +437,10 @@ impl EdrTelemetryStore {
         let totals = db.killchain_totals().ok();
         let machines = db.killchain_machines().ok();
         {
-            let mut kc = self.killchain_cache.write().unwrap_or_else(|e| e.into_inner());
+            let mut kc = self
+                .killchain_cache
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some((shapes, events)) = totals {
                 kc.shapes = kc.shapes.max(shapes);
                 kc.events = kc.events.max(events);
@@ -1784,7 +1809,10 @@ pub fn ingest_behavior(
     payload: BehaviorTelemetryPayload,
 ) -> serde_json::Value {
     if !payload.machine_id.trim().is_empty() {
-        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", payload.machine_id.trim()));
+        crate::app_stats::record_ping(
+            "openedr-cloud",
+            &format!("mid:{}", payload.machine_id.trim()),
+        );
     }
     let (is_malicious, is_suspicious) = behavior_severity(&payload);
 
@@ -2077,7 +2105,10 @@ pub fn ingest_system_report(
 ) -> serde_json::Value {
     let stored = store.add_system_report(payload);
     if !stored.machine_id.trim().is_empty() {
-        crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", stored.machine_id.trim()));
+        crate::app_stats::record_ping(
+            "openedr-cloud",
+            &format!("mid:{}", stored.machine_id.trim()),
+        );
     }
     let keepalive_detail = format!(
         "hostname={} os={} processes={} rootkit_findings={}",

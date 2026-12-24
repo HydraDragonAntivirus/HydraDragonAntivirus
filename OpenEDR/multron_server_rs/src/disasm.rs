@@ -659,7 +659,9 @@ fn arm64(code: &[u8], off: u64, va: u64, count: usize) -> Vec<Insn> {
                 let text = ins.at(addr).to_string();
                 let (m, ops) = split_asm(&text);
                 let flow = arm_flow(m, ops);
-                let target = if (flow.is_empty() || flow == "ret") && !m.to_ascii_lowercase().starts_with("adr") {
+                let target = if (flow.is_empty() || flow == "ret")
+                    && !m.to_ascii_lowercase().starts_with("adr")
+                {
                     None
                 } else {
                     imm_target(ops)
@@ -709,7 +711,9 @@ fn arm32(code: &[u8], off: u64, va: u64, thumb: bool, count: usize) -> Vec<Insn>
         let decoded = if thumb {
             exarmo_aarch32::t32::decode_bytes(bytes, exarmo_aarch32::ItState::Outside)
         } else if step == 4 {
-            exarmo_aarch32::a32::decode_word(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            exarmo_aarch32::a32::decode_word(u32::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3],
+            ]))
         } else {
             Err(exarmo_aarch32::DecodeError::Unallocated)
         };
@@ -718,7 +722,9 @@ fn arm32(code: &[u8], off: u64, va: u64, thumb: bool, count: usize) -> Vec<Insn>
                 let text = ins.at(addr).to_string();
                 let (m, ops) = split_asm(&text);
                 let flow = arm_flow(m, ops);
-                let target = if (flow.is_empty() || flow == "ret") && !m.to_ascii_lowercase().starts_with("adr") {
+                let target = if (flow.is_empty() || flow == "ret")
+                    && !m.to_ascii_lowercase().starts_with("adr")
+                {
                     None
                 } else {
                     imm_target(ops)

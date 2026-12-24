@@ -296,8 +296,7 @@ fn flush_event_batch(conn: &Connection, batch: &mut Vec<EventWriteItem>) {
         batch.clear();
         return;
     };
-    if let Ok(mut st) =
-        tx.prepare_cached("INSERT INTO events (at, kind, data) VALUES (?1, ?2, ?3)")
+    if let Ok(mut st) = tx.prepare_cached("INSERT INTO events (at, kind, data) VALUES (?1, ?2, ?3)")
     {
         for item in batch.iter() {
             let _ = st.execute(params![item.at, item.kind, item.json]);

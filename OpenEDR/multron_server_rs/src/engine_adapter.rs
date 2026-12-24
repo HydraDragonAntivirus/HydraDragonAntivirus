@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
@@ -412,7 +412,8 @@ impl EngineAdapter {
                 cat_counts[ci].0 += 1;
                 cat_counts[ci].1 += k.size;
             }
-            idx.entry(k.sha256.clone()).or_insert_with(|| k.path.clone());
+            idx.entry(k.sha256.clone())
+                .or_insert_with(|| k.path.clone());
         }
         let total_files = files.len() as i64;
         {
@@ -1117,7 +1118,9 @@ impl EngineAdapter {
             return false;
         }
         self.kept_index_set(&k.sha256, &target);
-        let len = std::fs::metadata(&target).map(|m| m.len()).unwrap_or(k.size);
+        let len = std::fs::metadata(&target)
+            .map(|m| m.len())
+            .unwrap_or(k.size);
         {
             let mut cats = self.kept_cat_counts.write().unwrap();
             if let Some(from_ci) = cat_index(k.category) {
@@ -1157,7 +1160,9 @@ impl EngineAdapter {
 
     /// Deletes a kept file (it was moved elsewhere) and frees its quota. Returns the bytes freed.
     pub fn forget_kept(&self, k: &KeptFile) -> Option<u64> {
-        let len = std::fs::metadata(&k.path).map(|m| m.len()).unwrap_or(k.size);
+        let len = std::fs::metadata(&k.path)
+            .map(|m| m.len())
+            .unwrap_or(k.size);
         std::fs::remove_file(&k.path).ok()?;
         let used = if k.category == "clean" {
             &self.kept_clean_bytes
@@ -2072,13 +2077,8 @@ impl EngineAdapter {
         let size = data.len() as u64;
         let pe_or_apk = is_pe_or_apk(data, name);
         let xorfilter_hit = is_xorfilter_result(res);
-        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted_meta(
-            name,
-            size,
-            pe_or_apk,
-            &res.verdict,
-            xorfilter_hit,
-        );
+        let (category, is_xorfilter, wanted) =
+            self.keep_category_and_wanted_meta(name, size, pe_or_apk, &res.verdict, xorfilter_hit);
         if !wanted
             || crate::archived::is_archived(sha, category)
             || crate::sample_deletions::blocks_storing(sha)
@@ -2131,10 +2131,8 @@ impl EngineAdapter {
                     sha,
                     name,
                 );
-                self.keep_sync_fallback_ms.fetch_add(
-                    started.elapsed().as_millis() as u64,
-                    Ordering::Relaxed,
-                );
+                self.keep_sync_fallback_ms
+                    .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
                 self.keep_pending.write().unwrap().remove(&sha_upper);
                 return;
             };
@@ -2173,10 +2171,8 @@ impl EngineAdapter {
                         sha,
                         name,
                     );
-                    self.keep_sync_fallback_ms.fetch_add(
-                        started.elapsed().as_millis() as u64,
-                        Ordering::Relaxed,
-                    );
+                    self.keep_sync_fallback_ms
+                        .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
                     self.keep_pending.write().unwrap().remove(&sha_upper);
                     return;
                 }
@@ -2195,10 +2191,8 @@ impl EngineAdapter {
             sha,
             name,
         );
-        self.keep_sync_fallback_ms.fetch_add(
-            started.elapsed().as_millis() as u64,
-            Ordering::Relaxed,
-        );
+        self.keep_sync_fallback_ms
+            .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
         self.keep_pending.write().unwrap().remove(&sha_upper);
     }
 
@@ -2255,13 +2249,8 @@ impl EngineAdapter {
         sha: &str,
         name: &str,
     ) {
-        let (category, is_xorfilter, wanted) = self.keep_category_and_wanted_meta(
-            name,
-            size,
-            pe_or_apk,
-            verdict,
-            xorfilter_hit,
-        );
+        let (category, is_xorfilter, wanted) =
+            self.keep_category_and_wanted_meta(name, size, pe_or_apk, verdict, xorfilter_hit);
         // Moved by hand to an archive folder under this category (archived_dirs.json):
         // remembered there, never stored here again. Deleted on request: not again
         // either, unless the dashboard turned "never store deleted samples again" off.

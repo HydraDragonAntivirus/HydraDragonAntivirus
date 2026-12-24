@@ -920,7 +920,9 @@ impl SimilarityIndex {
                     let threat = b.virus.as_ref().map(|v| {
                         threats
                             .entry(v.clone())
-                            .or_insert_with(|| std::sync::Arc::from(crate::naming::threat_from_name(v)))
+                            .or_insert_with(|| {
+                                std::sync::Arc::from(crate::naming::threat_from_name(v))
+                            })
                             .clone()
                     });
                     list.push(KnownTlsh {
@@ -979,7 +981,11 @@ impl SimilarityIndex {
         self.clean_struct_cache.write().unwrap().clear();
     }
 
-    fn cached_clean_structure(&self, sha: &Sha, loaded: &mut usize) -> Option<std::sync::Arc<Structure>> {
+    fn cached_clean_structure(
+        &self,
+        sha: &Sha,
+        loaded: &mut usize,
+    ) -> Option<std::sync::Arc<Structure>> {
         if let Some(hit) = self.clean_struct_cache.read().unwrap().get(sha) {
             return hit.clone();
         }
@@ -1114,11 +1120,7 @@ impl SimilarityIndex {
     /// Distance first: a TLSH compare is a few table lookups, while `is_clean` looks
     /// up a human review, which on every one of hundreds of thousands of indexed files
     /// made this the slowest part of a scan.
-    pub fn clean_references(
-        &self,
-        tlsh: &str,
-        is_clean: impl Fn(&Sha) -> bool,
-    ) -> Vec<(Sha, u32)> {
+    pub fn clean_references(&self, tlsh: &str, is_clean: impl Fn(&Sha) -> bool) -> Vec<(Sha, u32)> {
         let Ok(q) = tlsh.parse::<Tlsh>() else {
             return Vec::new();
         };
