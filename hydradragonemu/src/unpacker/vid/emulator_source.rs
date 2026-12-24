@@ -265,7 +265,7 @@ pub fn dump_from_engine(
 ) -> Result<VidDump, String> {
     let architecture = pe_arch_to_vid(engine.pe_arch())?;
     let uc = engine
-        .emu()
+        .uc()
         .ok_or_else(|| "UnpackerEngine is not initialized (call init_uc first)".to_owned())?;
 
     let module_snapshot = engine
