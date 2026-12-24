@@ -12,8 +12,8 @@
 // Nothing in this crate touches the existing hydradragonav scanner.
 
 /// The Unicorn bindings this crate is built with (register ids for callers that drive
-/// `UnpackerEngine::unicorn_mut`).
-pub use unicorn_engine;
+/// `UnpackerEngine::emu_mut`).
+pub use remu64_uc;
 
 pub mod disinfect;
 pub mod emulator;
@@ -32,7 +32,7 @@ pub use disinfect::{
     DISINFECT_RULES_FILE, DisinfectOutcome, DisinfectRules, detect_bytes_with, disinfect_bytes,
     disinfect_bytes_with,
 };
-pub use emulator::{EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, UnicornEmulator};
+pub use emulator::{EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, Remu64Emulator};
 pub use error::{AvError, AvResult};
 pub use filetype::{Pe32File, Pe64File, PeFile};
 pub use fs::enum_fs::FileFsEnumerator;

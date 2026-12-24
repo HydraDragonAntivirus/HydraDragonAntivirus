@@ -1720,11 +1720,11 @@ dependencies = [
  "pefile-rs",
  "rand",
  "remu64",
+ "remu64-uc",
  "serde",
  "sevenz-rust2",
  "tempfile",
  "thiserror 2.0.21",
- "unicorn-engine",
  "vmpunpacker",
  "yaml_serde",
  "yara-x",
@@ -3310,6 +3310,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu64-uc"
+version = "2.1.5"
+dependencies = [
+ "remu64",
+]
+
+[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4174,13 +4181,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "unicorn-engine"
-version = "2.1.5"
-dependencies = [
- "remu64",
-]
 
 [[package]]
 name = "unrar-ng"

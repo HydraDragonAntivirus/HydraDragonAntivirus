@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::HashSet, error::Error, fmt, num::NonZeroUsize};
 
-use unicorn_engine::{
+use remu64_uc::{
     MemType, RegisterX86, Unicorn,
-    unicorn_const::{Arch, HookType, Mode, Prot, uc_error},
+    remu64_const::{Arch, HookType, Mode, Prot, uc_error},
 };
 
 use super::emulator_source::Architecture;

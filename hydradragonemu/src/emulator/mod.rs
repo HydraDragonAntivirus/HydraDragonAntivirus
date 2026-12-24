@@ -1,10 +1,10 @@
 // emulator/mod.rs — CPU emulator traits.
 //
 // Ports TinyAntivirus's IEmulator and IEmulObserver interfaces.
-// The Unicorn-engine backend is in unicorn_backend.rs.
+// The Unicorn-engine backend is in remu64_backend.rs.
 
-pub mod unicorn_backend;
-pub use unicorn_backend::UnicornEmulator;
+pub mod remu64_backend;
+pub use remu64_backend::Remu64Emulator;
 
 use crate::error::AvResult;
 use crate::filetype::Pe32File;
@@ -75,7 +75,7 @@ pub struct HookHandle(pub u64);
 
 /// CPU emulator interface (ports IEmulator).
 ///
-/// Implementors: `UnicornEmulator` (unicorn_backend.rs).
+/// Implementors: `Remu64Emulator` (remu64_backend.rs).
 /// Note: NOT Send or Sync — Unicorn uses Rc internally. Create per scan call.
 pub trait Emulator {
     // ---- Register access ----

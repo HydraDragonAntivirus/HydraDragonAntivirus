@@ -1,5 +1,5 @@
 [package]
-name = "unicorn-engine"
+name = "remu64-uc"
 version = "2.1.5"
 edition = "2024"
 license = "GPL-2.0"

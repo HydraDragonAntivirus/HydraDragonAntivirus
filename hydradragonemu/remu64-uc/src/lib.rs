@@ -3,8 +3,8 @@
 
 pub mod sys;
 #[macro_use]
-pub mod unicorn_const;
-pub use unicorn_const::*;
+pub mod remu64_const;
+pub use remu64_const::*;
 
 use std::cell::UnsafeCell;
 use std::collections::HashMap;

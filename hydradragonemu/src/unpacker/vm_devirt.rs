@@ -15430,7 +15430,7 @@ pub fn devirtualize_pe_bytes(
 mod tests {
     use super::*;
     use crate::unpacker::engine::{Sample, UnpackerEngine};
-    use unicorn_engine::RegisterX86;
+    use remu64_uc::RegisterX86;
 
     fn assemble_at(
         bitness: u32,
@@ -15679,7 +15679,7 @@ mod tests {
                 let mut eng = UnpackerEngine::new(s, "mem");
                 eng.init_uc().unwrap();
                 let rsp_before = {
-                    let uc = eng.unicorn_mut().unwrap();
+                    let uc = eng.emu_mut().unwrap();
                     uc.reg_write(RegisterX86::RBX as i32, 0x1122_3344_5566_7788)
                         .unwrap();
                     uc.reg_write(RegisterX86::R12 as i32, 0x8877_6655_4433_2211)
@@ -15691,7 +15691,7 @@ mod tests {
                 let ret = eng
                     .call_function(base + rva as u64, &[rcx_in], 100_000, 2_000)
                     .unwrap();
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
                 let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
                 let r12_after = uc.reg_read(RegisterX86::R12 as i32).unwrap();
@@ -15723,12 +15723,12 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.reg_write(RegisterX86::RAX as i32, eax_in).unwrap();
             }
             eng.call_function(base + 0x1020, &[], 100_000, 2_000)
                 .unwrap();
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .reg_read(RegisterX86::RAX as i32)
                 .unwrap()
@@ -15889,7 +15889,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             let rsp_before = {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.reg_write(RegisterX86::RBX as i32, 0x1234_5678_9ABC_DEF0)
                     .unwrap();
                 uc.reg_write(RegisterX86::R12 as i32, 0x0FED_CBA9_8765_4321)
@@ -15899,7 +15899,7 @@ mod tests {
             let ret = eng
                 .call_function(base + 0x1060, &[rcx_in], 100_000, 2_000)
                 .unwrap();
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
             let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
             let r12_after = uc.reg_read(RegisterX86::R12 as i32).unwrap();
@@ -16285,7 +16285,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             let rsp_before = eng
-                .unicorn_mut()
+                .emu_mut()
                 .unwrap()
                 .reg_read(RegisterX86::RSP as i32)
                 .unwrap();
@@ -16293,7 +16293,7 @@ mod tests {
                 .call_function(base + 0x1000, &[rcx_in, rdx_in], 100_000, 2_000)
                 .unwrap();
             let rsp_after = eng
-                .unicorn_mut()
+                .emu_mut()
                 .unwrap()
                 .reg_read(RegisterX86::RSP as i32)
                 .unwrap();
@@ -16735,7 +16735,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             let (rsp_before, _) = {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
                     .unwrap();
                 uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
@@ -16745,7 +16745,7 @@ mod tests {
             let ret = eng
                 .call_function(entry, &[rcx_in, rdx_in], 100_000, 2_000)
                 .unwrap();
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let rbp_after = uc.reg_read(RegisterX86::RBP as i32).unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
             (ret, rbp_after, rsp_after.wrapping_sub(rsp_before))
@@ -16822,7 +16822,7 @@ mod tests {
         let mut eng = UnpackerEngine::new(s, "mem");
         eng.init_uc().unwrap();
         let rsp_before = {
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
                 .unwrap();
             uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
@@ -16830,7 +16830,7 @@ mod tests {
             uc.reg_read(RegisterX86::RSP as i32).unwrap()
         };
         let ret = eng.call_function(entry, &[rcx_in], 200_000, 2_000).unwrap();
-        let uc = eng.unicorn_mut().unwrap();
+        let uc = eng.emu_mut().unwrap();
         (
             ret,
             uc.reg_read(RegisterX86::RBP as i32).unwrap(),
@@ -17084,7 +17084,7 @@ mod tests {
         let mut eng = UnpackerEngine::new(s, "mem");
         eng.init_uc().unwrap();
         let rsp_before = {
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             uc.reg_write(RegisterX86::RBP as i32, 0xB0B0_0000_1111)
                 .unwrap();
             uc.reg_write(RegisterX86::RBX as i32, 0xB1B1_0000_2222)
@@ -17100,7 +17100,7 @@ mod tests {
         let ret = eng
             .call_function(entry, &[rcx_in, rdx_in], 200_000, 2_000)
             .unwrap();
-        let uc = eng.unicorn_mut().unwrap();
+        let uc = eng.emu_mut().unwrap();
         (
             ret,
             uc.reg_read(RegisterX86::RBX as i32).unwrap(),
@@ -17386,7 +17386,7 @@ mod tests {
         let mut eng = UnpackerEngine::new(s, "mem");
         eng.init_uc().unwrap();
         {
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let fl = uc.reg_read(RegisterX86::EFLAGS as i32).unwrap();
             uc.reg_write(RegisterX86::EFLAGS as i32, (fl | set) & !clear)
                 .unwrap();
@@ -17639,7 +17639,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(base + 0x3000, &5u64.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3010, &9u64.to_le_bytes()).unwrap();
             }
@@ -17647,7 +17647,7 @@ mod tests {
                 .call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000)
                 .unwrap();
             let mut b = [0u8; 8];
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_read(p_store, &mut b)
                 .unwrap();
@@ -17721,7 +17721,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(base + 0x3000, &5u64.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3010, &9u64.to_le_bytes()).unwrap();
             }
@@ -17729,7 +17729,7 @@ mod tests {
                 .call_function(base + 0x1000, &[p_load, p_store], 100_000, 2_000)
                 .unwrap();
             let mut b = [0u8; 8];
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_read(p_store, &mut b)
                 .unwrap();
@@ -17808,7 +17808,7 @@ mod tests {
             let s = Sample::from_bytes(pe).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_write(base + 0x3000, &m.to_le_bytes())
                 .unwrap();
@@ -18627,7 +18627,7 @@ mod tests {
             eng.init_uc().unwrap();
             let p = base + 0x3000;
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(p, &lock_word.to_le_bytes()).unwrap();
                 uc.mem_write(p + 8, &(counter as u64).to_le_bytes())
                     .unwrap();
@@ -18638,7 +18638,7 @@ mod tests {
                 .call_function(base + 0x1000, &[c, p], 100_000, 2_000)
                 .unwrap();
             let mut m = [0u8; 24];
-            eng.unicorn_mut().unwrap().mem_read(p, &mut m).unwrap();
+            eng.emu_mut().unwrap().mem_read(p, &mut m).unwrap();
             (r, m)
         };
         for (c, lock_word, counter, bits) in [
@@ -18766,7 +18766,7 @@ mod tests {
         let mut len = 0x2000usize;
         let mut code = vec![0u8; len];
         while eng
-            .unicorn_mut()
+            .emu_mut()
             .unwrap()
             .mem_read(base + site.stub_rva as u64, &mut code[..len])
             .is_err()
@@ -18841,7 +18841,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             let rsp_before = {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.reg_write(RegisterX86::RBX as i32, 0xCAFE_BABE_1234_5678)
                     .unwrap();
                 uc.reg_read(RegisterX86::RSP as i32).unwrap()
@@ -18849,7 +18849,7 @@ mod tests {
             let ret = eng
                 .call_function(base + 0x1000, &[rcx_in], 100_000, 2_000)
                 .unwrap();
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let rbx_after = uc.reg_read(RegisterX86::RBX as i32).unwrap();
             let rsp_after = uc.reg_read(RegisterX86::RSP as i32).unwrap();
             (ret, rbx_after, rsp_after.wrapping_sub(rsp_before))
@@ -18915,7 +18915,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(base + 0x3000, &0u64.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3010, &0x5555u64.to_le_bytes())
                     .unwrap();
@@ -18924,7 +18924,7 @@ mod tests {
                 .call_function(base + 0x1000, &[rcx_in], 100_000, 2_000)
                 .unwrap();
             let mut g1 = [0u8; 8];
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_read(base + 0x3000, &mut g1)
                 .unwrap();
@@ -18986,7 +18986,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(base + 0x3000, &10u32.to_le_bytes()).unwrap();
                 uc.mem_write(base + 0x3008, &100u64.to_le_bytes()).unwrap();
             }
@@ -18998,7 +18998,7 @@ mod tests {
                     2_000,
                 )
                 .unwrap();
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let mut m32 = [0u8; 4];
             let mut m64 = [0u8; 8];
             uc.mem_read(base + 0x3000, &mut m32).unwrap();
@@ -19196,7 +19196,7 @@ mod tests {
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
             {
-                let uc = eng.unicorn_mut().unwrap();
+                let uc = eng.emu_mut().unwrap();
                 uc.mem_write(base + 0x3000, &x0_bytes).unwrap();
                 uc.mem_write(base + 0x3010, &x1_bytes).unwrap();
                 uc.mem_write(base + 0x3020, &[0xAAu8; 48]).unwrap();
@@ -19204,7 +19204,7 @@ mod tests {
             let ret = eng
                 .call_function(base + 0x1000, &[42], 100_000, 2_000)
                 .unwrap();
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let mut o0 = [0u8; 16];
             let mut o1 = [0u8; 16];
             let mut o2 = [0u8; 16];
@@ -19376,7 +19376,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_write(slot_va, &patched_slot.to_le_bytes())
                 .unwrap();
@@ -19384,7 +19384,7 @@ mod tests {
                 .call_function(base + 0x1000, &[arg, sentinel_rdx], 100_000, 2_000)
                 .unwrap();
             let rdx_after = eng
-                .unicorn_mut()
+                .emu_mut()
                 .unwrap()
                 .reg_read(RegisterX86::RDX as i32)
                 .unwrap();
@@ -19794,7 +19794,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_write(slot_va, &patched_slot.to_le_bytes())
                 .unwrap();
@@ -19802,7 +19802,7 @@ mod tests {
                 .call_function(base + 0x1000, &[arg, sentinel_rdx], 100_000, 2_000)
                 .unwrap();
             let rdx_after = eng
-                .unicorn_mut()
+                .emu_mut()
                 .unwrap()
                 .reg_read(RegisterX86::RDX as i32)
                 .unwrap();
@@ -20945,7 +20945,7 @@ mod tests {
             let s = Sample::from_bytes(pe_bytes).unwrap();
             let mut eng = UnpackerEngine::new(s, "mem");
             eng.init_uc().unwrap();
-            eng.unicorn_mut()
+            eng.emu_mut()
                 .unwrap()
                 .mem_write(base + 0x2200, &slot_val.to_le_bytes())
                 .unwrap();
@@ -21104,7 +21104,7 @@ mod tests {
             let rax_out = eng
                 .call_function(base + 0x1000, &[0, edx_in], 50_000, 1_000)
                 .unwrap();
-            let rdx_out = eng.unicorn().unwrap().reg_read(RegisterX86::RDX).unwrap();
+            let rdx_out = eng.uc().unwrap().reg_read(RegisterX86::RDX).unwrap();
             (rax_out, rdx_out)
         };
         let rdx_seed = 0xDEAD_BEEF_CAFE_BABEu64;

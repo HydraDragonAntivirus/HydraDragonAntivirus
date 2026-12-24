@@ -282,8 +282,8 @@ pub fn sample_is_64(data: &[u8]) -> bool {
 }
 
 pub fn seed_registers(eng: &mut UnpackerEngine, is64: bool) {
-    use unicorn_engine::{RegisterX86 as R, unicorn_const::Prot};
-    let Some(uc) = eng.unicorn_mut() else { return };
+    use remu64_uc::{RegisterX86 as R, remu64_const::Prot};
+    let Some(uc) = eng.emu_mut() else { return };
     if uc
         .mem_map(SCRATCH, SCRATCH_SIZE, Prot::READ | Prot::WRITE)
         .is_err()
@@ -348,7 +348,7 @@ pub fn find_self_decrypting_body(data: &[u8]) -> Option<InfectorFinding> {
             .unwrap_or((wx & !0xfff, (wx & !0xfff) + 0x1000));
         let len = (rhi - rlo).min(MAX_BODY) as usize;
         let body = eng
-            .unicorn_mut()
+            .emu_mut()
             .and_then(|uc| uc.mem_read_as_vec(rlo, len).ok())
             .unwrap_or_default();
         return Some(InfectorFinding {

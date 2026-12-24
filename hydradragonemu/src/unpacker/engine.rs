@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
-use unicorn_engine::unicorn_const::{
+use remu64_uc::remu64_const::{
     Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
-use unicorn_engine::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
+use remu64_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -2179,7 +2179,7 @@ impl UnpackerEngine {
             ));
             uc.mem_write(GDT_ADDR, &gdt)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write GDT: {:?}", e)))?;
-            let gdtr = unicorn_engine::unicorn_const::uc_x86_mmr {
+            let gdtr = remu64_uc::remu64_const::uc_x86_mmr {
                 selector: 0,
                 base: GDT_ADDR,
                 limit: 31,
@@ -2187,7 +2187,7 @@ impl UnpackerEngine {
             };
             let gdtr_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    (&gdtr as *const unicorn_engine::unicorn_const::uc_x86_mmr).cast::<u8>(),
+                    (&gdtr as *const remu64_uc::remu64_const::uc_x86_mmr).cast::<u8>(),
                     std::mem::size_of_val(&gdtr),
                 )
             };
@@ -3215,13 +3215,13 @@ impl UnpackerEngine {
     }
 
     /// The Unicorn instance after `init_uc`, for callers that read emulated memory.
-    pub fn unicorn(&self) -> Option<&Unicorn<'static, ()>> {
+    pub fn uc(&self) -> Option<&Unicorn<'static, ()>> {
         self.uc.as_ref()
     }
 
     /// The Unicorn instance after `init_uc`, for callers that add their own hooks
     /// (the disinfector) or read emulated memory after `emu`.
-    pub fn unicorn_mut(&mut self) -> Option<&mut Unicorn<'static, ()>> {
+    pub fn emu_mut(&mut self) -> Option<&mut Unicorn<'static, ()>> {
         self.uc.as_mut()
     }
 
@@ -5401,7 +5401,7 @@ mod x64_unwind_tests {
         let inner_pe = make_tiny_x64_pe(&[0xC3], 0x1000);
         let alloc_addr = apicalls::ALLOC_BASE + 0x10000;
         {
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             uc.mem_map(alloc_addr, 0x4000, Prot::ALL).unwrap();
             uc.mem_write(alloc_addr, &inner_pe).unwrap();
             uc.mem_write(
@@ -5467,10 +5467,10 @@ mod x64_unwind_tests {
         let sample = Sample::from_bytes(&pe).unwrap();
         let mut eng = UnpackerEngine::new(sample, "mem");
         eng.init_uc().unwrap();
-        eng.emu().unwrap();
+        eng.uc().unwrap();
         assert_eq!(eng.end, EmuEnd::EntryReturned);
 
-        let uc = eng.unicorn_mut().unwrap();
+        let uc = eng.emu_mut().unwrap();
         let rax = uc.reg_read(RegisterX86::RAX as i32).unwrap();
         let drv_type = (rax >> 16) as u16;
         let reg_len = (rax & 0xFFFF) as u16;

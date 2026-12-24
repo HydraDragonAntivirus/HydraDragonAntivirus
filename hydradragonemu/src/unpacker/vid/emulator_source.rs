@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
-use unicorn_engine::Unicorn;
+use remu64_uc::Unicorn;
 
 use crate::unpacker::engine::{
     EmuEnd, PeArch, Sample, Section as EngineSection, StopHit, Stops, UnpackerEngine, entrypoint,
@@ -265,7 +265,7 @@ pub fn dump_from_engine(
 ) -> Result<VidDump, String> {
     let architecture = pe_arch_to_vid(engine.pe_arch())?;
     let uc = engine
-        .unicorn()
+        .emu()
         .ok_or_else(|| "UnpackerEngine is not initialized (call init_uc first)".to_owned())?;
 
     let module_snapshot = engine

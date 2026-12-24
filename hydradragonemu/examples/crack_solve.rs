@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use hydradragonemu::unicorn_engine::{RegisterX86, Unicorn};
+use hydradragonemu::remu64_uc::{RegisterX86, Unicorn};
 use hydradragonemu::unpacker::engine::{ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint};
 use hydradragonemu::unpacker::vm::DevirtConfig;
 
@@ -62,7 +62,7 @@ fn main() {
     let total = Arc::new(Mutex::new(0u64));
     let total2 = total.clone();
 
-    if let Some(uc) = eng.unicorn_mut() {
+    if let Some(uc) = eng.emu_mut() {
         // RETURN sentinel like vm_devirt uses for synthetic entries
         let rsp = uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0);
         let ret_slot = rsp.saturating_sub(if is_64 { 8 } else { 4 });
@@ -78,7 +78,7 @@ fn main() {
         let _ = uc.mem_map(
             scratch,
             0x1000,
-            hydradragonemu::unicorn_engine::unicorn_const::Prot::ALL,
+            hydradragonemu::remu64_uc::remu64_const::Prot::ALL,
         );
         let _ = uc.mem_write(scratch, MARKER);
         let _ = uc.mem_write(ret_slot + 0x100, MARKER);

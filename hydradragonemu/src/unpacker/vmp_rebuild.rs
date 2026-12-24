@@ -27,8 +27,8 @@ use iced_x86::{
     BlockEncoderOptions, Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register,
 };
 use serde::Serialize;
-use unicorn_engine::unicorn_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
-use unicorn_engine::{RegisterX86, Unicorn};
+use remu64_uc::remu64_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
+use remu64_uc::{RegisterX86, Unicorn};
 
 use crate::unpacker::engine::{OptionalHeader, Section, parse_pe_bytes};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};

@@ -22,8 +22,8 @@ use iced_x86::{
     IntelFormatter, Mnemonic, OpKind as IcedOpKind, Register,
 };
 use serde::Serialize;
-use unicorn_engine::RegisterX86;
-use unicorn_engine::unicorn_const::HookType as UcHookType;
+use remu64_uc::RegisterX86;
+use remu64_uc::remu64_const::HookType as UcHookType;
 
 use crate::unpacker::UnpackerEngine;
 use crate::unpacker::apicalls;
@@ -483,7 +483,7 @@ pub fn canon_reg(reg: Register) -> Option<(&'static str, bool)> {
     }
 }
 
-fn read_canon_reg_val<'a>(uc: &unicorn_engine::Unicorn<'a, ()>, reg: Register) -> Option<u64> {
+fn read_canon_reg_val<'a>(uc: &remu64_uc::Unicorn<'a, ()>, reg: Register) -> Option<u64> {
     let uc_reg = match canon_reg(reg)?.0 {
         "RAX" => RegisterX86::RAX,
         "RBX" => RegisterX86::RBX,
@@ -1484,7 +1484,7 @@ mod tests {
         // Call via call_function setup so RET returns to ENTRY_RETURN_ADDR cleanly?
         // Push ENTRY_RETURN_ADDR on stack cleanly before devirtualize_trace:
         {
-            let uc = eng.unicorn_mut().unwrap();
+            let uc = eng.emu_mut().unwrap();
             let rsp = uc.reg_read(RegisterX86::RSP as i32).unwrap() - 8;
             uc.mem_write(rsp, &ENTRY_RETURN_ADDR.to_le_bytes()).unwrap();
             uc.reg_write(RegisterX86::RSP as i32, rsp).unwrap();

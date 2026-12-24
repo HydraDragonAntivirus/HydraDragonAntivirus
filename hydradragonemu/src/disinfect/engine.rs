@@ -24,7 +24,7 @@ use super::rules::{
 use crate::unpacker::engine::{Sample, UnpackerEngine};
 use std::cell::RefCell;
 use std::rc::Rc;
-use unicorn_engine::{Prot, Unicorn};
+use remu64_uc::{Prot, Unicorn};
 
 const DEFAULT_MAX_BLOCKS: u64 = 5_000_000;
 /// Unchanged bytes allowed inside one restored run (keeps runs few and short).
@@ -389,7 +389,7 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
 
     let outcome: Result<(u64, Vec<(u64, Vec<u8>)>, u64), String> = (|| {
         let (func_va, call_args, scratches) = {
-            let uc = engine.unicorn_mut().ok_or("emulator not initialized")?;
+            let uc = engine.emu_mut().ok_or("emulator not initialized")?;
             let fva = eval_addr(uc, start, base, mask, func, None)
                 .ok_or("decryptor function address is not readable")?;
             if fva < base || fva >= image_end {
@@ -426,7 +426,7 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
             )
             .map_err(|e| format!("call_function failed: {e}"))?;
 
-        let uc = engine.unicorn_mut().ok_or("emulator not initialized")?;
+        let uc = engine.emu_mut().ok_or("emulator not initialized")?;
         let st = state.borrow();
         let resolved_oep = match oep {
             Some(expr) => eval_addr(uc, start, base, mask, expr, Some(ret))
@@ -581,7 +581,7 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
         done: false,
     }));
     let baseline = {
-        let uc = engine.unicorn_mut()?;
+        let uc = engine.emu_mut()?;
         // The loader maps the headers too; a virus may read them (MZ / PE walk).
         let _ = uc.mem_write(base, &raw[..headers]);
         let st = Rc::clone(&state);
@@ -595,7 +595,7 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
     let mapped_match = locate_in_mapped(&baseline, &state.borrow());
     if let Some((ci, addr)) = mapped_match {
         let seek_from = {
-            let uc = engine.unicorn_mut()?;
+            let uc = engine.emu_mut()?;
             let mut st = state.borrow_mut();
             let region = virus_region(&st, ci, addr);
             let mut hit = Hit {
@@ -647,7 +647,7 @@ pub(crate) fn emulate(raw: &[u8], rules: &[CompiledRule]) -> Option<Detected> {
 
     run_call_function(&mut engine, &state, &baseline);
 
-    let uc = engine.unicorn_mut()?;
+    let uc = engine.emu_mut()?;
     let st = state.borrow();
     let hit = st.hit.as_ref()?;
     let rule = &st.rules[hit.rule];
