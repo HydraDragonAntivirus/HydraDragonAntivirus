@@ -748,6 +748,8 @@
         <button class="ghost" data-tab="Sslbl">&#128274; SSL Blacklist (Abuse.ch) <span id="haSslCount"></span></button>
         <button class="ghost" data-tab="EdrTelemetry">EDR Telemetry <span id="haEdrCount"></span></button>
         <button class="ghost" data-tab="TopSigs">Top Signatures</button>
+        <button class="ghost" data-tab="FpFn">Potential FP / FN</button>
+        <button class="ghost" data-tab="NotScanned">Not scanned</button>
         <button class="ghost" data-tab="ApiKeys">&#128273; API Keys</button>
       </div>
     </div>
@@ -992,6 +994,48 @@
             <tbody id="tsMatchRows"></tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <div class="ha-tab" id="haTabFpFn" hidden>
+      <div class="hint" style="margin:-4px 0 10px">
+        <b>Potential FP / FN list generator:</b> candidate <b>false-positive rules</b> (rules an analyst marked clean) and candidate <b>false-negative files</b> (human malicious/suspicious while the engine said clean/unknown).
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <button class="ghost" id="fpfnRefresh" style="width:auto;padding:5px 12px;font-size:12px">Refresh</button>
+        <button class="ghost" id="fpfnCopyFp" style="width:auto;padding:5px 10px;font-size:12px">Copy potential FP list</button>
+        <button class="ghost" id="fpfnCopyFn" style="width:auto;padding:5px 10px;font-size:12px">Copy potential FN list</button>
+      </div>
+      <div id="fpfnMsg" class="hint" style="margin:0 0 8px"></div>
+      <h3 style="margin:8px 0;font-size:13.5px">Potential FP rules</h3>
+      <div class="table-wrap" style="max-height:320px;overflow:auto;margin-bottom:14px">
+        <table>
+          <thead><tr><th>Signature</th><th>Engine</th><th class="num">Clean overrides</th><th>Sample</th><th>Reason</th><th style="width:170px">Action</th></tr></thead>
+          <tbody id="fpfnFpRows"><tr><td colspan="6" class="hint">Click Refresh to generate.</td></tr></tbody>
+        </table>
+      </div>
+      <h3 style="margin:8px 0;font-size:13.5px">Potential FN files</h3>
+      <div class="table-wrap" style="max-height:320px;overflow:auto">
+        <table>
+          <thead><tr><th>File</th><th>SHA-256</th><th>Human verdict</th><th>Threat</th><th>Engine verdict</th><th>Reason</th></tr></thead>
+          <tbody id="fpfnFnRows"><tr><td colspan="6" class="hint">Click Refresh to generate.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="ha-tab" id="haTabNotScanned" hidden>
+      <div class="hint" style="margin:-4px 0 10px">
+        <b>Not scanned verdicts:</b> files waiting for a new scan. Their verdict reads <code>unknown</code>; the stale last verdict/threat is not shown.
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <button class="ghost" id="nsRefresh" style="width:auto;padding:5px 12px;font-size:12px">Refresh</button>
+        <span id="nsMsg" class="hint"></span>
+      </div>
+      <div class="table-wrap" style="max-height:480px;overflow:auto">
+        <table>
+          <thead><tr><th>File</th><th>SHA-256</th><th>Verdict</th><th>Not scanned since</th><th>Last seen</th><th class="num">Seen</th></tr></thead>
+          <tbody id="nsRows"><tr><td colspan="6" class="hint">Loading…</td></tr></tbody>
+        </table>
       </div>
     </div>
 
@@ -1333,6 +1377,7 @@
           <button class="ghost" data-va="Pe">PE &amp; sections</button>
           <button class="ghost" data-va="Imports">Imports / exports</button>
           <button class="ghost" data-va="Strings">Strings</button>
+          <button class="ghost" data-va="JsDeobf">JS deobfuscate</button>
           <button class="ghost" data-va="Hex">Hex editor</button>
           <button class="ghost" data-va="Disasm">Disassembly</button>
           <button class="ghost" data-va="Decomp">Decompiler</button>
@@ -1358,6 +1403,15 @@
           </div>
           <div class="hint" id="vaStrInfo" style="margin:4px 0"></div>
           <div class="tablewrap" style="max-height:560px"><table><thead><tr><th class="num">Offset</th><th>Enc</th><th>String</th></tr></thead><tbody id="vaStrRows"></tbody></table></div>
+        </div>
+        <div class="va-pane" id="vaPaneJsDeobf" hidden>
+          <div class="va-bar">
+            <button class="primary" id="vaJsRun" style="width:auto">Deobfuscate</button>
+            <button class="ghost" id="vaJsCopy" style="width:auto">Copy result</button>
+            <span class="hint" id="vaJsInfo" style="margin:0"></span>
+          </div>
+          <div class="hint" style="margin:4px 0">JavaScript deobfuscation: unpacks P.A.C.K.E.R., decodes string escapes, <code>atob</code> / <code>String.fromCharCode</code>, folds string concatenations and constant arrays.</div>
+          <textarea id="vaJsOut" readonly spellcheck="false" style="width:100%;min-height:520px;font-family:Consolas,monospace;font-size:12px;white-space:pre;overflow:auto" placeholder="Open a JavaScript file and click Deobfuscate…"></textarea>
         </div>
         <div class="va-pane" id="vaPaneDisasm" hidden>
           <div class="va-bar">
@@ -1604,7 +1658,6 @@
         <select id="haEdrBulkAction" style="font-size:12px;max-width:230px">
           <option value="">Bulk action…</option>
           <option value="clean">Whitelist selected (clean)</option>
-          <option value="malicious">Blacklist selected (malicious)</option>
           <option value="suspicious">Mark selected suspicious</option>
           <option value="dismiss">Remove selected pending reviews</option>
           <option value="false_positive">Report selected false positive</option>
@@ -1614,6 +1667,7 @@
           <option value="unknown">Report selected unknown</option>
         </select>
         <button class="primary" id="haEdrApplyBulk" type="button" style="padding:5px 10px;font-size:12px">Apply to selected</button>
+        <button class="ghost" id="haEdrPurgeBlacklists" type="button" style="padding:5px 9px;font-size:12px" title="EDR telemetry is not an engine verdict: remove remembered EDR blacklist verdicts">Purge EDR blacklists</button>
       </div>
 
       <!-- Behaviors Table Section -->
@@ -2986,11 +3040,13 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const data = await res.json();
       if (data.ok && data.found) {
         const ins = data.insight;
-        const tagCls = ins.verdict === "malicious" ? "t-malicious" : ins.verdict === "suspicious" ? "t-suspicious" : ins.verdict === "clean" ? "t-clean" : ins.verdict === "possible_clean" ? "t-possible_clean" : "t-unknown";
+        const notScanned = !!data.not_scanned;
+        const shownVerdict = notScanned ? "unknown" : ins.verdict;
+        const tagCls = shownVerdict === "malicious" ? "t-malicious" : shownVerdict === "suspicious" ? "t-suspicious" : shownVerdict === "clean" ? "t-clean" : shownVerdict === "possible_clean" ? "t-possible_clean" : "t-unknown";
         box.innerHTML = `
-          <div><b>Verdict:</b> <span class="tag ${tagCls}">${ins.verdict.toUpperCase()}</span> (${ins.score}/100)${ins.not_scanned_since ? ` <span class="tag t-unknown" title="No kept sample to rescan since ${ins.not_scanned_since}: the verdict is the last one; the next client that has the file sends it.">NOT SCANNED · last verdict</span>` : ""}</div>
-          ${ins.threat_name ? `<div><b>Threat:</b> <span style="color:var(--red); font-weight:600;">${ins.threat_name}</span></div>` : ""}
-          ${(ins.detections || []).length ? `<div><b>Signatures (${ins.detections.length}):</b>${sigChips(ins.detections)}</div>` : ""}
+          <div><b>Verdict:</b> <span class="tag ${tagCls}">${shownVerdict.toUpperCase()}</span> (${notScanned ? 0 : ins.score}/100)${notScanned ? ` <span class="tag t-unknown" title="No kept sample to rescan since ${ins.not_scanned_since}: verdict reads unknown until a new scan.">NOT SCANNED</span>` : ""}</div>
+          ${!notScanned && ins.threat_name ? `<div><b>Threat:</b> <span style="color:var(--red); font-weight:600;">${ins.threat_name}</span></div>` : ""}
+          ${!notScanned && (ins.detections || []).length ? `<div><b>Signatures (${ins.detections.length}):</b>${sigChips(ins.detections)}</div>` : ""}
           <div><b>Prevalence:</b> <span style="font-weight:600;">${data.prevalence}</span> (${ins.seen_count} sightings)</div>
           <div><b>First seen:</b> ${ins.first_seen}</div>
           <div><b>Last seen:</b> ${ins.last_seen}</div>
@@ -3328,11 +3384,97 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     window.akLoad();
   };
 
+  // ---------------- Potential FP/FN + Not scanned ----------------
+  const fpfnEsc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  let fpfnFpList = [], fpfnFnList = [];
+  const fpfnKind = (engine) => {
+    const e = String(engine || "").toLowerCase();
+    if (e.includes("yara")) return "yara";
+    if (e.includes("clam")) return "clamav";
+    return "hydrasig";
+  };
+  window.fpfnLoad = async () => {
+    $("fpfnMsg").textContent = "Generating candidate lists…";
+    try {
+      const r = await fetch("/api/fp/potential?limit=200");
+      const d = await r.json();
+      if (!d.ok) { $("fpfnMsg").textContent = d.error || "Failed"; return; }
+      fpfnFpList = d.potential_fp || [];
+      fpfnFnList = d.potential_fn || [];
+      $("fpfnMsg").textContent = `${fpfnFpList.length} potential FP rule(s), ${fpfnFnList.length} potential FN file(s)`;
+      $("fpfnFpRows").innerHTML = fpfnFpList.length ? fpfnFpList.map((x, i) => `
+        <tr>
+          <td style="word-break:break-all">${fpfnEsc(x.name)}</td>
+          <td>${fpfnEsc(x.engine)}</td>
+          <td class="num">${x.clean_overrides}</td>
+          <td title="${fpfnEsc(x.sample_sha256)}">${fpfnEsc(x.file_name || x.sample_sha256.slice(0, 16))}</td>
+          <td>${fpfnEsc(x.reason)}</td>
+          <td><button class="ghost" style="width:auto;padding:4px 9px;font-size:11.5px" onclick="fpfnTurnOff(${i})">Turn off rule</button></td>
+        </tr>`).join("") : `<tr><td colspan="6" class="hint">No candidate FP rules found.</td></tr>`;
+      $("fpfnFnRows").innerHTML = fpfnFnList.length ? fpfnFnList.map(x => `
+        <tr>
+          <td>${fpfnEsc(x.file_name || "—")}</td>
+          <td style="font-family:monospace;font-size:11px" title="${fpfnEsc(x.sha256)}">${fpfnEsc(x.sha256.slice(0, 16))}…</td>
+          <td>${fpfnEsc(x.human_verdict || "—")}</td>
+          <td>${fpfnEsc(x.threat_name || "—")}</td>
+          <td>${fpfnEsc(x.engine_verdict)}</td>
+          <td>${fpfnEsc(x.reason)}</td>
+        </tr>`).join("") : `<tr><td colspan="6" class="hint">No candidate FN files found.</td></tr>`;
+    } catch (e) { $("fpfnMsg").textContent = "Error: " + e.message; }
+  };
+  window.fpfnTurnOff = async (i) => {
+    const x = fpfnFpList[i];
+    if (!x) return;
+    const kind = fpfnKind(x.engine);
+    const res = await post("/api/fp/ignore", {
+      kind, name: x.name, sha256: x.sample_sha256 || "", file_name: x.file_name || "",
+      reason: "potential FP rule (dashboard generator)"
+    });
+    if (!res || !res.ok) { $("fpfnMsg").textContent = (res && (res.error || res.note)) || "Failed to turn off"; return; }
+    let queued = 0;
+    try { const rr = await post("/api/fp/rescan", { names: [x.name] }); queued = (rr && rr.queued) || 0; } catch (_) {}
+    $("fpfnMsg").textContent = `Rule ${x.name} turned off (${kind}); rescan queued: ${queued}`;
+    window.fpfnLoad();
+  };
+  $("fpfnRefresh").onclick = () => window.fpfnLoad();
+  $("fpfnCopyFp").onclick = () => {
+    const text = fpfnFpList.map(x => `${fpfnKind(x.engine)}\t${x.name}\t${x.clean_overrides}`).join("\n");
+    if (navigator.clipboard) navigator.clipboard.writeText(text);
+    $("fpfnMsg").textContent = "Potential FP list copied";
+  };
+  $("fpfnCopyFn").onclick = () => {
+    const text = fpfnFnList.map(x => `${x.sha256}\t${x.human_verdict || ""}\t${x.engine_verdict}\t${x.file_name || ""}`).join("\n");
+    if (navigator.clipboard) navigator.clipboard.writeText(text);
+    $("fpfnMsg").textContent = "Potential FN list copied";
+  };
+  window.nsLoad = async () => {
+    $("nsMsg").textContent = "Loading…";
+    try {
+      const r = await fetch("/api/not-scanned?limit=500");
+      const d = await r.json();
+      if (!d.ok) { $("nsMsg").textContent = d.error || "Failed"; return; }
+      const items = d.items || [];
+      $("nsMsg").textContent = `${items.length} file(s) not scanned`;
+      $("nsRows").innerHTML = items.length ? items.map(x => `
+        <tr>
+          <td>${fpfnEsc(x.file_name || "—")}</td>
+          <td style="font-family:monospace;font-size:11px" title="${fpfnEsc(x.sha256)}">${fpfnEsc(x.sha256)}</td>
+          <td><span class="tag t-unknown">UNKNOWN</span></td>
+          <td>${fpfnEsc(x.not_scanned_since || "—")}</td>
+          <td>${fpfnEsc(x.last_seen || "—")}</td>
+          <td class="num">${x.seen_count != null ? x.seen_count : "—"}</td>
+        </tr>`).join("") : `<tr><td colspan="6" class="hint">No files waiting for a scan.</td></tr>`;
+    } catch (e) { $("nsMsg").textContent = "Error: " + e.message; }
+  };
+  $("nsRefresh").onclick = () => window.nsLoad();
+
   // Tabs
   document.querySelectorAll("#haTabs button").forEach(b => b.onclick = () => {
     document.querySelectorAll("#haTabs button").forEach(x => x.classList.toggle("active", x === b));
-    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry", "TopSigs", "ApiKeys"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
+    ["Queue", "Folder", "Recent", "Urls", "Stats", "Rescan", "Alyzer", "Sources", "Private", "Blacklist", "Sslbl", "EdrTelemetry", "TopSigs", "FpFn", "NotScanned", "ApiKeys"].forEach(t => { const el = $("haTab" + t); if (el) el.hidden = t !== b.dataset.tab; });
     if (b.dataset.tab === "TopSigs" && window.tsLoad) window.tsLoad();
+    if (b.dataset.tab === "FpFn" && window.fpfnLoad) window.fpfnLoad();
+    if (b.dataset.tab === "NotScanned" && window.nsLoad) window.nsLoad();
     if (b.dataset.tab === "ApiKeys" && window.akLoad) window.akLoad();
   });
   const haShowTab = (t) => document.querySelector(`#haTabs button[data-tab="${t}"]`).click();
@@ -5622,11 +5764,12 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   // ---------------- open ----------------
   const showSub = (name) => {
     document.querySelectorAll("#vaTabs button").forEach(b => b.classList.toggle("active", b.dataset.va === name));
-    ["Overview", "Pe", "Imports", "Strings", "Hex", "Disasm", "Decomp", "Archive"].forEach(t => { $("vaPane" + t).hidden = t !== name; });
+    ["Overview", "Pe", "Imports", "Strings", "JsDeobf", "Hex", "Disasm", "Decomp", "Archive"].forEach(t => { $("vaPane" + t).hidden = t !== name; });
     if (name === "Disasm" && !disLoaded) disLoad("entry", false);
     if (name === "Decomp" && !decLoaded) decLoad();
     if (name === "Archive" && !arcLoaded) arcLoad();
     if (name === "Strings" && !strLoaded) loadStrings();
+    if (name === "JsDeobf" && !jsLoaded) jsDeobfLoad();
     if (name === "Hex") { hexRender(); $("vaHex").focus(); }
   };
   document.querySelectorAll("#vaTabs button").forEach(b => b.onclick = () => showSub(b.dataset.va));
@@ -5693,7 +5836,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   $("vaDocs").onchange = () => { const v = $("vaDocs").value; if (v) { $("vaSrc").value = v; $("vaOpen").click(); } $("vaDocs").value = ""; };
 
   function setDoc(d) {
-    doc = d; edits = new Map(); undoStack = []; cur = 0; anchor = null; nib = 0; pane = "hex"; chunks.clear(); strLoaded = false; disLoaded = false; disHist = []; decLoaded = false; arcLoaded = false;
+    doc = d; edits = new Map(); undoStack = []; cur = 0; anchor = null; nib = 0; pane = "hex"; chunks.clear(); strLoaded = false; jsLoaded = false; disLoaded = false; disHist = []; decLoaded = false; arcLoaded = false;
+    if ($("vaJsOut")) $("vaJsOut").value = "";
+    if ($("vaJsInfo")) $("vaJsInfo").textContent = "";
     $("vaHuman").disabled = !(d.report && d.report.hashes && d.report.hashes.sha256);
     $("vaDelete").disabled = !(d.report && d.report.hashes && d.report.hashes.sha256);
     $("vaDecRows").innerHTML = ""; $("vaArcRows").innerHTML = ""; $("vaArcHeur").innerHTML = "";
@@ -5930,7 +6075,24 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
   $("vaImpDlls").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-dll]"); if (tr) { impSel = +tr.dataset.dll; renderImports(); } });
 
   // ---------------- strings ----------------
-  let strLoaded = false, strTimer = 0, strData = [], strMeta = {};
+  let strLoaded = false, jsLoaded = false, strTimer = 0, strData = [], strMeta = {};
+  async function jsDeobfLoad() {
+    if (!doc) return;
+    jsLoaded = true;
+    $("vaJsInfo").textContent = "Deobfuscating…";
+    try {
+      const d = await api(`/api/alyzer/jsdeobf?token=${encodeURIComponent(doc.token)}`);
+      if (!d.ok) { $("vaJsInfo").textContent = d.error || "Failed"; $("vaJsOut").value = ""; return; }
+      $("vaJsOut").value = d.deobfuscated || "";
+      $("vaJsInfo").textContent = `${d.note || ""} (${(d.original_size || 0).toLocaleString()} → ${(d.output_size || 0).toLocaleString()} bytes)`;
+    } catch (e) {
+      $("vaJsInfo").textContent = e.message;
+    }
+  }
+  $("vaJsRun").onclick = () => jsDeobfLoad();
+  $("vaJsCopy").onclick = async () => {
+    try { await navigator.clipboard.writeText($("vaJsOut").value); $("vaJsInfo").textContent = "Copied"; } catch (_) {}
+  };
 
   // ---------------- decompiler (hydradragondecompiler) ----------------
   let decLoaded = false, decItems = [];
@@ -7712,6 +7874,12 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       edrSelectedRecords.clear();
       document.querySelectorAll(".edr-bulk-select").forEach(cb => { cb.checked = false; });
       edrUpdateSelectedCount();
+    };
+    const purgedBtn = $("haEdrPurgeBlacklists");
+    if (purgedBtn) purgedBtn.onclick = async () => {
+      const r = await post("/api/edr/purge-blacklists", {});
+      if (!r || !r.ok) { alert((r && r.error) || "Purge failed"); return; }
+      alert(`Removed ${r.removed} remembered EDR blacklist verdict(s).`);
     };
     $("haEdrApplyBulk").onclick = async () => {
       const action = $("haEdrBulkAction").value;

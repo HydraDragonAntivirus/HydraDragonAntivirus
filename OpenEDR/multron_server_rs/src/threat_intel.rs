@@ -1090,6 +1090,12 @@ impl ThreatIntelStore {
                 r.threat_name.clone(),
             );
         }
+        if let Some(sha) = parse_sha(sha256_hex) {
+            if self.is_not_scanned(&sha) {
+                // Waiting for a new scan: the stale last verdict is not shown.
+                return ("unknown".into(), "engine".into(), None);
+            }
+        }
         match self.engine_verdict(sha256_hex) {
             Some((v, t)) => (v, "engine".into(), t),
             None => ("unknown".into(), "unseen".into(), None),
@@ -1148,6 +1154,85 @@ impl ThreatIntelStore {
         }
         self.stored_state(sha)
             .is_some_and(|(_, not_scanned)| not_scanned)
+    }
+
+    /// Files waiting for a new scan (last verdict kept internally, presented as
+    /// unknown), newest first.
+    pub fn not_scanned_list(&self, limit: usize) -> Vec<ThreatInsight> {
+        self.flush_for_query();
+        let max_n = limit.clamp(1, 5000);
+        let mut out: Vec<ThreatInsight> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        {
+            let hot = self.hot.read().unwrap();
+            for item in hot.values() {
+                if item.not_scanned_since.is_some() {
+                    seen.insert(item.sha256.to_ascii_lowercase());
+                    out.push(item.clone());
+                }
+            }
+        }
+        let r = self.db.scan(|c| {
+            let mut st = c.prepare("SELECT sha, data FROM insights WHERE not_scanned = 1")?;
+            let mut rows = st.query([])?;
+            while let Some(row) = rows.next()? {
+                let Ok(sha_bytes) = row.get_ref(0)?.as_blob() else {
+                    continue;
+                };
+                let sha = hex::encode(sha_bytes);
+                if seen.contains(&sha) {
+                    continue;
+                }
+                let data: Vec<u8> = row.get(1)?;
+                if let Ok(item) = serde_json::from_slice::<ThreatInsight>(&data) {
+                    if item.not_scanned_since.is_some() {
+                        seen.insert(sha);
+                        out.push(item);
+                    }
+                }
+            }
+            Ok(())
+        });
+        log_err("not_scanned_list", r);
+        out.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        out.truncate(max_n);
+        out
+    }
+
+    /// EDR telemetry bulk labels are not engine verdicts: removes completed EDR-origin
+    /// human reviews (malicious/suspicious blacklists) and resets the engine verdict they
+    /// left behind to unknown. Idempotent; returns how many reviews were removed.
+    pub fn purge_edr_origin_verdicts(&self) -> usize {
+        let mut removed = 0usize;
+        let candidates = self.reviews.recent_completed(usize::MAX);
+        for rv in candidates {
+            if !is_edr_origin_review(&rv) {
+                continue;
+            }
+            if !matches!(rv.verdict.as_deref(), Some("malicious") | Some("suspicious")) {
+                continue;
+            }
+            let sha = rv.sha256.to_ascii_lowercase();
+            if self.reviews.remove(&sha) {
+                removed += 1;
+            }
+            self.similarity.remove_analyst_sig(&sha);
+            let edr_named = self.get(&sha).is_some_and(|i| {
+                i.threat_name.as_deref().map_or(true, |t| {
+                    let l = t.to_ascii_lowercase();
+                    l.contains("edr")
+                        || l.contains("openedr")
+                        || l.starts_with("malware.generic")
+                })
+            });
+            if edr_named {
+                self.set_engine_verdict_from(&sha, "unknown", None, 0.0, "edr_cleanup");
+            }
+        }
+        if removed > 0 {
+            self.invalidate_stats_caches();
+        }
+        removed
     }
 
     pub fn needs_new_scan(&self, sha: &Sha) -> bool {
@@ -2148,6 +2233,14 @@ fn insight_row(sha: Sha, item: &ThreatInsight) -> Option<crate::insight_db::Insi
             })
             .collect(),
     })
+}
+
+/// A human review that came from EDR telemetry / the EDR dashboard bulk action.
+fn is_edr_origin_review(rv: &crate::human_review::HumanReview) -> bool {
+    let s = rv.source.to_ascii_lowercase();
+    s.starts_with("openedr")
+        || rv.note.to_ascii_lowercase().contains("edr telemetry")
+        || rv.internal_note.to_ascii_lowercase().contains("edr bulk action")
 }
 
 /// Logs a failed SQLite call; `None` then.

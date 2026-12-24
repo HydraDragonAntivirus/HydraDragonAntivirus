@@ -1027,29 +1027,37 @@ async fn handle_hash_insights(
 
             if let Some(insight) = server.threat_intel.get(&sha_clean) {
                 let private = crate::private_samples::is_private(&sha_clean);
+                let not_scanned = human_verdict.is_none() && insight.not_scanned_since.is_some();
+                let engine_verdict = if not_scanned { "unknown" } else { insight.verdict.as_str() };
+                let final_verdict = human_verdict.clone().unwrap_or_else(|| engine_verdict.to_string());
+                let threat_name = if not_scanned {
+                    None
+                } else if human_verdict.is_some() {
+                    human_threat.clone()
+                } else {
+                    insight.threat_name.as_ref().map(|t| t.to_string())
+                };
                 let response = serde_json::json!({
                     "status": "success",
                     "sha256": insight.sha256,
                     // Final verdict: the human one when an analyst has answered.
-                    "verdict": human_verdict.clone().unwrap_or_else(|| insight.verdict.to_string()),
+                    "verdict": final_verdict,
                     "verdict_source": if human_verdict.is_some() { "human" } else { "engine" },
+                    "scan_status": if not_scanned { "not_scanned" } else { "scanned" },
                     "history": crate::verdict_history::public_json(&crate::verdict_history::get(&sha_hist)),
-                    "engine_verdict": insight.verdict,
+                    "engine_verdict": engine_verdict,
                     "human_analysis": human,
                     "virustotal": vt,
-                    "classification": classification_json(
-                        human_verdict.as_deref().unwrap_or(&insight.verdict),
-                        if human_verdict.is_some() { human_threat.as_deref() } else { insight.threat_name.as_deref() },
-                    ),
+                    "classification": classification_json(&final_verdict, threat_name.as_deref()),
                     // A human verdict replaces the engine name too: a clean review must not keep the engine detection name.
-                    "threat_name": if human_verdict.is_some() { human_threat } else { insight.threat_name.as_ref().map(|t| t.to_string()) },
+                    "threat_name": threat_name,
                     "first_seen": insight.first_seen,
                     "last_seen": insight.last_seen,
                     "seen_count": insight.seen_count,
                     "prevalence": insight.prevalence(),
                     "file_names": if private { Vec::new() } else { insight.file_names.clone() },
                     "file_size": insight.file_size,
-                    "score": insight.score,
+                    "score": if not_scanned { 0.0 } else { insight.score },
                     "private": private,
                     "threat_intelligence": {
                         "engine": ENGINE_NAME,
@@ -4352,31 +4360,8 @@ async fn handle_edr_report(
             machine_id: machine_id_bg.clone(),
         });
 
-        crate::url_intel::record_from_telemetry(
-            &[&original_path],
-            "malicious",
-            Some(&detection),
-            &format!("EDR threat detection from {source}: {detection}"),
-            95,
-            &source,
-            &machine_id,
-            None,
-            None,
-            pid,
-            Some(&sha_bg),
-            Some(&file_name),
-            &payload_details,
-        );
-
-        // Record sighting / threat insight
-        threat_intel.record(
-            &sha_bg,
-            "malicious",
-            Some(&detection),
-            Some(&file_name),
-            None,
-            1.0,
-        );
+        // EDR telemetry is not an engine verdict: it must not create a blacklist or
+        // overwrite the engine verdict. The sample still goes to the human queue.
 
         // Enqueue in human analyst queue
         let _ = threat_intel.reviews.enqueue(
@@ -5061,27 +5046,10 @@ async fn handle_edr_upload(
                 "no-store",
             );
         }
-        server.engine.record_kept_file(
-            &sha_upper,
-            &dest_path,
-            "malicious",
-            raw_bytes.len() as u64,
-        );
     }
 
-    let detection = q
-        .detection
-        .as_deref()
-        .unwrap_or("Malware.OpenEDR.LocalDetection");
+    // EDR upload is a sample submission, not an engine verdict: no blacklist entry.
     let source = q.source.as_deref().unwrap_or("openedr_upload");
-    server.threat_intel.record(
-        &sha,
-        "malicious",
-        Some(detection),
-        Some(safe_name),
-        Some(raw_bytes.len() as u64),
-        1.0,
-    );
     let _ = server
         .threat_intel
         .reviews
@@ -5144,11 +5112,8 @@ async fn handle_file_report(
                 .any(|x| constant_time_eq(x.as_bytes(), k.as_bytes()))
         })
     });
-    // Text files (scripts, configs, logs, UTF-8 documents): their "strings" are the
-    // content itself, which may hold personal or sensitive data (passwords, tokens,
-    // e-mail addresses, paths). Only researcher API key holders get them; everyone
-    // else does not even get the counts.
-    // Strings of binary files are public.
+    // Strings are hidden for every sample (text and binary alike): they may hold
+    // personal or sensitive data (passwords, tokens, e-mail addresses, paths).
     // A private sample (dashboard): verdict only, for everyone, keys included.
     let private = crate::private_samples::is_private(&sha);
     let strings_hidden = if private {
@@ -5157,7 +5122,8 @@ async fn handle_file_report(
         }
         true
     } else {
-        !has_key && hide_text_strings(report.as_mut())
+        hide_strings(report.as_mut());
+        true
     };
     if insight.is_none() && review.is_none() && report.is_none() {
         return json_response(
@@ -5171,19 +5137,33 @@ async fn handle_file_report(
         .filter(|r| r.is_completed())
         .and_then(|r| r.verdict.clone());
     let sha_hist = sha.to_ascii_lowercase();
-    let engine_verdict = insight
-        .as_ref()
-        .map(|i| i.verdict.clone())
-        .unwrap_or_else(|| "unknown".into());
+    // Not scanned: the stored last verdict/threat name is stale, show unknown.
+    let not_scanned = human_verdict.is_none()
+        && insight
+            .as_ref()
+            .is_some_and(|i| i.not_scanned_since.is_some());
+    let engine_verdict = if not_scanned {
+        "unknown".to_string()
+    } else {
+        insight
+            .as_ref()
+            .map(|i| i.verdict.clone())
+            .unwrap_or_else(|| "unknown".into())
+            .to_string()
+    };
     let verdict = human_verdict
         .clone()
-        .unwrap_or_else(|| engine_verdict.to_string());
+        .unwrap_or_else(|| engine_verdict.clone());
     // A human verdict replaces the engine name too (clean review -> no threat name).
-    let threat_name = match review.as_ref().filter(|r| r.is_completed()) {
-        Some(r) => r.threat_name.clone(),
-        None => insight
-            .as_ref()
-            .and_then(|i| i.threat_name.as_ref().map(|t| t.to_string())),
+    let threat_name = if not_scanned {
+        None
+    } else {
+        match review.as_ref().filter(|r| r.is_completed()) {
+            Some(r) => r.threat_name.clone(),
+            None => insight
+                .as_ref()
+                .and_then(|i| i.threat_name.as_ref().map(|t| t.to_string())),
+        }
     };
     let mut resp = json_response(
         StatusCode::OK,
@@ -5194,8 +5174,8 @@ async fn handle_file_report(
             "verdict_source": if human_verdict.is_some() { "human" } else { "engine" },
                     "history": crate::verdict_history::public_json(&crate::verdict_history::get(&sha_hist)),
             "engine_verdict": engine_verdict,
-            // "not_scanned": the file waits for a new scan; `verdict` is the last one.
-            "scan_status": if human_verdict.is_none() && insight.as_ref().is_some_and(|i| i.not_scanned_since.is_some()) { "not_scanned" } else { "scanned" },
+            // "not_scanned": the file waits for a new scan; the verdict reads unknown.
+            "scan_status": if not_scanned { "not_scanned" } else { "scanned" },
             "not_scanned_since": insight.as_ref().and_then(|i| i.not_scanned_since.clone()),
             "classification": classification_json(&verdict, threat_name.as_deref()),
             "threat_name": threat_name,
@@ -5206,7 +5186,7 @@ async fn handle_file_report(
                 "prevalence": i.prevalence(),
                 "file_names": if private { Vec::new() } else { i.file_names.clone() },
                 "file_size": i.file_size,
-                "score": i.score,
+                "score": if not_scanned { 0.0 } else { i.score },
             })),
             "human_analysis": review.as_ref().map(|r| r.to_public_json()),
             "report": report,
@@ -5232,20 +5212,12 @@ async fn handle_file_report(
     resp
 }
 
-/// Removes the extracted strings of a text (non-binary) file from a public report.
-/// True when the report was a text file.
-fn hide_text_strings(report: Option<&mut serde_json::Value>) -> bool {
-    let Some(r) = report else { return false };
-    let is_text = r
-        .get("mime")
-        .and_then(|m| m.as_str())
-        .is_some_and(|m| m.starts_with("text/"));
-    if is_text {
-        if let Some(o) = r.as_object_mut() {
-            o.remove("strings");
-        }
+/// Removes the extracted strings from a public report (all samples, all types).
+fn hide_strings(report: Option<&mut serde_json::Value>) {
+    let Some(r) = report else { return };
+    if let Some(o) = r.as_object_mut() {
+        o.remove("strings");
     }
-    is_text
 }
 
 /// MalwareBazaar-style daily list: hashes first seen on a UTC day with a malicious or

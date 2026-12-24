@@ -1364,6 +1364,76 @@ fn find(data: &[u8], pat: &[u8], from: usize, back: bool) -> Option<usize> {
 }
 
 #[derive(Deserialize)]
+pub struct JsDeobfQuery {
+    token: String,
+}
+
+/// JavaScript deobfuscation of the open file: unpacks P.A.C.K.E.R., decodes string
+/// escapes, `atob` / `fromCharCode`, folds concatenations and constant arrays using
+/// the same engine helper the scanner uses for deobfuscated-JS scanning.
+pub async fn handle_js_deobf(headers: HeaderMap, Query(q): Query<JsDeobfQuery>) -> Response {
+    let (_, data) = match doc_owned(&headers, &q.token) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let out = tokio::task::spawn_blocking(move || {
+        // Only script-sized UTF-8 text makes sense here (engine limit: 1 MiB).
+        let slice = &data[..data.len().min(4 * 1024 * 1024)];
+        let source = match std::str::from_utf8(slice) {
+            Ok(s) => s,
+            Err(_) => {
+                return serde_json::json!({
+                    "ok": false,
+                    "error": "file is not UTF-8 JavaScript text"
+                })
+            }
+        };
+        let original_len = source.len();
+        match openedr_static::ml::js_features::get_deobfuscated_info(source) {
+            Some(info) => {
+                let changed = info.modifications > 0 || info.unpacked;
+                serde_json::json!({
+                    "ok": true,
+                    "changed": changed,
+                    "unpacked": info.unpacked,
+                    "modifications": info.modifications,
+                    "original_size": original_len,
+                    "output_size": info.code.len(),
+                    "deobfuscated": info.code,
+                    "note": if changed {
+                        format!("{} modification(s){}", info.modifications, if info.unpacked { ", packer unpacked" } else { "" })
+                    } else {
+                        "No obfuscation found; showing the original code.".to_string()
+                    },
+                })
+            }
+            None => {
+                let too_big = original_len > (1 << 20);
+                serde_json::json!({
+                    "ok": true,
+                    "changed": false,
+                    "unpacked": false,
+                    "modifications": 0,
+                    "original_size": original_len,
+                    "output_size": original_len,
+                    "deobfuscated": source,
+                    "note": if too_big {
+                        "File too large for deobfuscation (limit 1 MiB); showing the original code."
+                    } else {
+                        "No obfuscation found; showing the original code."
+                    },
+                })
+            }
+        }
+    })
+    .await;
+    match out {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct StringsQuery {
     token: String,
     #[serde(default)]

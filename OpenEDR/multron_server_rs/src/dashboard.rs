@@ -382,6 +382,7 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/alyzer/bytes", get(crate::alyzer::handle_bytes))
         .route("/api/alyzer/search", get(crate::alyzer::handle_search))
         .route("/api/alyzer/strings", get(crate::alyzer::handle_strings))
+        .route("/api/alyzer/jsdeobf", get(crate::alyzer::handle_js_deobf))
         .route("/api/alyzer/disasm", get(crate::alyzer::handle_disasm))
         .route("/api/alyzer/archive", get(crate::alyzer::handle_archive))
         .route(
@@ -638,6 +639,12 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/fp/rescan", post(handle_fp_rescan))
         .route("/api/fp/unignore", post(handle_fp_unignore))
         .route("/api/fp/top-signatures", get(handle_fp_top_signatures))
+        .route("/api/fp/potential", get(handle_fp_potential))
+        .route("/api/not-scanned", get(handle_not_scanned))
+        .route(
+            "/api/edr/purge-blacklists",
+            post(handle_edr_purge_blacklists),
+        )
         .route(
             "/api/fp/signature-matches",
             get(handle_fp_signature_matches),
@@ -3191,10 +3198,24 @@ async fn handle_dashboard_insights_hash(
         let is_bl = app.engine.is_blacklisted(&clean);
         let is_wl = app.engine.is_whitelisted(&clean);
         let bl_removed = crate::blacklist_removals::get(&clean);
-        if let Some(insight) = app.threat_intel.get(&clean) {
+        if let Some(mut insight) = app.threat_intel.get(&clean) {
+            let human_done = app
+                .threat_intel
+                .reviews
+                .get(&clean)
+                .is_some_and(|r| r.is_completed());
+            let not_scanned = insight.not_scanned_since.is_some() && !human_done;
+            if not_scanned {
+                // Waiting for a new scan: never show the stale last verdict/threat.
+                insight.verdict = "unknown".into();
+                insight.threat_name = None;
+                insight.detections.clear();
+                insight.score = 0.0;
+            }
             serde_json::json!({
                 "ok": true,
                 "found": true,
+                "not_scanned": not_scanned,
                 "prevalence": insight.prevalence(),
                 "insight": insight,
                 "private": crate::private_samples::get(&clean),
@@ -3778,15 +3799,24 @@ fn review_row(
     v["file_name"] = serde_json::json!(review_name(rv, ins.as_ref()));
     v["ext"] = serde_json::json!(ext);
     if let Some(ins) = ins {
+        // Not scanned and no human verdict: the stored verdict is stale, show unknown.
+        let not_scanned = ins.not_scanned_since.is_some() && !rv.is_completed();
         v["seen_count"] = serde_json::json!(ins.seen_count);
         v["file_names"] = serde_json::json!(ins.file_names);
         v["file_size"] = serde_json::json!(ins.file_size);
         v["folders"] = serde_json::json!(ins.folders);
         v["full_folders"] = serde_json::json!(ins.full_folders);
         v["sightings"] = serde_json::json!(ins.sightings);
-        v["current_verdict"] = serde_json::json!(ins.verdict);
-        v["current_threat"] = serde_json::json!(ins.threat_name);
-        v["detections"] = serde_json::json!(ins.detections);
+        v["not_scanned"] = serde_json::json!(not_scanned);
+        if not_scanned {
+            v["current_verdict"] = serde_json::json!("unknown");
+            v["current_threat"] = serde_json::Value::Null;
+            v["detections"] = serde_json::json!(Vec::<serde_json::Value>::new());
+        } else {
+            v["current_verdict"] = serde_json::json!(ins.verdict);
+            v["current_threat"] = serde_json::json!(ins.threat_name);
+            v["detections"] = serde_json::json!(ins.detections);
+        }
         if let Some(sg) = &ins.signer {
             v["signer"] = serde_json::json!(sg);
         }
@@ -3824,12 +3854,16 @@ fn json_text(v: &serde_json::Value, out: &mut String) {
 /// telemetry record `review_row` was given (looking it up again here was one SQLite
 /// read per row: most of the time of a whole-queue load).
 fn add_engine_detail(app: &AppState, v: &mut serde_json::Value, sha256: &str) {
+    let not_scanned = v
+        .get("not_scanned")
+        .and_then(|n| n.as_bool())
+        .unwrap_or(false);
     if let Some(sha) = crate::cache::parse_sha(sha256) {
         if let Some(c) = app.scan_server.cache.get(&sha) {
             if let Some(d) = c.detail.filter(|d| !d.is_empty()) {
                 v["engine_detail"] = serde_json::json!(d);
             }
-            if v.get("current_threat").map_or(true, |t| t.is_null()) {
+            if !not_scanned && v.get("current_threat").map_or(true, |t| t.is_null()) {
                 if let Some(t) = c.threat {
                     v["current_threat"] = serde_json::json!(t);
                 }
@@ -5698,6 +5732,285 @@ async fn handle_fp_signature_matches(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct PotentialQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Potential FP/FN list generator: signatures with a human clean verdict (candidate FP
+/// rules) and files a human marked malicious/suspicious that the engine called
+/// clean/unknown (candidate FN files).
+async fn handle_fp_potential(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<PotentialQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let ti = Arc::clone(&app.threat_intel);
+    let out = tokio::task::spawn_blocking(move || {
+        use std::collections::HashMap;
+        #[derive(Default)]
+        struct Rule {
+            engine: String,
+            name: String,
+            clean_overrides: usize,
+            files: usize,
+            sample_sha256: String,
+            file_name: String,
+            reason: String,
+        }
+        let mut fp_map: HashMap<(String, String), Rule> = HashMap::new();
+        let mut add_rule = |engine: &str, name: &str, sha: &str, fname: &str, reason: &str| {
+            let nm = name.trim();
+            if nm.is_empty() {
+                return;
+            }
+            let eng = if engine.trim().is_empty() { "engine" } else { engine.trim() };
+            let key = (eng.to_string(), nm.to_string());
+            let e = fp_map.entry(key).or_insert_with(|| Rule {
+                engine: eng.to_string(),
+                name: nm.to_string(),
+                ..Default::default()
+            });
+            e.clean_overrides += 1;
+            e.files += 1;
+            if e.sample_sha256.is_empty() {
+                e.sample_sha256 = sha.to_string();
+                e.file_name = fname.to_string();
+                e.reason = reason.to_string();
+            }
+        };
+
+        // Candidate FP rules: signatures of files an analyst marked clean.
+        let clean_reviews = ti
+            .reviews
+            .recent_completed_filtered(Some("clean"), None, 5000);
+        for rv in &clean_reviews {
+            let sha = rv.sha256.to_ascii_lowercase();
+            let Some(ins) = ti.get(&sha) else { continue };
+            let fname = rv
+                .file_name
+                .clone()
+                .or_else(|| ins.file_names.first().map(|n| n.to_string()))
+                .unwrap_or_default();
+            let reason = if rv.source == crate::human_review::FP_SOURCE {
+                "false positive report (human clean)"
+            } else {
+                "human clean overrides engine detection"
+            };
+            if ins.detections.is_empty() {
+                if let Some(t) = ins.threat_name.as_deref() {
+                    add_rule("engine", t, &sha, &fname, reason);
+                }
+            } else {
+                for d in &ins.detections {
+                    add_rule(&d.layer, &d.name, &sha, &fname, reason);
+                }
+            }
+        }
+        // Pending false-positive reports also name candidate FP rules.
+        let pending_fp = ti.reviews.pending_filtered(|rv| {
+            rv.source == crate::human_review::FP_SOURCE && rv.status == crate::human_review::ReviewStatus::Pending
+        });
+        for rv in pending_fp.iter().take(1000) {
+            let sha = rv.sha256.to_ascii_lowercase();
+            let Some(ins) = ti.get(&sha) else { continue };
+            let fname = rv
+                .file_name
+                .clone()
+                .or_else(|| ins.file_names.first().map(|n| n.to_string()))
+                .unwrap_or_default();
+            if ins.detections.is_empty() {
+                if let Some(t) = ins.threat_name.as_deref() {
+                    add_rule("engine", t, &sha, &fname, "false positive report (pending)");
+                }
+            } else {
+                for d in &ins.detections {
+                    add_rule(&d.layer, &d.name, &sha, &fname, "false positive report (pending)");
+                }
+            }
+        }
+        let mut potential_fp: Vec<serde_json::Value> = fp_map
+            .into_values()
+            .map(|r| {
+                serde_json::json!({
+                    "engine": r.engine,
+                    "name": r.name,
+                    "clean_overrides": r.clean_overrides,
+                    "files": r.files,
+                    "sample_sha256": r.sample_sha256,
+                    "file_name": r.file_name,
+                    "reason": r.reason,
+                    "suggested_action": "turn off as false-positive rule",
+                })
+            })
+            .collect();
+        potential_fp.sort_by(|a, b| {
+            b["clean_overrides"]
+                .as_u64()
+                .cmp(&a["clean_overrides"].as_u64())
+                .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+        });
+        potential_fp.truncate(limit);
+
+        // Candidate FN files: human malicious/suspicious but the engine said clean/unknown.
+        let mut seen_fn: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut potential_fn: Vec<serde_json::Value> = Vec::new();
+        for verdict in ["malicious", "suspicious"] {
+            for rv in ti
+                .reviews
+                .recent_completed_filtered(Some(verdict), None, 2000)
+            {
+                let sha = rv.sha256.to_ascii_lowercase();
+                if !seen_fn.insert(sha.clone()) {
+                    continue;
+                }
+                let ins = ti.get(&sha);
+                let engine_verdict = ins
+                    .as_ref()
+                    .map(|i| i.verdict.to_string())
+                    .unwrap_or_else(|| "unknown".into());
+                if matches!(engine_verdict.as_str(), "malicious" | "suspicious") {
+                    continue;
+                }
+                let fname = rv
+                    .file_name
+                    .clone()
+                    .or_else(|| ins.as_ref().and_then(|i| i.file_names.first().map(|n| n.to_string())))
+                    .unwrap_or_default();
+                potential_fn.push(serde_json::json!({
+                    "sha256": sha,
+                    "file_name": fname,
+                    "human_verdict": rv.verdict,
+                    "threat_name": rv.threat_name,
+                    "engine_verdict": engine_verdict,
+                    "source": rv.source,
+                    "reason": "human verdict overrides clean/unknown engine verdict",
+                    "sample_url": format!("/api/v1/report/{}", rv.sha256.to_ascii_lowercase()),
+                }));
+                if potential_fn.len() >= limit {
+                    break;
+                }
+            }
+        }
+        let pending_fn = ti.reviews.pending_filtered(|rv| {
+            rv.source == crate::human_review::FN_SOURCE && rv.status == crate::human_review::ReviewStatus::Pending
+        });
+        for rv in pending_fn.iter().take(1000) {
+            if potential_fn.len() >= limit {
+                break;
+            }
+            let sha = rv.sha256.to_ascii_lowercase();
+            if !seen_fn.insert(sha.clone()) {
+                continue;
+            }
+            let ins = ti.get(&sha);
+            let engine_verdict = ins
+                .as_ref()
+                .map(|i| i.verdict.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            if matches!(engine_verdict.as_str(), "malicious" | "suspicious") {
+                continue;
+            }
+            let fname = rv
+                .file_name
+                .clone()
+                .or_else(|| ins.as_ref().and_then(|i| i.file_names.first().map(|n| n.to_string())))
+                .unwrap_or_default();
+            potential_fn.push(serde_json::json!({
+                "sha256": sha,
+                "file_name": fname,
+                "human_verdict": serde_json::Value::Null,
+                "threat_name": serde_json::Value::Null,
+                "engine_verdict": engine_verdict,
+                "source": rv.source,
+                "reason": "false negative report (engine clean/unknown)",
+                "sample_url": format!("/api/v1/report/{}", rv.sha256.to_ascii_lowercase()),
+            }));
+        }
+        serde_json::json!({
+            "ok": true,
+            "potential_fp": potential_fp,
+            "potential_fn": potential_fn,
+        })
+    })
+    .await;
+    match out {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NotScannedQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// Files waiting for a new scan; the verdict reads unknown (stale last verdict hidden).
+async fn handle_not_scanned(
+    State(app): State<Arc<AppState>>,
+    Query(q): Query<NotScannedQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(200).clamp(1, 5000);
+    let ti = Arc::clone(&app.threat_intel);
+    let out = tokio::task::spawn_blocking(move || {
+        ti.not_scanned_list(limit)
+            .into_iter()
+            .map(|i| {
+                serde_json::json!({
+                    "sha256": i.sha256,
+                    "file_name": i.file_names.first().cloned().unwrap_or_default(),
+                    "verdict": "unknown",
+                    "engine_verdict": "unknown",
+                    "scan_status": "not_scanned",
+                    "not_scanned_since": i.not_scanned_since,
+                    "last_seen": i.last_seen,
+                    "seen_count": i.seen_count,
+                    "file_size": i.file_size,
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await;
+    match out {
+        Ok(items) => Json(serde_json::json!({"ok": true, "items": items})).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// Cancels EDR-telemetry-derived blacklists/engine verdicts from stored data.
+async fn handle_edr_purge_blacklists(State(app): State<Arc<AppState>>) -> Response {
+    let ti = Arc::clone(&app.threat_intel);
+    match tokio::task::spawn_blocking(move || ti.purge_edr_origin_verdicts()).await {
+        Ok(removed) => {
+            info_event(
+                &app,
+                format!("EDR blacklist purge: {removed} remembered verdict(s) removed"),
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "removed": removed,
+                "note": "EDR telemetry verdicts are not engine blacklists; past ones removed."
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "error": e.to_string()})),
         )
             .into_response(),
     }

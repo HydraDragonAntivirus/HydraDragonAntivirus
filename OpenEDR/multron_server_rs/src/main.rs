@@ -451,6 +451,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[startup-io] engine ready; starting ordered background DB warm-ups...");
                 bg_srv.cache.load_from_disk_now();
                 bg_ti.reviews.load_all_from_db();
+                // EDR telemetry labels are not engine verdicts: forget remembered ones.
+                let purged = bg_ti.purge_edr_origin_verdicts();
+                if purged > 0 {
+                    eprintln!("[startup] purged {purged} EDR-origin blacklist verdict(s)");
+                }
                 bg_ti.invalidate_stats_caches();
                 bg_ti.run_telemetry_warmup();
                 crate::scan_server::warm_public_stats(&bg_srv);

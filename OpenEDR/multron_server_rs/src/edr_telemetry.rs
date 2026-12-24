@@ -1838,27 +1838,8 @@ pub fn ingest_behavior(
     // Save into dedicated EDR store
     store.add_behavior(payload.clone(), verdict.to_string(), threat_name.clone());
 
-    let mut score_u32 = (payload.risk_score.clamp(0.0, 1.0) * 100.0).round() as u32;
-    if is_malicious {
-        score_u32 = score_u32.max(90);
-    } else if is_suspicious {
-        score_u32 = score_u32.max(60);
-    }
-    crate::url_intel::record_from_telemetry(
-        &[&payload.command_line],
-        verdict,
-        threat_name.as_deref(),
-        &detail_str,
-        score_u32,
-        &payload.source,
-        &payload.machine_id,
-        Some(&payload.process_name),
-        Some(&payload.exe_path),
-        (payload.pid > 0).then_some(payload.pid),
-        Some(&payload.sha256),
-        None,
-        &payload.details,
-    );
+    // EDR behavior telemetry is not a blacklist source: it creates no URL or engine
+    // verdict, only the telemetry record and the event below.
 
     // Also push to Live Feed EventLog
     events.add(Event {
