@@ -403,6 +403,7 @@ fn main() {
     let mut patch_vm_sections_only = false;
     let mut oep_rva: Option<u32> = None;
     let mut asm_dir: Option<String> = None;
+    let mut raw_bench = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -436,6 +437,9 @@ fn main() {
             }
             "--diagnose-bailouts" => {
                 diagnose_bailouts = true;
+            }
+            "--raw-bench" => {
+                raw_bench = true;
             }
             "--concolic" => {
                 concolic = true;
@@ -563,6 +567,42 @@ fn main() {
             eprintln!("detect_vm_sections failed: {e}");
             process::exit(1);
         }
+    }
+
+    // Raw (non-trace) emulation throughput measurement: no symbolic lifting.
+    if raw_bench {
+        let sample = match Sample::from_bytes(&bytes) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Sample::from_bytes failed: {e}");
+                process::exit(1);
+            }
+        };
+        let start = match rva_override {
+            Some(rva) => sample.base_addr + rva,
+            None => entrypoint(&sample.opt_header),
+        };
+        let mut eng = UnpackerEngine::new(sample, path).with_trace_mode(false);
+        if let Err(e) = eng.init_uc() {
+            eprintln!("init_uc failed: {e}");
+            process::exit(1);
+        }
+        eng.set_controls(false, false);
+        eng.set_end_addr(u64::MAX);
+        let t0 = std::time::Instant::now();
+        let res = eng.emu_from(start, 120_000_000, max_insns);
+        let dt = t0.elapsed().as_secs_f64();
+        let n = eng.insn_count() as f64;
+        let rate = n / dt.max(1e-9);
+        println!(
+            "[raw-bench] insns={} wall={:.3}s -> {:.0} insn/s ({:.2} M/s) err={:?}",
+            eng.insn_count(),
+            dt,
+            rate,
+            rate / 1e6,
+            res.err().map(|e| e.to_string())
+        );
+        return;
     }
 
     let only_binary_devirt = (devirt_pe_path.is_some() || diagnose_bailouts)
