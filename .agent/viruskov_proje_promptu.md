@@ -20,7 +20,7 @@ Ana repo: `C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus` (aktif 
 | `OpenEDR/openedr_static` | Statik tarama motoru (Rust kütüphanesi). Sunucu ve diğer araçlar bunu kullanır. |
 | `OpenEDR/multron_server_rs` | VirusKov bulut sunucusu (`multron_server.exe`): WebSocket tarama, REST API, analist paneli. |
 | `hydradragonsig` | HydraDragonSig: YAML imza formatı ve kural motoru. Format referansı `hydradragonsig/FORMAT.md`. |
-| `hydradragonunicorn` | Unicorn tabanlı PE emülasyonu / unpacker ve imzayla tanınan enfeksiyon temizleyici (bugün: W32.Sality.PE). `unicorn-engine-rs` alt modül. |
+| `hydradragonemu` | Unicorn tabanlı PE emülasyonu / unpacker ve imzayla tanınan enfeksiyon temizleyici (bugün: W32.Sality.PE). `unicorn-engine-rs` alt modül. |
 | `OpenEDR/owlyshield_predict/hydradragonclamav` | ClamAV imza motoru (Rust). |
 | `OpenEDR/owlyshield_predict/hydradragonextractor` | Arşiv/çıkarma. |
 | `hydradragondecompiler` | String çıkarma (ASCII, UTF-16LE, code-ref, stack string). |
@@ -74,7 +74,7 @@ Karar değerleri: `clean`, `malicious`, `suspicious`, `unknown`, `possible_clean
 
 ### Dezenfeksiyon ve geri yükleme (`disinfect.rs`)
 
-- İmzayla tanınan enfeksiyon (hydradragonunicorn) kesilip çıkarılır. Sıradan dosyalarda önerilen eylem **temiz kopyayı geri yüklemek** veya **silip yeniden kurmak**; onarım sadece Windows sistem dosyalarında önerilir.
+- İmzayla tanınan enfeksiyon (hydradragonemu) kesilip çıkarılır. Sıradan dosyalarda önerilen eylem **temiz kopyayı geri yüklemek** veya **silip yeniden kurmak**; onarım sadece Windows sistem dosyalarında önerilir.
 - Geri yükleme yalnızca **bilinen temiz** dosyadan yapılır (analist onaylı clean veya benign referans korpusu), aynı yapı korumasıyla.
 - **Genel onarım** (`?download=generic`) **asla önerilmez**, sadece istenirse verilir ve sadece **malicious** kararlı dosyada çalışır (suspicious/PUA'da çalışmaz). Karar: analistinki, yoksa kayıtlı olan; yalnızca hiç görülmemiş dosya, normal taramadaki TLSH adımlarıyla yeniden taranır.
   - İmza aralıkları: sadece malicious düzeyindeki eşleşmeler (PUA olmayan ClamAV/YARA, puanı ≥ 85 HydraSig, analistin Malware kuralları). Import/export/IAT/delay-import tablolarına değen aralıklar atlanır. Metin kanıtı sadece motorun bildirdiği konumda kullanılır.

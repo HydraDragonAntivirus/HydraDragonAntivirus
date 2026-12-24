@@ -4,7 +4,6 @@
 //! files (architecture, image base, entry point, sections / segments) so code is shown
 //! at its virtual address; any other file is decoded as raw bytes from offset 0.
 
-use capstone::prelude::*;
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Formatter, IntelFormatter, OpKind};
 use serde::Serialize;
 
@@ -649,83 +648,116 @@ fn arm_flow(mnemonic: &str, ops: &str) -> &'static str {
 }
 
 fn arm64(code: &[u8], off: u64, va: u64, count: usize) -> Vec<Insn> {
-    match Capstone::new()
-        .arm64()
-        .mode(arch::arm64::ArchMode::Arm)
-        .build()
-    {
-        Ok(cs) => arm_decode(&cs, code, off, va, 4, count),
-        Err(_) => Vec::new(),
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos + 4 <= code.len() && out.len() < count {
+        let addr = va + pos as u64;
+        let bytes = &code[pos..pos + 4];
+        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        match exarmo_aarch64::decode_word(word) {
+            Ok(ins) => {
+                let text = ins.at(addr).to_string();
+                let (m, ops) = split_asm(&text);
+                let flow = arm_flow(m, ops);
+                let target = if (flow.is_empty() || flow == "ret") && !m.to_ascii_lowercase().starts_with("adr") {
+                    None
+                } else {
+                    imm_target(ops)
+                };
+                out.push(Insn {
+                    offset: off + pos as u64,
+                    va: addr,
+                    bytes: hex_bytes(bytes),
+                    text,
+                    flow,
+                    target,
+                    symbol: None,
+                });
+            }
+            Err(_) => out.push(Insn {
+                offset: off + pos as u64,
+                va: addr,
+                bytes: hex_bytes(bytes),
+                text: format!(".inst {}", hex_bytes(bytes)),
+                flow: "",
+                target: None,
+                symbol: None,
+            }),
+        }
+        pos += 4;
+    }
+    out
+}
+
+fn split_asm(text: &str) -> (&str, &str) {
+    match text.split_once(|c: char| c == '\t' || c == ' ') {
+        Some((m, ops)) => (m, ops.trim_start()),
+        None => (text, ""),
     }
 }
 
 fn arm32(code: &[u8], off: u64, va: u64, thumb: bool, count: usize) -> Vec<Insn> {
-    let mode = if thumb {
-        arch::arm::ArchMode::Thumb
-    } else {
-        arch::arm::ArchMode::Arm
-    };
-    match Capstone::new().arm().mode(mode).build() {
-        Ok(cs) => arm_decode(&cs, code, off, va, if thumb { 2 } else { 4 }, count),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// One instruction at a time, so bytes capstone cannot decode are shown (`.inst`, one
-/// `step` long) and decoding goes on after them instead of stopping there.
-fn arm_decode(
-    cs: &Capstone,
-    code: &[u8],
-    off: u64,
-    va: u64,
-    step: usize,
-    count: usize,
-) -> Vec<Insn> {
     let mut out = Vec::new();
     let mut pos = 0usize;
-    while pos + step <= code.len() && out.len() < count {
+    while pos < code.len() && out.len() < count {
         let addr = va + pos as u64;
-        let one = cs.disasm_count(&code[pos..], addr, 1).ok();
-        let insn = one.as_ref().and_then(|v| v.iter().next());
-        let Some(i) = insn else {
-            let text = format!(".inst {}", hex_bytes(&code[pos..pos + step]));
-            out.push(Insn {
+        let step = if thumb { t32_len(&code[pos..]) } else { 4 };
+        if pos + step > code.len() {
+            break;
+        }
+        let bytes = &code[pos..pos + step];
+        let decoded = if thumb {
+            exarmo_aarch32::t32::decode_bytes(bytes, exarmo_aarch32::ItState::Outside)
+        } else if step == 4 {
+            exarmo_aarch32::a32::decode_word(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        } else {
+            Err(exarmo_aarch32::DecodeError::Unallocated)
+        };
+        match decoded {
+            Ok(ins) => {
+                let text = ins.at(addr).to_string();
+                let (m, ops) = split_asm(&text);
+                let flow = arm_flow(m, ops);
+                let target = if (flow.is_empty() || flow == "ret") && !m.to_ascii_lowercase().starts_with("adr") {
+                    None
+                } else {
+                    imm_target(ops)
+                };
+                out.push(Insn {
+                    offset: off + pos as u64,
+                    va: addr,
+                    bytes: hex_bytes(bytes),
+                    text,
+                    flow,
+                    target,
+                    symbol: None,
+                });
+            }
+            Err(_) => out.push(Insn {
                 offset: off + pos as u64,
                 va: addr,
-                bytes: hex_bytes(&code[pos..pos + step]),
-                text,
+                bytes: hex_bytes(bytes),
+                text: format!(".inst {}", hex_bytes(bytes)),
                 flow: "",
                 target: None,
                 symbol: None,
-            });
-            pos += step;
-            continue;
-        };
-        let (m, ops) = (i.mnemonic().unwrap_or(""), i.op_str().unwrap_or(""));
-        let text = if ops.is_empty() {
-            m.to_string()
-        } else {
-            format!("{m} {ops}")
-        };
-        let flow = arm_flow(m, ops);
-        let target = if (flow.is_empty() || flow == "ret") && !m.starts_with("adr") {
-            None
-        } else {
-            imm_target(ops)
-        };
-        let len = i.len().max(1).min(code.len() - pos);
-        out.push(Insn {
-            offset: off + pos as u64,
-            va: addr,
-            bytes: hex_bytes(&code[pos..pos + len]),
-            text,
-            flow,
-            target,
-            symbol: None,
-        });
-        pos += len;
+            }),
+        }
+        pos += step;
     }
     out
+}
+
+fn t32_len(code: &[u8]) -> usize {
+    if code.len() < 2 {
+        return code.len();
+    }
+    let hw = u16::from_le_bytes([code[0], code[1]]);
+    if (hw & 0xF800) == 0xE800 || (hw & 0xF800) == 0xF000 || (hw & 0xF800) == 0xF800 {
+        4
+    } else {
+        2
+    }
 }
 
 #[cfg(test)]

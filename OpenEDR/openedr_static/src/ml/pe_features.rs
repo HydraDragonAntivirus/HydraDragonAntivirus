@@ -283,27 +283,17 @@ pub fn extract_pe_features(bytes: &[u8]) -> Option<PeFeatureVector> {
 
     if is_arm64 || is_arm32 {
         // ARMNT (0x01c4) and THUMB (0x01c2) PEs hold Thumb-2 code; only 0x01c0 is A32.
-        use capstone::prelude::*;
-        let cs = if is_arm64 {
-            Capstone::new().arm64().mode(arch::arm64::ArchMode::Arm).build()
-        } else if pe.machine == 0x01c0 {
-            Capstone::new().arm().mode(arch::arm::ArchMode::Arm).build()
-        } else {
-            Capstone::new().arm().mode(arch::arm::ArchMode::Thumb).build()
-        };
-        let unit = if is_arm64 || pe.machine == 0x01c0 { 4 } else { 2 };
-        if let Ok(cs) = cs {
-            for section in sections {
-                let start = section.pointer_to_raw_data as usize;
-                let size = section.size_of_raw_data as usize;
-                let code = if start < bytes.len() {
-                    &bytes[start..(start + size).min(bytes.len().min(start + 65536))]
-                } else {
-                    continue;
-                };
-                let base_addr = pe.image_base.wrapping_add(section.virtual_address as u64);
-                arm_counts(&cs, code, base_addr, unit, &mut total_instructions, &mut total_add, &mut total_mov);
-            }
+        let mode = if is_arm64 { 0u8 } else if pe.machine == 0x01c0 { 1 } else { 2 };
+        for section in sections {
+            let start = section.pointer_to_raw_data as usize;
+            let size = section.size_of_raw_data as usize;
+            let code = if start < bytes.len() {
+                &bytes[start..(start + size).min(bytes.len().min(start + 65536))]
+            } else {
+                continue;
+            };
+            let base_addr = pe.image_base.wrapping_add(section.virtual_address as u64);
+            arm_counts(mode, code, base_addr, &mut total_instructions, &mut total_add, &mut total_mov);
         }
     } else {
         for section in sections {
@@ -747,23 +737,40 @@ fn fake_debug_directory(bytes: &[u8], pe: &ParsedPe) -> bool {
     })
 }
 
-/// Instructions, ADD-family and MOV-family instructions of `code` (ARM, Thumb or
-/// ARM64, by `cs`). Capstone stops at the first word it cannot decode: that `unit`
-/// (4 bytes, 2 in Thumb) is skipped and decoding goes on after it.
-fn arm_counts(cs: &capstone::Capstone, code: &[u8], addr: u64, unit: usize, total: &mut u64, add: &mut u64, mov: &mut u64) {
-    let mut off = 0usize;
-    while off + unit <= code.len() {
-        let mut decoded = 0usize;
-        if let Ok(insns) = cs.disasm_all(&code[off..], addr.wrapping_add(off as u64)) {
-            for i in insns.iter() {
-                *total += 1;
-                let (is_add, is_mov) = arm_add_mov(i.mnemonic().unwrap_or(""));
-                *add += is_add as u64;
-                *mov += is_mov as u64;
-                decoded += i.len();
+/// Instructions, ADD-family and MOV-family instructions of ARM code (exarmo).
+/// mode: 0 = AArch64, 1 = A32, 2 = T32/Thumb.
+fn arm_counts(mode: u8, code: &[u8], addr: u64, total: &mut u64, add: &mut u64, mov: &mut u64) {
+    match mode {
+        0 => {
+            for (_, r) in exarmo_aarch64::disassemble(code, addr) {
+                if let Ok(ins) = r {
+                    *total += 1;
+                    let (a, m) = arm_add_mov(ins.mnemonic().name());
+                    *add += a as u64;
+                    *mov += m as u64;
+                }
             }
         }
-        off += decoded + unit;
+        1 => {
+            for (_, r) in exarmo_aarch32::a32::disassemble(code, addr) {
+                if let Ok(ins) = r {
+                    *total += 1;
+                    let (a, m) = arm_add_mov(ins.mnemonic().name());
+                    *add += a as u64;
+                    *mov += m as u64;
+                }
+            }
+        }
+        _ => {
+            for (_, r) in exarmo_aarch32::t32::disassemble(code, addr, exarmo_aarch32::ItState::Outside) {
+                if let Ok(ins) = r {
+                    *total += 1;
+                    let (a, m) = arm_add_mov(ins.mnemonic().name());
+                    *add += a as u64;
+                    *mov += m as u64;
+                }
+            }
+        }
     }
 }
 
@@ -865,7 +872,6 @@ mod tests {
 #[cfg(test)]
 mod arm_tests {
     use super::*;
-    use capstone::prelude::*;
 
     #[test]
     fn add_and_mov_families() {
@@ -883,15 +889,13 @@ mod arm_tests {
     #[test]
     fn thumb_code_and_undecodable_words() {
         // Thumb: movs r0, #1; adds r0, #2; bx lr
-        let cs = Capstone::new().arm().mode(arch::arm::ArchMode::Thumb).build().unwrap();
         let (mut t, mut a, mut m) = (0, 0, 0);
-        arm_counts(&cs, &[0x01, 0x20, 0x02, 0x30, 0x70, 0x47], 0x1000, 2, &mut t, &mut a, &mut m);
+        arm_counts(2, &[0x01, 0x20, 0x02, 0x30, 0x70, 0x47], 0x1000, &mut t, &mut a, &mut m);
         assert_eq!((t, a, m), (3, 1, 1));
         // ARM64: add x0, x0, #1; an undefined word; mov x0, #1 (movz)
-        let cs = Capstone::new().arm64().mode(arch::arm64::ArchMode::Arm).build().unwrap();
         let code = [0x00, 0x04, 0x00, 0x91, 0xff, 0xff, 0xff, 0xff, 0x20, 0x00, 0x80, 0xd2];
         let (mut t, mut a, mut m) = (0, 0, 0);
-        arm_counts(&cs, &code, 0x1000, 4, &mut t, &mut a, &mut m);
+        arm_counts(0, &code, 0x1000, &mut t, &mut a, &mut m);
         assert_eq!((t, a, m), (2, 1, 1));
     }
 }

@@ -29,8 +29,6 @@ log = "0.4.32"
 # YARA for packer detection (yara-x is the pure-Rust YARA rewrite)
 yara-x = "1.24"
 
-# Capstone disassembler (used in shell / logging)
-capstone = "0.14"
 iced-x86 = { version = "1.21", features = ["code_asm"] }
 
 # Terminal colors

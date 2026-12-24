@@ -450,8 +450,14 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
 
 [[package]]
 name = "bit-vec"
@@ -659,25 +665,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "capstone"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f442ae0f2f3f1b923334b4a5386c95c69c1cfa072bafa23d6fae6d9682eb1dd4"
-dependencies = [
- "capstone-sys",
- "static_assertions",
-]
-
-[[package]]
-name = "capstone-sys"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4e8087cab6731295f5a2a2bd82989ba4f41d3a428aab2e7c98d8f4db38aac05"
-dependencies = [
- "cc",
 ]
 
 [[package]]
@@ -1880,6 +1867,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "exarmo-aarch32"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50e9461718a3990f621c241836d1b9f35264103bac68333fd0fd306e22f31985"
+dependencies = [
+ "exarmo-core",
+]
+
+[[package]]
+name = "exarmo-aarch64"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ab428667d81d074e9583d56e174604c04642483d6cf64a1cc017dc8586ed1f"
+dependencies = [
+ "exarmo-core",
+]
+
+[[package]]
+name = "exarmo-core"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865b59e0f4860cea72133a24ec7fb936abc8a23a88abf00cd7bec6bebae214b4"
+
+[[package]]
 name = "eyre"
 version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2553,6 +2564,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydradragonemu"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "bzip2",
+ "colored",
+ "flate2",
+ "hydradragonextractor",
+ "hydradragonsig",
+ "iced-x86",
+ "log",
+ "nsis",
+ "pefile-rs",
+ "rand 0.10.5",
+ "remu64",
+ "serde",
+ "sevenz-rust2",
+ "thiserror 2.0.21",
+ "unicorn-engine",
+ "vmpunpacker",
+ "yaml_serde",
+ "yara-x",
+]
+
+[[package]]
 name = "hydradragonextractor"
 version = "0.1.0"
 dependencies = [
@@ -2623,32 +2660,6 @@ dependencies = [
  "walkdir",
  "yaml_serde",
  "zip",
-]
-
-[[package]]
-name = "hydradragonunicorn"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "bzip2",
- "capstone",
- "colored",
- "flate2",
- "hydradragonextractor",
- "hydradragonsig",
- "iced-x86",
- "log",
- "nsis",
- "pefile-rs",
- "rand 0.10.5",
- "serde",
- "sevenz-rust2",
- "thiserror 2.0.21",
- "unicorn-engine",
- "vmpunpacker",
- "yaml_serde",
- "yara-x",
 ]
 
 [[package]]
@@ -3749,19 +3760,20 @@ dependencies = [
  "base64 0.22.1",
  "brotli",
  "brotli-decompressor 5.0.3",
- "capstone",
  "chrono",
  "clap",
  "daachorse",
+ "exarmo-aarch32",
+ "exarmo-aarch64",
  "fast-tlsh",
  "flate2",
  "futures-util",
  "hex",
  "hydradragonclamav",
  "hydradragondecompiler",
+ "hydradragonemu",
  "hydradragonextractor",
  "hydradragonsig",
- "hydradragonunicorn",
  "iced-x86",
  "lzma-rust2 0.21.0",
  "md-5 0.11.0",
@@ -4112,20 +4124,21 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 name = "openedr_static"
 version = "0.1.0"
 dependencies = [
- "capstone",
  "compact_str",
  "daachorse",
  "evtx 0.10.1 (git+https://github.com/Yamato-Security/hayabusa-evtx.git)",
+ "exarmo-aarch32",
+ "exarmo-aarch64",
  "flate2",
  "generic-array",
  "hayabusa",
  "hex",
  "hydradragonclamav",
  "hydradragondecompiler",
+ "hydradragonemu",
  "hydradragonextractor",
  "hydradragonjsdeob",
  "hydradragonsig",
- "hydradragonunicorn",
  "iced-x86",
  "md-5 0.11.0",
  "memchr",
@@ -5350,6 +5363,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "remu64"
+version = "0.1.0"
+dependencies = [
+ "bit-vec 0.6.3",
+ "bitflags 2.13.2",
+ "iced-x86",
 ]
 
 [[package]]

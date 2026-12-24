@@ -52,9 +52,10 @@ brotli = "9"
 brotli-decompressor = "5"
 url = "2.5"
 # VirusKovAlyzer disassembler: x86 / x64 (iced-x86) and ARM / Thumb / ARM64
-# (capstone, already built for the Unicorn unpacker).
+# (exarmo: pure Rust ARM32/AArch64).
 iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
-capstone = "0.14"
+exarmo-aarch64 = "0.4"
+exarmo-aarch32 = "0.4"
 # VirusKovAlyzer: the scanner's own archive extractor, decompiler-lite string pass and
 # Unicorn unpacker (the same crates openedr_static builds, so nothing is built twice).
 hydradragonextractor = { path = "../../hydradragonextractor" }

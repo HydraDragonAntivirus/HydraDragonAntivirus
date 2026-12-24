@@ -9,7 +9,7 @@ description = "Writes PE ML features with the exact OpenEDR/openedr_static extra
 # at scan time (no second extractor to drift from it).
 openedr_static = { path = "../../OpenEDR/openedr_static" }
 # Only for `--show` diagnostics (the features themselves come from openedr_static).
-hydradragonunicorn = { path = "../../hydradragonunicorn" }
+hydradragonemu = { path = "../../hydradragonemu" }
 hydradragonextractor = { path = "../../hydradragonextractor" }
 env_logger = "0.11"
 

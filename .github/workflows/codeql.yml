@@ -85,7 +85,7 @@ jobs:
           range="$HEAD~1..$HEAD"
         fi
         git diff --name-only --diff-filter=ACMR "$range" \
-          | grep -v -E '^(hayabusa|hydradragonunicorn|unicorn-engine-sys|OpenMalwareScannerPortable|inspired_rules)/' > changed.txt || true
+          | grep -v -E '^(hayabusa|hydradragonemu|unicorn-engine-sys|OpenMalwareScannerPortable|inspired_rules)/' > changed.txt || true
         python3 - <<'EOF'
         import json, os
         languages = {
@@ -203,7 +203,7 @@ jobs:
         config: |
           paths-ignore:
             - hayabusa
-            - hydradragonunicorn
+            - hydradragonemu
             - unicorn-engine-sys
             - OpenMalwareScannerPortable
             - inspired_rules
