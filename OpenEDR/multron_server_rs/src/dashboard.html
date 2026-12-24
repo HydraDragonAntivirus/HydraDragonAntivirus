@@ -1661,7 +1661,6 @@
           <option value="suspicious">Mark selected suspicious</option>
           <option value="dismiss">Remove selected pending reviews</option>
           <option value="false_positive">Report selected false positive</option>
-          <option value="false_negative">Report selected false negative</option>
           <option value="true_positive">Report selected true positive</option>
           <option value="true_negative">Report selected true negative</option>
           <option value="unknown">Report selected unknown</option>
@@ -5493,9 +5492,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           if (edr.machine && typeof window.edrFilterBy === "function") window.edrFilterBy(edr.machine);
           return;
         }
-        if (["edr-mark-fp", "edr-mark-fn", "edr-mark-tp", "edr-mark-tn", "edr-mark-unknown"].includes(act)) {
+        if (["edr-mark-fp", "edr-mark-tp", "edr-mark-tn", "edr-mark-unknown"].includes(act)) {
           (async () => {
-            const label = ({ "edr-mark-fp": "false_positive", "edr-mark-fn": "false_negative", "edr-mark-tp": "true_positive", "edr-mark-tn": "true_negative", "edr-mark-unknown": "unknown" })[act];
+            const label = ({ "edr-mark-fp": "false_positive", "edr-mark-tp": "true_positive", "edr-mark-tn": "true_negative", "edr-mark-unknown": "unknown" })[act];
             const title = `Report ${label.replace("_", " ")}`;
             let note = "";
             if (typeof window.askDlg === "function") {
@@ -7426,7 +7425,6 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       };
       if (sha) {
         addBtn("Report false positive…", "ghost", () => reportEdrLabel("false_positive"));
-        addBtn("Report false negative…", "ghost", () => reportEdrLabel("false_negative"));
         addBtn("Report true positive…", "ghost", () => reportEdrLabel("true_positive"));
         addBtn("Report true negative…", "ghost", () => reportEdrLabel("true_negative"));
         addBtn("Report unknown…", "ghost", () => reportEdrLabel("unknown"));
@@ -7894,6 +7892,14 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const action = $("haEdrBulkAction").value;
       const selected = [...edrSelectedRecords.values()];
       if (!action) { window.toast?.("Choose a bulk action first."); return; }
+      if (action === "false_negative") { window.toast?.("False-negative reports cannot be selected for EDR telemetry; only false positive is allowed for malicious/suspicious results."); return; }
+      if (action === "false_positive") {
+        const bad = selected.filter(x => {
+          const v = String((x.row && (x.row.verdict || x.row.engine_verdict)) || "").toLowerCase();
+          return v && v !== "malicious" && v !== "suspicious";
+        });
+        if (bad.length) { window.toast?.("False positive can only be selected for malicious or suspicious results."); return; }
+      }
       if (!selected.length) { window.toast?.("Select at least one EDR row with a SHA-256."); return; }
       if (selected.length > 1000) { window.toast?.("Select at most 1,000 EDR rows per action."); return; }
       let threatName = "";

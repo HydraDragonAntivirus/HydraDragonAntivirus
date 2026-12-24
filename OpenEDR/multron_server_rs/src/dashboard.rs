@@ -2807,7 +2807,15 @@ async fn handle_edr_telemetry_mark(
     let sha = b.sha256.trim().to_ascii_lowercase();
     let (source, label_text, expected) = match b.label.trim() {
         "false_positive" => (crate::human_review::FP_SOURCE, "False-positive report", "detected"),
-        "false_negative" => (crate::human_review::FN_SOURCE, "False-negative report", "not_detected"),
+        "false_negative" => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "false-negative reports are not accepted for EDR telemetry; use false positive only for malicious or suspicious results"
+                })),
+            )
+                .into_response()
+        }
         "true_positive" => (crate::human_review::TP_SOURCE, "True-positive report", "detected"),
         "true_negative" => (crate::human_review::TN_SOURCE, "True-negative report", "clean"),
         "unknown" => (crate::human_review::UNKNOWN_SOURCE, "Unknown report", "any"),
