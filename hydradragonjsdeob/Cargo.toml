@@ -19,3 +19,5 @@ thiserror = "2.0.18"
 tracing = "0.1.44"
 rustc-hash = "2.1.2"
 base64 = "0.22.1"
+rquickjs = { version = "0.15", features = ["bindgen"] }
+flate2 = "1"

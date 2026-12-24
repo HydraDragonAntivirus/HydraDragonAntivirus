@@ -641,8 +641,11 @@ impl<'a> Visit<'a> for RegexSpans {
     }
 }
 
-/// Largest script that is deobfuscated before its features are taken.
+/// Largest script that is deobfuscated with the AST engine before its features are taken.
 const MAX_DEOBFUSCATE_BYTES: usize = 1 << 20;
+/// Larger obfuscated scripts (multi-layer packers, e.g. Node `module._compile`
+/// droppers) are decoded in the inert QuickJS sandbox instead.
+const MAX_SANDBOX_BYTES: usize = 16 << 20;
 
 #[derive(Clone)]
 pub struct JsDeobInfo {
@@ -659,9 +662,52 @@ thread_local! {
 }
 
 /// Retrieves cached deobfuscation details (code, modifications count, unpacked status).
+/// Heuristic gate so the sandbox never runs on ordinary scripts: large, heavily
+/// self-decoding JavaScript with many `String.fromCharCode` / `charCodeAt` loops.
+pub fn looks_like_deep_obfuscated_js(source: &str) -> bool {
+    source.len() >= 80_000
+        && source.matches("String.fromCharCode").count() >= 8
+        && source.matches("charCodeAt").count() >= 8
+}
+
+/// Decodes multi-layer JavaScript in the inert sandbox (`hydradragonjsdeob::sandbox`)
+/// and applies the AST deobfuscator to every extracted stage.
+fn deep_sandbox_deobfuscated(source: &str) -> Option<JsDeobInfo> {
+    if source.len() > MAX_SANDBOX_BYTES || !looks_like_deep_obfuscated_js(source) {
+        return None;
+    }
+    let layers = hydradragonjsdeob::sandbox::extract_layers(
+        source,
+        std::time::Duration::from_secs(60),
+    );
+    if layers.layers.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for layer in &layers.layers {
+        if layer.len() <= (4 << 20) {
+            if let Ok(res) = hydradragonjsdeob::engine::api::JSDeobfuscator::new()
+                .max_iterations(20)
+                .deobfuscate(layer)
+            {
+                out.push_str(&res.code);
+                out.push('\n');
+                continue;
+            }
+        }
+        out.push_str(layer);
+        out.push('\n');
+    }
+    Some(JsDeobInfo {
+        code: std::rc::Rc::from(out),
+        modifications: layers.layers.len(),
+        unpacked: true,
+    })
+}
+
 pub fn get_deobfuscated_info(source: &str) -> Option<JsDeobInfo> {
     if source.len() > MAX_DEOBFUSCATE_BYTES {
-        return None;
+        return deep_sandbox_deobfuscated(source);
     }
     let key = {
         use std::hash::{Hash, Hasher};
@@ -701,6 +747,12 @@ pub fn get_deobfuscated_info(source: &str) -> Option<JsDeobInfo> {
             unpacked: true,
         }),
         _ => None,
+    };
+
+    let result = match result {
+        Some(r) => Some(r),
+        None if looks_like_deep_obfuscated_js(source) => deep_sandbox_deobfuscated(source),
+        None => None,
     };
 
     LAST_DEOBFUSCATED.set(Some((key, result.clone())));
