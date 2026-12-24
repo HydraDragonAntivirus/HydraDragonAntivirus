@@ -121,7 +121,7 @@ pub struct Rule {
     )]
     pub assign_types: Vec<String>,
 
-    /// Unpacker recipe for the files this rule recognises (hydradragonunicorn
+    /// Unpacker recipe for the files this rule recognises (hydradragonemu
     /// `UNPACK_FORMAT.md`), so a family's detection and its unpacker / config
     /// extractor live in one file. The scanner does not read it: the unpacker
     /// loads it from the same rule files and checks the steps there.

@@ -116,73 +116,51 @@ pub(crate) fn scan_pe_sinks(data: &[u8], sinks: &mut [Sink]) {
     let is_arm64 = pe.file_header.machine == 0xaa64;
 
     if is_arm64 {
-        use yaxpeax_arch::{Decoder, U8Reader};
-        let decoder = yaxpeax_arm::armv8::a64::InstDecoder::default();
         for section in &sections {
             if !section.is_exec || section.bytes.is_empty() {
                 continue;
             }
-            let mut offset = 0;
-            while offset + 4 <= section.bytes.len() {
-                let slice = &section.bytes[offset..];
-                let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut reader = U8Reader::new(slice);
-                    decoder.decode(&mut reader)
-                }));
-                if let Ok(Ok(inst)) = decoded {
+            for (curr_va, decoded) in exarmo_aarch64::disassemble(section.bytes, section.va) {
+                if let Ok(inst) = decoded {
                     if want_code_refs {
-                        let curr_va = section.va.wrapping_add(offset as u64);
                         for sink in sinks.iter_mut().filter(|s| s.code_refs) {
                             arm64_code_ref(&inst, curr_va, data, &sections, sink.min_len, sink.known, &mut sink.emitted, &mut sink.out);
                         }
                     }
-                    offset += 4;
-                } else {
-                    offset += 4;
                 }
             }
         }
     } else if is_arm32 {
-        use yaxpeax_arch::{Decoder, Reader, U8Reader};
         // Windows ARMNT (0x1c4) and THUMB (0x1c2) images are Thumb-2 code; only
         // 0x1c0 is A32. Decoding Thumb as A32 reads garbage.
         let thumb = pe.file_header.machine != 0x01c0;
-        let decoder = if thumb {
-            yaxpeax_arm::armv7::InstDecoder::default_thumb()
-        } else {
-            yaxpeax_arm::armv7::InstDecoder::default()
-        };
-        let step = if thumb { 2 } else { 4 };
         for section in &sections {
             if !section.is_exec || section.bytes.is_empty() {
                 continue;
             }
-            let mut offset = 0;
-            while offset + step <= section.bytes.len() {
-                let slice = &section.bytes[offset..];
-                // yaxpeax-arm 0.5 panics on A32 LDRD/STRD with Rt = 15 (an
-                // unpredictable encoding): treat it as undecodable instead of
-                // unwinding (and printing a panic message) for every such word.
-                if !thumb && a32_ldrd_strd_rt15(slice) {
-                    offset += 2;
-                    continue;
-                }
-                let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut reader = U8Reader::new(slice);
-                    decoder
-                        .decode(&mut reader)
-                        .map(|inst| (inst, <U8Reader as Reader<u32, u8>>::total_offset(&mut reader) as usize))
-                }));
-                if let Ok(Ok((inst, len))) = decoded {
-                    if want_code_refs {
-                        let curr_va = section.va.wrapping_add(offset as u64);
-                        for sink in sinks.iter_mut().filter(|s| s.code_refs) {
-                            arm32_code_ref(&inst, curr_va, thumb, data, &sections, sink.min_len, sink.known, &mut sink.emitted, &mut sink.out);
+            if thumb {
+                for (curr_va, decoded) in exarmo_aarch32::t32::disassemble(
+                    section.bytes,
+                    section.va,
+                    exarmo_aarch32::ItState::Outside,
+                ) {
+                    if let Ok(inst) = decoded {
+                        if want_code_refs {
+                            for sink in sinks.iter_mut().filter(|s| s.code_refs) {
+                                arm32_code_ref(&inst, curr_va, true, data, &sections, sink.min_len, sink.known, &mut sink.emitted, &mut sink.out);
+                            }
                         }
                     }
-                    offset += if thumb { len.max(2) } else { 4 };
-                } else {
-                    offset += 2;
+                }
+            } else {
+                for (curr_va, decoded) in exarmo_aarch32::a32::disassemble(section.bytes, section.va) {
+                    if let Ok(inst) = decoded {
+                        if want_code_refs {
+                            for sink in sinks.iter_mut().filter(|s| s.code_refs) {
+                                arm32_code_ref(&inst, curr_va, false, data, &sections, sink.min_len, sink.known, &mut sink.emitted, &mut sink.out);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -432,8 +410,31 @@ fn va_to_file_off(va: u64, sections: &[CodeSection], data_len: usize) -> Option<
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_code_ref(
+    target_va: u64,
+    data: &[u8],
+    sections: &[CodeSection],
+    min_len: usize,
+    known: &HashSet<&str>,
+    emitted: &mut HashSet<String>,
+    out: &mut Vec<ExtractedString>,
+) {
+    if let Some(off) = va_to_file_off(target_va, sections, data.len()) {
+        if let Some((text, _kind)) = decode_at(data, off, min_len) {
+            if !known.contains(text.as_str()) && emitted.insert(text.clone()) {
+                out.push(ExtractedString {
+                    text,
+                    kind: StringKind::CodeRef,
+                    offset: Some(off),
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn arm64_code_ref(
-    inst: &yaxpeax_arm::armv8::a64::Instruction,
+    inst: &exarmo_aarch64::Instruction,
     curr_va: u64,
     data: &[u8],
     sections: &[CodeSection],
@@ -442,38 +443,22 @@ fn arm64_code_ref(
     emitted: &mut HashSet<String>,
     out: &mut Vec<ExtractedString>,
 ) {
-    use yaxpeax_arm::armv8::a64::{Opcode, Operand};
-    match inst.opcode {
-        Opcode::LDR | Opcode::ADR | Opcode::ADRP => {
-            for op in &[inst.operands[1], inst.operands[2]] {
-                if let Operand::PCOffset(offset) = op {
-                    let target_va = if inst.opcode == Opcode::ADRP {
-                        ((curr_va & !0xfff) as i64).wrapping_add(*offset) as u64
-                    } else {
-                        (curr_va as i64).wrapping_add(*offset) as u64
-                    };
-                    if let Some(off) = va_to_file_off(target_va, sections, data.len()) {
-                        if let Some((text, kind)) = decode_at(data, off, min_len) {
-                            if !known.contains(text.as_str()) && emitted.insert(text.clone()) {
-                                let _ = kind;
-                                out.push(ExtractedString {
-                                    text,
-                                    kind: StringKind::CodeRef,
-                                    offset: Some(off),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+    use exarmo_aarch64::Operand;
+    let name = inst.mnemonic().name();
+    if !matches!(name, "ldr" | "adr" | "adrp") {
+        return;
+    }
+    for op in inst.operands().as_slice() {
+        if let Operand::Label { offset, pc } = op {
+            let target_va = pc.target(curr_va, *offset, 64);
+            emit_code_ref(target_va, data, sections, min_len, known, emitted, out);
         }
-        _ => {}
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn arm32_code_ref(
-    inst: &yaxpeax_arm::armv7::Instruction,
+    inst: &exarmo_aarch32::Instruction,
     curr_va: u64,
     thumb: bool,
     data: &[u8],
@@ -483,40 +468,43 @@ fn arm32_code_ref(
     emitted: &mut HashSet<String>,
     out: &mut Vec<ExtractedString>,
 ) {
-    use yaxpeax_arm::armv7::{Opcode, Operand};
-    if inst.opcode == Opcode::LDR {
-        for op in &[inst.operands[1], inst.operands[2]] {
-            let offset_opt = match op {
-                Operand::RegDerefPreindexOffset(reg, imm, add, _) if reg.number() == 15 => {
-                    Some(if *add { *imm as i64 } else { -(*imm as i64) })
-                }
-                Operand::RegDerefPostindexOffset(reg, imm, add, _) if reg.number() == 15 => {
-                    Some(if *add { *imm as i64 } else { -(*imm as i64) })
-                }
-                _ => None,
-            };
-            if let Some(disp) = offset_opt {
-                // PC reads as the instruction + 8 in A32, and as the instruction + 4
-                // aligned down to 4 for Thumb literal loads.
+    use exarmo_aarch32::{GpReg, Offset, Operand, Reg};
+    let name = inst.mnemonic().name();
+    if name != "ldr" {
+        return;
+    }
+    for op in inst.operands().as_slice() {
+        let target = match op {
+            Operand::Label { offset, pc } => Some(pc.target(curr_va, *offset, 32)),
+            Operand::Mem(mem) if mem.base == Reg::Core(GpReg::new(15)) => {
+                let disp = match mem.offset {
+                    Offset::Imm { value, subtract } => {
+                        if subtract { -value } else { value }
+                    }
+                    _ => continue,
+                };
                 let pc = if thumb { (curr_va + 4) & !3 } else { curr_va + 8 };
-                let target_va = pc.wrapping_add(disp as u64);
-                if let Some(off) = va_to_file_off(target_va, sections, data.len()) {
-                    // The literal is usually the string's address (a literal pool
-                    // entry), not the text itself: follow it once.
-                    let found = decode_at(data, off, min_len).map(|t| (t, off)).or_else(|| {
-                        let p = data.get(off..off + 4)?;
-                        let ptr = u32::from_le_bytes([p[0], p[1], p[2], p[3]]) as u64;
-                        let to = va_to_file_off(ptr, sections, data.len())?;
-                        decode_at(data, to, min_len).map(|t| (t, to))
-                    });
-                    if let Some(((text, _kind), at)) = found {
-                        if !known.contains(text.as_str()) && emitted.insert(text.clone()) {
-                            out.push(ExtractedString {
-                                text,
-                                kind: StringKind::CodeRef,
-                                offset: Some(at),
-                            });
-                        }
+                Some(pc.wrapping_add(disp as u64))
+            }
+            _ => None,
+        };
+        if let Some(target_va) = target {
+            if let Some(off) = va_to_file_off(target_va, sections, data.len()) {
+                // The literal is usually the string's address (a literal pool
+                // entry), not the text itself: follow it once.
+                let found = decode_at(data, off, min_len).map(|t| (t, off)).or_else(|| {
+                    let p = data.get(off..off + 4)?;
+                    let ptr = u32::from_le_bytes([p[0], p[1], p[2], p[3]]) as u64;
+                    let to = va_to_file_off(ptr, sections, data.len())?;
+                    decode_at(data, to, min_len).map(|t| (t, to))
+                });
+                if let Some(((text, _kind), at)) = found {
+                    if !known.contains(text.as_str()) && emitted.insert(text.clone()) {
+                        out.push(ExtractedString {
+                            text,
+                            kind: StringKind::CodeRef,
+                            offset: Some(at),
+                        });
                     }
                 }
             }
@@ -576,27 +564,3 @@ impl OpcodePatterns {
     }
 }
 
-/// A32 LDRD / STRD (register or immediate) with Rt = 15, outside the unconditional
-/// space: yaxpeax-arm 0.5 panics on these ("register number out of range" for Rt+1).
-fn a32_ldrd_strd_rt15(bytes: &[u8]) -> bool {
-    let Some(w) = bytes.get(..4) else { return false };
-    let w = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-    (w & 0x0e10_00d0) == 0x0000_00d0 && (w >> 12) & 0xf == 15 && w >> 28 != 0xf
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a32_ldrd_rt15_is_recognised() {
-        // ldrd r15, [r0, #0] (cond AL): yaxpeax-arm 0.5 panics on this word
-        assert!(a32_ldrd_strd_rt15(&0xe1c0_f0d0u32.to_le_bytes()));
-        // strd r15, [r0, r1]
-        assert!(a32_ldrd_strd_rt15(&0xe180_f0f1u32.to_le_bytes()));
-        // ldrd r2, [r0] and the unconditional space are not
-        assert!(!a32_ldrd_strd_rt15(&0xe1c0_20d0u32.to_le_bytes()));
-        assert!(!a32_ldrd_strd_rt15(&0xf1c0_f0d0u32.to_le_bytes()));
-        assert!(!a32_ldrd_strd_rt15(&[0xd0, 0xf0]));
-    }
-}

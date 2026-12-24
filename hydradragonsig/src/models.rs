@@ -581,7 +581,7 @@ impl ParentInfo {
     }
 }
 
-/// One Windows API call seen while emulating a sample (Unicorn trace mode).
+/// One Windows API call seen while emulating a sample (Emulator trace mode).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiCall {
     /// Function name as imported / resolved, e.g. `CreateFileW`.
@@ -594,7 +594,7 @@ pub struct ApiCall {
 }
 
 /// What an emulated sample did, in call order. Filled by the emulator
-/// (`hydradragonunicorn` trace mode, run by `openedr_static`); HydraDragonSig only
+/// (`hydradragonemu` trace mode, run by `openedr_static`); HydraDragonSig only
 /// reads it through the `emulated_*` conditions and never runs code itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BehaviorTrace {

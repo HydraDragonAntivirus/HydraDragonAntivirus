@@ -6,8 +6,8 @@ strings out of a binary — especially Windows PE executables — than a naive
 scanning.
 
 This is an in-house implementation. It does not use radare2 or radeco; PE parsing
-is done with `goblin` and disassembly with `capstone`, the same crates and
-versions HydraDragon already builds with.
+is done with `goblin` and disassembly with `exarmo`
+(https://github.com/Vector35/exarmo), Vector35's ARM disassembler.
 
 ## Extraction modes
 
@@ -29,7 +29,7 @@ The extractor runs up to four passes and merges the results:
 
 The result is deduplicated by `(kind, text)`, sorted deterministically by
 `(offset, text)`, and capped at `max_strings`. Passes 3 and 4 are best-effort:
-if the file is not a PE, or goblin/capstone cannot process it, those passes are
+if the file is not a PE, or goblin/exarmo cannot process it, those passes are
 skipped and the ASCII/wide results are still returned.
 
 Disassembly covers **x86 16/32/64**; bitness is chosen from the PE optional

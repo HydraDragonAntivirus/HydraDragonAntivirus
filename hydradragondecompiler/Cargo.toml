@@ -8,8 +8,8 @@ license = "GPL-2.0-or-later"
 [dependencies]
 pefile-rs = { path = "../pefile-rs" }
 iced-x86 = "1.21"
-yaxpeax-arm = "0.5"
-yaxpeax-arch = "0.3"
+exarmo-aarch64 = "0.4"
+exarmo-aarch32 = "0.4"
 # Error handling, matching the sibling crates.
 thiserror = "2"
 # CLI argument parsing.
@@ -17,3 +17,6 @@ clap = { version = "4", features = ["derive"] }
 # JSON output of extracted strings.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[profile.dev]
+debug = 0

@@ -411,9 +411,12 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 - https://github.com/radareorg/radare2/releases/tag/6.1.4 (radare2-6.1.4-w64.zip)
 - https://github.com/DimaReverse/nuitka-static-unpacker
 - https://github.com/KingKDot/Exorcism-PowershellEdition
-- https://github.com/colby57/vid (Ported into hydradragonemu::unpacker::vid with Unicorn emulator-based dumping; MIT License)
+- https://github.com/rsemu/rsemu (Pure-Rust CPU emulation backing hydradragonemu)
+- https://github.com/colby57/vid (Ported into hydradragonemu::unpacker::vid; MIT License)
 
 - I used these projects to decompile.
+
+- https://github.com/Vector35/exarmo (Vector35 ARM/AArch64 disassembler used by hydradragondecompiler)
 
 - https://github.com/starhopp3r/ML-Antivirus
 - https://github.com/HydraDragonAntivirus/yarGen
