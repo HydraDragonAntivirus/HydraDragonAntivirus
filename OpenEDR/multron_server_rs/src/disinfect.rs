@@ -5,8 +5,8 @@
 //! Policy, which is also what the API tells clients in `recommended_action`:
 //!
 //! * The infected part is cut out only when a disinfector RECOGNISES the infection
-//!   by signature (hydradragonunicorn's YAML definitions,
-//!   hydradragonunicorn/disinfect_rules/default.yaml). A generic or ML
+//!   by signature (hydradragonemu's YAML definitions,
+//!   hydradragonemu/disinfect_rules/default.yaml). A generic or ML
 //!   detection is never "repaired": there is nothing known to remove.
 //! * Disinfection is NOT the recommended action for ordinary files. A repaired
 //!   program is not the vendor's file (a virus may have changed more than its
@@ -272,14 +272,14 @@ pub fn find_restore(
 /// so an edited file applies without a restart; a broken file falls back to the built-in set.
 fn disinfect_rules(
     engine: &EngineAdapter,
-) -> std::borrow::Cow<'static, hydradragonunicorn::DisinfectRules> {
-    use hydradragonunicorn::DisinfectRules;
+) -> std::borrow::Cow<'static, hydradragonemu::DisinfectRules> {
+    use hydradragonemu::DisinfectRules;
     let file = engine
         .rules_dir()
         .map(|d| {
             crate::fp_ignore::Kind::HydraSig
                 .dir(&d)
-                .join(hydradragonunicorn::DISINFECT_RULES_FILE)
+                .join(hydradragonemu::DISINFECT_RULES_FILE)
         })
         .filter(|f| f.is_file());
     match file {
@@ -302,7 +302,7 @@ pub fn run(
     data: &[u8],
     client_path: &str,
 ) -> (DisinfectReport, Option<Vec<u8>>, Option<Vec<u8>>) {
-    use hydradragonunicorn::DisinfectOutcome;
+    use hydradragonemu::DisinfectOutcome;
 
     let name = client_path
         .rsplit(['\\', '/'])
@@ -312,7 +312,7 @@ pub fn run(
     let system = system_path_reason(client_path);
     let rules = disinfect_rules(engine);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hydradragonunicorn::disinfect_bytes_with(data, &rules)
+        hydradragonemu::disinfect_bytes_with(data, &rules)
     }))
     .unwrap_or(DisinfectOutcome::NotInfected);
 

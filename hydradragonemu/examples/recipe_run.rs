@@ -4,7 +4,7 @@
 //!
 //! `recipe_run <unpack_rules.yaml> <file>`
 
-use hydradragonunicorn::unpacker::plan::{Budget, Outcome, UnpackRules};
+use hydradragonemu::unpacker::plan::{Budget, Outcome, UnpackRules};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

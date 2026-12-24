@@ -59,7 +59,7 @@ capstone = "0.14"
 # Unicorn unpacker (the same crates openedr_static builds, so nothing is built twice).
 hydradragonextractor = { path = "../../hydradragonextractor" }
 hydradragondecompiler = { path = "../../hydradragondecompiler" }
-hydradragonunicorn = { path = "../../hydradragonunicorn" }
+hydradragonemu = { path = "../../hydradragonemu" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 yaml_serde = "0.10.7"
 base64 = "0.22"

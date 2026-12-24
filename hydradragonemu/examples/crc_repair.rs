@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::process;
 
-use hydradragonunicorn::unpacker::vmp_rebuild::repair_vmp_crc_tables;
+use hydradragonemu::unpacker::vmp_rebuild::repair_vmp_crc_tables;
 
 fn main() {
     let args: Vec<String> = env::args().collect();

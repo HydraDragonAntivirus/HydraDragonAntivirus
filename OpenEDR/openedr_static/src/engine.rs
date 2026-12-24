@@ -442,7 +442,7 @@ impl StaticEngine {
             timed!("hydradragonsig_rules", {
                 // Unpacker / config-extractor recipes: the `unpack:` keys of these
                 // rules, plus `unpack_rules/*.yaml` (UNPACK_FORMAT.md) below.
-                let mut unpack_rules = hydradragonunicorn::unpacker::plan::UnpackRules::default();
+                let mut unpack_rules = hydradragonemu::unpacker::plan::UnpackRules::default();
                 for dir in [
                     base.join("hydradragonsig_rules"),
                     base.join("rules").join("hydradragonsig"),
@@ -452,9 +452,9 @@ impl StaticEngine {
                         if let Ok(entries) = std::fs::read_dir(&dir) {
                             for entry in entries.flatten() {
                                 let p = entry.path();
-                                // Disinfection definitions live in the same folder (hydradragonunicorn).
+                                // Disinfection definitions live in the same folder (hydradragonemu).
                                 let is_disinfect = p.file_name().is_some_and(|n| {
-                                    n.to_string_lossy().eq_ignore_ascii_case(hydradragonunicorn::DISINFECT_RULES_FILE)
+                                    n.to_string_lossy().eq_ignore_ascii_case(hydradragonemu::DISINFECT_RULES_FILE)
                                 });
                                 // PUM registry-content rules go to their own store (see
                                 // `registry_content_rules` above), never into `string_rules`.
@@ -485,7 +485,7 @@ impl StaticEngine {
                                 {
                                     if let Ok(text) = std::fs::read_to_string(&p) {
                                         let _ = string_rules.load_yaml(&text);
-                                        match hydradragonunicorn::unpacker::plan::UnpackRules::from_sig_yaml_str(&text)
+                                        match hydradragonemu::unpacker::plan::UnpackRules::from_sig_yaml_str(&text)
                                             .and_then(|r| unpack_rules.extend(r))
                                         {
                                             Ok(()) => {}
@@ -530,7 +530,7 @@ impl StaticEngine {
                     for p in entries.flatten().map(|e| e.path()) {
                         let is_yaml = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"));
                         if p.is_file() && is_yaml {
-                            if let Err(e) = hydradragonunicorn::unpacker::plan::UnpackRules::from_file(&p).and_then(|r| unpack_rules.extend(r)) {
+                            if let Err(e) = hydradragonemu::unpacker::plan::UnpackRules::from_file(&p).and_then(|r| unpack_rules.extend(r)) {
                                 diagnostics::log("unpack-rules", &e);
                             }
                         }
@@ -540,7 +540,7 @@ impl StaticEngine {
                     diagnostics::log("unpack-rules", &format!("{} unpacker recipe(s)", unpack_rules.len()));
                 }
                 // Always replaced, so a reload drops recipes whose rules were removed.
-                hydradragonunicorn::unpacker::plan::UnpackRules::install(unpack_rules);
+                hydradragonemu::unpacker::plan::UnpackRules::install(unpack_rules);
             });
 
             (
@@ -2206,7 +2206,7 @@ impl StaticEngine {
         // written for the decrypted bytes matches every infected copy.
         if is_pe_candidate {
             let _t = crate::memtrack::stage("scan:infector");
-            if let Some(f) = hydradragonunicorn::infector::find_self_decrypting_body(data) {
+            if let Some(f) = hydradragonemu::infector::find_self_decrypting_body(data) {
                 let is64 = data
                     .get(0x3c..0x40)
                     .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)

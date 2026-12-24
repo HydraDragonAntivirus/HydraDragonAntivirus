@@ -1,5 +1,5 @@
 //! Emulator-backed process/module memory abstraction and PE unpacking dump
-//! driver for `vid` inside `hydradragonunicorn` (no live OS `OpenProcess`).
+//! driver for `vid` inside `hydradragonemu` (no live OS `OpenProcess`).
 
 use std::collections::HashMap;
 use std::error::Error;

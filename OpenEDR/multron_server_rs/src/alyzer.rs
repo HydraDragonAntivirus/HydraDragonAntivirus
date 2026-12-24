@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use hydradragonunicorn::unpacker::vm_devirt::BinaryDevirtConfig;
+use hydradragonemu::unpacker::vm_devirt::BinaryDevirtConfig;
 
 use crate::dashboard::AppState;
 
@@ -945,7 +945,7 @@ pub struct UnpackBody {
     config: Option<UnpackConfigIn>,
 }
 
-/// Unicorn PE emulation (hydradragonunicorn, the engine's own unpacker): runs the
+/// Unicorn PE emulation (hydradragonemu, the engine's own unpacker): runs the
 /// file in the emulator, dumps the memory image and opens it as a new document.
 /// Optional `config` tunes the Unicorn run (time/instruction budget, stops, trace);
 /// missing fields keep the engine's defaults.
@@ -989,7 +989,7 @@ pub async fn handle_unpack(
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 move || -> Result<(Vec<u8>, String, String), String> {
-                    use hydradragonunicorn::unpacker::engine::{
+                    use hydradragonemu::unpacker::engine::{
                         Sample, UnpackerEngine, entrypoint,
                     };
                     let sample =
@@ -1171,7 +1171,7 @@ pub struct DevirtBody {
     config: Option<DevirtConfigIn>,
 }
 
-/// VM devirtualizer (hydradragonunicorn `vm_devirt`): finds the VM entries, lifts each
+/// VM devirtualizer (hydradragonemu `vm_devirt`): finds the VM entries, lifts each
 /// one symbolically, recompiles the verified ones into a `.devirt` section and patches
 /// their call sites. The rebuilt PE opens as a new document; the lifter's report
 /// (coverage, bailout reasons, patched sites) comes back with it as `devirt`.
@@ -1230,7 +1230,7 @@ pub async fn handle_devirt(
         .stack_size(256 * 1024 * 1024)
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || -> DevirtOut {
-                use hydradragonunicorn::unpacker::vm_devirt::devirtualize_pe_bytes;
+                use hydradragonemu::unpacker::vm_devirt::devirtualize_pe_bytes;
                 let (rebuilt, report) = devirtualize_pe_bytes(&data, cfg)
                     .map_err(|e| format!("devirtualization failed: {e}"))?;
                 let mut report = serde_json::to_value(&report).map_err(|e| e.to_string())?;

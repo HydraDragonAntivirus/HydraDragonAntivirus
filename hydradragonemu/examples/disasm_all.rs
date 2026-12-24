@@ -1,10 +1,10 @@
-//! Full disassembly of every section using hydradragonunicorn's own
+//! Full disassembly of every section using hydradragonemu's own
 //! PE parser + iced-x86. Emits Intel syntax per section.
 //! Usage: cargo run --release --example disasm_all -- <pe> [out_file]
 
 use std::fmt::Write as _;
 
-use hydradragonunicorn::unpacker::engine::parse_pe_bytes;
+use hydradragonemu::unpacker::engine::parse_pe_bytes;
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 fn main() {

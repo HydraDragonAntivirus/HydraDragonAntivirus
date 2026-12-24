@@ -4,7 +4,7 @@
 //!
 //! `devirt_trace <rebuilt.exe>`
 
-use hydradragonunicorn::unpacker::vmp_rebuild;
+use hydradragonemu::unpacker::vmp_rebuild;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

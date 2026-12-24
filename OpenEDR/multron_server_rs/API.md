@@ -275,7 +275,7 @@ Query parameters:
 
 #### `POST /api/alyzer/unpack`
 
-Unicorn PE emulation (hydradragonunicorn, the engine's own unpacker): runs the file in the emulator, dumps the memory image and opens it as a new document.
+Unicorn PE emulation (hydradragonemu, the engine's own unpacker): runs the file in the emulator, dumps the memory image and opens it as a new document.
 
 JSON body:
 

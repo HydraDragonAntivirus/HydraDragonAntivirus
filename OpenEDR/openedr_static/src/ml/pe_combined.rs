@@ -9,7 +9,7 @@
 //!
 //! * shell  - `PeFeatureVector` of the file, plus ASCII / UTF-16LE string counts;
 //! * inner  - the same for the content: the members `hydradragonextractor` pulls out of
-//!   an archive or installer (NSIS, SFX, ...), else the image `hydradragonunicorn`
+//!   an archive or installer (NSIS, SFX, ...), else the image `hydradragonemu`
 //!   unpacks from a packed PE; zeros when there is none;
 //! * meta   - where the inner part came from (or that unpacking was tried and gave
 //!   nothing usable) and how much of it there is;
@@ -467,7 +467,7 @@ pub fn forget_extraction() {
     LAST_EXTRACTION.with(|c| *c.borrow_mut() = None);
 }
 
-/// The image `hydradragonunicorn` dumps after emulating from the entry point (`dump`). The stub
+/// The image `hydradragonemu` dumps after emulating from the entry point (`dump`). The stub
 /// runs through every stage: API calls are answered by the trace-mode stubs instead of
 /// ending the run (a packer allocates memory before it unpacks), there is no stop on
 /// the first write-execute or at the packer configs' end address, so the run ends at
@@ -518,8 +518,8 @@ pub fn forget_emulation() {
 }
 
 fn run_emulation(data: &[u8]) -> Option<Emulation> {
-    use hydradragonunicorn::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
-    use hydradragonunicorn::unpacker::plan::{Budget, UnpackRules};
+    use hydradragonemu::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
+    use hydradragonemu::unpacker::plan::{Budget, UnpackRules};
     if !should_unpack(data) {
         return None;
     }
@@ -532,7 +532,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
         }
         // A recipe that only extracts values (`iocs`: a config's C2, install path): its
         // trace carries them (`extracted`, `network_targets`); the file is not packed.
-        if matches!(run.outcome, hydradragonunicorn::unpacker::plan::Outcome::Unpacked(_)) {
+        if matches!(run.outcome, hydradragonemu::unpacker::plan::Outcome::Unpacked(_)) {
             return Some(Emulation { dump: None, unpacked: false, trace: run.trace, failed: false });
         }
     }
@@ -542,7 +542,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     // generic run below, as does a variant it does not know. No API trace: the stub
     // only loads the imports.
     let upx = crate::memtrack::measure("scan:upx_static", crate::memtrack::Kind::Scan, data.len(), || {
-        hydradragonunicorn::unpacker::upx::unpack_pe(data)
+        hydradragonemu::unpacker::upx::unpack_pe(data)
     });
     if let Ok(dump) = upx {
         return Some(Emulation { dump: Some(dump), unpacked: true, trace: Default::default(), failed: false });
@@ -565,14 +565,14 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
 }
 
 /// The image after the run, when the program ran code it had written.
-fn dump_image(eng: &mut hydradragonunicorn::unpacker::engine::UnpackerEngine, ep: u64) -> Option<Vec<u8>> {
+fn dump_image(eng: &mut hydradragonemu::unpacker::engine::UnpackerEngine, ep: u64) -> Option<Vec<u8>> {
     // The dump's entry point is the instruction pointer at the end of the run. A run that
     // ended by jumping to 0 (a stubbed API returned a null pointer) would write 0 minus
     // the image base there; keep the file's own entry point instead.
     let (base, size) = (eng.sample.base_addr, eng.sample.virtualmemorysize);
     let is_64 = eng.sample.opt_header.magic == 0x20b;
     if let Some(uc) = eng.unicorn_mut() {
-        use hydradragonunicorn::unicorn_engine::RegisterX86;
+        use hydradragonemu::unicorn_engine::RegisterX86;
         let pc = if is_64 { RegisterX86::RIP } else { RegisterX86::EIP };
         let ip = uc.reg_read(pc as i32).unwrap_or(0);
         if ip < base || ip >= base + size {

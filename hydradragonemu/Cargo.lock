@@ -295,8 +295,14 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
 
 [[package]]
 name = "bit-vec"
@@ -1790,6 +1796,7 @@ dependencies = [
  "nsis",
  "pefile-rs",
  "rand",
+ "remu64",
  "serde",
  "sevenz-rust2",
  "tempfile",
@@ -3312,6 +3319,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "remu64"
+version = "0.1.0"
+dependencies = [
+ "bit-vec 0.6.3",
+ "bitflags 2.13.2",
+ "iced-x86",
+]
 
 [[package]]
 name = "rfc6979"

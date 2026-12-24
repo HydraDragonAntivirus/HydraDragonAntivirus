@@ -8,12 +8,12 @@ use std::env;
 use std::fs;
 use std::process;
 
-use hydradragonunicorn::unpacker::engine::{
+use hydradragonemu::unpacker::engine::{
     ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint, parse_pe_bytes,
 };
-use hydradragonunicorn::unpacker::vm::{DevirtConfig, SectionVmKind, detect_vm_sections};
-use hydradragonunicorn::unpacker::vm_concolic::{ConcolicProbe, ConcolicVerdict};
-use hydradragonunicorn::unpacker::vm_devirt::{BinaryDevirtConfig, PeImageView, devirtualize_pe_bytes};
+use hydradragonemu::unpacker::vm::{DevirtConfig, SectionVmKind, detect_vm_sections};
+use hydradragonemu::unpacker::vm_concolic::{ConcolicProbe, ConcolicVerdict};
+use hydradragonemu::unpacker::vm_devirt::{BinaryDevirtConfig, PeImageView, devirtualize_pe_bytes};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
 
 fn parse_hex_u64(s: &str) -> Result<u64, String> {
@@ -394,7 +394,7 @@ fn ensure_unicorn_dll() {
             candidates.push(dir.to_path_buf());
             for anc in dir.ancestors() {
                 candidates.push(anc.join("OpenMalwareScannerPortable"));
-                candidates.push(anc.join("hydradragonunicorn").join("DLLs"));
+                candidates.push(anc.join("hydradragonemu").join("DLLs"));
                 candidates.push(anc.join("DLLs"));
             }
         }

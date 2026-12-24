@@ -15,8 +15,8 @@ use std::io::{BufRead, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hydradragonunicorn::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
-use hydradragonunicorn::unpacker::plan::{Budget, Outcome, UnpackRules};
+use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
+use hydradragonemu::unpacker::plan::{Budget, Outcome, UnpackRules};
 
 const MAX_INSTRUCTIONS: usize = 20_000_000;
 const TIMEOUT_US: u64 = 20_000_000;
@@ -205,8 +205,8 @@ fn profile(path: &str, rules: Option<&yara_x::Rules>, unpack_rules: &UnpackRules
             0x7000_0000..0x7800_0000 => "fake_dll",
             0x7800_0000..0x7F00_0000 => "net_stub",
             0x7F00_0000..0x8000_0000 => "api_stub",
-            _ if (hydradragonunicorn::unpacker::apicalls::ALLOC_BASE
-                ..hydradragonunicorn::unpacker::apicalls::ALLOC_END)
+            _ if (hydradragonemu::unpacker::apicalls::ALLOC_BASE
+                ..hydradragonemu::unpacker::apicalls::ALLOC_END)
                 .contains(&a) =>
             {
                 "alloc"
@@ -216,7 +216,7 @@ fn profile(path: &str, rules: Option<&yara_x::Rules>, unpack_rules: &UnpackRules
         }
     };
     let fault = match (eng.end, eng.last_fault) {
-        (hydradragonunicorn::unpacker::engine::EmuEnd::Fault, Some(f)) => format!(
+        (hydradragonemu::unpacker::engine::EmuEnd::Fault, Some(f)) => format!(
             "{{\"addr\":\"{:#x}\",\"addr_in\":\"{}\",\"ip\":\"{:#x}\",\"ip_in\":\"{}\",\"access\":{}}}",
             f.address,
             area(f.address),

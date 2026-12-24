@@ -1,16 +1,16 @@
-//! Custom Unicorn driver over hydradragonunicorn's UnpackerEngine.
+//! Custom Unicorn driver over hydradragonemu's UnpackerEngine.
 //! Goal: run the VMProtect x64 crackme under Unicorn (anti-VM APIs are stubbed
 //! by the engine), log every CMP/TEST the CPU executes, and dump anything that
 //! looks like it compares against our injected password marker.
 //!
-//! NOTE: hydradragonunicorn's scanf stub does NOT write into your buffer, so
+//! NOTE: hydradragonemu's scanf stub does NOT write into your buffer, so
 //! nothing real is injected; output is empirical, not a verified key.
 
 use std::sync::{Arc, Mutex};
 
-use hydradragonunicorn::unicorn_engine::{RegisterX86, Unicorn};
-use hydradragonunicorn::unpacker::engine::{ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint};
-use hydradragonunicorn::unpacker::vm::DevirtConfig;
+use hydradragonemu::unicorn_engine::{RegisterX86, Unicorn};
+use hydradragonemu::unpacker::engine::{ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint};
+use hydradragonemu::unpacker::vm::DevirtConfig;
 
 const MARKER: &[u8] = b"AAAAAAAAAAAAAAAA"; // 16-byte probe password
 
@@ -78,7 +78,7 @@ fn main() {
         let _ = uc.mem_map(
             scratch,
             0x1000,
-            hydradragonunicorn::unicorn_engine::unicorn_const::Prot::ALL,
+            hydradragonemu::unicorn_engine::unicorn_const::Prot::ALL,
         );
         let _ = uc.mem_write(scratch, MARKER);
         let _ = uc.mem_write(ret_slot + 0x100, MARKER);

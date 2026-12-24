@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::str::FromStr;
 
-use hydradragonunicorn::unpacker::vid::{
+use hydradragonemu::unpacker::vid::{
     SectionSelector, VidConfig, VidEmulationConfig, emulate_and_dump, parse_rva,
     rebuild_imports_from_dump, validate_section_name,
 };
@@ -244,8 +244,8 @@ fn main() {
 
     if list_sections {
         let mut snap = dump.module_snapshot.clone();
-        let sections = hydradragonunicorn::unpacker::vid::pe::read_sections(
-            &hydradragonunicorn::unpacker::vid::SliceMemory::from_single_module(
+        let sections = hydradragonemu::unpacker::vid::pe::read_sections(
+            &hydradragonemu::unpacker::vid::SliceMemory::from_single_module(
                 dump.architecture,
                 dump.module.base_address,
                 snap.clone(),
@@ -259,7 +259,7 @@ fn main() {
         snap.truncate(dump.module_snapshot.len());
         println!(" idx  name      RVA        size       raw_size   entropy");
         for (idx, sec) in sections.iter().enumerate() {
-            let ent = hydradragonunicorn::unpacker::vid::pe::section_entropy_from_snapshot(
+            let ent = hydradragonemu::unpacker::vid::pe::section_entropy_from_snapshot(
                 &dump.module_snapshot,
                 sec,
             )

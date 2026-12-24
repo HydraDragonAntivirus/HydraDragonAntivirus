@@ -1,7 +1,7 @@
 //! Integration test proving that Unicorn CPU Emulation extracts XOR-filter obfuscated strings.
 
-use hydradragonunicorn::unicorn_engine::Unicorn;
-use hydradragonunicorn::unicorn_engine::unicorn_const::{Arch, HookType, Mode, Prot};
+use hydradragonemu::unicorn_engine::Unicorn;
+use hydradragonemu::unicorn_engine::unicorn_const::{Arch, HookType, Mode, Prot};
 use std::sync::{Arc, Mutex};
 
 #[test]

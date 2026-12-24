@@ -4,7 +4,7 @@
 //!
 //! `engine_trace <file.exe>`
 
-use hydradragonunicorn::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
+use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
 
 const TIMEOUT_US: u64 = 40_000_000;
 const MAX_INSTRUCTIONS: usize = 40_000_000;

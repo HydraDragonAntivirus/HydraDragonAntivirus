@@ -7,9 +7,9 @@
 //!   remaining sections keep the devirt patches. CRC repair then updates the
 //!   tables for the merged image so no stale CRC remains.
 
-use hydradragonunicorn::unpacker::engine::parse_pe_bytes;
-use hydradragonunicorn::unpacker::imagedump;
-use hydradragonunicorn::unpacker::vmp_rebuild::repair_vmp_crc_tables;
+use hydradragonemu::unpacker::engine::parse_pe_bytes;
+use hydradragonemu::unpacker::imagedump;
+use hydradragonemu::unpacker::vmp_rebuild::repair_vmp_crc_tables;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

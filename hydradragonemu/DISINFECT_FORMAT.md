@@ -1,6 +1,6 @@
 # HydraDragon disinfection definitions
 
-`disinfect_rules/default.yaml` is compiled into hydradragonunicorn
+`disinfect_rules/default.yaml` is compiled into hydradragonemu
 (`DisinfectRules::builtin()`). Extra files load with
 `DisinfectRules::builtin_with_file(path)` (a definition with the same name
 replaces the built-in one) and run with `disinfect_bytes_with(data, &rules)`.

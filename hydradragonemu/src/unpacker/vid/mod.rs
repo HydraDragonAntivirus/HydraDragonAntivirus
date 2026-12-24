@@ -1,5 +1,5 @@
 //! Port of `vid` (<https://github.com/colby57/vid>, MIT License, Copyright (c) 2026 vid contributors)
-//! into `hydradragonunicorn` using `UnpackerEngine` (Unicorn emulator) for live unpacking,
+//! into `hydradragonemu` using `UnpackerEngine` (Unicorn emulator) for live unpacking,
 //! memory dumping, and export resolution rather than attaching to a live Windows process.
 
 pub mod emulator_source;
