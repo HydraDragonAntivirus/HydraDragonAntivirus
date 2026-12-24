@@ -1265,7 +1265,7 @@ pub fn apk_deobfuscated_string_breakdown(apk_data: &[u8]) -> Option<crate::ml::p
 
     let mut b = crate::ml::pe_string_ml::classify_string_list(candidates);
     b.decompiler_strings = method_count;
-    b.unicorn_trace_strings = if protector_found { 1 } else { 0 };
+    b.rsemu_trace_strings = if protector_found { 1 } else { 0 };
     Some(b)
 }
 

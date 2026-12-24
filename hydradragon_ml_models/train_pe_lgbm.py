@@ -419,7 +419,7 @@ RETIRED_V2_FEATURES = {
     "inner_mal_str_hits", "shell_mal_str_hits",
     "inner_mal_str_density", "shell_mal_str_density",
     "inner_decompiler_strings", "shell_decompiler_strings",
-    "inner_unicorn_trace_strings", "shell_unicorn_trace_strings",
+    "inner_rsemu_trace_strings", "shell_rsemu_trace_strings",
     "inner_total_unique_strings_log", "shell_total_unique_strings_log",
     "inner_url_unwhitelisted_count_log", "shell_url_unwhitelisted_count_log",
     "inner_url_ml_max_prob", "shell_url_ml_max_prob",

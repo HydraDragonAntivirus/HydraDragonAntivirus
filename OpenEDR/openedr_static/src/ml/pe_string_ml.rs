@@ -294,7 +294,7 @@ impl PeStringMlEngine {
 /// 1. `mal_str_hits`: `ln(1 + unique_malicious_strings)` (in the malicious filter, not benign)
 /// 2. `mal_str_density`: `mal_unique / (total_unique_strings + 1.0)`
 /// 3. `decompiler_Auto_strings`: `ln(1 + stack_strings + code_ref_strings + opcode_patterns)`
-/// 4. `unicorn_trace_strings`: `ln(1 + unique strings captured by rsemu API/behavior trace)`
+/// 4. `rsemu_trace_strings`: `ln(1 + unique strings captured by rsemu API/behavior trace)`
 /// 5. `total_unique_strings_log`: `ln(1 + total_unique_strings)`
 ///
 /// No feature reads the benign filter: it is built from the training corpus itself, so
@@ -307,7 +307,7 @@ pub struct PeStringMlMetrics {
     pub mal_str_hits: f32,
     pub mal_str_density: f32,
     pub decompiler_strings: f32,
-    pub unicorn_trace_strings: f32,
+    pub rsemu_trace_strings: f32,
     pub total_unique_strings_log: f32,
 }
 
@@ -320,13 +320,13 @@ impl PeStringMlMetrics {
         "mal_str_hits",
         "mal_str_density",
         "decompiler_strings",
-        "unicorn_trace_strings",
+        "rsemu_trace_strings",
     ];
     pub const NAMES: [&'static str; Self::LEN] = [
         "mal_str_hits",
         "mal_str_density",
         "decompiler_strings",
-        "unicorn_trace_strings",
+        "rsemu_trace_strings",
         "total_unique_strings_log",
     ];
 
@@ -335,7 +335,7 @@ impl PeStringMlMetrics {
             self.mal_str_hits,
             self.mal_str_density,
             self.decompiler_strings,
-            self.unicorn_trace_strings,
+            self.rsemu_trace_strings,
         ]
     }
 
@@ -344,7 +344,7 @@ impl PeStringMlMetrics {
             self.mal_str_hits,
             self.mal_str_density,
             self.decompiler_strings,
-            self.unicorn_trace_strings,
+            self.rsemu_trace_strings,
             self.total_unique_strings_log,
         ]
     }
@@ -529,7 +529,7 @@ pub struct PeStringBreakdown {
     pub unknown: Vec<String>,
     pub total_unique: usize,
     pub decompiler_strings: usize,
-    pub unicorn_trace_strings: usize,
+    pub rsemu_trace_strings: usize,
 }
 
 impl PeStringBreakdown {
@@ -540,7 +540,7 @@ impl PeStringBreakdown {
             mal_str_hits: mal_f.ln_1p(),
             mal_str_density: mal_f / (tot_f + 1.0),
             decompiler_strings: (self.decompiler_strings as f32).ln_1p(),
-            unicorn_trace_strings: (self.unicorn_trace_strings as f32).ln_1p(),
+            rsemu_trace_strings: (self.rsemu_trace_strings as f32).ln_1p(),
             total_unique_strings_log: tot_f.ln_1p(),
         }
     }
@@ -645,7 +645,7 @@ fn classify_inner_pe_strings_and_urls(
     }
     let mut out = classify_string_list(strings);
     out.decompiler_strings = decomp_count;
-    out.unicorn_trace_strings = trace_count;
+    out.rsemu_trace_strings = trace_count;
     out
 }
 

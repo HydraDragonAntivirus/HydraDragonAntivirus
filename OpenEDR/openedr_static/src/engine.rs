@@ -2907,7 +2907,7 @@ fn append_string_breakdown(m: &mut MatchExplain, b: &crate::ml::pe_string_ml::Pe
             b.benign.len(),
             b.unknown.len(),
             b.decompiler_strings,
-            b.unicorn_trace_strings > 0
+            b.rsemu_trace_strings > 0
         ));
     } else if kind == "JS" {
         def.push_str(&format!(
@@ -2917,7 +2917,7 @@ fn append_string_breakdown(m: &mut MatchExplain, b: &crate::ml::pe_string_ml::Pe
             b.benign.len(),
             b.unknown.len(),
             b.decompiler_strings,
-            b.unicorn_trace_strings > 0
+            b.rsemu_trace_strings > 0
         ));
     } else {
         def.push_str(&format!(
@@ -2927,7 +2927,7 @@ fn append_string_breakdown(m: &mut MatchExplain, b: &crate::ml::pe_string_ml::Pe
             b.benign.len(),
             b.unknown.len(),
             b.decompiler_strings,
-            b.unicorn_trace_strings
+            b.rsemu_trace_strings
         ));
     }
     for (label, list) in [("MALICIOUS", &b.malicious), ("UNKNOWN", &b.unknown), ("BENIGN", &b.benign)] {

@@ -840,7 +840,7 @@ pub fn js_deobfuscated_string_breakdown(source: &str) -> Option<super::pe_string
     }
     let mut b = super::pe_string_ml::classify_string_list(strings);
     b.decompiler_strings = deob.as_ref().map(|d| d.modifications).unwrap_or(0);
-    b.unicorn_trace_strings = if deob.as_ref().is_some_and(|d| d.unpacked) { 1 } else { 0 };
+    b.rsemu_trace_strings = if deob.as_ref().is_some_and(|d| d.unpacked) { 1 } else { 0 };
     Some(b)
 }
 
@@ -1096,7 +1096,7 @@ mod tests {
         let b = js_deobfuscated_string_breakdown(packed);
         assert!(b.is_some());
         let b = b.unwrap();
-        assert_eq!(b.unicorn_trace_strings, 1); // unpacked
+        assert_eq!(b.rsemu_trace_strings, 1); // unpacked
         assert!(b.total_unique > 0);
     }
 

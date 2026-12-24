@@ -644,7 +644,7 @@ pub fn dotnet_kind(data: &[u8]) -> u8 {
 /// `unknown_str_ratio`, `ben_str_hits`, and `mal_ben_str_ratio` were removed first
 /// (corpus-leakage features), and later all 18 remaining String ML and URL ML features
 /// (inner/shell `mal_str_hits`, `mal_str_density`, `decompiler_strings`,
-/// `unicorn_trace_strings`, `total_unique_strings_log`, `url_unwhitelisted_count_log`,
+/// `rsemu_trace_strings`, `total_unique_strings_log`, `url_unwhitelisted_count_log`,
 /// `url_ml_max_prob`, `url_ml_mean_prob`, `url_ml_high_count_log`) were retired from
 /// PE v2 so they are used only in VirusKovAlyzer. Positions after them moved down by
 /// 18 (181 -> 163); `train_pe_lgbm.py` drops them from old chunks via `RETIRED_V2_FEATURES`.
@@ -826,7 +826,7 @@ mod tests {
             "mal_str_hits",
             "mal_str_density",
             "decompiler_strings",
-            "unicorn_trace_strings",
+            "rsemu_trace_strings",
             "total_unique_strings_log",
             "url_unwhitelisted_count_log",
             "url_ml_max_prob",
