@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::HashSet, error::Error, fmt, num::NonZeroUsize};
 
 use rsemu_uc::{
-    MemType, RegisterX86, Unicorn,
-    remu64_const::{Arch, HookType, Mode, Prot, uc_error},
+    MemType, RegisterX86, RsEmu,
+    uc_const::{Arch, HookType, Mode, Prot, uc_error},
 };
 
 use super::emulator_source::Architecture;
@@ -117,15 +117,15 @@ pub enum EmulationError {
     },
     X86AddressOutsideRange(u64),
     StackOverlapsModule,
-    Unicorn {
+    RsEmu {
         operation: &'static str,
         source: uc_error,
     },
 }
 
 impl EmulationError {
-    fn unicorn(operation: &'static str, source: uc_error) -> Self {
-        Self::Unicorn { operation, source }
+    fn emulator(operation: &'static str, source: uc_error) -> Self {
+        Self::RsEmu { operation, source }
     }
 }
 
@@ -135,7 +135,7 @@ impl fmt::Display for EmulationError {
             Self::EmptyModuleSnapshot => formatter.write_str("the module snapshot is empty"),
             Self::UnalignedModuleBase(address) => write!(
                 formatter,
-                "module base 0x{address:x} is not aligned to a Unicorn page"
+                "module base 0x{address:x} is not aligned to a RsEmu page"
             ),
             Self::AddressOverflow => formatter.write_str("emulator address arithmetic overflowed"),
             Self::AddressOutsideModule {
@@ -154,8 +154,8 @@ impl fmt::Display for EmulationError {
             Self::StackOverlapsModule => {
                 formatter.write_str("the synthetic stack overlaps the module snapshot")
             }
-            Self::Unicorn { operation, source } => {
-                write!(formatter, "{operation}: Unicorn error {source:?}")
+            Self::RsEmu { operation, source } => {
+                write!(formatter, "{operation}: RsEmu error {source:?}")
             }
         }
     }
@@ -171,7 +171,7 @@ pub struct StubEmulator {
     stack_base: u64,
     module_snapshot: Vec<u8>,
     extra_data_regions: Vec<(u64, Vec<u8>)>,
-    cached_unicorn: RefCell<Option<Unicorn<'static, ExecutionMonitor>>>,
+    cached_emulator: RefCell<Option<RsEmu<'static, ExecutionMonitor>>>,
     mapped_extra_regions: RefCell<Vec<(u64, u64, usize)>>,
 }
 
@@ -212,7 +212,7 @@ impl StubEmulator {
             stack_base,
             module_snapshot,
             extra_data_regions: Vec::new(),
-            cached_unicorn: RefCell::new(None),
+            cached_emulator: RefCell::new(None),
             mapped_extra_regions: RefCell::new(Vec::new()),
         })
     }
@@ -221,7 +221,7 @@ impl StubEmulator {
     /// buffers populated during unpacking) to be mapped read-write during stub checks.
     pub fn with_extra_data_regions(mut self, regions: Vec<(u64, Vec<u8>)>) -> Self {
         self.extra_data_regions = regions;
-        self.cached_unicorn = RefCell::new(None);
+        self.cached_emulator = RefCell::new(None);
         self.mapped_extra_regions = RefCell::new(Vec::new());
         self
     }
@@ -237,7 +237,7 @@ impl StubEmulator {
             self.validate_module_address("return address", return_address)?;
         }
 
-        if self.cached_unicorn.borrow().is_none() {
+        if self.cached_emulator.borrow().is_none() {
             let mode = match self.architecture {
                 Architecture::X86 => Mode::MODE_32,
                 Architecture::X64 => Mode::MODE_64,
@@ -250,47 +250,47 @@ impl StubEmulator {
                 dirty_pages: Vec::new(),
                 dirty_page_set: HashSet::new(),
             };
-            let mut unicorn = Unicorn::new_with_data(Arch::X86, mode, execution_monitor)
-                .map_err(|source| EmulationError::unicorn("cannot create the emulator", source))?;
+            let mut emu = RsEmu::new_with_data(Arch::X86, mode, execution_monitor)
+                .map_err(|source| EmulationError::emulator("cannot create the emulator", source))?;
 
-            unicorn
+            emu
                 .mem_map(self.module_base, self.mapped_image_size, Prot::ALL)
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot map the module snapshot", source)
+                    EmulationError::emulator("cannot map the module snapshot", source)
                 })?;
-            unicorn
+            emu
                 .mem_write(self.module_base, &self.module_snapshot)
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot write the module snapshot", source)
+                    EmulationError::emulator("cannot write the module snapshot", source)
                 })?;
 
-            unicorn
+            emu
                 .mem_map(self.stack_base, STACK_SIZE, Prot::ALL)
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot map the synthetic stack", source)
+                    EmulationError::emulator("cannot map the synthetic stack", source)
                 })?;
 
-            let mapped_extra = self.map_extra_data_regions(&mut unicorn);
+            let mapped_extra = self.map_extra_data_regions(&mut emu);
             *self.mapped_extra_regions.borrow_mut() = mapped_extra;
-            install_stop_hooks(&mut unicorn)?;
-            install_dirty_write_hook(&mut unicorn)?;
-            *self.cached_unicorn.borrow_mut() = Some(unicorn);
+            install_stop_hooks(&mut emu)?;
+            install_dirty_write_hook(&mut emu)?;
+            *self.cached_emulator.borrow_mut() = Some(emu);
         }
 
-        let mut unicorn_ref = self.cached_unicorn.borrow_mut();
-        let unicorn = unicorn_ref
+        let mut emu_ref = self.cached_emulator.borrow_mut();
+        let emu = emu_ref
             .as_mut()
-            .expect("cached Unicorn instance must be initialized");
+            .expect("cached RsEmu instance must be initialized");
 
         let stack_pointer = synthetic_stack_pointer(self.stack_base);
         let run_result = self.run_stub_once(
-            unicorn,
+            emu,
             stub_entry_address,
             stack_pointer,
             return_address,
             instruction_limit,
         );
-        let restore_result = self.restore_dirty_pages(unicorn);
+        let restore_result = self.restore_dirty_pages(emu);
         match (run_result, restore_result) {
             (Ok(stop), Ok(())) => Ok(stop),
             (Err(err), _) => Err(err),
@@ -300,29 +300,29 @@ impl StubEmulator {
 
     fn run_stub_once(
         &self,
-        unicorn: &mut Unicorn<'static, ExecutionMonitor>,
+        emu: &mut RsEmu<'static, ExecutionMonitor>,
         stub_entry_address: u64,
         stack_pointer: u64,
         return_address: Option<u64>,
         instruction_limit: NonZeroUsize,
     ) -> Result<EmulationStop, EmulationError> {
         {
-            let monitor = unicorn.get_data_mut();
+            let monitor = emu.get_data_mut();
             monitor.return_address = return_address;
             monitor.stop_reason = None;
         }
 
-        initialize_registers(unicorn, self.architecture, stack_pointer, return_address)?;
+        initialize_registers(emu, self.architecture, stack_pointer, return_address)?;
         if return_address.is_some() {
             record_dirty_range(
-                unicorn.get_data_mut(),
+                emu.get_data_mut(),
                 stack_pointer,
                 self.architecture.pointer_size(),
             );
         }
 
-        let execution = unicorn.emu_start(stub_entry_address, 0, 0, instruction_limit.get());
-        if let Some(mut stop_reason) = unicorn.get_data_mut().stop_reason.take() {
+        let execution = emu.emu_start(stub_entry_address, 0, 0, instruction_limit.get());
+        if let Some(mut stop_reason) = emu.get_data_mut().stop_reason.take() {
             // @note: a protected stub can replace `mov reg, [IAT]` and return the imported
             // address instead of transferring control to it, so capture GPRs at this boundary.
             match &mut stop_reason {
@@ -331,7 +331,7 @@ impl StubEmulator {
                     external_return_address,
                     ..
                 } => {
-                    let final_stack_pointer = read_stack_pointer(unicorn, self.architecture)?;
+                    let final_stack_pointer = read_stack_pointer(emu, self.architecture)?;
                     *stack_pointer_delta = i64::try_from(final_stack_pointer)
                         .ok()
                         .and_then(|final_stack_pointer| {
@@ -341,24 +341,24 @@ impl StubEmulator {
                         })
                         .ok_or(EmulationError::AddressOverflow)?;
                     *external_return_address =
-                        read_stack_address(unicorn, self.architecture, final_stack_pointer)?;
+                        read_stack_address(emu, self.architecture, final_stack_pointer)?;
                 }
                 EmulationStop::ReturnedToCaller {
                     register_readings, ..
                 } => {
-                    *register_readings = read_general_registers(unicorn, self.architecture)?;
+                    *register_readings = read_general_registers(emu, self.architecture)?;
                 }
                 EmulationStop::UnmappedMemory { .. } | EmulationStop::InstructionLimit { .. } => {}
             }
             return Ok(stop_reason);
         }
         execution.map_err(|source| {
-            EmulationError::unicorn("cannot emulate the protected import stub", source)
+            EmulationError::emulator("cannot emulate the protected import stub", source)
         })?;
 
         let instruction_pointer = instruction_pointer(self.architecture);
-        let instruction_address = unicorn.reg_read(instruction_pointer).map_err(|source| {
-            EmulationError::unicorn("cannot read the instruction pointer", source)
+        let instruction_address = emu.reg_read(instruction_pointer).map_err(|source| {
+            EmulationError::emulator("cannot read the instruction pointer", source)
         })?;
         Ok(EmulationStop::InstructionLimit {
             instruction_address,
@@ -367,11 +367,11 @@ impl StubEmulator {
 
     fn restore_dirty_pages(
         &self,
-        unicorn: &mut Unicorn<'static, ExecutionMonitor>,
+        emu: &mut RsEmu<'static, ExecutionMonitor>,
     ) -> Result<(), EmulationError> {
         const ZERO_PAGE: [u8; PAGE_SIZE as usize] = [0u8; PAGE_SIZE as usize];
         let dirty_pages = {
-            let monitor = unicorn.get_data_mut();
+            let monitor = emu.get_data_mut();
             monitor.dirty_page_set.clear();
             std::mem::take(&mut monitor.dirty_pages)
         };
@@ -386,10 +386,10 @@ impl StubEmulator {
         for page_addr in dirty_pages {
             if page_addr >= self.module_base && page_addr < module_end_mapped {
                 let offset = (page_addr - self.module_base) as usize;
-                restore_snapshot_page(unicorn, page_addr, &self.module_snapshot, offset)?;
+                restore_snapshot_page(emu, page_addr, &self.module_snapshot, offset)?;
             } else if page_addr >= self.stack_base && page_addr < stack_end {
-                unicorn.mem_write(page_addr, &ZERO_PAGE).map_err(|source| {
-                    EmulationError::unicorn("cannot restore dirty synthetic stack page", source)
+                emu.mem_write(page_addr, &ZERO_PAGE).map_err(|source| {
+                    EmulationError::emulator("cannot restore dirty synthetic stack page", source)
                 })?;
             } else if let Some(&(_base, _end, idx)) = mapped_extra
                 .iter()
@@ -397,7 +397,7 @@ impl StubEmulator {
             {
                 let (base, ref bytes) = self.extra_data_regions[idx];
                 let offset = (page_addr - base) as usize;
-                restore_snapshot_page(unicorn, page_addr, bytes, offset)?;
+                restore_snapshot_page(emu, page_addr, bytes, offset)?;
             }
         }
         Ok(())
@@ -405,7 +405,7 @@ impl StubEmulator {
 
     fn map_extra_data_regions(
         &self,
-        unicorn: &mut Unicorn<'_, ExecutionMonitor>,
+        emu: &mut RsEmu<'_, ExecutionMonitor>,
     ) -> Vec<(u64, u64, usize)> {
         let mut mapped_extra = Vec::new();
         if self.extra_data_regions.is_empty() {
@@ -435,11 +435,11 @@ impl StubEmulator {
             {
                 continue;
             }
-            if unicorn
+            if emu
                 .mem_map(*base, aligned_len, Prot::READ | Prot::WRITE)
                 .is_ok()
             {
-                let _ = unicorn.mem_write(*base, bytes);
+                let _ = emu.mem_write(*base, bytes);
                 mapped_ranges.push((*base, end));
                 mapped_extra.push((*base, end, idx));
             }
@@ -489,15 +489,15 @@ fn record_dirty_range(monitor: &mut ExecutionMonitor, address: u64, size: usize)
 }
 
 fn restore_snapshot_page(
-    unicorn: &mut Unicorn<'static, ExecutionMonitor>,
+    emu: &mut RsEmu<'static, ExecutionMonitor>,
     page_addr: u64,
     snapshot: &[u8],
     offset: usize,
 ) -> Result<(), EmulationError> {
     let page_len = PAGE_SIZE as usize;
     if let Some(full) = snapshot.get(offset..offset + page_len) {
-        return unicorn.mem_write(page_addr, full).map_err(|source| {
-            EmulationError::unicorn("cannot restore dirty snapshot page", source)
+        return emu.mem_write(page_addr, full).map_err(|source| {
+            EmulationError::emulator("cannot restore dirty snapshot page", source)
         });
     }
     let mut buf = [0u8; PAGE_SIZE as usize];
@@ -505,13 +505,13 @@ fn restore_snapshot_page(
         let avail = snapshot.len() - offset;
         buf[..avail].copy_from_slice(&snapshot[offset..]);
     }
-    unicorn
+    emu
         .mem_write(page_addr, &buf)
-        .map_err(|source| EmulationError::unicorn("cannot restore dirty snapshot page", source))
+        .map_err(|source| EmulationError::emulator("cannot restore dirty snapshot page", source))
 }
 
 fn initialize_registers(
-    unicorn: &mut Unicorn<'_, ExecutionMonitor>,
+    emu: &mut RsEmu<'_, ExecutionMonitor>,
     architecture: Architecture,
     stack_pointer: u64,
     return_address: Option<u64>,
@@ -545,8 +545,8 @@ fn initialize_registers(
         ],
     };
     for &reg in zero_regs {
-        unicorn.reg_write(reg, 0).map_err(|source| {
-            EmulationError::unicorn("cannot reset general-purpose register", source)
+        emu.reg_write(reg, 0).map_err(|source| {
+            EmulationError::emulator("cannot reset general-purpose register", source)
         })?;
     }
 
@@ -555,10 +555,10 @@ fn initialize_registers(
             Architecture::X86 => (return_address as u32).to_le_bytes().to_vec(),
             Architecture::X64 => return_address.to_le_bytes().to_vec(),
         };
-        unicorn
+        emu
             .mem_write(stack_pointer, &return_bytes)
             .map_err(|source| {
-                EmulationError::unicorn("cannot write the synthetic return address", source)
+                EmulationError::emulator("cannot write the synthetic return address", source)
             })?;
     }
 
@@ -566,39 +566,39 @@ fn initialize_registers(
         Architecture::X86 => RegisterX86::ESP,
         Architecture::X64 => RegisterX86::RSP,
     };
-    unicorn
+    emu
         .reg_write(stack_pointer_register, stack_pointer)
-        .map_err(|source| EmulationError::unicorn("cannot initialize the stack pointer", source))?;
-    unicorn
+        .map_err(|source| EmulationError::emulator("cannot initialize the stack pointer", source))?;
+    emu
         .reg_write(RegisterX86::EFLAGS, INITIAL_FLAGS)
         .map_err(|source| {
-            EmulationError::unicorn("cannot initialize the flags register", source)
+            EmulationError::emulator("cannot initialize the flags register", source)
         })?;
     Ok(())
 }
 
 fn install_dirty_write_hook(
-    unicorn: &mut Unicorn<'_, ExecutionMonitor>,
+    emu: &mut RsEmu<'_, ExecutionMonitor>,
 ) -> Result<(), EmulationError> {
-    unicorn
+    emu
         .add_mem_hook(
             HookType::MEM_WRITE,
             1,
             0,
-            |unicorn, _memory_type, address, size, _write_value| {
-                record_dirty_range(unicorn.get_data_mut(), address, size);
+            |emu, _memory_type, address, size, _write_value| {
+                record_dirty_range(emu.get_data_mut(), address, size);
                 true
             },
         )
         .map(|_| ())
-        .map_err(|source| EmulationError::unicorn("cannot install the dirty write hook", source))
+        .map_err(|source| EmulationError::emulator("cannot install the dirty write hook", source))
 }
 
-fn install_stop_hooks(unicorn: &mut Unicorn<'_, ExecutionMonitor>) -> Result<(), EmulationError> {
-    unicorn
-        .add_code_hook(1, 0, |unicorn, address, _instruction_size| {
+fn install_stop_hooks(emu: &mut RsEmu<'_, ExecutionMonitor>) -> Result<(), EmulationError> {
+    emu
+        .add_code_hook(1, 0, |emu, address, _instruction_size| {
             let stop_reason = {
-                let execution_monitor = unicorn.get_data();
+                let execution_monitor = emu.get_data();
                 if execution_monitor.return_address == Some(address) {
                     Some(EmulationStop::ReturnedToCaller {
                         return_address: address,
@@ -616,21 +616,21 @@ fn install_stop_hooks(unicorn: &mut Unicorn<'_, ExecutionMonitor>) -> Result<(),
             };
 
             if let Some(stop_reason) = stop_reason {
-                unicorn.get_data_mut().stop_reason = Some(stop_reason);
-                let _ = unicorn.emu_stop();
+                emu.get_data_mut().stop_reason = Some(stop_reason);
+                let _ = emu.emu_stop();
             }
         })
-        .map_err(|source| EmulationError::unicorn("cannot install the instruction hook", source))?;
+        .map_err(|source| EmulationError::emulator("cannot install the instruction hook", source))?;
 
-    unicorn
+    emu
         .add_mem_hook(
             HookType::MEM_INVALID,
             1,
             0,
-            |unicorn, memory_type, address, byte_count, _write_value| {
+            |emu, memory_type, address, byte_count, _write_value| {
                 let stop_reason =
                     if matches!(memory_type, MemType::FETCH_UNMAPPED | MemType::FETCH_PROT)
-                        && !address_inside_module(unicorn.get_data(), address)
+                        && !address_inside_module(emu.get_data(), address)
                     {
                         EmulationStop::ExternalTransfer {
                             destination_address: address,
@@ -644,17 +644,17 @@ fn install_stop_hooks(unicorn: &mut Unicorn<'_, ExecutionMonitor>) -> Result<(),
                             byte_count,
                         }
                     };
-                unicorn.get_data_mut().stop_reason = Some(stop_reason);
-                let _ = unicorn.emu_stop();
+                emu.get_data_mut().stop_reason = Some(stop_reason);
+                let _ = emu.emu_stop();
                 false
             },
         )
-        .map_err(|source| EmulationError::unicorn("cannot install the memory hook", source))?;
+        .map_err(|source| EmulationError::emulator("cannot install the memory hook", source))?;
     Ok(())
 }
 
 fn read_general_registers(
-    unicorn: &Unicorn<'_, ExecutionMonitor>,
+    emu: &RsEmu<'_, ExecutionMonitor>,
     architecture: Architecture,
 ) -> Result<Vec<RegisterReading>, EmulationError> {
     let registers: &[(GeneralRegister, RegisterX86)] = match architecture {
@@ -688,54 +688,54 @@ fn read_general_registers(
 
     registers
         .iter()
-        .map(|(register, unicorn_register)| {
-            unicorn
-                .reg_read(*unicorn_register)
+        .map(|(register, emu_register)| {
+            emu
+                .reg_read(*emu_register)
                 .map(|bits| RegisterReading {
                     register: *register,
                     bits,
                 })
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot read a general-purpose register", source)
+                    EmulationError::emulator("cannot read a general-purpose register", source)
                 })
         })
         .collect()
 }
 
 fn read_stack_pointer(
-    unicorn: &Unicorn<'_, ExecutionMonitor>,
+    emu: &RsEmu<'_, ExecutionMonitor>,
     architecture: Architecture,
 ) -> Result<u64, EmulationError> {
     let stack_pointer_register = match architecture {
         Architecture::X86 => RegisterX86::ESP,
         Architecture::X64 => RegisterX86::RSP,
     };
-    unicorn.reg_read(stack_pointer_register).map_err(|source| {
-        EmulationError::unicorn("cannot read the synthetic stack pointer", source)
+    emu.reg_read(stack_pointer_register).map_err(|source| {
+        EmulationError::emulator("cannot read the synthetic stack pointer", source)
     })
 }
 
 fn read_stack_address(
-    unicorn: &Unicorn<'_, ExecutionMonitor>,
+    emu: &RsEmu<'_, ExecutionMonitor>,
     architecture: Architecture,
     stack_pointer: u64,
 ) -> Result<u64, EmulationError> {
     match architecture {
         Architecture::X86 => {
             let mut bytes = [0_u8; 4];
-            unicorn
+            emu
                 .mem_read(stack_pointer, &mut bytes)
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot read the synthetic stack", source)
+                    EmulationError::emulator("cannot read the synthetic stack", source)
                 })?;
             Ok(u64::from(u32::from_le_bytes(bytes)))
         }
         Architecture::X64 => {
             let mut bytes = [0_u8; 8];
-            unicorn
+            emu
                 .mem_read(stack_pointer, &mut bytes)
                 .map_err(|source| {
-                    EmulationError::unicorn("cannot read the synthetic stack", source)
+                    EmulationError::emulator("cannot read the synthetic stack", source)
                 })?;
             Ok(u64::from_le_bytes(bytes))
         }

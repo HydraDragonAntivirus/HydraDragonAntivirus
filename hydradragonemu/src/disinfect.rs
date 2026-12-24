@@ -2,7 +2,7 @@
 //
 // A disinfector only acts when a definition RECOGNISES the infection by
 // signature (YAML, `disinfect_rules/default.yaml`, format in
-// DISINFECT_FORMAT.md). The file is emulated with Unicorn in the unpacker's
+// DISINFECT_FORMAT.md). The file is emulated with RsEmu in the unpacker's
 // Windows environment; the definition then recovers the host (stored original
 // entry point / bytes, or by following the virus back into the host and taking
 // what it restored) and cuts the virus out. The repaired file is emulated again

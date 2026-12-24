@@ -1,4 +1,4 @@
-# HydraDragon disinfection definitions (compiled into hydradragonunicorn).
+# HydraDragon disinfection definitions.
 # Format: ../DISINFECT_FORMAT.md
 #
 # A file is repaired only when one of these definitions RECOGNISES the virus by

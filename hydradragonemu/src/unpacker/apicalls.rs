@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use rsemu_uc::{Prot, Unicorn};
+use rsemu_uc::{Prot, RsEmu};
 
 /// String argument encoding type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,7 +601,7 @@ impl ApiState {
 /// Allocates memory from the dedicated network stub region (0x78000000..0x7F000000), avoiding 64KB padding per call.
 /// Maps 64KB pages on demand and never wraps around or overwrites previous structures.
 /// Returns 0 on allocation or mapping failure.
-pub fn alloc_net_stub(uc: &mut Unicorn<'_, ()>, api_state: &mut ApiState, size: usize) -> u64 {
+pub fn alloc_net_stub(uc: &mut RsEmu<'_, ()>, api_state: &mut ApiState, size: usize) -> u64 {
     let aligned = (size + 15) & !15;
     let needed_end = api_state.net_stub_offset + (aligned as u64);
 
@@ -626,7 +626,7 @@ pub fn alloc_net_stub(uc: &mut Unicorn<'_, ()>, api_state: &mut ApiState, size: 
 }
 
 /// Parses a sockaddr_in structure at `addr`, returning (IPv4 bytes, port) if family == AF_INET (2).
-pub fn parse_sockaddr(uc: &Unicorn<'_, ()>, addr: u64, len: usize) -> Option<([u8; 4], u16)> {
+pub fn parse_sockaddr(uc: &RsEmu<'_, ()>, addr: u64, len: usize) -> Option<([u8; 4], u16)> {
     if addr < 0x10000 || len < 8 {
         return None;
     }
@@ -726,8 +726,8 @@ pub fn is_cdecl_api(api_name: &str, dll_name: Option<&str>) -> bool {
     false
 }
 
-/// Reads a null-terminated ANSI C-string from Unicorn memory (up to 512 bytes).
-pub fn read_ansi_string(uc: &Unicorn<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
+/// Reads a null-terminated ANSI C-string from RsEmu memory (up to 512 bytes).
+pub fn read_ansi_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -743,8 +743,8 @@ pub fn read_ansi_string(uc: &Unicorn<'_, ()>, addr: u64, max_len: usize) -> Opti
     Some(String::from_utf8_lossy(&buf[..len]).to_string())
 }
 
-/// Reads a null-terminated UTF-16LE wide string from Unicorn memory (up to 512 characters).
-pub fn read_wide_string(uc: &Unicorn<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
+/// Reads a null-terminated UTF-16LE wide string from RsEmu memory (up to 512 characters).
+pub fn read_wide_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -770,7 +770,7 @@ pub fn read_wide_string(uc: &Unicorn<'_, ()>, addr: u64, max_len: usize) -> Opti
 /// Heuristically probes whether an argument value points to a readable, valid null-terminated string.
 /// In accordance with safe probing: validates memory range (PE image/heap/stack, excludes null/low/kernel addresses),
 /// requires minimum 3 characters, valid printable content, and null termination.
-pub fn probe_string_arg(uc: &Unicorn<'_, ()>, val: u64, is_wide_hint: bool) -> Option<String> {
+pub fn probe_string_arg(uc: &RsEmu<'_, ()>, val: u64, is_wide_hint: bool) -> Option<String> {
     if val < 0x10000 || val > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -813,7 +813,7 @@ pub fn probe_string_arg(uc: &Unicorn<'_, ()>, val: u64, is_wide_hint: bool) -> O
 /// on the stack for a 32-bit x86 stdcall invocation.
 /// Inspects backward up to 32 bytes to find the call instruction (indirect, direct, or register)
 /// and counts the preceding `push` opcodes.
-pub fn estimate_x86_stdcall_arg_count(uc: &Unicorn<'_, ()>, ret_addr: u64) -> Option<usize> {
+pub fn estimate_x86_stdcall_arg_count(uc: &RsEmu<'_, ()>, ret_addr: u64) -> Option<usize> {
     if ret_addr < 2 {
         return None;
     }
@@ -923,7 +923,7 @@ pub fn guess_default_return(api_name: &str) -> u64 {
 }
 
 /// Writes a simulated WIN32_FIND_DATAA structure to the specified memory buffer (320 bytes).
-pub fn write_fake_find_data_a(uc: &mut Unicorn<'_, ()>, addr: u64, filename: &str) -> bool {
+pub fn write_fake_find_data_a(uc: &mut RsEmu<'_, ()>, addr: u64, filename: &str) -> bool {
     if addr < 0x10000 {
         return false;
     }
@@ -949,7 +949,7 @@ pub fn write_fake_find_data_a(uc: &mut Unicorn<'_, ()>, addr: u64, filename: &st
 }
 
 /// Writes a simulated WIN32_FIND_DATAW structure to the specified memory buffer (592 bytes).
-pub fn write_fake_find_data_w(uc: &mut Unicorn<'_, ()>, addr: u64, filename: &str) -> bool {
+pub fn write_fake_find_data_w(uc: &mut RsEmu<'_, ()>, addr: u64, filename: &str) -> bool {
     if addr < 0x10000 {
         return false;
     }
@@ -984,7 +984,7 @@ pub const ALLOC_BASE: u64 = 0x2000_0000;
 pub const ALLOC_END: u64 = 0x7000_0000;
 
 /// `size` zeroed bytes from fresh pages in the VirtualAlloc area (0 when out of room).
-fn alloc_pages(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
+fn alloc_pages(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
     let len = (size.clamp(1, ALLOC_MAX) + 0xFFF) & !0xFFF;
     let addr = st.next_alloc_addr;
     if addr.saturating_add(len) >= ALLOC_END || uc.mem_map(addr, len, Prot::ALL).is_err() {
@@ -994,9 +994,9 @@ fn alloc_pages(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
     addr
 }
 
-/// HeapAlloc: 16-byte aligned blocks from a mapped arena (fresh Unicorn pages are
+/// HeapAlloc: 16-byte aligned blocks from a mapped arena (fresh RsEmu pages are
 /// zeroed), so thousands of small allocations do not each become a mapped region.
-fn heap_alloc(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
+fn heap_alloc(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
     let size = size.max(1);
     let addr = if size > HEAP_DIRECT {
         alloc_pages(uc, st, size)
@@ -1023,7 +1023,7 @@ fn heap_alloc(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
 }
 
 /// `bytes` written once per run under `key`; its address afterwards.
-fn scratch(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, key: &'static str, bytes: &[u8]) -> u64 {
+fn scratch(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, key: &'static str, bytes: &[u8]) -> u64 {
     if let Some(&a) = st.scratch.get(key) {
         return a;
     }
@@ -1059,7 +1059,7 @@ fn ptr_bytes(v: u64, is_64: bool) -> Vec<u8> {
 
 /// GetWindowsDirectory / GetSystemDirectory: the text when it fits in `cap` characters
 /// (returns its length), else the size needed (with the NUL), as Windows does.
-fn write_dir(uc: &mut Unicorn<'_, ()>, buf: u64, cap: u64, dir: &str, wide: bool) -> u64 {
+fn write_dir(uc: &mut RsEmu<'_, ()>, buf: u64, cap: u64, dir: &str, wide: bool) -> u64 {
     let n = dir.len() as u64;
     if buf < 0x10000 || cap <= n {
         return n + 1;
@@ -1080,7 +1080,7 @@ const FAKE_MODULE_END: u64 = 0x7800_0000;
 /// `cmp word [eax], 'MZ'` holds) at a base of its own, registered under its name
 /// so GetModuleHandle finds it and GetProcAddress knows which DLL a function is
 /// from. A slot a real DLL already occupies is skipped. 0 when none is left.
-fn fake_module(uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
+fn fake_module(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
     let file = name
         .rsplit(['\\', '/'])
         .next()
@@ -1138,7 +1138,7 @@ fn system_info(is_64: bool) -> Vec<u8> {
 
 /// Characters of `unit` bytes at `addr`: `count` of them, or up to and with the
 /// NUL when `count` is -1 (at most 64K). None when unreadable.
-fn read_units(uc: &Unicorn<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<Vec<u32>> {
+fn read_units(uc: &RsEmu<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<Vec<u32>> {
     if addr < 0x10000 {
         return None;
     }
@@ -1162,7 +1162,7 @@ fn read_units(uc: &Unicorn<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<
 
 /// The WideCharToMultiByte / MultiByteToWideChar result: with no buffer (`cap` 0)
 /// the size needed, else the `unit`-byte characters written (0 when it does not fit).
-fn write_units(uc: &mut Unicorn<'_, ()>, dst: u64, cap: usize, data: &[u8], unit: usize) -> u64 {
+fn write_units(uc: &mut RsEmu<'_, ()>, dst: u64, cap: usize, data: &[u8], unit: usize) -> u64 {
     let n = data.len() / unit;
     if cap == 0 {
         return n as u64;
@@ -1211,7 +1211,7 @@ fn host_image(path: &str, is_64: bool) -> Option<Vec<u8>> {
 /// written, or -1 when it did not fit (as the `_s` / `n` variants do).
 #[allow(clippy::too_many_arguments)]
 fn vformat_into(
-    uc: &mut Unicorn<'_, ()>,
+    uc: &mut RsEmu<'_, ()>,
     is_64: bool,
     buf: u64,
     count: u64,
@@ -1226,7 +1226,7 @@ fn vformat_into(
     };
     let mut slot = 0u64;
     let step = if is_64 { 8 } else { 4 };
-    let mut next = |uc: &Unicorn<'_, ()>, size: u64| -> u64 {
+    let mut next = |uc: &RsEmu<'_, ()>, size: u64| -> u64 {
         let mut b = [0u8; 8];
         let n = if is_64 { 8 } else { size.max(4) };
         let _ = uc.mem_read(va + slot, &mut b[..n as usize]);
@@ -1267,9 +1267,9 @@ fn vformat_into(
 /// modifiers `h l ll z j t I I32 I64 w`, conversions `d i u x X o c s S p f e g %`.
 /// `%s` is the format's own width (`%S` the other one); `%ls` / `%ws` wide, `%hs` narrow.
 fn format_c(
-    uc: &Unicorn<'_, ()>,
+    uc: &RsEmu<'_, ()>,
     fmt: &[u32],
-    next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64,
+    next: &mut dyn FnMut(&RsEmu<'_, ()>, u64) -> u64,
     wide_fmt: bool,
     is_64: bool,
 ) -> String {
@@ -1306,7 +1306,7 @@ fn format_c(
             i += 1;
         }
         let num =
-            |i: &mut usize, next: &mut dyn FnMut(&Unicorn<'_, ()>, u64) -> u64| -> Option<usize> {
+            |i: &mut usize, next: &mut dyn FnMut(&RsEmu<'_, ()>, u64) -> u64| -> Option<usize> {
                 if ch(*i) == '*' {
                     *i += 1;
                     return Some(next(uc, 4) as i32 as i64 as usize);
@@ -1513,7 +1513,7 @@ fn ordering(o: std::cmp::Ordering) -> u64 {
 
 /// lstrcpy(n): copies at most `max` characters of the NUL-terminated `src` (the last one
 /// becomes the NUL), units of 1 or 2 bytes. Returns `dst`, or 0 when it cannot.
-fn copy_z(uc: &mut Unicorn<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> u64 {
+fn copy_z(uc: &mut RsEmu<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> u64 {
     if dst < 0x10000 || src < 0x10000 || max == 0 {
         return 0;
     }
@@ -1543,11 +1543,11 @@ fn copy_z(uc: &mut Unicorn<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> 
 /// Makes `[target, target + len)` readable, writable and executable for a
 /// VirtualAlloc at a given address: unmapped pages are mapped and mapped ones get the
 /// protection, each as runs of consecutive pages (one mem_map / mem_protect per run).
-/// A page at a time made a 64 MB request 16384 calls; every protect splits Unicorn's
+/// A page at a time made a 64 MB request 16384 calls; every protect splits RsEmu's
 /// regions, so a sample calling VirtualAlloc again and again over its own image spent
 /// minutes inside the API hook, where the run's time limit cannot stop it. False when
 /// a run cannot be mapped.
-fn map_pages_at(uc: &mut Unicorn<'_, ()>, target: u64, len: u64) -> bool {
+fn map_pages_at(uc: &mut RsEmu<'_, ()>, target: u64, len: u64) -> bool {
     // (start, mapped) of the run being collected.
     let mut run: Option<(u64, bool)> = None;
     for offset in (0..len).step_by(0x1000).chain(std::iter::once(len)) {
@@ -1575,7 +1575,7 @@ fn map_pages_at(uc: &mut Unicorn<'_, ()>, target: u64, len: u64) -> bool {
 }
 
 pub fn handle_api_call(
-    uc: &mut Unicorn<'_, ()>,
+    uc: &mut RsEmu<'_, ()>,
     api_name: &str,
     args: &[u64],
     api_state: &mut ApiState,
@@ -1592,7 +1592,7 @@ pub fn handle_api_call(
         "ntallocatevirtualmemory" | "ntallocatevirtualmemoryex" => {
             // (process, *base, zero_bits, *size, type, protect)
             let (base_p, size_p) = (arg(args, 1), arg(args, 3));
-            let read = |uc: &Unicorn<'_, ()>, p: u64| -> Option<u64> {
+            let read = |uc: &RsEmu<'_, ()>, p: u64| -> Option<u64> {
                 let mut b = [0u8; 8];
                 (p >= 0x10000 && uc.mem_read(p, &mut b).is_ok()).then(|| u64::from_le_bytes(b))
             };
@@ -2774,7 +2774,7 @@ pub fn handle_api_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsemu_uc::{Arch, Mode, Prot, Unicorn};
+    use rsemu_uc::{Arch, Mode, Prot, RsEmu};
 
     #[test]
     fn test_normalize_api_name() {
@@ -2810,7 +2810,7 @@ mod tests {
 
     #[test]
     fn test_handle_api_call_state_and_dynamic_resolution() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mem_addr = 0x10000u64;
         uc.mem_map(mem_addr, 0x2000, Prot::ALL).expect("mem_map");
 
@@ -2907,7 +2907,7 @@ mod tests {
 
     #[test]
     fn test_string_reading_and_probing() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mem_addr = 0x20000u64;
         uc.mem_map(mem_addr, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -2941,7 +2941,7 @@ mod tests {
 
     #[test]
     fn test_estimate_x86_stdcall_arg_count() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let code_addr = 0x30000u64;
         uc.mem_map(code_addr, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -2963,10 +2963,10 @@ mod tests {
 
     #[test]
     fn crt_memory_and_string_functions() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).expect("RsEmu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
@@ -3006,10 +3006,10 @@ mod tests {
 
     #[test]
     fn test_string_and_system_info_handlers() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
@@ -3149,10 +3149,10 @@ mod tests {
     #[test]
     fn huge_heap_request_is_recorded_as_mapped() {
         // A program asks for 16 GB, then reallocates: the copy must stay within what was mapped.
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let huge = 16u64 << 30;
@@ -3168,10 +3168,10 @@ mod tests {
 
     #[test]
     fn test_crt_startup_heap_and_environment() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut Unicorn<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
 
@@ -3214,7 +3214,7 @@ mod tests {
             ),
             0
         );
-        let rd = |uc: &Unicorn<'_, ()>, a: u64| {
+        let rd = |uc: &RsEmu<'_, ()>, a: u64| {
             u32::from_le_bytes(uc.mem_read_as_vec(a, 4).unwrap().try_into().unwrap()) as u64
         };
         assert_eq!(rd(&uc, outs), 1);
@@ -3233,7 +3233,7 @@ mod tests {
 
     #[test]
     fn test_virtualalloc_mapping_and_out_pointers() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
 
@@ -3286,7 +3286,7 @@ mod tests {
 
     #[test]
     fn test_cdecl_detection_and_find_data_structures() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mem = 0x40000u64;
         uc.mem_map(mem, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -3328,7 +3328,7 @@ mod tests {
 
     #[test]
     fn test_module_handles_and_alloc_safety() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
         state
@@ -3416,7 +3416,7 @@ mod tests {
 
     #[test]
     fn test_network_stubs_dns_and_sockaddr() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Unicorn new");
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
 

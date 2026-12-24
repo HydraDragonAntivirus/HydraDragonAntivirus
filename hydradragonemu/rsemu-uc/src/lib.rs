@@ -1,17 +1,17 @@
-//! `rsemu-uc` — Unicorn-compatible pure-Rust emulator facade built on the
+//! `rsemu-uc` — RsEmu-compatible pure-Rust emulator facade built on the
 //! `rsemu` crates: `rsemu-core`'s `AddressSpace`/region model for memory, and
 //! the `rsemu-cpu-x86` and `rsemu-cpu-arm` interpreters for execution.
 //!
-//! The public surface mirrors the subset of the Unicorn API used by
-//! `hydradragonemu` (`Arch`, `Mode`, `Prot`, `Register*`, `Unicorn`, hooks).
+//! The public surface mirrors the subset of the RsEmu API used by
+//! `hydradragonemu` (`Arch`, `Mode`, `Prot`, `Register*`, `RsEmu`, hooks).
 //! Memory is a real `rsemu_core::space::AddressSpace` populated with RAM
 //! regions, and execution is a step loop over the chosen rsemu CPU core with
 //! the hook bridge firing code/memory callbacks around each step.
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code)]
 
 pub mod sys;
-pub mod remu64_const;
-pub use remu64_const::*;
+pub mod uc_const;
+pub use uc_const::*;
 
 pub use rsemu_core;
 pub use rsemu_cpu_arm;
@@ -47,11 +47,11 @@ pub const MILLISECOND_SCALE: u64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UcHookId(pub u64);
 
-type CodeCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a>;
-type MemCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
-type IntrCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>, u32) + 'a>;
-type InvalidCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>) -> bool + 'a>;
-type SysCb<'a, D> = Box<dyn FnMut(&mut Unicorn<'a, D>) + 'a>;
+type CodeCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a>;
+type MemCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
+type IntrCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u32) + 'a>;
+type InvalidCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) -> bool + 'a>;
+type SysCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) + 'a>;
 
 enum HookEntry<'a, D> {
     Code { begin: u64, end: u64, cb: CodeCb<'a, D> },
@@ -68,7 +68,7 @@ struct RegionEntry {
 }
 
 /// An observer that logs every guest data access into a shared queue so the
-/// facade can replay Unicorn's `UC_HOOK_MEM_READ`/`UC_HOOK_MEM_WRITE` callbacks
+/// facade can replay RsEmu's `UC_HOOK_MEM_READ`/`UC_HOOK_MEM_WRITE` callbacks
 /// after the instruction retires.
 struct AccessRecorder {
     log: Arc<Mutex<Vec<MemAccess>>>,
@@ -103,7 +103,7 @@ pub struct Inner<'a, D: 'a> {
     access_log: Arc<Mutex<Vec<MemAccess>>>,
 }
 
-pub struct Unicorn<'a, D: 'a> {
+pub struct RsEmu<'a, D: 'a> {
     inner: Rc<UnsafeCell<Inner<'a, D>>>,
 }
 
@@ -135,14 +135,14 @@ fn prot_from_perms(p: Perms) -> i32 {
     out
 }
 
-impl<'a> Unicorn<'a, ()> {
-    pub fn new(arch: Arch, mode: Mode) -> Result<Unicorn<'a, ()>, uc_error> {
+impl<'a> RsEmu<'a, ()> {
+    pub fn new(arch: Arch, mode: Mode) -> Result<RsEmu<'a, ()>, uc_error> {
         Self::new_with_data(arch, mode, ())
     }
 }
 
-impl<'a, D: 'a> Unicorn<'a, D> {
-    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<Unicorn<'a, D>, uc_error> {
+impl<'a, D: 'a> RsEmu<'a, D> {
+    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<RsEmu<'a, D>, uc_error> {
         let space = Arc::new(
             AddressSpace::new("rsemu-uc", 64).with_unassigned(UnassignedPolicy::ZEROS.logged()),
         );
@@ -153,7 +153,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
         };
         let watch = AccessWatch::everything(AccessKinds::ALL, Arc::new(recorder));
         let _ = core.set_access_watch(Some(watch));
-        Ok(Unicorn {
+        Ok(RsEmu {
             inner: Rc::new(UnsafeCell::new(Inner {
                 arch,
                 mode,
@@ -174,7 +174,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
     fn inner_mut(&mut self) -> &mut Inner<'a, D> {
         // SAFETY: the Rc is owned uniquely by this facade handle while no
         // callback is borrowing it; re-entrant hook callbacks go through the
-        // same cell by design (Unicorn's callbacks are `&mut` re-entrant).
+        // same cell by design (RsEmu's callbacks are `&mut` re-entrant).
         unsafe { &mut *self.inner.get() }
     }
 
@@ -414,7 +414,8 @@ impl<'a, D: 'a> Unicorn<'a, D> {
                 } else {
                     MemType::READ_UNMAPPED
                 };
-                let handled = fire_invalid_mem_hooks(&rc, mem_type, log.last_addr, 1);
+                let width = fault_access_width(&rc, pc);
+                let handled = fire_invalid_mem_hooks(&rc, mem_type, log.last_addr, width);
                 if !handled {
                     unsafe { &mut *rc.get() }.stopped = true;
                     return Err(uc_error::EXCEPTION);
@@ -438,7 +439,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
 
     pub fn add_code_hook<F>(&mut self, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a,
+        F: FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a,
     {
         self.push_hook(HookEntry::Code {
             begin,
@@ -449,7 +450,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
 
     pub fn add_block_hook<F>(&mut self, begin: u64, end: u64, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>, u64, u32) + 'a,
+        F: FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a,
     {
         self.push_hook(HookEntry::Code {
             begin,
@@ -466,7 +467,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>, MemType, u64, usize, i64) -> bool + 'a,
+        F: FnMut(&mut RsEmu<'a, D>, MemType, u64, usize, i64) -> bool + 'a,
     {
         self.push_hook(HookEntry::Mem {
             kind: hook_type.0,
@@ -478,14 +479,14 @@ impl<'a, D: 'a> Unicorn<'a, D> {
 
     pub fn add_intr_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>, u32) + 'a,
+        F: FnMut(&mut RsEmu<'a, D>, u32) + 'a,
     {
         self.push_hook(HookEntry::Intr(Box::new(callback)))
     }
 
     pub fn add_insn_invalid_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>) -> bool + 'a,
+        F: FnMut(&mut RsEmu<'a, D>) -> bool + 'a,
     {
         self.push_hook(HookEntry::Invalid(Box::new(callback)))
     }
@@ -498,7 +499,7 @@ impl<'a, D: 'a> Unicorn<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut Unicorn<'a, D>) + 'a,
+        F: FnMut(&mut RsEmu<'a, D>) + 'a,
     {
         self.push_hook(HookEntry::Sys {
             begin,
@@ -525,9 +526,24 @@ fn range_matches(begin: u64, end: u64, address: u64) -> bool {
     (begin == 0 || address >= begin) && (end == 0 || address <= end)
 }
 
-fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> Unicorn<'a, D> {
-    Unicorn {
+fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> RsEmu<'a, D> {
+    RsEmu {
         inner: Rc::clone(rc),
+    }
+}
+
+fn fault_access_width<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> usize {
+    let inner = unsafe { &*rc.get() };
+    match &inner.core {
+        Core::X86(cpu, _) => {
+            let regs = cpu.regs();
+            cpu.disassemble(regs.cs, pc, 1)
+                .first()
+                .map(|d| d.fields.opsize.max(1) as usize)
+                .unwrap_or(1)
+        }
+        Core::Arm(_) => 4,
+        Core::A64(_) => 8,
     }
 }
 
@@ -651,7 +667,7 @@ fn fire_invalid_mem_hooks<'a, D>(
     handled
 }
 
-// Minimal Context stub (Unicorn context save/restore not used by the port).
+// Minimal Context stub (RsEmu context save/restore not used by the port).
 pub struct Context {
     _private: (),
 }
@@ -674,7 +690,7 @@ mod tests {
 
     #[test]
     fn maps_and_reads_memory() {
-        let mut uc: Unicorn<'_, ()> = Unicorn::new(Arch::X86, Mode::MODE_32).unwrap();
+        let mut uc: RsEmu<'_, ()> = RsEmu::new(Arch::X86, Mode::MODE_32).unwrap();
         uc.mem_map(0x1000, 0x1000, Prot::ALL).unwrap();
         uc.mem_write(0x1000, b"hello").unwrap();
         let mut buf = [0u8; 5];
@@ -685,7 +701,7 @@ mod tests {
     #[test]
     fn steps_x86_instruction_with_code_hook() {
         let mut hits = 0usize;
-        let mut uc: Unicorn<'_, ()> = Unicorn::new(Arch::X86, Mode::MODE_32).unwrap();
+        let mut uc: RsEmu<'_, ()> = RsEmu::new(Arch::X86, Mode::MODE_32).unwrap();
         uc.mem_map(0x1000, 0x1000, Prot::ALL).unwrap();
         // mov eax, 0x11223344 ; nop
         uc.mem_write(0x1000, &[0xb8, 0x44, 0x33, 0x22, 0x11, 0x90])

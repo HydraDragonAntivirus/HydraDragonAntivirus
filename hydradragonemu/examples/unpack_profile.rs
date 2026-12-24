@@ -1,7 +1,7 @@
 //! Why packed samples do not unpack: one JSON line per PE with the packer (Unipacker's
 //! YARA rules and the section names) and how the engine's emulation of it ended. Same
 //! emulation as `openedr_static::ml::pe_combined::run_emulation` (trace mode, no
-//! write-execute / section-hopping stops, 20M instructions, 20 s), inside Unicorn only.
+//! write-execute / section-hopping stops, 20M instructions, 20 s), inside RsEmu only.
 //!
 //! A file an unpacker signature (the built-in ones plus [unpack_rules.yaml]) recognises
 //! runs its recipe first (`rule`, `recipe`, `recipe_error`); the generic run follows

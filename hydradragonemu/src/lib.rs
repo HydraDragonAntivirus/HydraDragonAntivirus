@@ -5,13 +5,13 @@
 //   - PE file parser (32-bit + 64-bit)
 //   - Module / plugin registry
 //   - Scanner service with observer pattern
-//   - Unicorn-based x86-32 CPU emulator
+//   - RsEmu-based x86-32 CPU emulator
 //   - Generic signature-driven disinfector (YAML definitions, disinfect_rules/)
 //   - W32.Sality.PE scan module (SalityKiller port, runs on the disinfector)
 //
 // Nothing in this crate touches the existing hydradragonav scanner.
 
-/// The Unicorn bindings this crate is built with (register ids for callers that drive
+/// The RsEmu bindings this crate is built with (register ids for callers that drive
 /// `UnpackerEngine::emu_mut`).
 pub use rsemu_uc;
 
@@ -32,7 +32,7 @@ pub use disinfect::{
     DISINFECT_RULES_FILE, DisinfectOutcome, DisinfectRules, detect_bytes_with, disinfect_bytes,
     disinfect_bytes_with,
 };
-pub use emulator::{EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, Remu64Emulator};
+pub use emulator::{EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, RsemuEmulator};
 pub use error::{AvError, AvResult};
 pub use filetype::{Pe32File, Pe64File, PeFile};
 pub use fs::enum_fs::FileFsEnumerator;

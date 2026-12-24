@@ -1,4 +1,4 @@
-//! Unicorn-compatible constant surface, aliased to `sys`.
+//! RsEmu-compatible constant surface, aliased to `sys`.
 pub use crate::sys::*;
 
 pub const API_MAJOR: u64 = 2;

@@ -1,7 +1,7 @@
-//! Integration test proving that Unicorn CPU Emulation extracts XOR-filter obfuscated strings.
+//! Integration test proving that RsEmu CPU Emulation extracts XOR-filter obfuscated strings.
 
-use hydradragonemu::rsemu_uc::Unicorn;
-use hydradragonemu::rsemu_uc::remu64_const::{Arch, HookType, Mode, Prot};
+use hydradragonemu::rsemu_uc::RsEmu;
+use hydradragonemu::rsemu_uc::uc_const::{Arch, HookType, Mode, Prot};
 use std::sync::{Arc, Mutex};
 
 #[test]
@@ -86,7 +86,7 @@ fn test_xorfilter_obfuscated_string_recovery_with_emulator() {
     let captured_writes = Arc::new(Mutex::new(Vec::<(u64, u8)>::new()));
     let captured_clone = Arc::clone(&captured_writes);
 
-    let mut uc = Unicorn::new(Arch::X86, Mode::MODE_32).expect("Init Unicorn x86-32");
+    let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("Init RsEmu x86-32");
 
     uc.mem_map(code_addr, 0x1000, Prot::ALL).expect("map code");
     uc.mem_map(table_addr, 0x1000, Prot::READ)

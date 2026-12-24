@@ -1,5 +1,5 @@
 //! Port of `vid` (<https://github.com/colby57/vid>, MIT License, Copyright (c) 2026 vid contributors)
-//! into `hydradragonemu` using `UnpackerEngine` (Unicorn emulator) for live unpacking,
+//! into `hydradragonemu` using `UnpackerEngine` (RsEmu emulator) for live unpacking,
 //! memory dumping, and export resolution rather than attaching to a live Windows process.
 
 pub mod emulator_source;
@@ -101,7 +101,7 @@ pub struct VidConfig {
     pub new_entry_rva: Option<u32>,
     /// Instruction limit per VM import stub emulation.
     pub stub_instruction_limit: usize,
-    /// Initial Unicorn unpacking + dump configuration.
+    /// Initial RsEmu unpacking + dump configuration.
     pub emulation: VidEmulationConfig,
 }
 
@@ -306,7 +306,7 @@ pub fn validate_config(config: &VidConfig) -> Result<(), VidError> {
 }
 
 /// Emulate/initialize the PE in `UnpackerEngine`, dump the live image from
-/// Unicorn memory, and inspect all sections and their Shannon entropies.
+/// RsEmu memory, and inspect all sections and their Shannon entropies.
 pub fn inspect_pe_sections(
     pe_bytes: &[u8],
     module_name: &str,
@@ -1350,7 +1350,7 @@ mod tests {
         // - Section 1 (".rdata", RVA 0x2000, IAT at 0x2100 = ExitProcess)
         // - Section 2 (".packer", RVA 0x3000, AddressOfEntryPoint = 0x3000)
         // At runtime, .packer writes `FF 15 <disp32 to 0x2100>; C3` to RVA 0x1000 and jumps to 0x1000!
-        // Because stops.outside = [".packer"] and stops.write_execute = true, Unicorn stops at 0x1000,
+        // Because stops.outside = [".packer"] and stops.write_execute = true, RsEmu stops at 0x1000,
         // dumps unpacked .text + ExitProcess IAT, sets detected_oep_rva = Some(0x1000), repacks .text's
         // SizeOfRawData > 0 on disk, rewrites the conventional IAT reference at 0x1000, and sets EntryPoint = 0x1000!
         let disp_iat = (0x2100_i32) - (0x1006_i32);

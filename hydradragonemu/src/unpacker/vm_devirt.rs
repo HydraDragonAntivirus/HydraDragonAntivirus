@@ -15423,7 +15423,7 @@ pub fn devirtualize_pe_bytes(
 }
 
 // ---------------------------------------------------------------------------
-// Tests (Unit + End-to-End Unicorn Semantic Equivalence)
+// Tests (Unit + End-to-End RsEmu Semantic Equivalence)
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -15672,7 +15672,7 @@ mod tests {
         assert!(report.recompiled_native_insns < report.raw_vm_insns_eliminated);
         assert!(report.opaque_branches_folded == 0 || report.raw_vm_insns_eliminated > 15);
 
-        // Verify semantic equivalence in Unicorn between original PE and devirtualized PE!
+        // Verify semantic equivalence in RsEmu between original PE and devirtualized PE!
         let run_case =
             |pe_bytes: &[u8], rva: u32, rcx_in: u64, rax_in: u64| -> (u64, u64, u64, u32, u64) {
                 let s = Sample::from_bytes(pe_bytes).unwrap();
@@ -16038,7 +16038,7 @@ mod tests {
         let bad_poly = arena.add(bad_c, bad_delta);
         assert!(try_decompose_bool_mux_target(&mut arena, &view, bad_poly).is_none());
 
-        // 2. End-to-end PE64 + Unicorn equivalence test: 3-way boolean poly + variable shift `shl r11, cl`
+        // 2. End-to-end PE64 + RsEmu equivalence test: 3-way boolean poly + variable shift `shl r11, cl`
         let mut text_sec = vec![0xCCu8; 0x200];
         let entry_code = assemble_at(64, base + 0x1000, |a| a.jmp(base + 0x2000));
         text_sec[0..entry_code.len()].copy_from_slice(&entry_code);
@@ -21322,7 +21322,7 @@ mod tests {
         assert_eq!(arena.as_stack_offset(t2), Some((StackSpace::CallerStack, 0x20)));
         assert_eq!(arena.as_stack_offset(f2), Some((StackSpace::CallerStack, 0x18)));
 
-        // E2E Unicorn check for Bug #7: CallerStack store -> dynamic StackBase write -> read + EntryRflags live.
+        // E2E RsEmu check for Bug #7: CallerStack store -> dynamic StackBase write -> read + EntryRflags live.
         let base = 0x1_4000_0000u64;
         let text = assemble_at(64, base + 0x1000, |a| {
             a.cmp(rcx, 0)?;

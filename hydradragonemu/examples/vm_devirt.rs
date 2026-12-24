@@ -170,7 +170,7 @@ fn run_binary_devirt(
     }
 
     // `--concolic`: probe the opaque_in_caller_store entries with randomized
-    // Unicorn contexts and report invariant caller-stack qwords.
+    // RsEmu contexts and report invariant caller-stack qwords.
     if concolic {
         if let Ok(view) = PeImageView::from_pe_bytes(pe_bytes) {
             let probe = ConcolicProbe::default();
@@ -386,50 +386,7 @@ fn run_binary_devirt(
     }
 }
 
-#[cfg(windows)]
-fn ensure_unicorn_dll() {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.to_path_buf());
-            for anc in dir.ancestors() {
-                candidates.push(anc.join("OpenMalwareScannerPortable"));
-                candidates.push(anc.join("hydradragonemu").join("DLLs"));
-                candidates.push(anc.join("DLLs"));
-            }
-        }
-    }
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    candidates.push(
-        std::path::Path::new(manifest)
-            .join("..")
-            .join("OpenMalwareScannerPortable"),
-    );
-    candidates.push(std::path::Path::new(manifest).join("DLLs"));
-
-    let mut extra: Vec<std::path::PathBuf> = Vec::new();
-    for c in candidates {
-        if c.join("unicorn.dll").is_file() {
-            extra.push(c);
-        }
-    }
-    if extra.is_empty() {
-        return;
-    }
-    let cur = env::var_os("PATH").unwrap_or_default();
-    let mut dirs: Vec<std::path::PathBuf> = extra;
-    dirs.extend(env::split_paths(&cur));
-    if let Ok(joined) = env::join_paths(dirs) {
-        // SAFETY: called once at startup, before any unicorn calls or threads.
-        unsafe { env::set_var("PATH", joined) };
-    }
-}
-
-#[cfg(not(windows))]
-fn ensure_unicorn_dll() {}
-
 fn main() {
-    ensure_unicorn_dll();
     let args: Vec<String> = env::args().collect();
     let prog = args.first().map(String::as_str).unwrap_or("vm_devirt");
     let mut dump_path: Option<String> = None;

@@ -282,7 +282,7 @@ pub fn sample_is_64(data: &[u8]) -> bool {
 }
 
 pub fn seed_registers(eng: &mut UnpackerEngine, is64: bool) {
-    use rsemu_uc::{RegisterX86 as R, remu64_const::Prot};
+    use rsemu_uc::{RegisterX86 as R, uc_const::Prot};
     let Some(uc) = eng.emu_mut() else { return };
     if uc
         .mem_map(SCRATCH, SCRATCH_SIZE, Prot::READ | Prot::WRITE)

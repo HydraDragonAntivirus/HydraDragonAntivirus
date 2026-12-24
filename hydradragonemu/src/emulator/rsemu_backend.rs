@@ -1,15 +1,15 @@
-// emulator/remu64_backend.rs — CPU emulator backend on `rsemu-uc` (pure Rust
-// Unicorn-compatible facade over rsemu-cpu-x86 / rsemu-core AddressSpace).
+// emulator/rsemu_backend.rs — CPU emulator backend on `rsemu-uc` (pure Rust
+// RsEmu-compatible facade over rsemu-cpu-x86 / rsemu-core AddressSpace).
 //
-// Ported from the Unicorn (C) backend to `remu64`, keeping the `Emulator` trait
+// Ported from the legacy C backend to `rsemu-uc`, keeping the `Emulator` trait
 // contract used by the scanner. The engine is now the rsemu-based `rsemu-uc`
 // crate, which emulates x86-16/32/64 in pure Rust.
 
 use super::{CodeHookFn, EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, MemHookFn};
 use crate::error::{AvError, AvResult};
 use crate::filetype::Pe32File;
-use rsemu_uc::remu64_const::{Arch, HookType as UcHookType, Mode, Prot};
-use rsemu_uc::{RegisterX86, UcHookId, Unicorn};
+use rsemu_uc::uc_const::{Arch, HookType as UcHookType, Mode, Prot};
+use rsemu_uc::{RegisterX86, UcHookId, RsEmu};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -79,8 +79,8 @@ fn map_reg(reg: u32) -> Option<RegisterX86> {
     })
 }
 
-pub struct Remu64Emulator {
-    uc: Unicorn<'static, ()>,
+pub struct RsemuEmulator {
+    uc: RsEmu<'static, ()>,
     observers: Vec<(HookHandle, Box<dyn EmulObserver>)>,
     code_hooks: Rc<RefCell<Vec<(u64, CodeHookFn)>>>,
     mem_hooks: Rc<RefCell<Vec<(u64, HookType, MemHookFn)>>>,
@@ -89,10 +89,10 @@ pub struct Remu64Emulator {
     _hook_ids: Vec<UcHookId>,
 }
 
-impl Remu64Emulator {
+impl RsemuEmulator {
     pub fn new() -> AvResult<Self> {
-        let mut uc: Unicorn<'static, ()> =
-            Unicorn::new(Arch::X86, Mode::MODE_32).map_err(|e| {
+        let mut uc: RsEmu<'static, ()> =
+            RsEmu::new(Arch::X86, Mode::MODE_32).map_err(|e| {
                 AvError::EmulatorInternal {
                     reason: format!("create rsemu x86-32 instance: {e}"),
                 }
@@ -193,13 +193,13 @@ impl Remu64Emulator {
     }
 }
 
-impl Default for Remu64Emulator {
+impl Default for RsemuEmulator {
     fn default() -> Self {
         Self::new().expect("failed to create rsemu x86-32 instance")
     }
 }
 
-impl Emulator for Remu64Emulator {
+impl Emulator for RsemuEmulator {
     fn read_register(&self, reg: u32) -> AvResult<u64> {
         let r = map_reg(reg).ok_or_else(|| AvError::EmulatorInternal {
             reason: format!("unsupported register {reg}"),
@@ -356,12 +356,12 @@ mod tests {
 
     #[test]
     fn create_emulator() {
-        assert!(Remu64Emulator::new().is_ok());
+        assert!(RsemuEmulator::new().is_ok());
     }
 
     #[test]
     fn read_write_register() {
-        let mut emu = Remu64Emulator::new().unwrap();
+        let mut emu = RsemuEmulator::new().unwrap();
         emu.map_region(0x1000, 0x1000, 7).unwrap();
         emu.write_register(RegisterX86::EAX as u32, 0xDEAD_BEEF).unwrap();
         assert_eq!(emu.read_register(RegisterX86::EAX as u32).unwrap(), 0xDEAD_BEEF);
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn read_write_memory() {
-        let mut emu = Remu64Emulator::new().unwrap();
+        let mut emu = RsemuEmulator::new().unwrap();
         emu.map_region(0x2000, 0x1000, 7).unwrap();
         emu.write_memory(0x2000, b"hello").unwrap();
         assert_eq!(emu.read_memory(0x2000, 5).unwrap(), b"hello");

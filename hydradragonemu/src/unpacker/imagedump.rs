@@ -1,7 +1,7 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
-use rsemu_uc::Unicorn;
+use rsemu_uc::RsEmu;
 
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 
@@ -826,7 +826,7 @@ pub fn add_import_section_api(
 
 /// Shared builder for dumping emulated PE memory into a valid PE image buffer.
 fn build_dump_bytes(
-    uc: &Unicorn<()>,
+    uc: &RsEmu<()>,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,
@@ -872,7 +872,7 @@ fn build_dump_bytes(
 
     // 1. Fix OEP from current instruction pointer
     let ip = match uc.get_arch() {
-        rsemu_uc::remu64_const::Arch::X86 => {
+        rsemu_uc::uc_const::Arch::X86 => {
             if is_pe64 {
                 uc.reg_read(rsemu_uc::RegisterX86::RIP)
                     .map_err(|e| UnpackerError::EmulatorError(format!("failed to read RIP: {e}")))?
@@ -883,11 +883,11 @@ fn build_dump_bytes(
                     as u64
             }
         }
-        rsemu_uc::remu64_const::Arch::ARM => uc
+        rsemu_uc::uc_const::Arch::ARM => uc
             .reg_read(rsemu_uc::RegisterARM::PC)
             .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
             as u64,
-        rsemu_uc::remu64_const::Arch::ARM64 => uc
+        rsemu_uc::uc_const::Arch::ARM64 => uc
             .reg_read(rsemu_uc::RegisterARM64::PC)
             .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
             as u64,
@@ -921,7 +921,7 @@ fn build_dump_bytes(
 
 /// Main entry point - reads emulated state and writes PE to disk.
 pub fn dump_image(
-    uc: &Unicorn<()>,
+    uc: &RsEmu<()>,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,
@@ -945,7 +945,7 @@ pub fn dump_image(
 
 /// Same as `dump_image` but returns the bytes instead of writing to a file.
 pub fn dump_image_to_bytes(
-    uc: &Unicorn<()>,
+    uc: &RsEmu<()>,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,

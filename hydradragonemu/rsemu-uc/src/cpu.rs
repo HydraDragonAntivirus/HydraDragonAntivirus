@@ -1,7 +1,7 @@
 //! CPU backends for `rsemu-uc`: `rsemu-cpu-x86` and `rsemu-cpu-arm`.
 //!
 //! Each backend owns a core attached to the shared `rsemu_core::space::AddressSpace`
-//! that the Unicorn facade builds its memory on, and exposes the tiny surface the
+//! that the RsEmu facade builds its memory on, and exposes the tiny surface the
 //! facade needs: `pc`, `set_pc`, `step`, register read/write, and access-watch
 //! attachment.
 
@@ -249,21 +249,22 @@ fn setup_x86_64(cpu: &X86, space: &Arc<AddressSpace>) -> Result<(), crate::uc_er
 /// Build a three-level identity map: PML4 -> PDPT (4) -> PD (4), each PD
 /// entry a 1 GiB page. Covers linear 0..64 GiB.
 fn light_page_tables() -> Vec<u8> {
-    let mut mem = vec![0u8; 0x6000];
+    // 256 PML4 entries, each with its own PDPT of 512 1 GiB identity pages:
+    // covers the whole 128 TiB lower canonical range with ~1 MiB of tables.
+    const PML4_ENTRIES: usize = 256;
+    const TABLE: usize = 0x1000;
+    let mut mem = vec![0u8; TABLE + PML4_ENTRIES * TABLE];
     let put = |mem: &mut Vec<u8>, off: usize, v: u64| {
         mem[off..off + 8].copy_from_slice(&v.to_le_bytes());
     };
-    // PML4[0] -> PDPT at +0x1000
-    put(&mut mem, 0, (X64_PT_BASE + 0x1000) | 0x03);
-    for i in 0..4u64 {
-        let pd = X64_PT_BASE + 0x2000 + i * 0x1000;
-        put(&mut mem, 0x1000 + (i as usize) * 8, pd | 0x03);
+    for k in 0..PML4_ENTRIES {
+        let pdpt = X64_PT_BASE + TABLE as u64 + k as u64 * TABLE as u64;
+        put(&mut mem, k * 8, pdpt | 0x03);
         for j in 0..512u64 {
-            let phys = (i * 512 + j) << 30;
-            // Present | RW | PS (1 GiB page)
+            let phys = ((k as u64) * 512 + j) << 30;
             put(
                 &mut mem,
-                (0x2000 + i * 0x1000 + j * 8) as usize,
+                TABLE + k * TABLE + j as usize * 8,
                 phys | 0x83,
             );
         }
@@ -491,7 +492,7 @@ fn x86_reg_write(
     extra.insert(id, value);
 }
 
-/// GDTR/IDTR writes arrive as a `uc_x86_mmr` byte slice from the Unicorn API.
+/// GDTR/IDTR writes arrive as a `uc_x86_mmr` byte slice from the RsEmu API.
 pub fn x86_write_table_reg(
     cpu: &X86,
     id: i32,

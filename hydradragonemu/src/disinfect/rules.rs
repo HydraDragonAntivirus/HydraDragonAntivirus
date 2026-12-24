@@ -128,7 +128,7 @@ pub enum Recover {
         #[serde(default = "default_max_restore")]
         max_restore_bytes: u64,
     },
-    /// Call a specific decryptor / host-restore function inside the virus with Unicorn
+    /// Call a specific decryptor / host-restore function inside the virus with RsEmu
     /// (`UnpackerEngine::call_function`) until it returns, then read the decrypted OEP /
     /// restore blocks (from the virus body or a `scratch` argument) and/or diff what the
     /// function wrote back into the host's executable sections.

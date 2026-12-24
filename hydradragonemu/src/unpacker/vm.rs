@@ -1,5 +1,5 @@
 //! Static VM/mutation section classifier and opt-in trace-based VM
-//! devirtualizer built on top of Unicorn + `iced-x86`.
+//! devirtualizer built on top of RsEmu + `iced-x86`.
 //!
 //! Designed for two complementary use cases:
 //! 1. Fast static pre-classification of executable sections (`detect_vm_sections`)
@@ -23,7 +23,7 @@ use iced_x86::{
 };
 use serde::Serialize;
 use rsemu_uc::RegisterX86;
-use rsemu_uc::remu64_const::HookType as UcHookType;
+use rsemu_uc::uc_const::HookType as UcHookType;
 
 use crate::unpacker::UnpackerEngine;
 use crate::unpacker::apicalls;
@@ -483,7 +483,7 @@ pub fn canon_reg(reg: Register) -> Option<(&'static str, bool)> {
     }
 }
 
-fn read_canon_reg_val<'a>(uc: &rsemu_uc::Unicorn<'a, ()>, reg: Register) -> Option<u64> {
+fn read_canon_reg_val<'a>(uc: &rsemu_uc::RsEmu<'a, ()>, reg: Register) -> Option<u64> {
     let uc_reg = match canon_reg(reg)?.0 {
         "RAX" => RegisterX86::RAX,
         "RBX" => RegisterX86::RBX,

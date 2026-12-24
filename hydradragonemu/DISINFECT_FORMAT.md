@@ -10,7 +10,7 @@ signature**. Unknown infections are never "repaired".
 
 ## How a definition runs
 
-1. The file is mapped with Unicorn in the unpacker's Windows environment
+1. The file is mapped with rsemu in the unpacker's Windows environment
    (sections at their RVAs, headers, TEB/PEB/LDR, IAT hooks).
 2. The virus is located according to `locate`:
    - `section_scan` / `last_section`: signatures are scanned directly across
@@ -86,10 +86,10 @@ recover:
   max_restore_bytes: 0x4000       # refuse when it changed more host code
 
 recover:
-  method: call_function           # call a virus decryptor/restore routine via Unicorn
+  method: call_function           # call a virus decryptor/restore routine via rsemu
   func: {mode: virus_offset, add: 0x40}
   args:                           # optional (up to 8; x86 stack, x64 RCX/RDX/R8/R9 + stack)
-    - {scratch: 0x200}            # zeroed RW buffer mapped in Unicorn, passes its VA
+    - {scratch: 0x200}            # zeroed RW buffer mapped in rsemu, passes its VA
     - {addr: {mode: virus_offset, add: 0x120}}
     - {value: {offset: 0x118, size: 4}}
   max_instructions: 500000        # default 500000 (1..=50000000)

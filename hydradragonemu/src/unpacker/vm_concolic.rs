@@ -1,11 +1,11 @@
-//! Faz 3.1 — Unicorn concolic probe for statically-unresolvable devirt values.
+//! Faz 3.1 — RsEmu concolic probe for statically-unresolvable devirt values.
 //!
 //! Some VMENTER stubs compute caller-stack values from data the symbolic lifter
 //! cannot model (loads through opaque addresses, MBA chains over them). The
 //! lifter rejects those stores (`opaque_in_caller_store`) instead of guessing.
 //!
 //! This probe answers the question statistically: run the ORIGINAL stub in
-//! Unicorn from its entry with several randomized input contexts (GPRs, RFLAGS,
+//! RsEmu from its entry with several randomized input contexts (GPRs, RFLAGS,
 //! stack garbage), stop when it returns to a sentinel return address, and
 //! snapshot the caller-stack qwords. A qword that is byte-for-byte identical
 //! across every context is an invariant the lifter may pin as a constant. A
@@ -20,8 +20,8 @@
 //!   demonstrably wrote.
 
 use crate::unpacker::vm_devirt::PeImageView;
-use rsemu_uc::remu64_const::{Arch, Mode, Prot};
-use rsemu_uc::{RegisterX86, Unicorn};
+use rsemu_uc::uc_const::{Arch, Mode, Prot};
+use rsemu_uc::{RegisterX86, RsEmu};
 
 /// Sentinel return address: unmapped, so a run that falls through instead of
 /// `ret`-ing faults loudly instead of wandering through the image.
@@ -87,7 +87,7 @@ impl Rng {
     }
 }
 
-fn read_u64(uc: &Unicorn<'static, ()>, addr: u64) -> Option<u64> {
+fn read_u64(uc: &RsEmu<'static, ()>, addr: u64) -> Option<u64> {
     let mut b = [0u8; 8];
     uc.mem_read_as_vec(addr, 8).ok()?.iter().enumerate().for_each(|(i, v)| b[i] = *v);
     Some(u64::from_le_bytes(b))
@@ -139,7 +139,7 @@ impl ConcolicProbe {
         entry_va: u64,
         rng: &mut Rng,
     ) -> Result<ConcolicContext, String> {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).map_err(|e| e.to_string())?;
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).map_err(|e| e.to_string())?;
         // Map the image exactly as the static view sees it.
         let base = view.image_base & !0xFFF;
         let size = ((view.image_size + 0xFFF) & !0xFFF) as usize;
@@ -233,7 +233,7 @@ impl ConcolicProbe {
                         eprintln!("[concolic] first intr/exception vector={intno}");
                     }
                 });
-                use rsemu_uc::remu64_const::HookType as HT;
+                use rsemu_uc::uc_const::HookType as HT;
                 uc.add_mem_hook(
                     HT::MEM_READ_UNMAPPED
                         | HT::MEM_WRITE_UNMAPPED

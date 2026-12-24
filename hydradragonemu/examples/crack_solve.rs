@@ -1,5 +1,5 @@
-//! Custom Unicorn driver over hydradragonemu's UnpackerEngine.
-//! Goal: run the VMProtect x64 crackme under Unicorn (anti-VM APIs are stubbed
+//! Custom RsEmu driver over hydradragonemu's UnpackerEngine.
+//! Goal: run the VMProtect x64 crackme under RsEmu (anti-VM APIs are stubbed
 //! by the engine), log every CMP/TEST the CPU executes, and dump anything that
 //! looks like it compares against our injected password marker.
 //!
@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use hydradragonemu::rsemu_uc::{RegisterX86, Unicorn};
+use hydradragonemu::rsemu_uc::{RegisterX86, RsEmu};
 use hydradragonemu::unpacker::engine::{ENTRY_RETURN_ADDR, Sample, UnpackerEngine, entrypoint};
 use hydradragonemu::unpacker::vm::DevirtConfig;
 
@@ -78,12 +78,12 @@ fn main() {
         let _ = uc.mem_map(
             scratch,
             0x1000,
-            hydradragonemu::rsemu_uc::remu64_const::Prot::ALL,
+            hydradragonemu::rsemu_uc::uc_const::Prot::ALL,
         );
         let _ = uc.mem_write(scratch, MARKER);
         let _ = uc.mem_write(ret_slot + 0x100, MARKER);
 
-        let uc_ptr: *mut Unicorn<'static, ()> = uc as *mut _;
+        let uc_ptr: *mut RsEmu<'static, ()> = uc as *mut _;
         let _ = uc.add_code_hook(0, u64::MAX, move |uc, addr, size| {
             *total2.lock().unwrap() += 1;
             if is_cmp_bytes(&uc.mem_read_as_vec(addr, size as usize).unwrap_or_default()) {

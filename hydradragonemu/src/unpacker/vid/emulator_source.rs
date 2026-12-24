@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
-use rsemu_uc::Unicorn;
+use rsemu_uc::RsEmu;
 
 use crate::unpacker::engine::{
     EmuEnd, PeArch, Sample, Section as EngineSection, StopHit, Stops, UnpackerEngine, entrypoint,
@@ -95,21 +95,21 @@ impl fmt::Display for MemoryError {
 
 impl Error for MemoryError {}
 
-/// Read-only memory source abstracting Unicorn emulated memory and in-memory
+/// Read-only memory source abstracting RsEmu emulated memory and in-memory
 /// snapshots (replacing Win32 `OpenProcess`/`ReadProcessMemory`).
 pub trait MemorySource {
     fn architecture(&self) -> Architecture;
     fn read_exact(&self, address: u64, buffer: &mut [u8]) -> Result<(), MemoryError>;
 }
 
-/// Memory reader backed directly by a live `Unicorn` instance.
+/// Memory reader backed directly by a live `RsEmu` instance.
 pub struct EmulatorMemory<'a> {
-    uc: &'a Unicorn<'static, ()>,
+    uc: &'a RsEmu<'static, ()>,
     architecture: Architecture,
 }
 
 impl<'a> EmulatorMemory<'a> {
-    pub fn new(uc: &'a Unicorn<'static, ()>, architecture: Architecture) -> Self {
+    pub fn new(uc: &'a RsEmu<'static, ()>, architecture: Architecture) -> Self {
         Self { uc, architecture }
     }
 }
@@ -128,7 +128,7 @@ impl MemorySource for EmulatorMemory<'_> {
             .map_err(|err| MemoryError::Unmapped {
                 address,
                 size: buffer.len(),
-                detail: format!("unicorn mem_read failed: {err:?}"),
+                detail: format!("rsemu mem_read failed: {err:?}"),
             })
     }
 }
@@ -206,10 +206,10 @@ impl MemorySource for SliceMemory {
 #[derive(Clone, Debug)]
 pub struct VidEmulationConfig {
     /// Emulate from `AddressOfEntryPoint` before dumping. When `false`, only
-    /// initializes Unicorn (maps sections, patches IAT/DLLs) and dumps immediately.
+    /// initializes RsEmu (maps sections, patches IAT/DLLs) and dumps immediately.
     pub emulate: bool,
-    /// Run `vmpunpacker::unpack` before loading into Unicorn. Defaults to `false`
-    /// so Unicorn executes the packer's own loader stub and initializes imports.
+    /// Run `vmpunpacker::unpack` before loading into RsEmu. Defaults to `false`
+    /// so RsEmu executes the packer's own loader stub and initializes imports.
     pub static_vmp_unpack: bool,
     /// Maximum instructions executed in the initial unpacking run (`0` = time-only).
     pub max_insns: usize,
@@ -339,7 +339,7 @@ pub fn dump_from_engine(
 }
 
 /// Initialize `UnpackerEngine`, optionally run emulation until OEP/import
-/// initialization completes, and dump the live unpacked image from Unicorn.
+/// initialization completes, and dump the live unpacked image from RsEmu.
 pub fn emulate_and_dump(
     pe_bytes: &[u8],
     module_name: &str,
@@ -355,7 +355,7 @@ pub fn emulate_and_dump(
     let mut engine = UnpackerEngine::new(sample, "");
     engine
         .init_uc()
-        .map_err(|err| format!("cannot initialize Unicorn emulator: {err}"))?;
+        .map_err(|err| format!("cannot initialize RsEmu emulator: {err}"))?;
 
     if emu_cfg.emulate {
         configure_emulation_stops(&mut engine, emu_cfg);

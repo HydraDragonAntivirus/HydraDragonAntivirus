@@ -50,7 +50,7 @@ impl ExportIndex {
 
     /// Build an `ExportIndex` directly from `UnpackerEngine`'s emulated state:
     /// 1) Parse real export directories (including forwarders) of every loaded
-    ///    system/user DLL that has valid PE headers mapped in Unicorn memory;
+    ///    system/user DLL that has valid PE headers mapped in RsEmu memory;
     /// 2) Index all synthetic `HOOK_ADDR` / dynamic `GetProcAddress` addresses
     ///    from `dllname_to_functionlist`, restoring canonical export casing when
     ///    known from the loaded DLL export directories.

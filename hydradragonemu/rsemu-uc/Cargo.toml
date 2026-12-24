@@ -3,7 +3,7 @@ name = "rsemu-uc"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Unicorn-compatible pure-Rust emulator layer on top of rsemu (x86, ARM, AArch64)"
+description = "Pure-Rust emulator layer on top of rsemu (x86, ARM, AArch64)"
 
 [dependencies]
 rsemu-core = "0.2.13"

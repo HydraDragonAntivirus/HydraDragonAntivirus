@@ -1,10 +1,10 @@
 // emulator/mod.rs — CPU emulator traits.
 //
 // Ports TinyAntivirus's IEmulator and IEmulObserver interfaces.
-// The Unicorn-engine backend is in remu64_backend.rs.
+// The RsEmu-engine backend is in rsemu_backend.rs.
 
-pub mod remu64_backend;
-pub use remu64_backend::Remu64Emulator;
+pub mod rsemu_backend;
+pub use rsemu_backend::RsemuEmulator;
 
 use crate::error::AvResult;
 use crate::filetype::Pe32File;
@@ -36,10 +36,10 @@ pub trait EmulObserver: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// HookType — mirrors Unicorn's uc_hook_type constants used by TinyAntivirus
+// HookType — mirrors RsEmu's uc_hook_type constants used by TinyAntivirus
 // ---------------------------------------------------------------------------
 
-/// Hook types supported by the engine (subset of Unicorn's uc_hook_type).
+/// Hook types supported by the engine (subset of RsEmu's uc_hook_type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookType {
     /// Per-instruction hook (UC_HOOK_CODE).
@@ -75,12 +75,12 @@ pub struct HookHandle(pub u64);
 
 /// CPU emulator interface (ports IEmulator).
 ///
-/// Implementors: `Remu64Emulator` (remu64_backend.rs).
-/// Note: NOT Send or Sync — Unicorn uses Rc internally. Create per scan call.
+/// Implementors: `RsemuEmulator` (rsemu_backend.rs).
+/// Note: NOT Send or Sync — RsEmu uses Rc internally. Create per scan call.
 pub trait Emulator {
     // ---- Register access ----
 
-    /// Read a CPU register. Register IDs are Unicorn x86 register constants.
+    /// Read a CPU register. Register IDs are RsEmu x86 register constants.
     fn read_register(&self, reg: u32) -> AvResult<u64>;
 
     /// Write a CPU register.

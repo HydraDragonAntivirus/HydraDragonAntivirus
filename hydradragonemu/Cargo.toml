@@ -2,7 +2,7 @@
 name = "hydradragonemu"
 version = "0.1.0"
 edition = "2024"
-description = "Heuristic engine for HydraDragon — Unicorn-based PE CPU emulation and behavioral heuristics, ported from TinyAntivirus"
+description = "Heuristic engine for HydraDragon — rsemu-based PE CPU emulation and behavioral heuristics, ported from TinyAntivirus"
 license = "GPL-2.0-or-later"
 
 [lib]
@@ -10,8 +10,7 @@ name = "hydradragonemu"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# CPU emulation: links directly to our shipped unicorn.dll (OpenMalwareScannerPortable/unicorn.dll)
-# without invoking CMake/Ninja/bindgen on the unicorn-engine-rs C submodule.
+# CPU emulation: pure-Rust rsemu (rsemu-cpu-x86 / rsemu-cpu-arm + AddressSpace) via rsemu-uc.
 rsemu-uc = { path = "rsemu-uc" }
 
 # Bitfield flags for VFS object flags (FsFlags)

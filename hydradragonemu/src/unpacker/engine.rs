@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
-use rsemu_uc::remu64_const::{
+use rsemu_uc::uc_const::{
     Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
-use rsemu_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, Unicorn, X86Insn};
+use rsemu_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, RsEmu, X86Insn};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -77,7 +77,7 @@ const KDRV_ADDR: u64 = 0x0028_0000;
 const KDRV_SIZE: u64 = 0x10000;
 const HOOK_ADDR: u64 = 0x7F000000;
 // Keep the synthetic RET target away from the mapped region's trailing page;
-// Unicorn may fetch a small instruction window past a basic block boundary.
+// RsEmu may fetch a small instruction window past a basic block boundary.
 pub(crate) const SEH_RETURN_ADDR: u64 = HOOK_ADDR + 0x0F0000;
 /// Return address of the entry point: an EXE's start routine or a DLL's DllMain that
 /// returns lands here and the run ends cleanly (it used to return to address 0 and end
@@ -318,7 +318,7 @@ impl Sample {
     }
 
     /// Parse a PE image from raw bytes without invoking static VMProtect LZMA
-    /// unpacking first, allowing the Unicorn emulator itself to execute the
+    /// unpacking first, allowing the RsEmu emulator itself to execute the
     /// packer or protector loader stub and unpack/resolve imports at runtime.
     pub fn from_bytes_raw(raw: &[u8]) -> UnpackerResult<Self> {
         Self::from_bytes_with_options(raw, false)
@@ -378,7 +378,7 @@ impl Sample {
 }
 
 // ---------------------------------------------------------------------------
-// Hook state shared with Unicorn callbacks
+// Hook state shared with RsEmu callbacks
 // ---------------------------------------------------------------------------
 
 struct HookState {
@@ -419,7 +419,7 @@ struct HookState {
     /// pointed at host data in the real process). Bounded by `faults`.
     map_on_fault: bool,
     faults: u32,
-    /// Pending x86 access violation captured by Unicorn's invalid-memory hook.
+    /// Pending x86 access violation captured by RsEmu's invalid-memory hook.
     seh_fault: Option<SehFault>,
     /// Active frame while an x86 SEH handler runs.
     seh_active: Option<SehDispatch>,
@@ -437,10 +437,10 @@ struct HookState {
     hook_addr: u64,
     start_time: Instant,
     /// End of the run's time limit (all SEH re-runs of one `emu_from` together),
-    /// checked in the block hook instead of Unicorn's own timer (see `emu_from`).
+    /// checked in the block hook instead of RsEmu's own timer (see `emu_from`).
     deadline: Option<Instant>,
     /// Instruction budget of the run (0 = none) and instructions run so far, counted
-    /// per block in the block hook instead of Unicorn's `count`, which adds a code hook
+    /// per block in the block hook instead of RsEmu's `count`, which adds a code hook
     /// on every instruction and halved the emulation speed.
     insn_budget: u64,
     insn_count: u64,
@@ -524,11 +524,11 @@ struct RuntimeFunction64 {
 
 pub(crate) const SEH64_RETURN_ADDR: u64 = HOOK_ADDR + 0x0f1000;
 
-fn write_u64(uc: &mut Unicorn<'static, ()>, addr: u64, value: u64) -> bool {
+fn write_u64(uc: &mut RsEmu<'static, ()>, addr: u64, value: u64) -> bool {
     uc.mem_write(addr, &value.to_le_bytes()).is_ok()
 }
 
-fn read_u32(uc: &Unicorn<'static, ()>, addr: u64) -> Option<u32> {
+fn read_u32(uc: &RsEmu<'static, ()>, addr: u64) -> Option<u32> {
     Some(u32::from_le_bytes(
         uc.mem_read_as_vec(addr, 4).ok()?.try_into().ok()?,
     ))
@@ -537,7 +537,7 @@ fn read_u32(uc: &Unicorn<'static, ()>, addr: u64) -> Option<u32> {
 /// Locate a language handler for the faulting instruction in the PE x64
 /// RUNTIME_FUNCTION/.pdata table. Handles UNW_FLAG_EHANDLER and UHANDLER.
 fn x64_runtime_function(
-    uc: &Unicorn<'static, ()>,
+    uc: &RsEmu<'static, ()>,
     base: u64,
     image_size: u64,
     rva: u32,
@@ -598,7 +598,7 @@ fn context_write(c: &mut [u8], reg: u8, value: u64) -> Option<()> {
     Some(())
 }
 
-fn stack_read_u64(uc: &Unicorn<'static, ()>, address: u64) -> Option<u64> {
+fn stack_read_u64(uc: &RsEmu<'static, ()>, address: u64) -> Option<u64> {
     if address < STACK_ADDR || address.checked_add(8)? > STACK_ADDR + STACK_SIZE {
         return None;
     }
@@ -610,7 +610,7 @@ fn stack_read_u64(uc: &Unicorn<'static, ()>, address: u64) -> Option<u64> {
 /// Apply one Windows x64 UNWIND_INFO to a CONTEXT and return the caller's
 /// control PC and stack pointer. Also collects a language handler at this frame.
 fn x64_unwind_one(
-    uc: &Unicorn<'static, ()>,
+    uc: &RsEmu<'static, ()>,
     base: u64,
     image_size: u64,
     rf: RuntimeFunction64,
@@ -917,7 +917,7 @@ fn x64_iced_memory_address(ins: &iced_x86::Instruction, context: &[u8]) -> Optio
 /// the saved CONTEXT. Returns the next caller PC and RSP; `None` means the code
 /// at RIP is not a recognized Windows epilog and normal UNWIND_INFO applies.
 fn x64_unwind_epilog(
-    uc: &Unicorn<'static, ()>,
+    uc: &RsEmu<'static, ()>,
     base: u64,
     rf: RuntimeFunction64,
     context: &mut [u8],
@@ -1046,7 +1046,7 @@ fn x64_unwind_epilog(
 }
 
 fn x64_unwind_chain(
-    uc: &Unicorn<'static, ()>,
+    uc: &RsEmu<'static, ()>,
     base: u64,
     image_size: u64,
     rva: u32,
@@ -1108,7 +1108,7 @@ fn x64_unwind_chain(
     handlers
 }
 
-fn x64_context(uc: &Unicorn<'static, ()>) -> Option<Vec<u8>> {
+fn x64_context(uc: &RsEmu<'static, ()>) -> Option<Vec<u8>> {
     let mut c = vec![0u8; 0x4d0];
     let put = |buf: &mut [u8], off: usize, val: u64| {
         buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
@@ -1140,7 +1140,7 @@ fn x64_context(uc: &Unicorn<'static, ()>) -> Option<Vec<u8>> {
     Some(c)
 }
 
-fn restore_x64_context(uc: &mut Unicorn<'static, ()>, c: &[u8]) -> Option<u64> {
+fn restore_x64_context(uc: &mut RsEmu<'static, ()>, c: &[u8]) -> Option<u64> {
     for (off, reg) in [
         (0x78, RegisterX86::RAX),
         (0x80, RegisterX86::RCX),
@@ -1175,7 +1175,7 @@ fn restore_x64_context(uc: &mut Unicorn<'static, ()>, c: &[u8]) -> Option<u64> {
     Some(ip)
 }
 
-fn setup_x64_handler(uc: &mut Unicorn<'static, ()>, active: &Seh64Dispatch) -> Option<u64> {
+fn setup_x64_handler(uc: &mut RsEmu<'static, ()>, active: &Seh64Dispatch) -> Option<u64> {
     let handler = active.handlers.get(active.next_handler)?;
     uc.mem_write(active.context_ptr, &handler.context).ok()?;
     let mut disp = [0u8; 0x50];
@@ -1213,7 +1213,7 @@ fn setup_x64_handler(uc: &mut Unicorn<'static, ()>, active: &Seh64Dispatch) -> O
 }
 
 fn begin_x64_seh(
-    uc: &mut Unicorn<'static, ()>,
+    uc: &mut RsEmu<'static, ()>,
     shared: &Rc<RefCell<HookState>>,
     fault: SehFault,
 ) -> Option<u64> {
@@ -1283,7 +1283,7 @@ fn begin_x64_seh(
     Some(handler)
 }
 
-fn finish_x64_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
+fn finish_x64_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let mut active = shared.borrow_mut().seh64_active.take()?;
     let ret = uc.reg_read(RegisterX86::RAX as i32).ok()? as u32;
     let is_table = active
@@ -1320,7 +1320,7 @@ fn x86_segment_descriptor(base: u32, limit: u32, access: u8, flags: u8) -> [u8; 
 }
 
 fn dispatch_next_x86_seh_frame(
-    uc: &mut Unicorn<'static, ()>,
+    uc: &mut RsEmu<'static, ()>,
     image_base: u64,
     image_size: u64,
     start_frame: u32,
@@ -1358,7 +1358,7 @@ fn dispatch_next_x86_seh_frame(
     }
 }
 
-fn restore_x86_seh_context(uc: &mut Unicorn<'static, ()>, ctx: &[u8]) -> Option<u64> {
+fn restore_x86_seh_context(uc: &mut RsEmu<'static, ()>, ctx: &[u8]) -> Option<u64> {
     for (off, reg) in [
         (0x9c, RegisterX86::EDI),
         (0xa0, RegisterX86::ESI),
@@ -1382,7 +1382,7 @@ fn restore_x86_seh_context(uc: &mut Unicorn<'static, ()>, ctx: &[u8]) -> Option<
 }
 
 fn begin_x86_seh(
-    uc: &mut Unicorn<'static, ()>,
+    uc: &mut RsEmu<'static, ()>,
     shared: &Rc<RefCell<HookState>>,
     fault: SehFault,
 ) -> Option<u64> {
@@ -1505,7 +1505,7 @@ fn begin_x86_seh(
     Some(handler as u64)
 }
 
-fn finish_x86_seh(uc: &mut Unicorn<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
+fn finish_x86_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let (mut active, seh_count, image_base, image_size) = {
         let mut state = shared.borrow_mut();
         (
@@ -1675,7 +1675,7 @@ pub struct UnpackerEngine {
     /// The last run was stopped by the instruction budget or time limit.
     pub stopped_by_limit: bool,
 
-    pub(crate) uc: Option<Unicorn<'static, ()>>,
+    pub(crate) uc: Option<RsEmu<'static, ()>>,
     hook_ids: Vec<UcHookId>,
     hook_state: Rc<RefCell<HookState>>,
 }
@@ -1837,7 +1837,7 @@ impl UnpackerEngine {
     /// complement) so `GsDriverEntry` / `__security_init_cookie` does not fail with `int 29h`.
     fn init_security_cookie(
         &self,
-        uc: &mut Unicorn<'static, ()>,
+        uc: &mut RsEmu<'static, ()>,
         image_base: u64,
         virtual_size: u64,
         is_64: bool,
@@ -1853,11 +1853,11 @@ impl UnpackerEngine {
         };
         let dir_va = image_base.saturating_add(lc_dir.virtual_address as u64);
         let img_end = image_base.saturating_add(virtual_size);
-        let read_u32_mem = |uc: &Unicorn<'static, ()>, va: u64| -> Option<u32> {
+        let read_u32_mem = |uc: &RsEmu<'static, ()>, va: u64| -> Option<u32> {
             let b = uc.mem_read_as_vec(va, 4).ok()?;
             <[u8; 4]>::try_from(b).ok().map(u32::from_le_bytes)
         };
-        let read_u64_mem = |uc: &Unicorn<'static, ()>, va: u64| -> Option<u64> {
+        let read_u64_mem = |uc: &RsEmu<'static, ()>, va: u64| -> Option<u64> {
             let b = uc.mem_read_as_vec(va, 8).ok()?;
             <[u8; 8]>::try_from(b).ok().map(u64::from_le_bytes)
         };
@@ -1922,7 +1922,7 @@ impl UnpackerEngine {
     /// and `RegistryPath` `UNICODE_STRING`) when `Subsystem == 1` (NATIVE) on x86/x64.
     fn init_kernel_driver_env(
         &self,
-        uc: &mut Unicorn<'static, ()>,
+        uc: &mut RsEmu<'static, ()>,
         arch: PeArch,
         image_base: u64,
         virtual_size: u64,
@@ -2014,17 +2014,17 @@ impl UnpackerEngine {
     }
 
     // ------------------------------------------------------------------
-    // init_uc — set up Unicorn, map PE, load DLLs, hook imports
+    // init_uc — set up RsEmu, map PE, load DLLs, hook imports
     // ------------------------------------------------------------------
 
     pub fn init_uc(&mut self) -> UnpackerResult<()> {
         let arch = PeArch::from_pe(self.sample.pe_header.machine, self.sample.opt_header.magic);
         let is_64 = arch.is_64();
         let mut uc = match arch {
-            PeArch::X86 => Unicorn::new(Arch::X86, Mode::MODE_32),
-            PeArch::X64 => Unicorn::new(Arch::X86, Mode::MODE_64),
-            PeArch::Arm32 => Unicorn::new(Arch::ARM, Mode::THUMB),
-            PeArch::Arm64 => Unicorn::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
+            PeArch::X86 => RsEmu::new(Arch::X86, Mode::MODE_32),
+            PeArch::X64 => RsEmu::new(Arch::X86, Mode::MODE_64),
+            PeArch::Arm32 => RsEmu::new(Arch::ARM, Mode::THUMB),
+            PeArch::Arm64 => RsEmu::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
         }
         .map_err(|e| UnpackerError::EmulatorError(format!("uc_open: {:?}", e)))?;
 
@@ -2097,7 +2097,7 @@ impl UnpackerEngine {
                 .filter(|d| d.virtual_address != 0)
             {
                 let w = if is_64 { 8usize } else { 4 };
-                let rd = |uc: &Unicorn<'static, ()>, at: u64, n: usize| -> u64 {
+                let rd = |uc: &RsEmu<'static, ()>, at: u64, n: usize| -> u64 {
                     let mut b = [0u8; 8];
                     let _ = uc.mem_read(at, &mut b[..n]);
                     u64::from_le_bytes(b)
@@ -2161,7 +2161,7 @@ impl UnpackerEngine {
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {:?}", e)))?;
         }
 
-        // In 32-bit mode Unicorn ignores FS_BASE writes. Install a real FS
+        // In 32-bit mode RsEmu ignores FS_BASE writes. Install a real FS
         // segment descriptor so fs:[0] addresses the TEB's ExceptionList.
         // Explicit flat 32-bit CS/SS/data descriptors also keep stack pushes
         // from wrapping through a default 16-bit SS cache.
@@ -2179,7 +2179,7 @@ impl UnpackerEngine {
             ));
             uc.mem_write(GDT_ADDR, &gdt)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write GDT: {:?}", e)))?;
-            let gdtr = rsemu_uc::remu64_const::uc_x86_mmr {
+            let gdtr = rsemu_uc::uc_const::uc_x86_mmr {
                 selector: 0,
                 base: GDT_ADDR,
                 limit: 31,
@@ -2187,7 +2187,7 @@ impl UnpackerEngine {
             };
             let gdtr_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    (&gdtr as *const rsemu_uc::remu64_const::uc_x86_mmr).cast::<u8>(),
+                    (&gdtr as *const rsemu_uc::uc_const::uc_x86_mmr).cast::<u8>(),
                     std::mem::size_of_val(&gdtr),
                 )
             };
@@ -3134,7 +3134,7 @@ impl UnpackerEngine {
                         let Ok(mut st) = sys_state.try_borrow_mut() else {
                             return;
                         };
-                        let reg = |uc: &Unicorn<'_, ()>, r: RegisterX86| {
+                        let reg = |uc: &RsEmu<'_, ()>, r: RegisterX86| {
                             uc.reg_read(r as i32).unwrap_or(0)
                         };
                         let ssn = reg(uc, RegisterX86::RAX) as u32;
@@ -3214,14 +3214,14 @@ impl UnpackerEngine {
         Ok(())
     }
 
-    /// The Unicorn instance after `init_uc`, for callers that read emulated memory.
-    pub fn uc(&self) -> Option<&Unicorn<'static, ()>> {
+    /// The RsEmu instance after `init_uc`, for callers that read emulated memory.
+    pub fn uc(&self) -> Option<&RsEmu<'static, ()>> {
         self.uc.as_ref()
     }
 
-    /// The Unicorn instance after `init_uc`, for callers that add their own hooks
+    /// The RsEmu instance after `init_uc`, for callers that add their own hooks
     /// (the disinfector) or read emulated memory after `emu`.
-    pub fn emu_mut(&mut self) -> Option<&mut Unicorn<'static, ()>> {
+    pub fn emu_mut(&mut self) -> Option<&mut RsEmu<'static, ()>> {
         self.uc.as_mut()
     }
 
@@ -3281,7 +3281,7 @@ impl UnpackerEngine {
         snapshots
     }
 
-    /// Read the RVA-mapped live image buffer directly from Unicorn memory, page by page,
+    /// Read the RVA-mapped live image buffer directly from RsEmu memory, page by page,
     /// zero-filling any unmapped interior pages while failing if the header page is unreadable.
     pub fn read_image_snapshot(&self) -> UnpackerResult<Vec<u8>> {
         let uc = self
@@ -3478,7 +3478,7 @@ impl UnpackerEngine {
         // Room for the frames the function builds above ours, aligned as at a call.
         let base = (sp.saturating_sub(0x1000)) & !0xF;
         let word = if is_64 { 8 } else { 4 };
-        let put = |uc: &mut Unicorn<'static, ()>, at: u64, v: u64| {
+        let put = |uc: &mut RsEmu<'static, ()>, at: u64, v: u64| {
             uc.mem_write(at, &v.to_le_bytes()[..word as usize])
                 .map_err(|e| format!("{e:?}"))
         };
@@ -3546,7 +3546,7 @@ impl UnpackerEngine {
             hs.log_apicalls = self.log_apicalls;
             hs.trace_mode = self.trace_mode;
             hs.start_time = self.start_time;
-            // Unicorn's own time limit starts a timer thread at every emu_start that
+            // RsEmu's own time limit starts a timer thread at every emu_start that
             // polls with usleep(2) and is joined at the end: on Windows each sleep is a
             // scheduler tick (~15 ms), so every run cost at least 15-30 ms and every
             // SEH re-run as much again (a 2 KB DLL with 32 exceptions took a second).
@@ -3692,7 +3692,7 @@ impl UnpackerEngine {
     /// reads their first bytes for the syscall number, and their `syscall` is hooked.
     fn redirect_dll_exports(
         &mut self,
-        uc: &mut Unicorn<'static, ()>,
+        uc: &mut RsEmu<'static, ()>,
         dll_dir: &Path,
         dlls: &[(String, u64, u32)],
     ) {
@@ -3725,7 +3725,7 @@ impl UnpackerEngine {
 
     fn parse_and_patch_imports(
         &mut self,
-        uc: &mut Unicorn<'static, ()>,
+        uc: &mut RsEmu<'static, ()>,
         image_base: u64,
     ) -> UnpackerResult<()> {
         let raw = &self.sample.raw_bytes;
@@ -3863,7 +3863,7 @@ impl UnpackerEngine {
 
                     all_imports.push(format!("{}.{}", dll_name, func_name));
 
-                    // Patch IAT in Unicorn memory
+                    // Patch IAT in RsEmu memory
                     let iat_addr =
                         image_base + (first_thunk.wrapping_add(thunk_idx * thunk_size)) as u64;
                     if is_64 {
@@ -4488,7 +4488,7 @@ pub(crate) fn collect_strings_from_bytes(
 
 impl Drop for UnpackerEngine {
     fn drop(&mut self) {
-        // Hooks are removed when Unicorn is dropped
+        // Hooks are removed when RsEmu is dropped
     }
 }
 
@@ -4553,7 +4553,7 @@ pub fn merge_ranges(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
     merged
 }
 
-pub fn read_cstring(uc: &Unicorn<'_, ()>, addr: u64) -> String {
+pub fn read_cstring(uc: &RsEmu<'_, ()>, addr: u64) -> String {
     let mut buf = Vec::new();
     let mut offset = 0u64;
 
@@ -4663,7 +4663,7 @@ pub fn system_dll_dir_for(is_64: bool) -> std::path::PathBuf {
 /// Maps a system DLL at its image base. A DLL of the other bitness (an x86 kernel32 for
 /// an x64 sample) is refused: its exports and loader entries would be wrong there.
 fn load_dll_into_emu(
-    uc: &mut Unicorn<'static, ()>,
+    uc: &mut RsEmu<'static, ()>,
     dll_path: &str,
     is_64: bool,
 ) -> UnpackerResult<(u64, u64)> {
@@ -4855,7 +4855,7 @@ fn syscall_table(ntdll: &Path) -> HashMap<u32, String> {
 }
 
 fn setup_ldr_entries(
-    uc: &mut Unicorn<'static, ()>,
+    uc: &mut RsEmu<'static, ()>,
     ldr: u64,
     base: u64,
     region_end: u64,
@@ -4882,7 +4882,7 @@ fn setup_ldr_entries(
     let n = modules.len() as u64;
     let entry = |i: u64| base + i * entry_size;
     let mut names_at = entry(n);
-    let write = |uc: &mut Unicorn<'static, ()>, at: u64, v: u64| -> UnpackerResult<()> {
+    let write = |uc: &mut RsEmu<'static, ()>, at: u64, v: u64| -> UnpackerResult<()> {
         let b = v.to_le_bytes();
         uc.mem_write(at, &b[..ptr as usize])
             .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {e:?}")))
@@ -4959,7 +4959,7 @@ fn setup_ldr_entries(
             (0x18, 0x20, 0x24, 0x2C, 0x34)
         };
         write(uc, e + dll, *dll_base)?;
-        let put = |uc: &mut Unicorn<'static, ()>, at: u64, b: &[u8]| {
+        let put = |uc: &mut RsEmu<'static, ()>, at: u64, b: &[u8]| {
             uc.mem_write(at, b)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR entry: {e:?}")))
         };
@@ -4974,7 +4974,7 @@ fn setup_ldr_entries(
 /// Index of the section that holds `addr` (an absolute address in the emulated image).
 /// Instructions in the basic block at `addr` (`size` bytes), decoded from the
 /// emulator's memory. At least 1; x86 / x64 only (other code: one per 4 bytes).
-fn analyze_block_insns(uc: &Unicorn<'_, ()>, addr: u64, size: u32, is_64: bool) -> (u32, bool) {
+fn analyze_block_insns(uc: &RsEmu<'_, ()>, addr: u64, size: u32, is_64: bool) -> (u32, bool) {
     let mut buf = vec![0u8; size as usize];
     if size == 0 || uc.mem_read(addr, &mut buf).is_err() {
         return ((size / 4).max(1), false);
@@ -5200,12 +5200,12 @@ pub fn parse_pe_bytes(
 mod x64_unwind_tests {
     use super::*;
 
-    fn put32(uc: &mut Unicorn<'static, ()>, address: u64, value: u32) {
+    fn put32(uc: &mut RsEmu<'static, ()>, address: u64, value: u32) {
         uc.mem_write(address, &value.to_le_bytes()).unwrap();
     }
 
     fn runtime_function(
-        uc: &mut Unicorn<'static, ()>,
+        uc: &mut RsEmu<'static, ()>,
         table: u64,
         begin: u32,
         end: u32,
@@ -5218,7 +5218,7 @@ mod x64_unwind_tests {
 
     #[test]
     fn x64_unwind_walks_multiple_runtime_functions_and_calls_each_handler() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
         let base = 0x400000u64;
         uc.mem_map(base, 0x10000, Prot::ALL).unwrap();
         uc.mem_map(STACK_ADDR, STACK_SIZE, Prot::ALL).unwrap();
@@ -5251,7 +5251,7 @@ mod x64_unwind_tests {
 
     #[test]
     fn x64_epilog_executes_remaining_stack_adjust_pop_and_return() {
-        let mut uc = Unicorn::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
         let base = 0x400000u64;
         uc.mem_map(base, 0x10000, Prot::ALL).unwrap();
         uc.mem_map(STACK_ADDR, STACK_SIZE, Prot::ALL).unwrap();

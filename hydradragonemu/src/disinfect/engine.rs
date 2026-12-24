@@ -24,7 +24,7 @@ use super::rules::{
 use crate::unpacker::engine::{Sample, UnpackerEngine};
 use std::cell::RefCell;
 use std::rc::Rc;
-use rsemu_uc::{Prot, Unicorn};
+use rsemu_uc::{Prot, RsEmu};
 
 const DEFAULT_MAX_BLOCKS: u64 = 5_000_000;
 /// Unchanged bytes allowed inside one restored run (keeps runs few and short).
@@ -83,7 +83,7 @@ struct State {
     done: bool,
 }
 
-fn read_le(uc: &Unicorn<'_, ()>, addr: u64, size: u8) -> Option<u64> {
+fn read_le(uc: &RsEmu<'_, ()>, addr: u64, size: u8) -> Option<u64> {
     let b = uc.mem_read_as_vec(addr, size as usize).ok()?;
     let mut v = [0u8; 8];
     v[..b.len()].copy_from_slice(&b);
@@ -99,7 +99,7 @@ fn sign_extend(v: u64, size: u8) -> i64 {
     }
 }
 
-fn eval_value(uc: &Unicorn<'_, ()>, start: u64, v: &ValueExpr) -> Option<u64> {
+fn eval_value(uc: &RsEmu<'_, ()>, start: u64, v: &ValueExpr) -> Option<u64> {
     match (v.value, v.offset) {
         (Some(c), _) => Some(c),
         (None, Some(o)) => Some(read_le(uc, start.wrapping_add(o), v.size)? ^ v.xor),
@@ -108,7 +108,7 @@ fn eval_value(uc: &Unicorn<'_, ()>, start: u64, v: &ValueExpr) -> Option<u64> {
 }
 
 fn eval_addr(
-    uc: &Unicorn<'_, ()>,
+    uc: &RsEmu<'_, ()>,
     start: u64,
     base: u64,
     mask: u64,
@@ -137,7 +137,7 @@ fn eval_addr(
 }
 
 fn read_restore_blocks(
-    uc: &Unicorn<'_, ()>,
+    uc: &RsEmu<'_, ()>,
     st: &State,
     ci: usize,
     start: u64,
@@ -199,7 +199,7 @@ fn read_restore_blocks(
 
 /// Original entry point and stored bytes of a `stored` definition.
 fn read_stored(
-    uc: &Unicorn<'_, ()>,
+    uc: &RsEmu<'_, ()>,
     st: &State,
     ci: usize,
     start: u64,
@@ -230,7 +230,7 @@ fn virus_region(st: &State, ci: usize, start: u64) -> (u64, u64) {
     }
 }
 
-fn on_block(uc: &mut Unicorn<'_, ()>, st: &mut State, addr: u64) {
+fn on_block(uc: &mut RsEmu<'_, ()>, st: &mut State, addr: u64) {
     if st.done {
         return;
     }
@@ -340,7 +340,7 @@ fn locate_in_mapped(baseline: &[u8], st: &State) -> Option<(usize, u64)> {
     None
 }
 
-fn alloc_scratch(uc: &mut Unicorn<'_, ()>, size: u64) -> Result<u64, String> {
+fn alloc_scratch(uc: &mut RsEmu<'_, ()>, size: u64) -> Result<u64, String> {
     let aligned = crate::unpacker::engine::page_align(size.max(0x1000));
     for cand in (0x2000_0000u64..0x6800_0000).step_by(0x10_0000) {
         if uc.mem_map(cand, aligned, Prot::READ | Prot::WRITE).is_ok() {
@@ -468,7 +468,7 @@ fn run_call_function(engine: &mut UnpackerEngine, state: &Rc<RefCell<State>>, ba
 
 /// Bytes the virus wrote into the host's executable sections (outside its own body).
 fn restored_by_virus(
-    uc: &Unicorn<'_, ()>,
+    uc: &RsEmu<'_, ()>,
     st: &State,
     baseline: &[u8],
     region: (u64, u64),
