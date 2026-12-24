@@ -453,7 +453,11 @@ fn migrate_url_jsonl(conn: &Connection, jsonl_path: &Path) {
                     logged_err = true;
                 }
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    if let Some(u) = v.get("url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                    if let Some(u) = v
+                        .get("url")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
                         batch.push((u.to_string(), trimmed.to_string()));
                         total += 1;
                         if batch.len() >= 5000 {

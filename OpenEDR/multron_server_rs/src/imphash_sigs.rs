@@ -206,8 +206,7 @@ pub fn create(
         added: chrono::Utc::now().to_rfc3339(),
     };
     let json = serde_json::to_string(&sig).unwrap_or_default();
-    crate::kv_db::put(&db_path(), &imphash, &json)
-        .map_err(|e| format!("could not save: {e}"))?;
+    crate::kv_db::put(&db_path(), &imphash, &json).map_err(|e| format!("could not save: {e}"))?;
     sigs().write().unwrap().insert(imphash, sig.clone());
     Ok(sig)
 }

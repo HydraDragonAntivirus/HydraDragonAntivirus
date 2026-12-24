@@ -376,7 +376,8 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
         .route("/api/alyzer/open", post(crate::alyzer::handle_open))
         .route(
             "/api/alyzer/upload",
-            post(crate::alyzer::handle_upload).route_layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+            post(crate::alyzer::handle_upload)
+                .route_layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
         )
         .route("/api/alyzer/list", get(crate::alyzer::handle_list))
         .route("/api/alyzer/bytes", get(crate::alyzer::handle_bytes))
@@ -2835,7 +2836,9 @@ async fn handle_edr_telemetry_mark(
         )
             .into_response();
     }
-    let detected = insight.as_ref().is_some_and(|i| i.verdict == "malicious" || i.verdict == "suspicious");
+    let detected = insight
+        .as_ref()
+        .is_some_and(|i| i.verdict == "malicious" || i.verdict == "suspicious");
     if expected == "detected" && !detected {
         return (
             StatusCode::BAD_REQUEST,
@@ -2858,7 +2861,8 @@ async fn handle_edr_telemetry_mark(
             .into_response();
     }
     let name: String = if b.file_name.trim().is_empty() {
-        insight.as_ref()
+        insight
+            .as_ref()
             .and_then(|i| i.file_names.first().map(|n| n.to_string()))
             .unwrap_or_default()
     } else {
@@ -3417,23 +3421,27 @@ async fn handle_reviews_list(
         })
     };
     let use_brotli = accepts("br");
-    let out = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<&'static str>), String> {
-        let value = reviews_list(&app, q);
-        if use_brotli {
-            let mut encoder = brotli::CompressorWriter::new(Vec::new(), 64 * 1024, 9, 22);
-            serde_json::to_writer(&mut encoder, &value).map_err(|e| e.to_string())?;
-            return Ok((encoder.into_inner(), Some("br")));
-        }
-        serde_json::to_vec(&value)
-            .map(|body| (body, None))
-            .map_err(|e| e.to_string())
-    })
-    .await;
+    let out =
+        tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, Option<&'static str>), String> {
+            let value = reviews_list(&app, q);
+            if use_brotli {
+                let mut encoder = brotli::CompressorWriter::new(Vec::new(), 64 * 1024, 9, 22);
+                serde_json::to_writer(&mut encoder, &value).map_err(|e| e.to_string())?;
+                return Ok((encoder.into_inner(), Some("br")));
+            }
+            serde_json::to_vec(&value)
+                .map(|body| (body, None))
+                .map_err(|e| e.to_string())
+        })
+        .await;
     match out {
         Ok(Ok((body, encoding))) => {
             let mut response = Response::new(axum::body::Body::from(body));
             let headers = response.headers_mut();
-            headers.insert("Content-Type", "application/json; charset=utf-8".parse().unwrap());
+            headers.insert(
+                "Content-Type",
+                "application/json; charset=utf-8".parse().unwrap(),
+            );
             headers.insert("Cache-Control", "no-store".parse().unwrap());
             headers.insert("Vary", "Accept-Encoding".parse().unwrap());
             if let Some(encoding) = encoding {
@@ -3489,8 +3497,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     if sync_now {
         // Run heavy SQLite queue sync/prune on a single deduplicated background thread
         // so `/api/reviews` responds immediately instead of blocking every 30s.
-        static SYNCING: std::sync::atomic::AtomicBool =
-            std::sync::atomic::AtomicBool::new(false);
+        static SYNCING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if SYNCING
             .compare_exchange(
                 false,
@@ -3517,7 +3524,10 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
     }
     let r = &app.threat_intel.reviews;
     let all = q.all.as_deref().is_some_and(|v| v == "1" || v == "true");
-    let include_pending = !q.pending.as_deref().is_some_and(|v| v == "0" || v == "false");
+    let include_pending = !q
+        .pending
+        .as_deref()
+        .is_some_and(|v| v == "0" || v == "false");
     let offset = q.offset.unwrap_or(0);
     let limit = if all {
         usize::MAX
@@ -3690,11 +3700,7 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
         let (pool, cap) = if searching {
             let fetch_cap = if need_ins_filter { usize::MAX } else { 500 };
             (
-                r.recent_completed_filtered(
-                    rverdict.as_deref(),
-                    rsource.as_deref(),
-                    fetch_cap,
-                ),
+                r.recent_completed_filtered(rverdict.as_deref(), rsource.as_deref(), fetch_cap),
                 500,
             )
         } else {
@@ -3708,11 +3714,13 @@ fn reviews_list(app: &AppState, q: ReviewsQuery) -> serde_json::Value {
             if chunk.is_empty() {
                 break;
             }
-            let chunk_shas: Vec<String> =
-                chunk.iter().map(|rv| rv.sha256.to_ascii_lowercase()).collect();
-            let mut recent_ins = app.threat_intel.get_many(
-                &chunk_shas.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
+            let chunk_shas: Vec<String> = chunk
+                .iter()
+                .map(|rv| rv.sha256.to_ascii_lowercase())
+                .collect();
+            let mut recent_ins = app
+                .threat_intel
+                .get_many(&chunk_shas.iter().map(String::as_str).collect::<Vec<_>>());
             for rv in chunk {
                 if rverdict.as_ref().is_some_and(|v| {
                     rv.verdict.as_deref().map(str::to_lowercase).as_deref() != Some(v.as_str())
@@ -5778,7 +5786,11 @@ async fn handle_fp_potential(
             if nm.is_empty() {
                 return;
             }
-            let eng = if engine.trim().is_empty() { "engine" } else { engine.trim() };
+            let eng = if engine.trim().is_empty() {
+                "engine"
+            } else {
+                engine.trim()
+            };
             let key = (eng.to_string(), nm.to_string());
             let e = fp_map.entry(key).or_insert_with(|| Rule {
                 engine: eng.to_string(),
@@ -5823,7 +5835,8 @@ async fn handle_fp_potential(
         }
         // Pending false-positive reports also name candidate FP rules.
         let pending_fp = ti.reviews.pending_filtered(|rv| {
-            rv.source == crate::human_review::FP_SOURCE && rv.status == crate::human_review::ReviewStatus::Pending
+            rv.source == crate::human_review::FP_SOURCE
+                && rv.status == crate::human_review::ReviewStatus::Pending
         });
         for rv in pending_fp.iter().take(1000) {
             let sha = rv.sha256.to_ascii_lowercase();
@@ -5839,7 +5852,13 @@ async fn handle_fp_potential(
                 }
             } else {
                 for d in &ins.detections {
-                    add_rule(&d.layer, &d.name, &sha, &fname, "false positive report (pending)");
+                    add_rule(
+                        &d.layer,
+                        &d.name,
+                        &sha,
+                        &fname,
+                        "false positive report (pending)",
+                    );
                 }
             }
         }
@@ -5889,7 +5908,10 @@ async fn handle_fp_potential(
                 let fname = rv
                     .file_name
                     .clone()
-                    .or_else(|| ins.as_ref().and_then(|i| i.file_names.first().map(|n| n.to_string())))
+                    .or_else(|| {
+                        ins.as_ref()
+                            .and_then(|i| i.file_names.first().map(|n| n.to_string()))
+                    })
                     .unwrap_or_default();
                 potential_fn.push(serde_json::json!({
                     "sha256": sha,
@@ -5907,7 +5929,8 @@ async fn handle_fp_potential(
             }
         }
         let pending_fn = ti.reviews.pending_filtered(|rv| {
-            rv.source == crate::human_review::FN_SOURCE && rv.status == crate::human_review::ReviewStatus::Pending
+            rv.source == crate::human_review::FN_SOURCE
+                && rv.status == crate::human_review::ReviewStatus::Pending
         });
         for rv in pending_fn.iter().take(1000) {
             if potential_fn.len() >= limit {
@@ -5928,7 +5951,10 @@ async fn handle_fp_potential(
             let fname = rv
                 .file_name
                 .clone()
-                .or_else(|| ins.as_ref().and_then(|i| i.file_names.first().map(|n| n.to_string())))
+                .or_else(|| {
+                    ins.as_ref()
+                        .and_then(|i| i.file_names.first().map(|n| n.to_string()))
+                })
                 .unwrap_or_default();
             potential_fn.push(serde_json::json!({
                 "sha256": sha,

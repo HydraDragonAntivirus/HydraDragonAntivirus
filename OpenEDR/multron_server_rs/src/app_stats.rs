@@ -601,10 +601,7 @@ pub fn get_snapshot() -> AppStatsSnapshot {
 }
 
 /// `POST /api/v1/stats/ping` — records an anonymous active-user ping.
-pub async fn handle_app_stats_ping(
-    headers: HeaderMap,
-    body: Option<Json<PingBody>>,
-) -> Response {
+pub async fn handle_app_stats_ping(headers: HeaderMap, body: Option<Json<PingBody>>) -> Response {
     let (app_opt, cid_opt) = match body {
         Some(Json(b)) => (b.app, b.client_id),
         None => (None, None),

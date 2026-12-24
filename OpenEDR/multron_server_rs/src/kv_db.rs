@@ -118,7 +118,8 @@ pub fn is_empty(db_path: &Path) -> bool {
 }
 
 pub fn put(db_path: &Path, key: &str, value_json: &str) -> std::io::Result<()> {
-    let conn = open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn =
+        open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute(
         "INSERT OR REPLACE INTO kv (k, v) VALUES (?1, ?2)",
         params![key, value_json],
@@ -131,7 +132,8 @@ pub fn put_batch(db_path: &Path, items: &[(String, String)]) -> std::io::Result<
     if items.is_empty() {
         return Ok(());
     }
-    let conn = open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn =
+        open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
@@ -150,7 +152,8 @@ pub fn put_batch(db_path: &Path, items: &[(String, String)]) -> std::io::Result<
 }
 
 pub fn delete(db_path: &Path, key: &str) -> std::io::Result<()> {
-    let conn = open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let conn =
+        open_kv_conn(db_path).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     conn.execute("DELETE FROM kv WHERE k = ?1", params![key])
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     Ok(())

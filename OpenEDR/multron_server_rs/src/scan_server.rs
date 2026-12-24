@@ -492,13 +492,13 @@ impl ScanServer {
             offload: Arc::new(crate::offload::Offload::default()),
             mirror: Arc::new(crate::archive::Mirror::default()),
             scan_queue: Arc::new(ScanQueueList::default()),
-            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_unwarmed(
-                &app_dir().join(if crate::config::is_archive() {
+            edr_telemetry: crate::edr_telemetry::EdrTelemetryStore::open_unwarmed(&app_dir().join(
+                if crate::config::is_archive() {
                     "edr_telemetry.archive.db"
                 } else {
                     "edr_telemetry.db"
-                }),
-            ),
+                },
+            )),
             edr_telemetry_buckets: StdMutex::new(HashMap::new()),
         })
     }
@@ -574,8 +574,14 @@ impl ScanServer {
             .route("/api/v1/insights/:sha256", get(handle_hash_insights))
             .route("/api/v1/insights/stats", get(handle_insights_stats))
             .route("/api/v1/dataset/stats", get(handle_dataset_stats))
-            .route("/api/v1/stats/ping", post(crate::app_stats::handle_app_stats_ping))
-            .route("/api/v1/stats/apps", get(crate::app_stats::handle_app_stats_get))
+            .route(
+                "/api/v1/stats/ping",
+                post(crate::app_stats::handle_app_stats_ping),
+            )
+            .route(
+                "/api/v1/stats/apps",
+                get(crate::app_stats::handle_app_stats_get),
+            )
             .route("/api/v1/reviews", get(handle_public_reviews))
             .route("/api/v1/report/:sha256", get(handle_file_report))
             .route("/api/v1/similar/:sha256", get(handle_similar))
@@ -1028,8 +1034,14 @@ async fn handle_hash_insights(
             if let Some(insight) = server.threat_intel.get(&sha_clean) {
                 let private = crate::private_samples::is_private(&sha_clean);
                 let not_scanned = human_verdict.is_none() && insight.not_scanned_since.is_some();
-                let engine_verdict = if not_scanned { "unknown" } else { insight.verdict.as_str() };
-                let final_verdict = human_verdict.clone().unwrap_or_else(|| engine_verdict.to_string());
+                let engine_verdict = if not_scanned {
+                    "unknown"
+                } else {
+                    insight.verdict.as_str()
+                };
+                let final_verdict = human_verdict
+                    .clone()
+                    .unwrap_or_else(|| engine_verdict.to_string());
                 let threat_name = if not_scanned {
                     None
                 } else if human_verdict.is_some() {
@@ -3407,7 +3419,11 @@ fn handle_url_report(
         threat: threat_out.clone(),
         detail: Some(format!(
             "Download Manager reported {verdict_out} download: {} (SHA-256 {}) from {} — {}",
-            if reported_name.is_empty() { "(unnamed)" } else { reported_name },
+            if reported_name.is_empty() {
+                "(unnamed)"
+            } else {
+                reported_name
+            },
             sha,
             host_out,
             url_out

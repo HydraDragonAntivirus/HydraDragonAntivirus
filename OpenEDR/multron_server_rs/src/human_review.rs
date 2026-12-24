@@ -382,8 +382,7 @@ fn rd_str(r: &mut impl Read) -> std::io::Result<String> {
     }
     let mut buf = vec![0u8; len];
     r.read_exact(&mut buf)?;
-    String::from_utf8(buf)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    String::from_utf8(buf).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 #[inline]
 fn rd_opt_str(r: &mut impl Read) -> std::io::Result<Option<String>> {
@@ -414,8 +413,11 @@ fn rd_opt_i64(r: &mut impl Read) -> std::io::Result<Option<i64>> {
 
 fn write_review_record(w: &mut impl Write, sha: &Sha, r: &HumanReview) -> std::io::Result<()> {
     w.write_all(sha)?;
-    let flags = if r.status == ReviewStatus::Completed { 1u8 } else { 0u8 }
-        | if r.timed { 2u8 } else { 0u8 }
+    let flags = if r.status == ReviewStatus::Completed {
+        1u8
+    } else {
+        0u8
+    } | if r.timed { 2u8 } else { 0u8 }
         | if r.deleted { 4u8 } else { 0u8 };
     wr_u8(w, flags)?;
     wr_str(w, &r.source)?;
@@ -613,7 +615,10 @@ fn migrate_reviews_jsonl(conn: &Connection, jsonl_path: &Path) {
         return;
     };
     let started = std::time::Instant::now();
-    eprintln!("[review] migrating {} into SQLite (once)...", jsonl_path.display());
+    eprintln!(
+        "[review] migrating {} into SQLite (once)...",
+        jsonl_path.display()
+    );
     let mut batch: Vec<(Sha, i64, String)> = Vec::with_capacity(5000);
     let mut total = 0usize;
     let flush = |batch: &mut Vec<(Sha, i64, String)>| -> rusqlite::Result<()> {
@@ -779,7 +784,8 @@ impl HumanReviewStore {
 
     fn adjust_pending_total(&self, delta: isize) {
         if delta > 0 {
-            self.pending_total.fetch_add(delta as usize, Ordering::Relaxed);
+            self.pending_total
+                .fetch_add(delta as usize, Ordering::Relaxed);
         } else if delta < 0 {
             let sub = (-delta) as usize;
             let _ = self
@@ -946,9 +952,9 @@ impl HumanReviewStore {
             return (max_seq, applied);
         };
         let mut raw_rows: Vec<(u64, Sha, i64, String)> = Vec::new();
-        if let Ok(mut st) = conn.prepare(
-            "SELECT seq, sha, deleted, data FROM review_delta WHERE seq > ?1 ORDER BY seq",
-        ) {
+        if let Ok(mut st) = conn
+            .prepare("SELECT seq, sha, deleted, data FROM review_delta WHERE seq > ?1 ORDER BY seq")
+        {
             if let Ok(mut rows) = st.query(params![snap_seq as i64]) {
                 while let Ok(Some(r)) = rows.next() {
                     let seq = r.get::<_, i64>(0).unwrap_or(0).max(0) as u64;
@@ -1013,11 +1019,9 @@ impl HumanReviewStore {
         let Ok(conn) = open_review_db_readonly(&self.db_path) else {
             return 0;
         };
-        conn.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM review_delta",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
+        conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM review_delta", [], |r| {
+            r.get::<_, i64>(0)
+        })
         .unwrap_or(0)
         .max(0) as u64
     }
@@ -1086,54 +1090,53 @@ impl HumanReviewStore {
                     used_sqlite = true;
                     let mut raw_batch: Vec<(Sha, i64, String)> = Vec::with_capacity(BATCH_SIZE);
 
-                    let flush = |raw: &mut Vec<(Sha, i64, String)>,
-                                 lr: &mut usize,
-                                 lrem: &mut usize| {
-                        if raw.is_empty() {
-                            return;
-                        }
-                        let owned = std::mem::take(raw);
-                        let (active, rem) = parse_review_batch_parallel(owned);
-                        *lr += active.len();
-                        *lrem += rem.len();
-                        let dirty = self.dirty.lock().unwrap();
-                        let mut map = self.map.write().unwrap();
-                        let mut cc = self.completed_clean.write().unwrap();
-                        let mut comp = self.completed_shas.write().unwrap();
-                        let mut inprog = self.in_progress_shas.write().unwrap();
-                        let mut removed = self.removed.write().unwrap();
-                        let mut pd = 0isize;
-                        for sha in rem {
-                            if dirty.contains(&sha) {
-                                continue;
+                    let flush =
+                        |raw: &mut Vec<(Sha, i64, String)>, lr: &mut usize, lrem: &mut usize| {
+                            if raw.is_empty() {
+                                return;
                             }
-                            Self::apply_indexed_remove(
-                                &mut map,
-                                &mut cc,
-                                &mut comp,
-                                &mut inprog,
-                                &mut removed,
-                                &mut pd,
-                                sha,
-                            );
-                        }
-                        for (sha, hr) in active {
-                            if dirty.contains(&sha) {
-                                continue;
+                            let owned = std::mem::take(raw);
+                            let (active, rem) = parse_review_batch_parallel(owned);
+                            *lr += active.len();
+                            *lrem += rem.len();
+                            let dirty = self.dirty.lock().unwrap();
+                            let mut map = self.map.write().unwrap();
+                            let mut cc = self.completed_clean.write().unwrap();
+                            let mut comp = self.completed_shas.write().unwrap();
+                            let mut inprog = self.in_progress_shas.write().unwrap();
+                            let mut removed = self.removed.write().unwrap();
+                            let mut pd = 0isize;
+                            for sha in rem {
+                                if dirty.contains(&sha) {
+                                    continue;
+                                }
+                                Self::apply_indexed_remove(
+                                    &mut map,
+                                    &mut cc,
+                                    &mut comp,
+                                    &mut inprog,
+                                    &mut removed,
+                                    &mut pd,
+                                    sha,
+                                );
                             }
-                            removed.remove(&sha);
-                            Self::apply_indexed_insert(
-                                &mut map,
-                                &mut cc,
-                                &mut comp,
-                                &mut inprog,
-                                &mut pd,
-                                sha,
-                                hr,
-                            );
-                        }
-                        self.adjust_pending_total(pd);
-                    };
+                            for (sha, hr) in active {
+                                if dirty.contains(&sha) {
+                                    continue;
+                                }
+                                removed.remove(&sha);
+                                Self::apply_indexed_insert(
+                                    &mut map,
+                                    &mut cc,
+                                    &mut comp,
+                                    &mut inprog,
+                                    &mut pd,
+                                    sha,
+                                    hr,
+                                );
+                            }
+                            self.adjust_pending_total(pd);
+                        };
 
                     if let Ok(mut st) = conn.prepare("SELECT sha, deleted, data FROM reviews") {
                         if let Ok(mut rows) = st.query([]) {
@@ -1938,11 +1941,7 @@ impl HumanReviewStore {
                     return false;
                 }
                 if let Some(vv) = verdict {
-                    if r.verdict
-                        .as_deref()
-                        .map(|s| s.eq_ignore_ascii_case(vv))
-                        != Some(true)
-                    {
+                    if r.verdict.as_deref().map(|s| s.eq_ignore_ascii_case(vv)) != Some(true) {
                         return false;
                     }
                 }
@@ -1997,7 +1996,10 @@ impl HumanReviewStore {
         ) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
         let mut ai_daily: HashMap<chrono::NaiveDate, usize> = HashMap::new();
         let mut done: Vec<(&HumanReview, Option<DateTime<Utc>>)> = Vec::with_capacity(comp.len());
-        for r in comp.iter().filter_map(|sha| g.get(sha).filter(|r| r.is_completed())) {
+        for r in comp
+            .iter()
+            .filter_map(|sha| g.get(sha).filter(|r| r.is_completed()))
+        {
             let t = r.reviewed_at.as_deref().and_then(parse_time);
             if !ai_names.is_empty() && ai_names.contains(&r.analyst.trim().to_lowercase()) {
                 let v = r.verdict.as_deref().unwrap_or("");

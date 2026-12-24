@@ -214,8 +214,7 @@ impl VerdictCache {
             .map(|m| (m.len() / 160) as usize)
             .unwrap_or(0)
             .min(2_000_000);
-        let Ok(mut st) =
-            conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache")
+        let Ok(mut st) = conn.prepare("SELECT sha, verdict, threat, detail, score, at FROM cache")
         else {
             return Vec::new();
         };
@@ -315,8 +314,6 @@ impl VerdictCache {
         }
     }
 
-
-
     pub fn get(&self, sha: &Sha) -> Option<CachedVerdict> {
         let mut g = self.inner.lock().unwrap();
         let v = g.map.get(sha)?.clone();
@@ -397,11 +394,9 @@ impl VerdictCache {
 }
 
 fn read_cache_write_seq(conn: &Connection) -> u64 {
-    conn.query_row(
-        "SELECT value FROM meta WHERE key = 'write_seq'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
+    conn.query_row("SELECT value FROM meta WHERE key = 'write_seq'", [], |r| {
+        r.get::<_, String>(0)
+    })
     .optional()
     .ok()
     .flatten()
@@ -419,11 +414,9 @@ fn bump_cache_write_seq(conn: &Connection) {
 }
 
 fn read_cache_delta_max_seq(conn: &Connection) -> u64 {
-    conn.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM cache_delta",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
+    conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM cache_delta", [], |r| {
+        r.get::<_, i64>(0)
+    })
     .unwrap_or(0)
     .max(0) as u64
 }
@@ -693,7 +686,14 @@ fn migrate_cache_jsonl(conn: &Connection, jsonl_path: &Path) {
                 if v.at <= 0 {
                     del.execute([&sha[..]])?;
                 } else {
-                    up.execute(params![&sha[..], v.verdict, v.threat, v.detail, v.score, v.at])?;
+                    up.execute(params![
+                        &sha[..],
+                        v.verdict,
+                        v.threat,
+                        v.detail,
+                        v.score,
+                        v.at
+                    ])?;
                 }
             }
         }
