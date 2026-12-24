@@ -289,7 +289,7 @@ rules:
       - type: rule_match
         ids: [HG-CAP-RANSOM]
 
-  # Emulation (Unicorn trace mode, ScanReport::behavior): the encryption chain or a
+  # Emulation (rsemu trace mode, ScanReport::behavior): the encryption chain or a
   # recovery-inhibition command line seen while emulating. Extra score only, never
   # malware on its own; without a trace this rule never matches.
   - id: RANSOM_0003

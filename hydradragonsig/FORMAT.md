@@ -416,7 +416,7 @@ rules:
 ### 5.6 Parent comparison (unpacked dumps, extracted payloads)
 
 A scan can carry a summary of the file the buffer came from: the packed
-original of a Unicorn dump, the dropper of an extracted payload, the archive of
+original of a rsemu dump, the dropper of an extracted payload, the archive of
 a zip member. The conditions below compare the scanned file with it. Without a
 parent they never match, so ordinary scans are unaffected.
 
@@ -425,7 +425,7 @@ Where the parent comes from:
 - library: `ScanOptions { parent: Some(ParentInfo::from_bytes(name, &bytes)), .. }`
   (or `ParentInfo::from_report(&report)` when the parent was scanned already);
 - HydraDragonAV: the disinfector passes the packed original to the scan of the
-  Unicorn dump, and the dump to the scan of every file extracted from it
+  rsemu dump, and the dump to the scan of every file extracted from it
   (`Pipeline::scan_bytes_with_parent`);
 - CLI: `hydradragonsig --rules r.yaml --parent packed.exe dump.exe`;
 - zip members get their archive as parent automatically.

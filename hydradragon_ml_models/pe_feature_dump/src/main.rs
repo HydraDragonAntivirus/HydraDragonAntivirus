@@ -236,7 +236,7 @@ fn run() {
 
 /// Prints each unpacking step for one file (why an inner image is or is not there).
 fn unpack_trace(bytes: &[u8]) {
-    use hydradragonunicorn::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
+    use hydradragonemu::unpacker::engine::{entrypoint, Sample, UnpackerEngine};
     use openedr_static::ml::pe_combined::{should_unpack, UNPACK_MAX_INSTRUCTIONS};
     println!("format: {:?}; should_unpack: {}", hydradragonextractor::detect_format(bytes), should_unpack(bytes));
     let sample = match Sample::from_bytes(bytes) {
@@ -283,7 +283,7 @@ fn show(path: &str) {
     let inner = inner_of(&bytes);
     let source = match inner.source {
         InnerSource::None => "none",
-        InnerSource::Unpacked => "unpacked by hydradragonunicorn",
+        InnerSource::Unpacked => "unpacked by hydradragonemu",
         InnerSource::Extracted => "extracted by hydradragonextractor",
         InnerSource::UnpackFailed => "the emulator failed the run before it unpacked anything",
         InnerSource::Image => "not packed: its own memory image after the run",

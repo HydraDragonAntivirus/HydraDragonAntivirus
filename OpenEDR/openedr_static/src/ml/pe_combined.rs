@@ -143,7 +143,7 @@ pub struct Inner {
     /// The PE the inner features describe, as a memory image after emulation: of the
     /// largest extracted PE member, or of the file itself (unpacked or not packed).
     pub pe: Option<Vec<u8>>,
-    /// Unicorn emulation behavior trace for the inner PE, when emulated.
+    /// rsemu emulation behavior trace for the inner PE, when emulated.
     pub trace: Option<hydradragonsig::models::BehaviorTrace>,
     /// Strings of every extracted member (or of the unpacked image).
     pub strings: StringCounts,

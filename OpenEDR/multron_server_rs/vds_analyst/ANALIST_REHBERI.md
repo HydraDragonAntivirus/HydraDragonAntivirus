@@ -6,7 +6,7 @@ analist anahtarıyla istek atma. Tüm uç noktaların tam listesi `API.md`'de; H
 kural formatı bu klasördeki `HYDRADRAGONSIG_FORMAT.md`'de.
 
 > **Temel kural:** Örnek dosyaları hiçbir zaman doğrudan çalıştırma. Her analiz
-> VirusKovAlyzer üzerinden yapılır: dosya okunur, emülasyon (Unicorn) izole çalışır,
+> VirusKovAlyzer üzerinden yapılır: dosya okunur, emülasyon (rsemu) izole çalışır,
 > düzenlemeler yalnızca `alyzer_edited/` altına kopya olarak kaydedilir.
 
 ---
@@ -127,7 +127,7 @@ tok = doc["token"]
 | `GET /api/alyzer/strings?token=..&unknown=1` | Yalnızca **bilinmeyen** string'ler (temiz dosyalarda görülenler elenir). URL, IP, komut satırı, registry yolu, mutex, fidye notu metni burada çıkar. `q=` ile filtrele. |
 | `GET /api/alyzer/decompile?token=..` | Kodun adresle referans verdiği string'ler, yığında kurulan string'ler (stack strings), karakteristik opcode kalıpları (API hashing, PEB gezme, dolaylı syscall). Gizlenmiş zararlıda strings'ten çok daha fazlasını gösterir. |
 | `GET /api/alyzer/archive?token=..` | Arşiv/installer içeriği ve arşiv sezgiselleri (şifreli yem, RLO adlar). Bir üyeyi açmak: `POST /api/alyzer/archive/open {"token", "name"}` → yeni token. |
-| `POST /api/alyzer/unpack {"token"}` | Unicorn emülasyonu: dosyayı emülatörde çalıştırır, bellek imajını döker ve yeni belge olarak açar. Paketli dosyalarda gerçek içeriği görmek için. İsteğe bağlı `config` (Unicorn ayarları: süre, komut bütçesi, write-execute / section hopping duruşları, trace) verilmezse motor/packer varsayılanları kullanılır. |
+| `POST /api/alyzer/unpack {"token"}` | rsemu emülasyonu: dosyayı emülatörde çalıştırır, bellek imajını döker ve yeni belge olarak açar. Paketli dosyalarda gerçek içeriği görmek için. İsteğe bağlı `config` (rsemu ayarları: süre, komut bütçesi, write-execute / section hopping duruşları, trace) verilmezse motor/packer varsayılanları kullanılır. |
 | `GET /api/alyzer/disasm?token=..&at=entry&count=200` | Disassembly (x86/x64/ARM/ARM64). `at=` sanal adres (`401000`) ya da dosya ofseti (`o:400`). |
 | `GET /api/alyzer/bytes?token=..&offset=0&len=4096` | Ham baytlar (en fazla 1 MB). |
 | `GET /api/alyzer/search?token=..&pattern=4d5a90` | Bayt kalıbı arama (hex). |

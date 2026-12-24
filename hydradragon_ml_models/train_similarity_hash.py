@@ -63,7 +63,7 @@ MASK64 = (1 << 64) - 1
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PE_DUMP_EXE = os.path.join(BASE_DIR, "pe_feature_dump", "target", "release", "pe_feature_dump.exe")
-UNICORN_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
+EMU_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
 
 # Kept in the same order as SIMILARITY_FEATURE_NAMES in ml/similarity_features.rs.
 SIMILARITY_FEATURE_NAMES = [
@@ -751,7 +751,7 @@ def _dump_similarity(files, chunk_dir):
     out = os.path.join(chunk_dir, "_sim_batch.csv")
     with open(lst, "w", encoding="utf-8") as fh:
         fh.write("\n".join(ok) + "\n")
-    env = dict(os.environ, PATH=UNICORN_DIR + os.pathsep + os.environ.get("PATH", ""),
+    env = dict(os.environ, PATH=EMU_DIR + os.pathsep + os.environ.get("PATH", ""),
                UC_IGNORE_REG_BREAK="1")
     proc = subprocess.run(
         [PE_DUMP_EXE, "--similarity", "@" + lst, out],

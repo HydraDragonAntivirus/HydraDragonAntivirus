@@ -203,7 +203,7 @@ impl PeStringRules {
     /// Evaluate loaded rules over extracted strings. `is_pe` tags the file
     /// for `FileType` conditions (no other classification is done here).
     /// `is_apk` tags Android packages (APK/ZIP/DEX) the same way.
-    /// `parent` is the file this buffer came from (packed original of a Unicorn
+    /// `parent` is the file this buffer came from (packed original of a rsemu
     /// dump): it enables the parent-comparison conditions (`has_parent`,
     /// `parent_feature_lte`, `feature_delta_gte`, `new_import_set`).
     pub fn scan_bytes(

@@ -20,7 +20,7 @@ Ana repo: `C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus` (aktif 
 | `OpenEDR/openedr_static` | Statik tarama motoru (Rust kütüphanesi). Sunucu ve diğer araçlar bunu kullanır. |
 | `OpenEDR/multron_server_rs` | VirusKov bulut sunucusu (`multron_server.exe`): WebSocket tarama, REST API, analist paneli. |
 | `hydradragonsig` | HydraDragonSig: YAML imza formatı ve kural motoru. Format referansı `hydradragonsig/FORMAT.md`. |
-| `hydradragonemu` | Unicorn tabanlı PE emülasyonu / unpacker ve imzayla tanınan enfeksiyon temizleyici (bugün: W32.Sality.PE). `unicorn-engine-rs` alt modül. |
+| `hydradragonemu` | rsemu tabanlı PE emülasyonu / unpacker ve imzayla tanınan enfeksiyon temizleyici (bugün: W32.Sality.PE). rsemu-cpu-x86 + rsemu-cpu-arm alt modülü. |
 | `OpenEDR/owlyshield_predict/hydradragonclamav` | ClamAV imza motoru (Rust). |
 | `OpenEDR/owlyshield_predict/hydradragonextractor` | Arşiv/çıkarma. |
 | `hydradragondecompiler` | String çıkarma (ASCII, UTF-16LE, code-ref, stack string). |
@@ -44,7 +44,7 @@ Ana repo: `C:\Users\semae\OneDrive\Belgeler\GitHub\HydraDragonAntivirus` (aktif 
 
 Kurallar/modeller "rules" klasöründen yüklenir (`database/` ClamAV, `yara_rules/`, `hydradragonsig_rules/`, `signer_rules/`, `xorfilter_rules/`, `cidr_rules/`, `registry_rules`, `hayabusa_rules/`, `models/*.bin`).
 
-Bir dosyanın taranma sırası kabaca: EICAR → Authenticode/imzacı kontrolü → SHA-256 benign whitelist (`.xf`) → ClamAV → YARA-X (32 MB sınırı) → HydraDragonSig (string, import/export, section) → ML (PE / JS / APK / generic) → Unicorn emülasyon + unpack → sezgiseller (sondaki null baytlar, overlay içindeki gömülü PE) → arşiv sezgiselleri ve özyinelemeli çıkarma (zip bomb koruması).
+Bir dosyanın taranma sırası kabaca: EICAR → Authenticode/imzacı kontrolü → SHA-256 benign whitelist (`.xf`) → ClamAV → YARA-X (32 MB sınırı) → HydraDragonSig (string, import/export, section) → ML (PE / JS / APK / generic) → rsemu emülasyon + unpack → sezgiseller (sondaki null baytlar, overlay içindeki gömülü PE) → arşiv sezgiselleri ve özyinelemeli çıkarma (zip bomb koruması).
 
 **Karar hesabı** (yalnızca puana göre):
 - En yüksek puan **≥ 0.85 → Malicious** (`MALICIOUS_SCORE`), **≥ 0.50 → Suspicious**, puanı düşük olsa da herhangi bir bulgu varsa → Suspicious. Bulgu yok ve güvenilir imzalıysa → Clean, değilse → Unknown.
@@ -96,7 +96,7 @@ YAML; her kuralda `id`, `title`, `severity`, `verdict` (`malware`, `pua`, `suspi
 
 - Derleme **Windows**'ta yapılır. Linux'ta openedr_static derlenmez (`signers.rs`'teki Windows'a özel kod `cfg(windows)` ile ayrılmamış); hayabusa `rust-version = "1.97.1"` ister.
 - `openedr_static/src/engine.rs` **CRLF** satır sonuyla; diğer dosyaların çoğu LF. Düzenlerken satır sonlarını koru.
-- Repo OneDrive içinde ve çok büyük: `git status` ve geniş `find` yavaştır; komutları belirli klasörlerle sınırla, `target/` klasörlerini atla. Arşivlerken `*/target` dışlaması `unicorn-engine-rs/qemu/target` kaynaklarını da düşürür.
+- Repo OneDrive içinde ve çok büyük: `git status` ve geniş `find` yavaştır; komutları belirli klasörlerle sınırla, `target/` klasörlerini atla. Arşivlerken `*/target` dışlaması `rsemu/target` kaynaklarını da düşürür.
 - Değişiklikten sonra ilgili crate'in testlerini çalıştır (`cargo test` multron_server_rs ve openedr_static). Yeni davranış için test ekle.
 - Kodu sade, sınır kontrollü ve panik etmeyen şekilde yaz (bozuk girdi normaldir). Yeni bağımlılıktan kaçın.
 - Kullanıcının dosyalarını, veri setlerini ve saklanan örnekleri asla silme veya üzerine yazma; dönüştürülmüş çıktıyı yeni dosya olarak yaz.

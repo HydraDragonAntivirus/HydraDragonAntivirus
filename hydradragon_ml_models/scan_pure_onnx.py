@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 HydraDragon Pure ONNX Scanner - Zero Automata, Instant Inference.
-PE (unified v2 vector with Unicorn + Disassembler)
+PE (unified v2 vector with rsemu + Disassembler)
 + Generic Whole-Buffer (20) + JS (48) + APK (52) + URL (32) + Master (8) -> all ONNX.
 """
 
@@ -17,7 +17,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(BASE_DIR), "OpenEDR", "openedr_web", "tools"))
 
-from train_pe_lgbm import PE_DUMP_EXE, UNICORN_DIR  # noqa: E402 (after sys.path.insert)
+from train_pe_lgbm import PE_DUMP_EXE, EMU_DIR  # noqa: E402 (after sys.path.insert)
 from train_js_lgbm import extract_js_features_from_source  # noqa: E402 (after sys.path.insert)
 from train_url_lgbm import extract_url_features  # noqa: E402 (after sys.path.insert)
 from train_generic_lgbm import featurize_buffer  # noqa: E402 (after sys.path.insert)
@@ -70,7 +70,7 @@ def predict_prob(kind, feats):
 
 
 def evaluate_pe_v2(filepath: str):
-    """Runs pe_feature_dump.exe --v2 (Unicorn + Disassembler)
+    """Runs pe_feature_dump.exe --v2 (rsemu + Disassembler)
     and predicts with the unified pe_model.onnx on the full v2 feature vector."""
     if not filepath or not os.path.isfile(filepath) or not os.path.isfile(PE_DUMP_EXE):
         return None
@@ -79,7 +79,7 @@ def evaluate_pe_v2(filepath: str):
         out = os.path.join(tmpdir, "out.csv")
         with open(lst, "w", encoding="utf-8") as fh:
             fh.write(filepath + "\n")
-        env = dict(os.environ, PATH=UNICORN_DIR + os.pathsep + os.environ.get("PATH", ""), UC_IGNORE_REG_BREAK="1")
+        env = dict(os.environ, PATH=EMU_DIR + os.pathsep + os.environ.get("PATH", ""))
         code = subprocess.run([PE_DUMP_EXE, "--v2", "@" + lst, out], env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         if code != 0 or not os.path.isfile(out):

@@ -401,8 +401,8 @@ def parse_args():
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PE_DUMP_EXE = os.path.join(BASE_DIR, "pe_feature_dump", "target", "release", "pe_feature_dump.exe")
-# unicorn.dll for the unpacker in pe_feature_dump.
-UNICORN_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
+# rsemu (in-process) for the unpacker in pe_feature_dump.
+EMU_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
 # Feature names of the chunks being trained (v2: read from pe_feature_dump's header).
 TRAIN_FEATURE_NAMES = list(FEATURE_NAMES)
 # v2 features the engine no longer computes. Chunks built before the removal still hold
@@ -441,7 +441,7 @@ def _dump_v2(files, chunk_dir):
     out = os.path.join(chunk_dir, "_batch.csv")
     with open(lst, "w", encoding="utf-8") as fh:
         fh.write("\n".join(files) + "\n")
-    env = dict(os.environ, PATH=UNICORN_DIR + os.pathsep + os.environ.get("PATH", ""), UC_IGNORE_REG_BREAK="1")
+    env = dict(os.environ, PATH=EMU_DIR + os.pathsep + os.environ.get("PATH", ""))
     code = subprocess.run([PE_DUMP_EXE, "--v2", "@" + lst, out], env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
     os.remove(lst)

@@ -2931,7 +2931,7 @@ fn build_result(report: &StaticScanReport, sha: &str) -> ResultMessage {
         }
     }
 
-    // Explicitly summarize extracted objects (Unicorn unpacked, archives, overlays)
+    // Explicitly summarize extracted objects (rsemu unpacked, archives, overlays)
     if !report.extracted_objects.is_empty() {
         let unpacked_count = report
             .extracted_objects
@@ -2958,7 +2958,7 @@ fn build_result(report: &StaticScanReport, sha: &str) -> ResultMessage {
                 .map(|o| o.size)
                 .sum();
             summary_tags.push(format!(
-                "Unicorn Unpacked: {} PE ({} KB)",
+                "rsemu Unpacked: {} PE ({} KB)",
                 unpacked_count,
                 (total_unpacked_bytes + 1023) / 1024
             ));

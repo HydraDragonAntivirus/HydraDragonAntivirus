@@ -44,10 +44,10 @@
     {
       cat: 'openav',
       date: { tr: '2023 – 2025 · 04 / Kernel & Unpack', en: '2023 – 2025 · 04 / Kernel & Unpack' },
-      title: { tr: 'HydraDragon: Ring-0 sürücüler, Unicorn emülasyonu ve çoklu motor', en: 'HydraDragon: Ring-0 drivers, Unicorn emulation and multi-engine core' },
+      title: { tr: 'HydraDragon: Ring-0 sürücüler, rsemu emülasyonu ve çoklu motor', en: 'HydraDragon: Ring-0 drivers, rsemu emulation and multi-engine core' },
       body: {
-        tr: 'MBR koruması, <strong>Owlyshield</strong> ve <strong>Sanctum</strong> Ring-0 sürücüleri, Themida/VMProtect unpacker analizi, Unicorn CPU emülasyonu, <strong>HydraDragonSig</strong> kural dili ve hibrit çoklu tarama çekirdeğinin geliştirildiği temel aşama.',
-        en: 'The core stage that built MBR protection, the <strong>Owlyshield</strong> and <strong>Sanctum</strong> Ring-0 drivers, Themida/VMProtect unpacking, Unicorn CPU emulation, the <strong>HydraDragonSig</strong> rule language and the hybrid multi-engine scanner.'
+        tr: 'MBR koruması, <strong>Owlyshield</strong> ve <strong>Sanctum</strong> Ring-0 sürücüleri, Themida/VMProtect unpacker analizi, rsemu CPU emülasyonu, <strong>HydraDragonSig</strong> kural dili ve hibrit çoklu tarama çekirdeğinin geliştirildiği temel aşama.',
+        en: 'The core stage that built MBR protection, the <strong>Owlyshield</strong> and <strong>Sanctum</strong> Ring-0 drivers, Themida/VMProtect unpacking, rsemu CPU emulation, the <strong>HydraDragonSig</strong> rule language and the hybrid multi-engine scanner.'
       },
       links: [{ href: 'https://github.com/HydraDragonAntivirus/HydraDragonAntivirus', tr: 'hydradragonantivirus', en: 'hydradragonantivirus' }]
     },

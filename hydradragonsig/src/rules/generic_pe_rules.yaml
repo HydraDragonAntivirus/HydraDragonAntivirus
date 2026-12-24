@@ -435,7 +435,7 @@ rules:
       - type: rule_match
         ids: [HG-CAP-STEALER, HG-STL-DECRYPT, HG-STL-EXFIL]
 
-  # Emulation (Unicorn trace mode, ScanReport::behavior): a browser / wallet /
+  # Emulation (rsemu trace mode, ScanReport::behavior): a browser / wallet /
   # messenger store opened and then something sent out. Extra score only: never
   # malware on its own; a packed stealer's unpacked dump is scanned with the static
   # rule above as well. Without a trace this rule never matches.
@@ -511,7 +511,7 @@ rules:
   # ================================================================
   # D) PARENT COMPARISON (unpacked dumps / extracted payloads)
   # These only match when the scan carries a parent summary: HydraDragonAV passes
-  # the packed original to the Unicorn dump scan, the CLI takes --parent FILE,
+  # the packed original to the rsemu dump scan, the CLI takes --parent FILE,
   # and zip members get their archive automatically.
   # ================================================================
 

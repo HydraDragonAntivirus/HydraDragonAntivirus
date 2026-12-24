@@ -345,7 +345,7 @@ pub extern "C" fn openedr_static_scan_file_ecs(file_path: *const c_char) -> *mut
 /// Scan a live process' committed readable memory by PID (Windows only).
 /// `pid`: target process id. `max_mb`: total-bytes cap (0 = default 256 MiB).
 /// Read-only snapshots; nothing is executed. Per region: ClamAV + YARA
-/// (+ PE expert for MZ-start regions). No unicorn recursion, no signer.
+/// (+ PE expert for MZ-start regions). No rsemu recursion, no signer.
 /// Returns a JSON-formatted string allocated on the heap. Caller MUST free using `openedr_static_free_string`.
 #[unsafe(no_mangle)]
 pub extern "C" fn openedr_static_scan_pid(pid: u32, max_mb: u64) -> *mut c_char {

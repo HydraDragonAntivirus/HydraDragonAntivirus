@@ -12,7 +12,7 @@ much to trust the shell or the content; there is no separate inner / shell model
 
 - Install packages from `requirements.txt` in the Python environment used for training.
 - Build `pe_feature_dump` in release mode and make sure `OpenMalwareScannerPortable`
-  (which contains `unicorn.dll`) is available at the configured path. The trainer adds
+  (which contains `rsemu (in-process)`) is available at the configured path. The trainer adds
   that folder to `PATH` when it invokes the dumper.
 - Configure the malicious and benign PE dataset folders using `dataset_paths.py`
   options or `dataset_paths.json`.

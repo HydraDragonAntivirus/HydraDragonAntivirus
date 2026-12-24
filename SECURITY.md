@@ -19,7 +19,7 @@ against them.
 > ships a kernel minifilter driver, an ELAM/PPL early-launch component, a kernel
 > filter driver, a privileged service, and a native scanning engine
 > (`openedr_static`) that parses untrusted files with YARA-X, ClamAV, Capstone,
-> pefile-rs and Unicorn. A bug in any of these is a bug in a privileged component.
+> pefile-rs and rsemu. A bug in any of these is a bug in a privileged component.
 
 In-scope, and treated as real vulnerabilities:
 
@@ -38,7 +38,7 @@ routed to the signature project instead.
 
 Out of scope:
 
-- Vulnerabilities in vendored third-party trees (`clamav\`, `hayabusa\`, `unicorn-engine-sys\`, `OpenEDR\HyperDbg\`, `OpenEDR\RedDbg\`, `eprj\` SDKs, …) — report those upstream; see below
+- Vulnerabilities in vendored third-party trees (`clamav\`, `hayabusa\`, `OpenEDR\HyperDbg\`, `OpenEDR\RedDbg\`, `eprj\` SDKs, …) — report those upstream; see below
 - Deprecated directories kept in the tree for reference (everything outside `OpenEDR\`, `MBRFilter\`, `Sanctum\`)
 - Missing detection of a specific sample with no code defect
 - Vulnerabilities that require an attacker to already hold administrator rights and rely only on that

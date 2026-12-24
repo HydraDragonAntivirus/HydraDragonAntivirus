@@ -65,7 +65,7 @@
       plan_title: 'API Key Al',
       plan_sub: 'VirusKovAlyzer bulut motor sekmeleri (disasm, arşiv, decompile, unpack, devirt, motor tarama) yalnızca geçerli X-API-Key ile çalışır. Her anahtar kendi izole oturum token\'ına ve limitlerine sahiptir.',
       plan_free_desc: 'Disasm, arşiv, decompile ve motor tarama (unpack/devirt kapalı).',
-      plan_pro_desc: 'Tüm temel analiz + Unicorn PE Unpack erişimi.',
+      plan_pro_desc: 'Tüm temel analiz + rsemu PE Unpack erişimi.',
       plan_ent_desc: 'Tam erişim: Unpack + VM Devirt + özel yüksek limitler.',
       plan_cta: 'API Key Talep Et',
       plan_contact: 'İletişim & Hakkımızda'
@@ -123,7 +123,7 @@
       plan_title: 'Get an API Key',
       plan_sub: 'VirusKovAlyzer cloud engine tabs (disasm, archive, decompile, unpack, devirt, engine scan) require a valid X-API-Key. Each key has isolated session tokens and configurable limits.',
       plan_free_desc: 'Disasm, archive, decompile, and engine scan (unpack/devirt disabled).',
-      plan_pro_desc: 'All core analysis + Unicorn PE Unpack access.',
+      plan_pro_desc: 'All core analysis + rsemu PE Unpack access.',
       plan_ent_desc: 'Full access: Unpack + VM Devirt + custom high limits.',
       plan_cta: 'Request API Key',
       plan_contact: 'Contact & About'

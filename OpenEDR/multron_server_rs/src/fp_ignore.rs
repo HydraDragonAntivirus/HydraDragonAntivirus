@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn parses_detail() {
         let d = parse_detail(
-            "Analyst signature (clamav): Trojan.Win32.X.A — Win.Trojan.Agent-1 (ClamAV), Unpacked:Generic_Rule (Unicorn_Unpacker_YARA), Archive:a:b.exe:HDS_1 (Archive_HydraSig), MalwareNet.PE.HighConfidence (PE_ML) — [Unicorn Unpacked: 1 PE (3 KB)]",
+            "Analyst signature (clamav): Trojan.Win32.X.A — Win.Trojan.Agent-1 (ClamAV), Unpacked:Generic_Rule (rsemu_Unpacker_YARA), Archive:a:b.exe:HDS_1 (Archive_HydraSig), MalwareNet.PE.HighConfidence (PE_ML) — [rsemu Unpacked: 1 PE (3 KB)]",
         );
         let v: Vec<(&str, &str)> = d.iter().map(|x| (x.kind, x.name.as_str())).collect();
         assert_eq!(

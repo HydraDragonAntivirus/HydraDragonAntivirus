@@ -948,7 +948,7 @@ impl StaticEngine {
     /// Scan a live process' committed readable memory (Windows only).
     /// Read-only snapshots via ReadProcessMemory; nothing is executed.
     /// Each region runs ClamAV + YARA (+ PE expert for MZ-start regions).
-    /// No unicorn recursion, no signer checks. `max_mb` caps total bytes
+    /// No rsemu recursion, no signer checks. `max_mb` caps total bytes
     /// read (0 = default 256 MiB).
     pub fn scan_pid(&self, pid: u32, max_mb: u64) -> MemoryScanReport {
         let t0 = Instant::now();
@@ -1643,7 +1643,7 @@ impl StaticEngine {
                 if let Some(dump) = dump {
                     let payload = ScanObject::new(
                         format!("{}.unpacked.bin", object.name),
-                        format!("{} -> [Unicorn:Unpacked]", object.path),
+                        format!("{} -> [rsemu:Unpacked]", object.path),
                         dump,
                         object.depth + 1,
                         "UnpackedPE",
@@ -1799,7 +1799,7 @@ impl StaticEngine {
         let mut extracted_objects: Vec<ExtractedObject> = Vec::new();
 
         // File-type gate FIRST: unclassifiable content is not scanned at
-        // all — verdict Unknown, straight out. No signer/YARA/ClamAV/ML/unicorn
+        // all — verdict Unknown, straight out. No signer/YARA/ClamAV/ML/rsemu
         // work is spent on it. The report is kept because the embedded-URL
         // layer below needs to know whether the format compresses its payload;
         // `detect` is not cheap on a large file (it can parse a PE header), so
@@ -2102,7 +2102,7 @@ impl StaticEngine {
             }
         }
 
-        // 6. Unicorn PE CPU Emulation & Unpacker (Tier 3: Conditional Generic Dynamic Unpacking)
+        // 6. rsemu PE CPU Emulation & Unpacker (Tier 3: Conditional Generic Dynamic Unpacking)
         let is_pe_candidate = is_pe && data.len() >= 0x1000;
         // Preserve the packed file's own score before combining it with child
         // objects, so a clean unpacked payload can be reported as an FP review hint.
@@ -2115,12 +2115,12 @@ impl StaticEngine {
             let _t = crate::memtrack::stage("scan:unpack");
             // The same bounded run as the ML features (`pe_combined::emulate`), done once
             // per file: when the PE model already looked inside, this is a cache hit.
-            static VERBOSE_UNICORN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let verbose_unicorn = *VERBOSE_UNICORN.get_or_init(|| std::env::var_os("OPENEDR_VERBOSE_UNICORN").is_some());
-            let emu_start = verbose_unicorn.then(std::time::Instant::now);
+            static VERBOSE_RSEMU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let verbose_rsemu = *VERBOSE_RSEMU.get_or_init(|| std::env::var_os("OPENEDR_VERBOSE_RSEMU").is_some());
+            let emu_start = verbose_rsemu.then(std::time::Instant::now);
             if let Some(emu) = crate::ml::pe_combined::emulate(data) {
                 if let Some(t) = emu_start {
-                    eprintln!("[unicorn] emulation for {} in {} ms", target_name, t.elapsed().as_millis());
+                    eprintln!("[rsemu] emulation for {} in {} ms", target_name, t.elapsed().as_millis());
                 }
                 {
                     let trace = &emu.trace;
@@ -2128,14 +2128,14 @@ impl StaticEngine {
                     // packed program's image is the file it already is.
                     if let Some(dumped) = emu.dump.clone().filter(|_| emu.unpacked) {
                         {
-                            if verbose_unicorn {
-                                eprintln!("[unicorn] successfully unpacked {} bytes payload for {}", dumped.len(), target_name);
+                            if verbose_rsemu {
+                                eprintln!("[rsemu] successfully unpacked {} bytes payload for {}", dumped.len(), target_name);
                             }
                             // The packed original is the parent: rules can see which
                             // APIs the shell hid (crypter by diff).
                             let obj = ScanObject::new(
                                 format!("{target_name}.unpacked.bin"),
-                                format!("{target_name} -> [Unicorn:Unpacked]"),
+                                format!("{target_name} -> [rsemu:Unpacked]"),
                                 dumped,
                                 1,
                                 "UnpackedPE",
@@ -2146,7 +2146,7 @@ impl StaticEngine {
                             max_score = max_score.max(extracted.max_threat_score);
                             for d in &extracted.detections {
                                 detections.push(DetectionItem {
-                                    layer: format!("Unicorn_Unpacker_{}", d.layer),
+                                    layer: format!("rsemu_Unpacker_{}", d.layer),
                                     name: format!("Unpacked:{}", d.name),
                                     score: d.score,
                                     details: d.details.clone(),
@@ -2190,8 +2190,8 @@ impl StaticEngine {
                         }
                     }
                 }
-            } else if verbose_unicorn {
-                eprintln!("[unicorn] {} not emulated (no entry point, or the emulator cannot load it)", target_name);
+            } else if verbose_rsemu {
+                eprintln!("[rsemu] {} not emulated (no entry point, or the emulator cannot load it)", target_name);
             }
         }
         // Done with this file's emulation: do not keep its bytes in the per-thread cache.
