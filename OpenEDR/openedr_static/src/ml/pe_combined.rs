@@ -571,8 +571,8 @@ fn dump_image(eng: &mut hydradragonemu::unpacker::engine::UnpackerEngine, ep: u6
     // the image base there; keep the file's own entry point instead.
     let (base, size) = (eng.sample.base_addr, eng.sample.virtualmemorysize);
     let is_64 = eng.sample.opt_header.magic == 0x20b;
-    if let Some(uc) = eng.unicorn_mut() {
-        use hydradragonemu::unicorn_engine::RegisterX86;
+    if let Some(uc) = eng.emu_mut() {
+        use hydradragonemu::rsemu_uc::RegisterX86;
         let pc = if is_64 { RegisterX86::RIP } else { RegisterX86::EIP };
         let ip = uc.reg_read(pc as i32).unwrap_or(0);
         if ip < base || ip >= base + size {

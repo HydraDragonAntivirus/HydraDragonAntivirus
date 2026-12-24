@@ -312,6 +312,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bindgen"
+version = "0.72.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+dependencies = [
+ "bitflags 2.13.2",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.11.0",
+ "log",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash 2.1.3",
+ "shlex 1.3.0",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -508,25 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "capstone"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f442ae0f2f3f1b923334b4a5386c95c69c1cfa072bafa23d6fae6d9682eb1dd4"
-dependencies = [
- "capstone-sys",
- "static_assertions",
-]
-
-[[package]]
-name = "capstone-sys"
-version = "0.18.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4e8087cab6731295f5a2a2bd82989ba4f41d3a428aab2e7c98d8f4db38aac05"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "cargo-platform"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -576,7 +577,16 @@ dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex",
+ "shlex 2.0.1",
+]
+
+[[package]]
+name = "cexpr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -665,6 +675,17 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout",
+]
+
+[[package]]
+name = "clang-sys"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+dependencies = [
+ "glob",
+ "libc",
+ "libloading",
 ]
 
 [[package]]
@@ -855,6 +876,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9eb6feb175df65d0a3ccd3e73484e940d0ac664e8034f0519fd49a93db3071d9"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "convert_case"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -1685,6 +1715,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "exarmo-aarch32"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50e9461718a3990f621c241836d1b9f35264103bac68333fd0fd306e22f31985"
+dependencies = [
+ "exarmo-core",
+]
+
+[[package]]
+name = "exarmo-aarch64"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ab428667d81d074e9583d56e174604c04642483d6cf64a1cc017dc8586ed1f"
+dependencies = [
+ "exarmo-core",
+]
+
+[[package]]
+name = "exarmo-core"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "865b59e0f4860cea72133a24ec7fb936abc8a23a88abf00cd7bec6bebae214b4"
+
+[[package]]
 name = "eyre"
 version = "0.6.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2272,6 +2326,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydradragonemu"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "byteorder",
+ "bzip2",
+ "colored",
+ "flate2",
+ "hydradragonextractor",
+ "hydradragonsig",
+ "iced-x86",
+ "log",
+ "nsis",
+ "pefile-rs",
+ "rand",
+ "rsemu-uc",
+ "serde",
+ "sevenz-rust2",
+ "thiserror 2.0.21",
+ "vmpunpacker",
+ "yaml_serde",
+ "yara-x",
+]
+
+[[package]]
 name = "hydradragonextractor"
 version = "0.1.0"
 dependencies = [
@@ -2297,8 +2376,10 @@ name = "hydradragonjsdeob"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "oxc",
  "oxc_traverse",
+ "rquickjs",
  "rustc-hash 2.1.3",
  "serde_json",
  "thiserror 2.0.21",
@@ -2340,32 +2421,6 @@ dependencies = [
  "walkdir",
  "yaml_serde",
  "zip",
-]
-
-[[package]]
-name = "hydradragonunicorn"
-version = "0.1.0"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "bzip2",
- "capstone",
- "colored",
- "flate2",
- "hydradragonextractor",
- "hydradragonsig",
- "iced-x86",
- "log",
- "nsis",
- "pefile-rs",
- "rand",
- "serde",
- "sevenz-rust2",
- "thiserror 2.0.21",
- "unicorn-engine",
- "vmpunpacker",
- "yaml_serde",
- "yara-x",
 ]
 
 [[package]]
@@ -2982,6 +3037,16 @@ dependencies = [
  "libz-sys",
  "openssl-sys",
  "pkg-config",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
 ]
 
 [[package]]
@@ -3628,20 +3693,21 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 name = "openedr_static"
 version = "0.1.0"
 dependencies = [
- "capstone",
  "compact_str",
  "daachorse",
  "evtx 0.10.1 (git+https://github.com/Yamato-Security/hayabusa-evtx.git)",
+ "exarmo-aarch32",
+ "exarmo-aarch64",
  "flate2",
  "generic-array",
  "hayabusa",
  "hex",
  "hydradragonclamav",
  "hydradragondecompiler",
+ "hydradragonemu",
  "hydradragonextractor",
  "hydradragonjsdeob",
  "hydradragonsig",
- "hydradragonunicorn",
  "iced-x86",
  "md-5 0.11.0",
  "memchr",
@@ -4234,8 +4300,8 @@ name = "pe_feature_dump"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "hydradragonemu",
  "hydradragonextractor",
- "hydradragonunicorn",
  "openedr_static",
 ]
 
@@ -4423,6 +4489,16 @@ name = "ppmd-rust"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "196a7c80b9a7652aba7cc070827516c2abe4ccdf53d128e1944003cf5726cff1"
+
+[[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "primal-check"
@@ -4758,6 +4834,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4852,6 +4937,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+ "rquickjs-macro",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "hashbrown 0.17.2",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-macro"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81590547a29773caee283d5c11185a51d3f3e7b99a311276ec57ffdd15c18e14"
+dependencies = [
+ "convert_case",
+ "indexmap 2.14.2",
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "rquickjs-core",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "bindgen",
+ "cc",
+]
+
+[[package]]
 name = "rsa"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4870,6 +5001,72 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
+]
+
+[[package]]
+name = "rsemu-core"
+version = "0.2.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0cdf40c160e12ecbcaa465fc212649a32c74f7811932e660bf8bd978c20cc2"
+
+[[package]]
+name = "rsemu-cpu-arm"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2cef95622acbbe419b6923c544c3f181766a3d02b7fc32de998a5bce60f31b4"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit",
+]
+
+[[package]]
+name = "rsemu-cpu-x86"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21710a64a2933d1dceba25498ca0eabe7787e2e1f56cbb1a8b12daaee2ec8f03"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit",
+]
+
+[[package]]
+name = "rsemu-float"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0d43d037910ae9e8d6a5beeef50ea6dc5745cd80e9dd87ba44abd3c129ac5d8"
+
+[[package]]
+name = "rsemu-ir"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f836cd684872e853b9dabd73c5ccabdb20819f4d0f06582cd888876d40f42a48"
+dependencies = [
+ "rsemu-core",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64546bc106ff1ee69db187940b63cd78c6a6e820f4bf8e2c4081035072f7b2c2"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
+]
+
+[[package]]
+name = "rsemu-uc"
+version = "0.1.0"
+dependencies = [
+ "rsemu-core",
+ "rsemu-cpu-arm",
+ "rsemu-cpu-x86",
+ "rsemu-float",
+ "rsemu-ir",
 ]
 
 [[package]]
@@ -5329,6 +5526,12 @@ name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
+
+[[package]]
+name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shlex"
@@ -5956,10 +6159,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "unicorn-engine"
-version = "2.1.5"
 
 [[package]]
 name = "unit-prefix"
@@ -7034,18 +7233,18 @@ dependencies = [
 
 [[package]]
 name = "zerocopy"
-version = "0.8.66"
+version = "0.8.59"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+checksum = "6df92bf3d9227be3d53173901ddbffac2babc27ae50f397776ffd6dc33f800cb"
 dependencies = [
  "zerocopy-derive",
 ]
 
 [[package]]
 name = "zerocopy-derive"
-version = "0.8.66"
+version = "0.8.59"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+checksum = "ac4f328cf2f05d084e496c3e9c3f33ed0a183656a16e1fcec4d464d8373aec82"
 dependencies = [
  "proc-macro2",
  "quote",
