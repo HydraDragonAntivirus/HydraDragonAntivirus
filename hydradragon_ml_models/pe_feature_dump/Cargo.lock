@@ -2316,13 +2316,13 @@ name = "hydradragondecompiler"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "exarmo-aarch32",
+ "exarmo-aarch64",
  "iced-x86",
  "pefile-rs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "yaxpeax-arch",
- "yaxpeax-arm",
 ]
 
 [[package]]
@@ -7143,29 +7143,6 @@ dependencies = [
  "protobuf",
  "protobuf-codegen",
  "yansi",
-]
-
-[[package]]
-name = "yaxpeax-arch"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36274fcc5403da2a7636ffda4d02eca12a1b2b8267b9d2e04447bd2ccfc72082"
-dependencies = [
- "num-traits",
- "serde",
- "serde_derive",
-]
-
-[[package]]
-name = "yaxpeax-arm"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79f8d9808ad0b7e434882c66e50704138e7c0bdf3408a9f3159c50603dc3168c"
-dependencies = [
- "bitvec",
- "serde",
- "serde_derive",
- "yaxpeax-arch",
 ]
 
 [[package]]
