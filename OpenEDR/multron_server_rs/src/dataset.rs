@@ -939,11 +939,9 @@ impl Dataset {
 
     fn read_db_write_seq(conn: &rusqlite::Connection) -> u64 {
         use rusqlite::OptionalExtension;
-        conn.query_row(
-            "SELECT value FROM meta WHERE key = 'write_seq'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
+        conn.query_row("SELECT value FROM meta WHERE key = 'write_seq'", [], |r| {
+            r.get::<_, String>(0)
+        })
         .optional()
         .ok()
         .flatten()
@@ -961,7 +959,11 @@ impl Dataset {
         next
     }
 
-    pub(crate) fn write_cache_snap(path: &Path, write_seq: u64, lines: &[CacheLine]) -> std::io::Result<()> {
+    pub(crate) fn write_cache_snap(
+        path: &Path,
+        write_seq: u64,
+        lines: &[CacheLine],
+    ) -> std::io::Result<()> {
         use std::io::Write;
         const MAGIC: &[u8; 8] = b"DSIX\x01\0\0\0";
         let tmp = path.with_extension("snap.tmp");
@@ -1086,7 +1088,10 @@ impl Dataset {
             return;
         };
         let t = std::time::Instant::now();
-        eprintln!("[dataset] migrating {} into SQLite (once)...", jsonl.display());
+        eprintln!(
+            "[dataset] migrating {} into SQLite (once)...",
+            jsonl.display()
+        );
         let mut batch: Vec<CacheLine> = Vec::with_capacity(20_000);
         let mut total = 0usize;
         let flush = |batch: &mut Vec<CacheLine>| -> rusqlite::Result<()> {
@@ -1214,10 +1219,14 @@ impl Dataset {
                     if let Ok(mut st) = conn.prepare("SELECT p, s, m, h FROM files") {
                         if let Ok(mut rows) = st.query([]) {
                             while let Ok(Some(r)) = rows.next() {
-                                let Ok(p) = r.get::<_, String>(0) else { continue };
+                                let Ok(p) = r.get::<_, String>(0) else {
+                                    continue;
+                                };
                                 let s = r.get::<_, i64>(1).unwrap_or(0).max(0) as u64;
                                 let m = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
-                                let Ok(h) = r.get::<_, String>(3) else { continue };
+                                let Ok(h) = r.get::<_, String>(3) else {
+                                    continue;
+                                };
                                 cache.insert(p, (s, m, h));
                             }
                         }
@@ -1317,7 +1326,8 @@ impl Dataset {
                     out.offline = true;
                     let prefix = job.prefix.as_str();
                     let lo = cache_keys.partition_point(|(k, _, _)| k.as_str() < prefix);
-                    let hi = lo + cache_keys[lo..].partition_point(|(k, _, _)| k.starts_with(prefix));
+                    let hi =
+                        lo + cache_keys[lo..].partition_point(|(k, _, _)| k.starts_with(prefix));
                     for (key, p, (s, m, h)) in cache_keys[lo..hi].iter() {
                         if *s == 0 || h == EMPTY_SHA256 {
                             continue;
@@ -1539,7 +1549,11 @@ impl Dataset {
                 None => true,
             });
         // First time without snapshot: materialize binary snapshot immediately so next startup is ~1s.
-        if !loaded_from_snap && !cache_changed && !crate::config::is_archive() && !crate::config::is_standby() {
+        if !loaded_from_snap
+            && !cache_changed
+            && !crate::config::is_archive()
+            && !crate::config::is_standby()
+        {
             if let Ok(conn) = self.open_cache_db() {
                 let db_seq = Self::read_db_write_seq(&conn);
                 let _ = Self::write_cache_snap(&snap_path, db_seq, &fresh);

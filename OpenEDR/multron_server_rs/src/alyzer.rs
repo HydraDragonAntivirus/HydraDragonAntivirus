@@ -52,7 +52,8 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn alyzer_api_keys() -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(crate::config::app_dir().join("sample_api_keys.txt")) else {
+    let Ok(text) = std::fs::read_to_string(crate::config::app_dir().join("sample_api_keys.txt"))
+    else {
         return Vec::new();
     };
     text.lines()
@@ -161,7 +162,10 @@ fn caller_owner(headers: &HeaderMap, require_key: bool) -> Result<String, Respon
         .unwrap_or("");
     if !provided.is_empty() {
         let keys = alyzer_api_keys();
-        if keys.iter().any(|k| ct_eq(k.as_bytes(), provided.as_bytes())) {
+        if keys
+            .iter()
+            .any(|k| ct_eq(k.as_bytes(), provided.as_bytes()))
+        {
             let owner = sha256_hex(provided.as_bytes());
             if !policy_for_owner(&owner).enabled {
                 return Err(err(StatusCode::FORBIDDEN, "this API key is disabled"));
@@ -188,8 +192,9 @@ fn docs() -> &'static Mutex<VecDeque<Doc>> {
 }
 
 fn check_upload_rate(owner: &str, limit: usize) -> bool {
-    static BUCKETS: OnceLock<Mutex<std::collections::HashMap<String, VecDeque<std::time::Instant>>>> =
-        OnceLock::new();
+    static BUCKETS: OnceLock<
+        Mutex<std::collections::HashMap<String, VecDeque<std::time::Instant>>>,
+    > = OnceLock::new();
     let now = std::time::Instant::now();
     let window = std::time::Duration::from_secs(60);
     let map = BUCKETS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
@@ -283,9 +288,18 @@ fn new_token() -> String {
     // Fallback mixes timestamp nanos + process id + atomic counter through SHA-256.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut h = Sha256::new();
-    h.update(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).to_le_bytes());
+    h.update(
+        chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
     h.update(std::process::id().to_le_bytes());
-    h.update(COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_le_bytes());
+    h.update(
+        COUNTER
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes(),
+    );
     hex::encode(h.finalize())
 }
 
@@ -797,7 +811,15 @@ pub async fn handle_archive_open(
         .next()
         .unwrap_or(&b.name)
         .to_string();
-    open_doc_owned(&app, owner, name, format!("{parent} › {}", b.name), bytes, 0).await
+    open_doc_owned(
+        &app,
+        owner,
+        name,
+        format!("{parent} › {}", b.name),
+        bytes,
+        0,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -989,9 +1011,7 @@ pub async fn handle_unpack(
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 move || -> Result<(Vec<u8>, String, String), String> {
-                    use hydradragonemu::unpacker::engine::{
-                        Sample, UnpackerEngine, entrypoint,
-                    };
+                    use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
                     let sample =
                         Sample::from_bytes(&data).map_err(|e| format!("not loadable: {e}"))?;
                     let mut un = UnpackerEngine::new(sample, "memory");
@@ -1667,7 +1687,8 @@ pub async fn handle_save(
         )
         .await;
     }
-    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": out.len() })).into_response()
+    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": out.len() }))
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1730,7 +1751,8 @@ pub async fn handle_export(headers: HeaderMap, Json(b): Json<TokenBody>) -> Resp
             );
         }
     }
-    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": data.len() })).into_response()
+    Json(serde_json::json!({ "ok": true, "file": file_name, "sha256": sha, "size": data.len() }))
+        .into_response()
 }
 
 /// "Download": the open file as a browser download (same name as `handle_export`).
@@ -1964,7 +1986,11 @@ pub async fn handle_api_keys_create(
         .collect();
     let clean_note = clean_note.trim().to_string();
     let mut pol = ApiKeyPolicy::from_tier(
-        if b.tier.trim().is_empty() { "pro" } else { &b.tier },
+        if b.tier.trim().is_empty() {
+            "pro"
+        } else {
+            &b.tier
+        },
         clean_note.clone(),
     );
     if let Some(u) = b.uploads_per_min {

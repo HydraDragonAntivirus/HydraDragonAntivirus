@@ -56,7 +56,11 @@ fn bench_human_verdicts_load_and_queries() {
                     r#"{{"sha256":"{sha_hex}","status":"completed","source":"auto","requested_at":"2026-12-01T10:00:{:02}Z","engine_verdict":"unknown","file_name":"sample_{i}.exe","verdict":"{}","threat_name":{},"note":"ok","analyst":"tester","reviewed_at":"2026-12-02T12:{:02}:{:02}Z","response_secs":120}}"#,
                     i % 60,
                     if i % 20 == 0 { "clean" } else { "malicious" },
-                    if i % 20 == 0 { "null" } else { "\"Trojan.Win32.Test.A\"" },
+                    if i % 20 == 0 {
+                        "null"
+                    } else {
+                        "\"Trojan.Win32.Test.A\""
+                    },
                     (i / 60) % 60,
                     i % 60,
                 )
@@ -84,7 +88,9 @@ fn bench_human_verdicts_load_and_queries() {
     let t_old = Instant::now();
     {
         let conn = Connection::open(&db_path).unwrap();
-        let mut st = conn.prepare("SELECT sha, deleted, data FROM reviews").unwrap();
+        let mut st = conn
+            .prepare("SELECT sha, deleted, data FROM reviews")
+            .unwrap();
         let mut rows = st.query([]).unwrap();
         let mut m = std::collections::HashMap::with_capacity(N as usize);
         while let Some(r) = rows.next().unwrap() {
@@ -182,7 +188,11 @@ fn bench_verdict_cache_load() {
             st.execute(params![
                 &sha[..],
                 if i % 4 == 0 { "malicious" } else { "clean" },
-                if i % 4 == 0 { Some("Trojan.Win32.Gen") } else { None },
+                if i % 4 == 0 {
+                    Some("Trojan.Win32.Gen")
+                } else {
+                    None
+                },
                 Some("static"),
                 if i % 4 == 0 { 0.95f64 } else { 0.01f64 },
                 now - (i % 86400) as i64,

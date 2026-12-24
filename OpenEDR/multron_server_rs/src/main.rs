@@ -320,13 +320,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Err(e) = tokio::task::spawn_blocking(move || {
                 let t = std::time::Instant::now();
                 firewall_rules::preload();
-                eprintln!("[startup] firewall_rules preload in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] firewall_rules preload in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 let t = std::time::Instant::now();
                 kc_hips::preload();
-                eprintln!("[startup] kc_hips preload in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] kc_hips preload in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
                 let t = std::time::Instant::now();
                 yara_classes::apply();
-                eprintln!("[startup] yara_classes apply in {:.2}s", t.elapsed().as_secs_f64());
+                eprintln!(
+                    "[startup] yara_classes apply in {:.2}s",
+                    t.elapsed().as_secs_f64()
+                );
             })
             .await
             {
@@ -426,7 +435,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Arc::clone(&threat_intel),
         Some(preloaded_cache),
     );
-    eprintln!("[startup] ScanServer ready in {:.2}s", t_srv.elapsed().as_secs_f64());
+    eprintln!(
+        "[startup] ScanServer ready in {:.2}s",
+        t_srv.elapsed().as_secs_f64()
+    );
     memwatch::spawn(Arc::clone(&scan_server));
     // One single ordered background I/O thread: waits until the engine has finished
     // reading its rules/filters, then warms every SQLite store sequentially so spinning

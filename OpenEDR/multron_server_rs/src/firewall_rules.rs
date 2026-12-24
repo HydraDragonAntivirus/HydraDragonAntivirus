@@ -1529,10 +1529,7 @@ fn collect_top_yaml_files(shipped_dir: &Path, analyst_dir: &Path) -> Vec<PathBuf
     out
 }
 
-fn try_load_rule_cache(
-    cache_path: &Path,
-    top_files: &[PathBuf],
-) -> Option<FirewallRuleCache> {
+fn try_load_rule_cache(cache_path: &Path, top_files: &[PathBuf]) -> Option<FirewallRuleCache> {
     let f = std::fs::File::open(cache_path).ok()?;
     let cache: FirewallRuleCache =
         serde_json::from_reader(std::io::BufReader::with_capacity(4 * 1024 * 1024, f)).ok()?;
@@ -1561,9 +1558,7 @@ fn save_rule_cache(cache_path: &Path, cache: &FirewallRuleCache) {
         return;
     };
     let mut w = std::io::BufWriter::with_capacity(4 * 1024 * 1024, f);
-    if serde_json::to_writer(&mut w, cache).is_ok()
-        && std::io::Write::flush(&mut w).is_ok()
-    {
+    if serde_json::to_writer(&mut w, cache).is_ok() && std::io::Write::flush(&mut w).is_ok() {
         drop(w);
         if std::fs::rename(&tmp, cache_path).is_err() {
             let _ = std::fs::remove_file(cache_path);
@@ -1617,9 +1612,7 @@ fn compile_yaml_rules_parallel(
                     s.spawn(move || {
                         chunk
                             .into_iter()
-                            .filter_map(|(is_em, r)| {
-                                CompiledRule::from_yaml(r).map(|c| (is_em, c))
-                            })
+                            .filter_map(|(is_em, r)| CompiledRule::from_yaml(r).map(|c| (is_em, c)))
                             .collect::<Vec<_>>()
                     })
                 })

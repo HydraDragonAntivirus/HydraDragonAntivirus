@@ -807,10 +807,7 @@ fn split_line_ranges(bytes: &[u8], target: usize) -> Vec<(usize, usize, usize)> 
         };
         let end = (end.max(start + 1)).min(bytes.len());
         ranges.push((start, end, first_line));
-        first_line += bytes[start..end]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count();
+        first_line += bytes[start..end].iter().filter(|&&b| b == b'\n').count();
         start = end;
     }
     ranges
@@ -872,9 +869,7 @@ fn merge_shard(
     database.extended.append(&mut shard.extended);
     database.logical.append(&mut shard.logical);
     database.container.append(&mut shard.container);
-    database
-        .file_type_magic
-        .append(&mut shard.file_type_magic);
+    database.file_type_magic.append(&mut shard.file_type_magic);
     database.unsupported.append(&mut shard.unsupported);
 
     let sr = &mut shard_report;

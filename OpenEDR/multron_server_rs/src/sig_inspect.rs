@@ -493,7 +493,11 @@ fn explain_logic(expr: &str) -> String {
             }
             let num: String = chars[start..i].iter().collect();
             // After '>' or '=', treat numbers as thresholds rather than subsig indices.
-            let prev = if start > 0 { Some(chars[start - 1]) } else { None };
+            let prev = if start > 0 {
+                Some(chars[start - 1])
+            } else {
+                None
+            };
             if matches!(prev, Some('>' | '=' | ',')) {
                 out.push_str(&num);
             } else {
