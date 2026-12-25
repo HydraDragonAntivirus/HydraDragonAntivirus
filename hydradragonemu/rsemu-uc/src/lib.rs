@@ -109,6 +109,10 @@ pub struct Inner<'a, D: 'a> {
     /// Reusable buffer for the drained access log: swapping keeps the
     /// allocation, so an instruction that wrote memory does not allocate.
     mem_scratch: Vec<MemAccess>,
+    /// Instruction length per address. The iced decode behind `instruction_size`
+    /// is one of the most expensive things in the per-instruction hook path;
+    /// a code address's length never changes unless memory is written.
+    size_cache: HashMap<u64, u32>,
 }
 
 pub struct RsEmu<'a, D: 'a> {
@@ -182,6 +186,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 access_log,
                 access_watch_armed: false,
                 mem_scratch: Vec::new(),
+                size_cache: HashMap::new(),
             })),
         })
     }
@@ -258,6 +263,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
     }
 
     pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
+        self.inner_mut().size_cache.clear();
         if size == 0 {
             return Err(uc_error::ARG);
         }
@@ -343,6 +349,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
     }
 
     pub fn mem_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), uc_error> {
+        self.inner_mut().size_cache.clear();
         let inner = self.inner_mut();
         inner
             .space
@@ -715,7 +722,10 @@ fn fault_access_width<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> usiz
 
 fn instruction_size<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> u32 {
     let inner = unsafe { &*rc.get() };
-    match &inner.core {
+    if let Some(&len) = inner.size_cache.get(&pc) {
+        return len;
+    }
+    let len = match &inner.core {
         Core::X86(cpu, _) => {
             // Length-only decode on the fork: no Disassembled, no Vec.
             let regs = cpu.regs();
@@ -724,7 +734,10 @@ fn instruction_size<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> u32 {
         }
         Core::Arm(_) => 4,
         Core::A64(_) => 4,
-    }
+    };
+    let inner = unsafe { &mut *rc.get() };
+    inner.size_cache.insert(pc, len);
+    len
 }
 
 fn fire_code_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64, size: u32) {
