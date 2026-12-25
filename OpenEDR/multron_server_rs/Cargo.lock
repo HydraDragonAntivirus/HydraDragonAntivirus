@@ -450,14 +450,8 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec 0.8.0",
+ "bit-vec",
 ]
-
-[[package]]
-name = "bit-vec"
-version = "0.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
 
 [[package]]
 name = "bit-vec"
@@ -627,9 +621,9 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
-version = "1.12.1"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "bytesize"
@@ -2554,13 +2548,13 @@ name = "hydradragondecompiler"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "exarmo-aarch32",
+ "exarmo-aarch64",
  "iced-x86",
  "pefile-rs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "yaxpeax-arch",
- "yaxpeax-arm",
 ]
 
 [[package]]
@@ -2579,11 +2573,10 @@ dependencies = [
  "nsis",
  "pefile-rs",
  "rand 0.10.5",
- "remu64",
+ "rsemu-uc",
  "serde",
  "sevenz-rust2",
  "thiserror 2.0.21",
- "unicorn-engine",
  "vmpunpacker",
  "yaml_serde",
  "yara-x",
@@ -5366,15 +5359,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remu64"
-version = "0.1.0"
-dependencies = [
- "bit-vec 0.6.3",
- "bitflags 2.13.2",
- "iced-x86",
-]
-
-[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5568,6 +5552,80 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
+]
+
+[[package]]
+name = "rsemu-core"
+version = "0.2.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0cdf40c160e12ecbcaa465fc212649a32c74f7811932e660bf8bd978c20cc2"
+
+[[package]]
+name = "rsemu-cpu-arm"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2cef95622acbbe419b6923c544c3f181766a3d02b7fc32de998a5bce60f31b4"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit 0.2.6 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "rsemu-cpu-x86"
+version = "0.4.9"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-cpu-x86?branch=master#db0f593ec9289324f353981ce038d90375f6a7dc"
+dependencies = [
+ "rsemu-core",
+ "rsemu-float",
+ "rsemu-ir",
+ "rsemu-jit 0.2.6 (git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master)",
+]
+
+[[package]]
+name = "rsemu-float"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0d43d037910ae9e8d6a5beeef50ea6dc5745cd80e9dd87ba44abd3c129ac5d8"
+
+[[package]]
+name = "rsemu-ir"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f836cd684872e853b9dabd73c5ccabdb20819f4d0f06582cd888876d40f42a48"
+dependencies = [
+ "rsemu-core",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64546bc106ff1ee69db187940b63cd78c6a6e820f4bf8e2c4081035072f7b2c2"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master#2fa35881f41d13c86ad3cdb124266175f968c8f6"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
+]
+
+[[package]]
+name = "rsemu-uc"
+version = "0.1.0"
+dependencies = [
+ "rsemu-core",
+ "rsemu-cpu-arm",
+ "rsemu-cpu-x86",
+ "rsemu-float",
+ "rsemu-ir",
 ]
 
 [[package]]
@@ -6917,10 +6975,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "unicorn-engine"
-version = "2.1.5"
-
-[[package]]
 name = "unit-prefix"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7957,29 +8011,6 @@ dependencies = [
  "protobuf",
  "protobuf-codegen",
  "yansi",
-]
-
-[[package]]
-name = "yaxpeax-arch"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36274fcc5403da2a7636ffda4d02eca12a1b2b8267b9d2e04447bd2ccfc72082"
-dependencies = [
- "num-traits",
- "serde",
- "serde_derive",
-]
-
-[[package]]
-name = "yaxpeax-arm"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79f8d9808ad0b7e434882c66e50704138e7c0bdf3408a9f3159c50603dc3168c"
-dependencies = [
- "bitvec",
- "serde",
- "serde_derive",
- "yaxpeax-arch",
 ]
 
 [[package]]

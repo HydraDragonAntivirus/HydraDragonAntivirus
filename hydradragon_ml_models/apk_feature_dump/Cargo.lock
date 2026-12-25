@@ -474,9 +474,9 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
-version = "1.12.1"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "bytesize"
@@ -4956,19 +4956,18 @@ dependencies = [
  "rsemu-core",
  "rsemu-float",
  "rsemu-ir",
- "rsemu-jit",
+ "rsemu-jit 0.2.6 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
 name = "rsemu-cpu-x86"
 version = "0.4.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21710a64a2933d1dceba25498ca0eabe7787e2e1f56cbb1a8b12daaee2ec8f03"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-cpu-x86?branch=master#db0f593ec9289324f353981ce038d90375f6a7dc"
 dependencies = [
  "rsemu-core",
  "rsemu-float",
  "rsemu-ir",
- "rsemu-jit",
+ "rsemu-jit 0.2.6 (git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master)",
 ]
 
 [[package]]
@@ -4991,6 +4990,15 @@ name = "rsemu-jit"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64546bc106ff1ee69db187940b63cd78c6a6e820f4bf8e2c4081035072f7b2c2"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master#2fa35881f41d13c86ad3cdb124266175f968c8f6"
 dependencies = [
  "rsemu-core",
  "rsemu-ir",
