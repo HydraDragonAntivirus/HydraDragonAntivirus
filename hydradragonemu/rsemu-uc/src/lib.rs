@@ -143,10 +143,21 @@ impl<'a> RsEmu<'a, ()> {
 
 impl<'a, D: 'a> RsEmu<'a, D> {
     pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<RsEmu<'a, D>, uc_error> {
+        Self::new_with_data_engine(arch, mode, data, false)
+    }
+
+    /// Same as `new_with_data`, but selects the JIT engine when `use_jit`
+    /// (x86 only; needs the crate's `jit` features, which are on).
+    pub fn new_with_data_engine(
+        arch: Arch,
+        mode: Mode,
+        data: D,
+        use_jit: bool,
+    ) -> Result<RsEmu<'a, D>, uc_error> {
         let space = Arc::new(
             AddressSpace::new("rsemu-uc", 64).with_unassigned(UnassignedPolicy::ZEROS.logged()),
         );
-        let core = Core::new(arch, mode, &space)?;
+        let core = Core::new_with_engine(arch, mode, &space, use_jit)?;
         let access_log = Arc::new(Mutex::new(Vec::new()));
         let recorder = AccessRecorder {
             log: access_log.clone(),
@@ -233,6 +244,12 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         }
         inner.extra_regs.insert(id, v);
         Ok(())
+    }
+
+    /// Run blocks until the clock budget is spent (x86 JIT paths only).
+    pub fn run_budget(&mut self, ticks: u64) -> u64 {
+        let inner = self.inner_mut();
+        inner.core.run_budget(ticks)
     }
 
     pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {

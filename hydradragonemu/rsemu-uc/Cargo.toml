@@ -9,5 +9,5 @@ description = "Pure-Rust emulator layer on top of rsemu (x86, ARM, AArch64)"
 rsemu-core = "0.2.13"
 rsemu-ir = "0.2"
 rsemu-float = "0.2"
-rsemu-cpu-x86 = { version = "0.4.9", features = ["cpu-x86"] }
+rsemu-cpu-x86 = { version = "0.4.9", features = ["cpu-x86", "cpu-x86-lift", "jit", "jit-x86"] }
 rsemu-cpu-arm = { version = "0.4.21", features = ["cpu-arm-a64", "cpu-arm-aprofile", "cpu-arm-v7m"] }

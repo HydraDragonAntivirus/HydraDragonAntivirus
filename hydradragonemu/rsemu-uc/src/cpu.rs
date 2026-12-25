@@ -28,6 +28,24 @@ pub enum Core {
 
 impl Core {
     pub fn new(arch: Arch, mode: Mode, space: &Arc<AddressSpace>) -> Result<Core, crate::uc_error> {
+        Core::new_with_engine(arch, mode, space, false)
+    }
+
+    /// Run blocks until the clock budget is spent (x86 only; other cores
+    /// return 0). Only meaningful when the core was built with `use_jit`.
+    pub fn run_budget(&self, ticks: u64) -> u64 {
+        match self {
+            Core::X86(cpu, _) => cpu.run_budget(ticks),
+            _ => 0,
+        }
+    }
+
+    pub fn new_with_engine(
+        arch: Arch,
+        mode: Mode,
+        space: &Arc<AddressSpace>,
+        use_jit: bool,
+    ) -> Result<Core, crate::uc_error> {
         match arch {
             Arch::X86 => {
                 let is64 = mode.0 & Mode::MODE_64.0 != 0;
@@ -39,7 +57,11 @@ impl Core {
                 } else {
                     X86Config::I80486
                 };
-                let cpu = X86::new(cfg);
+                let cpu = if use_jit {
+                    X86::new(cfg).with_engine(rsemu_cpu_x86::Engine::JitHost)
+                } else {
+                    X86::new(cfg)
+                };
                 cpu.attach_space(space.clone());
                 // A new core owes a reset sequence; take it before the host
                 // writes its own state (see X86::complete_reset).
