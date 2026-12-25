@@ -21,7 +21,7 @@ fn main() {
     // inc rax (48 ff c0) ; cmp rax, rcx (48 39 c8) ; jb -8 (72 f8)
     let code = [0x48u8, 0xff, 0xc0, 0x48, 0x39, 0xc8, 0x72, 0xf8];
 
-    for mode in ["interp-step", "interp-block", "jit-block"] {
+    for mode in ["interp-step", "interp-block", "jit-block", "hooked-step"] {
         let jit = mode == "jit-block";
         let mut uc: RsEmu<()> = match RsEmu::new_with_data_engine(
             Arch::X86,
@@ -45,7 +45,10 @@ fn main() {
 
         let insns = iters * 3;
         let t0 = Instant::now();
-        if mode == "interp-step" {
+        if mode == "hooked-step" {
+            uc.add_code_hook(1, 0, |_uc, _addr, _size| {}).unwrap();
+            uc.emu_start(CODE, CODE + 8, 0, 0).unwrap();
+        } else if mode == "interp-step" {
             uc.emu_start(CODE, CODE + 8, 0, 0).unwrap();
         } else {
             let t = uc.run_budget(insns);
