@@ -106,6 +106,9 @@ pub struct Inner<'a, D: 'a> {
     extra_regs: HashMap<i32, u64>,
     access_log: Arc<Mutex<Vec<MemAccess>>>,
     access_watch_armed: bool,
+    /// Reusable buffer for the drained access log: swapping keeps the
+    /// allocation, so an instruction that wrote memory does not allocate.
+    mem_scratch: Vec<MemAccess>,
 }
 
 pub struct RsEmu<'a, D: 'a> {
@@ -178,6 +181,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 extra_regs: HashMap::new(),
                 access_log,
                 access_watch_armed: false,
+                mem_scratch: Vec::new(),
             })),
         })
     }
@@ -737,20 +741,27 @@ fn looks_like_syscall<'a, D>(inner: &Inner<'a, D>, pc: u64) -> bool {
 }
 
 fn fire_mem_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) {
-    let accesses: Vec<MemAccess> = {
-        let inner = unsafe { &*rc.get() };
-        let mut log = match inner.access_log.lock() {
-            Ok(l) => l,
-            Err(_) => return,
-        };
-        std::mem::take(&mut *log)
+    let mut accesses: Vec<MemAccess> = {
+        let inner = unsafe { &mut *rc.get() };
+        let mut scratch = std::mem::take(&mut inner.mem_scratch);
+        {
+            let mut log = match inner.access_log.lock() {
+                Ok(l) => l,
+                Err(_) => return,
+            };
+            std::mem::swap(&mut *log, &mut scratch);
+        }
+        scratch
     };
     if accesses.is_empty() {
+        // Keep the (already allocated) buffer for the next drain.
+        let inner = unsafe { &mut *rc.get() };
+        inner.mem_scratch = accesses;
         return;
     }
     let mut uc = mk_uc(rc);
     let inner = unsafe { &mut *rc.get() };
-    for access in accesses {
+    for access in accesses.drain(..) {
         let mem_type = if access.is_store() {
             MemType::WRITE
         } else {
@@ -778,6 +789,9 @@ fn fire_mem_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) {
             }
         }
     }
+    accesses.clear();
+    let inner = unsafe { &mut *rc.get() };
+    inner.mem_scratch = accesses;
 }
 
 fn fire_invalid_mem_hooks<'a, D>(

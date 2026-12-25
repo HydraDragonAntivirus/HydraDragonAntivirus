@@ -935,8 +935,28 @@ pub fn simplify_trace(
     }
 }
 
+/// Per-address static analysis of one instruction, cached across the trace.
+/// The VM dispatcher executes the same instructions over and over, so the iced
+/// decode and the InstructionInfoFactory pass only pay once per address.
+struct CachedInsn {
+    head: [u8; 4],
+    mnemonic: String,
+    disasm: String,
+    reads_regs: Vec<String>,
+    writes_regs: Vec<(String, bool)>,
+    reads_flags: bool,
+    writes_flags: bool,
+    is_indirect_branch: bool,
+    is_call: bool,
+    is_ret: bool,
+    is_api_or_sys: bool,
+    pure_alu: Option<(String, PureAluOp, u64)>,
+    primary_write_reg: Option<(Register, String)>,
+}
+
 struct TraceCapture {
     steps: Vec<TraceStep>,
+    insn_cache: HashMap<u64, Rc<CachedInsn>>,
     pending_dst: Option<(usize, Register, String)>,
     pending_writes: Vec<MemWriteEvent>,
     max_insns: usize,
@@ -964,6 +984,7 @@ impl UnpackerEngine {
 
         let capture = Rc::new(RefCell::new(TraceCapture {
             steps: Vec::new(),
+            insn_cache: HashMap::new(),
             pending_dst: None,
             pending_writes: Vec::new(),
             max_insns: cfg.max_insns.max(1),
@@ -1069,77 +1090,114 @@ impl UnpackerEngine {
                     if uc.mem_read(addr, &mut buf[..read_len]).is_err() {
                         return;
                     }
-                    let mut dec =
-                        Decoder::with_ip(c.bitness, &buf[..read_len], addr, DecoderOptions::NONE);
-                    let ins = dec.decode();
-                    if ins.is_invalid() {
-                        return;
-                    }
-
-                    let mut disasm = String::new();
-                    c.formatter.format(&ins, &mut disasm);
-
-                    let info = c.info_factory.info(&ins);
-                    let mut reads_regs = Vec::new();
-                    let mut writes_regs = Vec::new();
-                    let mut primary_write_reg: Option<(Register, String)> = None;
-
-                    for used in info.used_registers() {
-                        if let Some((canon, full_kill)) = canon_reg(used.register()) {
-                            let cname = canon.to_string();
-                            let acc = used.access();
-                            if acc.reads() && !reads_regs.contains(&cname) {
-                                reads_regs.push(cname.clone());
+                    let head = [buf[0], buf[1], buf[2], buf[3]];
+                    let hit = c
+                        .insn_cache
+                        .get(&addr)
+                        .filter(|e| e.head == head)
+                        .cloned();
+                    let ci = match hit {
+                        Some(ci) => ci,
+                        None => {
+                            let mut dec = Decoder::with_ip(
+                                c.bitness,
+                                &buf[..read_len],
+                                addr,
+                                DecoderOptions::NONE,
+                            );
+                            let ins = dec.decode();
+                            if ins.is_invalid() {
+                                return;
                             }
-                            if acc.writes() {
-                                if !writes_regs.iter().any(|(r, _)| r == &cname) {
-                                    writes_regs.push((cname.clone(), full_kill));
-                                }
-                                if primary_write_reg.is_none() && cname != "RSP" {
-                                    primary_write_reg = Some((used.register(), cname));
+
+                            let mut disasm = String::new();
+                            c.formatter.format(&ins, &mut disasm);
+
+                            let info = c.info_factory.info(&ins);
+                            let mut reads_regs = Vec::new();
+                            let mut writes_regs = Vec::new();
+                            let mut primary_write_reg: Option<(Register, String)> = None;
+
+                            for used in info.used_registers() {
+                                if let Some((canon, full_kill)) = canon_reg(used.register()) {
+                                    let cname = canon.to_string();
+                                    let acc = used.access();
+                                    if acc.reads() && !reads_regs.contains(&cname) {
+                                        reads_regs.push(cname.clone());
+                                    }
+                                    if acc.writes() {
+                                        if !writes_regs.iter().any(|(r, _)| r == &cname) {
+                                            writes_regs.push((cname.clone(), full_kill));
+                                        }
+                                        if primary_write_reg.is_none() && cname != "RSP" {
+                                            primary_write_reg = Some((used.register(), cname));
+                                        }
+                                    }
                                 }
                             }
+
+                            let reads_flags = ins.rflags_read() != 0;
+                            let writes_flags = ins.rflags_modified() != 0;
+                            let flow = ins.flow_control();
+                            let is_indirect_branch = matches!(
+                                flow,
+                                FlowControl::IndirectBranch | FlowControl::IndirectCall
+                            );
+                            let is_call =
+                                matches!(flow, FlowControl::Call | FlowControl::IndirectCall);
+                            let is_ret = flow == FlowControl::Return;
+                            let is_api_or_sys = matches!(
+                                ins.mnemonic(),
+                                Mnemonic::Syscall
+                                    | Mnemonic::Sysenter
+                                    | Mnemonic::Int
+                                    | Mnemonic::Int3
+                            );
+                            let pure_alu = detect_pure_alu(&ins);
+                            let mnemonic = format!("{:?}", ins.mnemonic()).to_ascii_lowercase();
+
+                            let ci = Rc::new(CachedInsn {
+                                head,
+                                mnemonic,
+                                disasm,
+                                reads_regs,
+                                writes_regs,
+                                reads_flags,
+                                writes_flags,
+                                is_indirect_branch,
+                                is_call,
+                                is_ret,
+                                is_api_or_sys,
+                                pure_alu,
+                                primary_write_reg,
+                            });
+                            c.insn_cache.insert(addr, Rc::clone(&ci));
+                            ci
                         }
-                    }
-
-                    let reads_flags = ins.rflags_read() != 0;
-                    let writes_flags = ins.rflags_modified() != 0;
-                    let flow = ins.flow_control();
-                    let is_indirect_branch = matches!(
-                        flow,
-                        FlowControl::IndirectBranch | FlowControl::IndirectCall
-                    );
-                    let is_call = matches!(flow, FlowControl::Call | FlowControl::IndirectCall);
-                    let is_ret = flow == FlowControl::Return;
-                    let is_api_or_sys = matches!(
-                        ins.mnemonic(),
-                        Mnemonic::Syscall | Mnemonic::Sysenter | Mnemonic::Int | Mnemonic::Int3
-                    );
-                    let pure_alu = detect_pure_alu(&ins);
-                    let mnemonic = format!("{:?}", ins.mnemonic()).to_ascii_lowercase();
+                    };
 
                     let step_idx = c.steps.len();
                     c.steps.push(TraceStep {
                         index: step_idx,
                         ip: addr,
-                        mnemonic,
-                        disasm,
-                        reads_regs,
-                        writes_regs,
-                        reads_flags,
-                        writes_flags,
+                        mnemonic: ci.mnemonic.clone(),
+                        disasm: ci.disasm.clone(),
+                        reads_regs: ci.reads_regs.clone(),
+                        writes_regs: ci.writes_regs.clone(),
+                        reads_flags: ci.reads_flags,
+                        writes_flags: ci.writes_flags,
                         mem_writes: Vec::new(),
                         concrete_dst: None,
                         next_ip: None,
-                        is_indirect_branch,
-                        is_call,
-                        is_ret,
-                        is_api_or_sys,
-                        pure_alu,
+                        is_indirect_branch: ci.is_indirect_branch,
+                        is_call: ci.is_call,
+                        is_ret: ci.is_ret,
+                        is_api_or_sys: ci.is_api_or_sys,
+                        pure_alu: ci.pure_alu.clone(),
                     });
 
-                    if !is_call && !is_ret && !is_api_or_sys {
-                        if let Some((reg, rname)) = primary_write_reg {
+                    if !ci.is_call && !ci.is_ret && !ci.is_api_or_sys {
+                        if let Some((reg, rname)) = ci.primary_write_reg.clone() {
                             c.pending_dst = Some((step_idx, reg, rname));
                         }
                     }
