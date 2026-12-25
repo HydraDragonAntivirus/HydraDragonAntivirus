@@ -69,6 +69,7 @@ struct RegionEntry {
     size: u64,
     perms: Perms,
     mapping: MappingId,
+    store: Arc<RamStore>,
 }
 
 /// An observer that logs every guest data access into a shared queue so the
@@ -335,6 +336,21 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         self.inner_ref().core.clear_breakpoint(addr);
     }
 
+    /// Return guest 4 KiB page numbers written since the last call (and clear
+    /// each mapped region's dirty bitmap). Used for W^X / unpack detection on
+    /// the JIT path where `MEM_WRITE` hooks do not fire.
+    pub fn take_dirty_pages(&mut self) -> Vec<u64> {
+        let inner = self.inner_mut();
+        let mut pages = Vec::new();
+        for (&base, entry) in &inner.regions {
+            entry.store.for_each_dirty_page(|p| {
+                pages.push((base.wrapping_add(p << 12)) >> 12);
+            });
+            entry.store.clear_dirty();
+        }
+        pages
+    }
+
     pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
         self.inner_mut().size_cache.clear();
         if size == 0 {
@@ -349,7 +365,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             }
         }
         let store = Arc::new(RamStore::new(size));
-        let region = Region::ram(format!("ram@{address:#x}"), store);
+        let region = Region::ram(format!("ram@{address:#x}"), Arc::clone(&store));
         let perms_rs = perm_from_prot(perms);
         let mapping = inner
             .space
@@ -362,6 +378,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 size,
                 perms: perms_rs,
                 mapping,
+                store,
             },
         );
         Ok(())

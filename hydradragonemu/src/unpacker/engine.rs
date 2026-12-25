@@ -1727,7 +1727,7 @@ impl UnpackerEngine {
             log_mem_write: false,
             log_apicalls: false,
             trace_mode,
-            use_jit: false,
+            use_jit: true,
             behavior_trace: BehaviorTrace::default(),
             unique_blocks: 0,
             total_blocks: 0,
@@ -3607,6 +3607,9 @@ impl UnpackerEngine {
             for &bp in &armed_bps {
                 uc.set_breakpoint(bp);
             }
+            // Clear dirty bits from initial image/stack setup so only runtime
+            // writes count toward `written_pages` / W^X detection.
+            let _ = uc.take_dirty_pages();
             let _ = uc.reg_write(pc_reg, run_from);
             loop {
                 {
@@ -3624,9 +3627,26 @@ impl UnpackerEngine {
                 }
                 let used = uc.run_to_exit_ticks(2_000_000);
                 let pc = uc.reg_read(pc_reg).unwrap_or(0);
-                if let Some(st) = uc.jit_stats() {
+                let dirty_pages = uc.take_dirty_pages();
+                {
                     let mut hs = self.hook_state.borrow_mut();
-                    hs.insn_count = st.retired.wrapping_add(st.interpreted);
+                    for page in dirty_pages {
+                        hs.written_pages.insert(page);
+                    }
+                    if !hs.written_pages.is_empty() && hs.written_pages.contains(&(pc >> 12)) {
+                        let page = pc >> 12;
+                        if hs.wx_hit.is_none() {
+                            hs.wx_hit = Some(pc.max(page << 12));
+                        }
+                        let in_image = pc >= hs.image_base
+                            && pc < hs.image_base.saturating_add(hs.image_size);
+                        if !in_image && hs.wx_alloc_hit.is_none() {
+                            hs.wx_alloc_hit = Some(pc.max(page << 12));
+                        }
+                    }
+                    if let Some(st) = uc.jit_stats() {
+                        hs.insn_count = st.retired.wrapping_add(st.interpreted);
+                    }
                 }
                 if pc == ENTRY_RETURN_ADDR {
                     break;
