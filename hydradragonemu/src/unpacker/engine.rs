@@ -1666,6 +1666,7 @@ pub struct UnpackerEngine {
     pub log_mem_write: bool,
     pub log_apicalls: bool,
     pub trace_mode: bool,
+    pub use_jit: bool,
     pub behavior_trace: BehaviorTrace,
     pub unique_blocks: usize,
     pub total_blocks: u64,
@@ -1678,6 +1679,7 @@ pub struct UnpackerEngine {
     pub(crate) uc: Option<RsEmu<'static, ()>>,
     hook_ids: Vec<UcHookId>,
     hook_state: Rc<RefCell<HookState>>,
+    api_stub: Option<Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool>>,
 }
 
 impl UnpackerEngine {
@@ -1725,6 +1727,7 @@ impl UnpackerEngine {
             log_mem_write: false,
             log_apicalls: false,
             trace_mode,
+            use_jit: false,
             behavior_trace: BehaviorTrace::default(),
             unique_blocks: 0,
             total_blocks: 0,
@@ -1792,12 +1795,19 @@ impl UnpackerEngine {
                 behavior_trace: BehaviorTrace::default(),
                 trace_bytes: 0,
             })),
+            api_stub: None,
         }
     }
 
     pub fn with_trace_mode(mut self, trace_mode: bool) -> Self {
         self.trace_mode = trace_mode;
         self.hook_state.borrow_mut().trace_mode = trace_mode;
+        self
+    }
+
+    /// Enable the x86/x64 `rsemu-jit` host backend for `emu_from` (A/B opt-in).
+    pub fn with_jit(mut self, use_jit: bool) -> Self {
+        self.use_jit = use_jit;
         self
     }
 
@@ -2021,8 +2031,8 @@ impl UnpackerEngine {
         let arch = PeArch::from_pe(self.sample.pe_header.machine, self.sample.opt_header.magic);
         let is_64 = arch.is_64();
         let mut uc = match arch {
-            PeArch::X86 => RsEmu::new(Arch::X86, Mode::MODE_32),
-            PeArch::X64 => RsEmu::new(Arch::X86, Mode::MODE_64),
+            PeArch::X86 => RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_32, (), self.use_jit),
+            PeArch::X64 => RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), self.use_jit),
             PeArch::Arm32 => RsEmu::new(Arch::ARM, Mode::THUMB),
             PeArch::Arm64 => RsEmu::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
         }
@@ -2413,29 +2423,26 @@ impl UnpackerEngine {
         // API hook: a code hook over the patched-IAT stub region only. A code hook over
         // all memory ran this closure for every emulated instruction, most of the cost
         // of an emulation; the per-block work is in the block hook below.
-        let code_hook = uc
-            .add_code_hook(api_lo, api_lo + 0x100000 - 1, move |uc, addr, _size| {
-                if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR {
-                    let _ = uc.emu_stop();
-                    return;
+        let api_stub: Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool> =
+            Rc::new(move |uc, addr| -> bool {
+                if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR
+                {
+                    return true;
                 }
                 let state = hook_state.borrow();
                 // Check breakpoints
                 if state.breakpoints.contains(&addr) {
-                    let _ = uc.emu_stop();
-                    return;
+                    return true;
                 }
 
                 // Check end address
                 let end_addr = state.unpacker.endaddr;
                 if addr >= end_addr {
-                    let _ = uc.emu_stop();
-                    return;
+                    return true;
                 }
 
                 drop(state);
 
-                // Runs for every emulated instruction: one borrow, no clones.
                 let stop = {
                     let mut guard = hook_state.borrow_mut();
                     let st = &mut *guard;
@@ -2810,7 +2817,13 @@ impl UnpackerEngine {
                         false
                     }
                 };
-                if stop {
+                stop
+            });
+        self.api_stub = Some(Rc::clone(&api_stub));
+        let api_stub_hook = Rc::clone(&api_stub);
+        let code_hook = uc
+            .add_code_hook(api_lo, api_lo + 0x100000 - 1, move |uc, addr, _size| {
+                if api_stub_hook(uc, addr) {
                     let _ = uc.emu_stop();
                 }
             })
@@ -3568,6 +3581,87 @@ impl UnpackerEngine {
         let mut run_from = ep;
         let mut result: Result<(), uc_error> = Ok(());
         let mut first = true;
+        if self.use_jit
+            && let Some(api_stub) = self.api_stub.clone()
+        {
+            let (x64, api_lo, armed_bps) = {
+                let hs = self.hook_state.borrow();
+                let mut bps = vec![SEH_RETURN_ADDR, SEH64_RETURN_ADDR, ENTRY_RETURN_ADDR];
+                for &b in &hs.breakpoints {
+                    bps.push(b);
+                }
+                for list in hs.dllname_to_functionlist.values() {
+                    for &(_, addr) in list {
+                        bps.push(addr);
+                    }
+                }
+                bps.sort_unstable();
+                bps.dedup();
+                (hs.is_64, hs.hook_addr, bps)
+            };
+            let pc_reg = if x64 {
+                RegisterX86::RIP as i32
+            } else {
+                RegisterX86::EIP as i32
+            };
+            for &bp in &armed_bps {
+                uc.set_breakpoint(bp);
+            }
+            let _ = uc.reg_write(pc_reg, run_from);
+            loop {
+                {
+                    let hs = self.hook_state.borrow();
+                    if hs.deadline.is_some_and(|d| Instant::now() >= d) {
+                        drop(hs);
+                        self.hook_state.borrow_mut().stopped_by_limit = true;
+                        break;
+                    }
+                    if count > 0 && hs.insn_count >= count as u64 {
+                        drop(hs);
+                        self.hook_state.borrow_mut().stopped_by_limit = true;
+                        break;
+                    }
+                }
+                let used = uc.run_to_exit_ticks(2_000_000);
+                let pc = uc.reg_read(pc_reg).unwrap_or(0);
+                if let Some(st) = uc.jit_stats() {
+                    let mut hs = self.hook_state.borrow_mut();
+                    hs.insn_count = st.retired.wrapping_add(st.interpreted);
+                }
+                if pc == ENTRY_RETURN_ADDR {
+                    break;
+                }
+                if pc == SEH_RETURN_ADDR || pc == SEH64_RETURN_ADDR {
+                    let next = if x64 {
+                        finish_x64_seh(uc, &self.hook_state)
+                    } else {
+                        finish_x86_seh(uc, &self.hook_state)
+                    };
+                    match next {
+                        Some(next_ip) => {
+                            let _ = uc.reg_write(pc_reg, next_ip);
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                if pc >= api_lo && pc < api_lo + 0x100000 {
+                    if api_stub(uc, pc) {
+                        break;
+                    }
+                    continue;
+                }
+                if self.breakpoints.contains(&pc) {
+                    break;
+                }
+                if used == 0 {
+                    break;
+                }
+            }
+            for &bp in &armed_bps {
+                uc.clear_breakpoint(bp);
+            }
+        } else {
         loop {
             // An SEH re-run starts only while the run's time is not used up.
             if !std::mem::take(&mut first)
@@ -3616,6 +3710,7 @@ impl UnpackerEngine {
                 }
             }
             break;
+        }
         }
 
         // Sync back results

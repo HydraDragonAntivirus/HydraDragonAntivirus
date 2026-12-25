@@ -317,6 +317,24 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         inner.core.run_budget(ticks)
     }
 
+    /// Run blocks until an armed host breakpoint or the tick budget ends
+    /// (x86 only). Returns the ticks consumed.
+    pub fn run_to_exit_ticks(&mut self, ticks: u64) -> u64 {
+        let inner = self.inner_mut();
+        inner.core.run_to_exit_ticks(ticks)
+    }
+
+    /// Arm a host breakpoint address that breaks out of JIT/block execution
+    /// before executing the instruction at `addr` (x86 only).
+    pub fn set_breakpoint(&mut self, addr: u64) {
+        self.inner_ref().core.set_breakpoint(addr);
+    }
+
+    /// Remove a previously armed host breakpoint (x86 only).
+    pub fn clear_breakpoint(&mut self, addr: u64) {
+        self.inner_ref().core.clear_breakpoint(addr);
+    }
+
     pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
         self.inner_mut().size_cache.clear();
         if size == 0 {
