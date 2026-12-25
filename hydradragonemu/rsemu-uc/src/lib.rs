@@ -74,8 +74,55 @@ struct RegionEntry {
 /// An observer that logs every guest data access into a shared queue so the
 /// facade can replay RsEmu's `UC_HOOK_MEM_READ`/`UC_HOOK_MEM_WRITE` callbacks
 /// after the instruction retires.
+/// The access log behind the memory hooks.
+///
+/// The observer is called once per watched guest access, so the lock that
+/// `Arc<Mutex<Vec<MemAccess>>>` took on every store showed up in profiles.
+/// Everything here is single-threaded (`RsEmu` is an `Rc`), so the log is a
+/// plain `UnsafeCell<Vec<_>>`: the `Send`/`Sync` impls are only there because
+/// `rsemu_core` requires them of an `AccessObserver`, and the queue never
+/// leaves this thread.
+struct AccessQueue {
+    log: UnsafeCell<Vec<MemAccess>>,
+}
+
+// SAFETY: see the doc comment - the queue is only reachable from the single
+// thread that owns the `RsEmu` it belongs to.
+unsafe impl Sync for AccessQueue {}
+unsafe impl Send for AccessQueue {}
+
+impl AccessQueue {
+    fn new() -> Self {
+        AccessQueue {
+            log: UnsafeCell::new(Vec::new()),
+        }
+    }
+
+    #[inline]
+    fn push(&self, access: MemAccess) {
+        unsafe { (*self.log.get()).push(access) };
+    }
+
+    #[inline]
+    fn clear(&self) {
+        unsafe { (*self.log.get()).clear() };
+    }
+
+    /// Swap the queue with `out`, leaving the queue's allocation in place.
+    #[inline]
+    fn swap_into(&self, out: &mut Vec<MemAccess>) {
+        unsafe { std::mem::swap(&mut *self.log.get(), out) };
+    }
+}
+
+impl std::fmt::Debug for AccessQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccessQueue")
+    }
+}
+
 struct AccessRecorder {
-    log: Arc<Mutex<Vec<MemAccess>>>,
+    log: Arc<AccessQueue>,
 }
 
 impl std::fmt::Debug for AccessRecorder {
@@ -85,10 +132,9 @@ impl std::fmt::Debug for AccessRecorder {
 }
 
 impl AccessObserver for AccessRecorder {
+    #[inline]
     fn access(&self, access: &MemAccess) -> Verdict {
-        if let Ok(mut log) = self.log.lock() {
-            log.push(*access);
-        }
+        self.log.push(*access);
         Verdict::Continue
     }
 }
@@ -104,7 +150,7 @@ pub struct Inner<'a, D: 'a> {
     next_id: u64,
     stopped: bool,
     extra_regs: HashMap<i32, u64>,
-    access_log: Arc<Mutex<Vec<MemAccess>>>,
+    access_log: Arc<AccessQueue>,
     access_watch_armed: bool,
     /// Reusable buffer for the drained access log: swapping keeps the
     /// allocation, so an instruction that wrote memory does not allocate.
@@ -170,7 +216,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             AddressSpace::new("rsemu-uc", 64).with_unassigned(UnassignedPolicy::ZEROS.logged()),
         );
         let core = Core::new_with_engine(arch, mode, &space, use_jit)?;
-        let access_log = Arc::new(Mutex::new(Vec::new()));
+        let access_log = Arc::new(AccessQueue::new());
         Ok(RsEmu {
             inner: Rc::new(UnsafeCell::new(Inner {
                 arch,
@@ -382,12 +428,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             let inner = unsafe { &mut *rc.get() };
             inner.stopped = false;
             inner.core.set_pc(begin);
-            if let Ok(inner) = inner.access_log.lock().as_deref_mut() {
-                let _ = inner;
-            }
-            if let Ok(mut log) = inner.access_log.lock() {
-                log.clear();
-            }
+            inner.access_log.clear();
         }
         let start = Instant::now();
 
@@ -784,13 +825,7 @@ fn fire_mem_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) {
     let mut accesses: Vec<MemAccess> = {
         let inner = unsafe { &mut *rc.get() };
         let mut scratch = std::mem::take(&mut inner.mem_scratch);
-        {
-            let mut log = match inner.access_log.lock() {
-                Ok(l) => l,
-                Err(_) => return,
-            };
-            std::mem::swap(&mut *log, &mut scratch);
-        }
+        inner.access_log.swap_into(&mut scratch);
         scratch
     };
     if accesses.is_empty() {
