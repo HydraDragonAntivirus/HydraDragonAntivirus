@@ -69,5 +69,8 @@ fn main() {
             "{mode:<12} iters_done={rax:<12} insns={done_insns:<12} wall={dt:.3}s -> {:.2} M insn/s",
             done_insns as f64 / dt / 1e6
         );
+        if let Some(s) = uc.jit_stats() {
+            println!("             {s:?}");
+        }
     }
 }

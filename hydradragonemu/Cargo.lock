@@ -3379,7 +3379,7 @@ dependencies = [
  "rsemu-core",
  "rsemu-float",
  "rsemu-ir",
- "rsemu-jit",
+ "rsemu-jit 0.2.6 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 
 [[package]]
@@ -3389,7 +3389,7 @@ dependencies = [
  "rsemu-core",
  "rsemu-float",
  "rsemu-ir",
- "rsemu-jit",
+ "rsemu-jit 0.2.6",
 ]
 
 [[package]]
@@ -3405,6 +3405,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f836cd684872e853b9dabd73c5ccabdb20819f4d0f06582cd888876d40f42a48"
 dependencies = [
  "rsemu-core",
+]
+
+[[package]]
+name = "rsemu-jit"
+version = "0.2.6"
+dependencies = [
+ "rsemu-core",
+ "rsemu-ir",
 ]
 
 [[package]]

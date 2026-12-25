@@ -263,6 +263,15 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         self.inner_ref().arch
     }
 
+    /// What the x86 translation engine has done so far, for a core that runs
+    /// one. `None` for the interpreter and for the non-x86 cores.
+    pub fn jit_stats(&self) -> Option<rsemu_cpu_x86::JitStats> {
+        match &self.inner_ref().core {
+            Core::X86(core, _) => core.jit_stats(),
+            _ => None,
+        }
+    }
+
     pub fn reg_read<T: Into<i32>>(&self, regid: T) -> Result<u64, uc_error> {
         let id = regid.into();
         let inner = self.inner_ref();

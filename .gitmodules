@@ -1,3 +1,6 @@
 [submodule "hydradragonemu/rsemu-cpu-x86"]
 	path = hydradragonemu/rsemu-cpu-x86
 	url = https://github.com/HydraDragonAntivirus/rsemu-cpu-x86
+[submodule "hydradragonemu/rsemu-jit"]
+	path = hydradragonemu/rsemu-jit
+	url = https://github.com/HydraDragonAntivirus/rsemu-jit
