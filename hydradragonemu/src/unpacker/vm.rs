@@ -361,10 +361,12 @@ pub struct MemWriteEvent {
 pub struct TraceStep {
     pub index: usize,
     pub ip: u64,
-    pub mnemonic: String,
-    pub disasm: String,
-    pub reads_regs: Vec<String>,
-    pub writes_regs: Vec<(String, bool)>,
+    /// `Rc` so a repeated instruction (the VM dispatcher runs the same
+    /// instructions over and over) costs a refcount bump, not a String alloc.
+    pub mnemonic: Rc<str>,
+    pub disasm: Rc<str>,
+    pub reads_regs: Rc<Vec<String>>,
+    pub writes_regs: Rc<Vec<(String, bool)>>,
     pub reads_flags: bool,
     pub writes_flags: bool,
     pub mem_writes: Vec<MemWriteEvent>,
@@ -623,7 +625,7 @@ pub fn strip_dead_stores(
         keep[idx] = true;
 
         // Kill registers cleanly overwritten by full-width assignments before adding reads.
-        for (reg, full_kill) in &step.writes_regs {
+        for (reg, full_kill) in step.writes_regs.iter() {
             if *full_kill {
                 live_regs.remove(reg);
             }
@@ -632,7 +634,7 @@ pub fn strip_dead_stores(
             live_flags = false;
         }
 
-        for r in &step.reads_regs {
+        for r in step.reads_regs.iter() {
             live_regs.insert(r.clone());
         }
         if step.reads_flags {
@@ -820,7 +822,7 @@ pub fn simplify_trace(
             for r in to_flush {
                 flush_const(&r, &mut const_regs, &mut simplified_ops);
             }
-            for (wreg, _) in &step.writes_regs {
+            for (wreg, _) in step.writes_regs.iter() {
                 const_regs.remove(wreg);
             }
         }
@@ -832,7 +834,7 @@ pub fn simplify_trace(
                 api_idx += 1;
                 format!("{}({}) -> {:#x}", call.api, call.args.join(", "), call.ret)
             } else {
-                step.disasm.clone()
+                step.disasm.to_string()
             };
             simplified_ops.push(SimplifiedOp {
                 index: step.index,
@@ -890,7 +892,7 @@ pub fn simplify_trace(
         let text = if let Some((ref dst, val)) = step.concrete_dst {
             format!("{}  ; {dst}={val:#x}", step.disasm)
         } else {
-            step.disasm.clone()
+            step.disasm.to_string()
         };
         simplified_ops.push(SimplifiedOp {
             index: step.index,
@@ -940,10 +942,10 @@ pub fn simplify_trace(
 /// decode and the InstructionInfoFactory pass only pay once per address.
 struct CachedInsn {
     head: [u8; 4],
-    mnemonic: String,
-    disasm: String,
-    reads_regs: Vec<String>,
-    writes_regs: Vec<(String, bool)>,
+    mnemonic: Rc<str>,
+    disasm: Rc<str>,
+    reads_regs: Rc<Vec<String>>,
+    writes_regs: Rc<Vec<(String, bool)>>,
     reads_flags: bool,
     writes_flags: bool,
     is_indirect_branch: bool,
@@ -1067,10 +1069,10 @@ impl UnpackerEngine {
                         c.steps.push(TraceStep {
                             index: step_idx,
                             ip: addr,
-                            mnemonic: "api_call".to_string(),
-                            disasm: format!("call {api_name}"),
-                            reads_regs: Vec::new(),
-                            writes_regs: vec![("RAX".to_string(), true)],
+                            mnemonic: Rc::from("api_call"),
+                            disasm: Rc::from(format!("call {api_name}")),
+                            reads_regs: Rc::new(Vec::new()),
+                            writes_regs: Rc::new(vec![("RAX".to_string(), true)]),
                             reads_flags: false,
                             writes_flags: false,
                             mem_writes: Vec::new(),
@@ -1158,10 +1160,10 @@ impl UnpackerEngine {
 
                             let ci = Rc::new(CachedInsn {
                                 head,
-                                mnemonic,
-                                disasm,
-                                reads_regs,
-                                writes_regs,
+                                mnemonic: Rc::from(mnemonic),
+                                disasm: Rc::from(disasm),
+                                reads_regs: Rc::new(reads_regs),
+                                writes_regs: Rc::new(writes_regs),
                                 reads_flags,
                                 writes_flags,
                                 is_indirect_branch,
@@ -1374,10 +1376,10 @@ mod tests {
                 TraceStep {
                     index: idx,
                     ip: 0x1000 + (idx as u64 * 4),
-                    mnemonic: "alu".to_string(),
-                    disasm: disasm.to_string(),
-                    reads_regs: reads.iter().map(|s| s.to_string()).collect(),
-                    writes_regs: vec![(dst.to_string(), true)],
+                    mnemonic: Rc::from("alu"),
+                    disasm: Rc::from(disasm),
+                    reads_regs: Rc::new(reads.iter().map(|s| s.to_string()).collect()),
+                    writes_regs: Rc::new(vec![(dst.to_string(), true)]),
                     reads_flags: false,
                     writes_flags: true,
                     mem_writes: Vec::new(),
@@ -1411,10 +1413,10 @@ mod tests {
             TraceStep {
                 index: 6,
                 ip: 0x1018,
-                mnemonic: "ret".to_string(),
-                disasm: "ret".to_string(),
-                reads_regs: vec!["RAX".to_string()],
-                writes_regs: Vec::new(),
+                mnemonic: Rc::from("ret"),
+                disasm: Rc::from("ret"),
+                reads_regs: Rc::new(vec!["RAX".to_string()]),
+                writes_regs: Rc::new(Vec::new()),
                 reads_flags: false,
                 writes_flags: false,
                 mem_writes: Vec::new(),

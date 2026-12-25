@@ -388,14 +388,21 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         // run the core in blocks (`run_to_exit_ticks`) instead of stepping one
         // instruction at a time. Measured ~8.7x faster on x86.
         {
-            let inner = unsafe { &mut *rc.get() };
-            if inner.hooks.is_empty() && count == 0 {
+            let run_blocks = {
+                let inner = unsafe { &*rc.get() };
+                inner.hooks.is_empty() && count == 0
+            };
+            if run_blocks {
                 if until != 0 {
-                    inner.core.set_breakpoint(until);
+                    unsafe { &*rc.get() }.core.set_breakpoint(until);
                 }
+                let mut result: Result<(), uc_error> = Ok(());
                 loop {
-                    let pc = inner.core.pc();
-                    if inner.stopped {
+                    let (pc, stopped) = {
+                        let inner = unsafe { &*rc.get() };
+                        (inner.core.pc(), inner.stopped)
+                    };
+                    if stopped {
                         break;
                     }
                     if until != 0 && pc == until && pc != begin {
@@ -404,15 +411,35 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     if timeout != 0 && start.elapsed().as_micros() as u64 >= timeout {
                         break;
                     }
-                    let used = inner.core.run_to_exit_ticks(2_000_000);
+                    let before = unsafe { &*rc.get() }.space.unassigned_log().count;
+                    let used = unsafe { &*rc.get() }.core.run_to_exit_ticks(2_000_000);
+                    // An access to unassigned memory still has to reach the
+                    // invalid-memory hooks (and fail with EXCEPTION when no
+                    // hook takes it), exactly as the step path does.
+                    let log = unsafe { &*rc.get() }.space.unassigned_log();
+                    if log.count > before {
+                        let mem_type = if log.last_was_write {
+                            MemType::WRITE_UNMAPPED
+                        } else {
+                            MemType::READ_UNMAPPED
+                        };
+                        let width = fault_access_width(&rc, pc);
+                        let handled =
+                            fire_invalid_mem_hooks(&rc, mem_type, log.last_addr, width);
+                        if !handled {
+                            unsafe { &mut *rc.get() }.stopped = true;
+                            result = Err(uc_error::EXCEPTION);
+                            break;
+                        }
+                    }
                     if used == 0 {
                         break;
                     }
                 }
                 if until != 0 {
-                    inner.core.clear_breakpoint(until);
+                    unsafe { &*rc.get() }.core.clear_breakpoint(until);
                 }
-                return Ok(());
+                return result;
             }
         }
 
