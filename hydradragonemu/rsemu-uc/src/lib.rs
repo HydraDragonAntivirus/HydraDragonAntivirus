@@ -686,9 +686,10 @@ fn instruction_size<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> u32 {
     let inner = unsafe { &*rc.get() };
     match &inner.core {
         Core::X86(cpu, _) => {
+            // Length-only decode on the fork: no Disassembled, no Vec.
             let regs = cpu.regs();
-            let list = cpu.disassemble(regs.cs, pc, 1);
-            list.first().map(|d| d.len as u32).unwrap_or(1)
+            let len = cpu.instruction_len(regs.cs, pc);
+            if len == 0 { 1 } else { len }
         }
         Core::Arm(_) => 4,
         Core::A64(_) => 4,
