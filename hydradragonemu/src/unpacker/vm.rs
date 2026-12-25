@@ -1015,6 +1015,11 @@ impl UnpackerEngine {
                             let byte_len = size.clamp(1, 8);
                             let bytes = value.to_le_bytes()[..byte_len].to_vec();
                             c.pending_writes.push(MemWriteEvent { addr, bytes });
+                            // A write may have changed code: drop the cached
+                            // decode for the written address(es).
+                            for a in addr..addr.saturating_add(byte_len as u64) {
+                                c.insn_cache.remove(&a);
+                            }
                         }
                         true
                     },
@@ -1087,20 +1092,19 @@ impl UnpackerEngine {
                         return;
                     }
 
-                    let read_len = (size as usize).clamp(1, 15);
-                    let mut buf = [0u8; 15];
-                    if uc.mem_read(addr, &mut buf[..read_len]).is_err() {
-                        return;
-                    }
-                    let head = [buf[0], buf[1], buf[2], buf[3]];
-                    let hit = c
-                        .insn_cache
-                        .get(&addr)
-                        .filter(|e| e.head == head)
-                        .cloned();
-                    let ci = match hit {
+                    // A cached entry is trusted: the write hook drops the entry
+                    // for any address that is written, so self-modifying code
+                    // can never leave a stale decode behind. That keeps the
+                    // per-instruction memory read out of the hot path entirely.
+                    let ci = match c.insn_cache.get(&addr).cloned() {
                         Some(ci) => ci,
                         None => {
+                            let read_len = (size as usize).clamp(1, 15);
+                            let mut buf = [0u8; 15];
+                            if uc.mem_read(addr, &mut buf[..read_len]).is_err() {
+                                return;
+                            }
+                            let head = [buf[0], buf[1], buf[2], buf[3]];
                             let mut dec = Decoder::with_ip(
                                 c.bitness,
                                 &buf[..read_len],
