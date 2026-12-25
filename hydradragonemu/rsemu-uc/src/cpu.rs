@@ -40,6 +40,27 @@ impl Core {
         }
     }
 
+    /// Run until an armed host breakpoint or the tick budget ends, whichever
+    /// comes first. Returns the ticks consumed (x86 only).
+    pub fn run_to_exit_ticks(&self, ticks: u64) -> u64 {
+        match self {
+            Core::X86(cpu, _) => cpu.run_to_exit_ticks(ticks).consumed.ticks,
+            _ => 0,
+        }
+    }
+
+    pub fn set_breakpoint(&self, addr: u64) {
+        if let Core::X86(cpu, _) = self {
+            cpu.add_breakpoint(addr);
+        }
+    }
+
+    pub fn clear_breakpoint(&self, addr: u64) {
+        if let Core::X86(cpu, _) = self {
+            cpu.remove_breakpoint(addr);
+        }
+    }
+
     pub fn new_with_engine(
         arch: Arch,
         mode: Mode,

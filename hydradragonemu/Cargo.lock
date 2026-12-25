@@ -3385,8 +3385,6 @@ dependencies = [
 [[package]]
 name = "rsemu-cpu-x86"
 version = "0.4.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "21710a64a2933d1dceba25498ca0eabe7787e2e1f56cbb1a8b12daaee2ec8f03"
 dependencies = [
  "rsemu-core",
  "rsemu-float",

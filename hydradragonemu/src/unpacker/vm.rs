@@ -1030,7 +1030,11 @@ impl UnpackerEngine {
                         }
                     }
 
-                    if c.steps.len() >= c.max_insns || Instant::now() >= c.deadline {
+                    // Reading the clock on every instruction is a syscall per
+                    // guest instruction; checking every 1024 is enough for a
+                    // wall-clock deadline.
+                    let deadline_hit = c.steps.len() % 1024 == 0 && Instant::now() >= c.deadline;
+                    if c.steps.len() >= c.max_insns || deadline_hit {
                         let _ = uc.emu_stop();
                         return;
                     }

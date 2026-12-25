@@ -21,7 +21,8 @@ fn main() {
     // inc rax (48 ff c0) ; cmp rax, rcx (48 39 c8) ; jb -8 (72 f8)
     let code = [0x48u8, 0xff, 0xc0, 0x48, 0x39, 0xc8, 0x72, 0xf8];
 
-    for jit in [false, true] {
+    for mode in ["interp-step", "interp-block", "jit-block"] {
+        let jit = mode == "jit-block";
         let mut uc: RsEmu<()> = match RsEmu::new_with_data_engine(
             Arch::X86,
             Mode::MODE_64,
@@ -44,18 +45,17 @@ fn main() {
 
         let insns = iters * 3;
         let t0 = Instant::now();
-        if jit {
-            // budget in ticks; each instruction charges one tick here
-            let t = uc.run_budget(insns);
-            println!("  run_budget -> ticks={t}");
-        } else {
+        if mode == "interp-step" {
             uc.emu_start(CODE, CODE + 8, 0, 0).unwrap();
+        } else {
+            let t = uc.run_budget(insns);
+            let _ = t;
         }
         let dt = t0.elapsed().as_secs_f64();
         let rax = uc.reg_read(RegisterX86::RAX as i32).unwrap();
         let done_insns = rax * 3;
         println!(
-            "jit={jit:<5} iters_done={rax:<12} insns={done_insns:<12} wall={dt:.3}s -> {:.2} M insn/s",
+            "{mode:<12} iters_done={rax:<12} insns={done_insns:<12} wall={dt:.3}s -> {:.2} M insn/s",
             done_insns as f64 / dt / 1e6
         );
     }
