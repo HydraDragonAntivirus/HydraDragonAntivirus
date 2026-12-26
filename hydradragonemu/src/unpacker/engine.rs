@@ -2954,6 +2954,7 @@ impl UnpackerEngine {
 
         self.hook_ids.push(block_hook);
 
+        if !self.use_jit {
         // Memory hook: writes inside the image only. Reads were hooked too, over all
         // memory (stack, DLLs), for counters nothing used; every emulated load paid
         // for a callback.
@@ -3096,6 +3097,8 @@ impl UnpackerEngine {
             .map_err(|e| UnpackerError::EmulatorError(format!("add_mem_invalid_hook: {:?}", e)))?;
 
         self.hook_ids.push(invalid_mem_hook);
+        }
+
 
         {
             let intr_state = Rc::clone(&self.hook_state);
