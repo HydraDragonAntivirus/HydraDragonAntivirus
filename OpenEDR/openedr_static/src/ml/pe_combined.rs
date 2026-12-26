@@ -305,11 +305,6 @@ fn has_obfuscated_script(data: &[u8]) -> bool {
 pub fn emulation_reason(data: &[u8]) -> Option<&'static str> {
     const EXEC: u32 = 0x2000_0000;
     const WRITE: u32 = 0x8000_0000;
-    // A managed image boots into the CLR (_CorExeMain); the native stub has
-    // no packing behaviour to discover, so emulating it only burns the budget.
-    if data.windows(11).any(|w| w == b"_CorExeMain") {
-        return None;
-    }
     // Entry point 0: a resource-only DLL (`.mui` and the like). There is no code.
     if data.len() < 0x1000 || !pefile_rs::PE::parse(data).is_ok_and(|pe| pe.optional_header.address_of_entry_point != 0) {
         return None;
@@ -530,16 +525,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     }
     // The recipe of the unpacker signature that recognises the file; a failed step
     // means the recipe does not fit this file: the generic run below.
-    let budget = Budget {
-        max_instructions: std::env::var("HYDRADRAGON_UNPACK_MAX_INSTRUCTIONS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(UNPACK_MAX_INSTRUCTIONS),
-        timeout_us: std::env::var("HYDRADRAGON_UNPACK_TIMEOUT_US")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(UNPACK_TIMEOUT_US),
-    };
+    let budget = Budget { max_instructions: UNPACK_MAX_INSTRUCTIONS, timeout_us: UNPACK_TIMEOUT_US };
     if let Some(run) = UnpackRules::active().unpack(data, budget) {
         if let Some(payload) = run.main_payload() {
             return Some(Emulation { dump: Some(payload.to_vec()), unpacked: true, trace: run.trace.clone(), failed: false });
@@ -567,7 +553,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     eng.init_uc().ok()?;
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
-    let _ = eng.emu_from(ep, budget.timeout_us, budget.max_instructions);
+    let _ = eng.emu_from(ep, UNPACK_TIMEOUT_US, UNPACK_MAX_INSTRUCTIONS);
     let trace = eng.behavior_trace().clone();
     // Code ran from memory it wrote: in the image, or in VirtualAlloc'd memory.
     let unpacked = eng.wx_hit.is_some();
