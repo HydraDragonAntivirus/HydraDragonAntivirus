@@ -4998,7 +4998,7 @@ dependencies = [
 [[package]]
 name = "rsemu-jit"
 version = "0.2.6"
-source = "git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master#75297b1a4525e507971e693ca587b4bbb83ba29b"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master#545abc1f20130cf717144b64f46f2d4ad708a87c"
 dependencies = [
  "rsemu-core",
  "rsemu-ir",
