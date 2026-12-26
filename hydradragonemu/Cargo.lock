@@ -3385,7 +3385,7 @@ dependencies = [
 [[package]]
 name = "rsemu-cpu-x86"
 version = "0.4.9"
-source = "git+https://github.com/HydraDragonAntivirus/rsemu-cpu-x86?branch=master#0809554fc4d3534b41db8b99b04f3e999866795f"
+source = "git+https://github.com/HydraDragonAntivirus/rsemu-cpu-x86?branch=master#b3c83fecccf81f36cb3660c77e34fb3b14095d2b"
 dependencies = [
  "rsemu-core",
  "rsemu-float",
