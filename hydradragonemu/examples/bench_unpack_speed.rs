@@ -33,6 +33,15 @@ fn main() {
         eng.set_end_addr(u64::MAX);
         let t0 = Instant::now();
         let _ = eng.emu_from(ep, TIMEOUT_US, MAX_INSTRUCTIONS);
+        if std::env::var_os("BENCH_PC").is_some() {
+            eprintln!("end ip={:?} fault={:?} limit={} insn={}", eng.ip(), eng.last_fault, eng.stopped_by_limit, eng.insn_count());
+            let ip = eng.ip().unwrap_or(0);
+            let mut b = [0u8; 8];
+            if let Some(uc) = eng.emu_mut() {
+                let _ = uc.mem_read(ip, &mut b);
+            }
+            eprintln!("  bytes at ip: {:02x?}", b);
+        }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let insn = eng.insn_count();
         let stats = eng.emu_mut().and_then(|uc| uc.jit_stats());

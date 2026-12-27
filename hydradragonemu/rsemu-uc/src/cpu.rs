@@ -49,6 +49,26 @@ impl Core {
         }
     }
 
+    /// [`Core::run_to_exit_ticks`], with the exit that stopped it — what a host
+    /// that routes faults (`ExitReason::FAULT`) needs.
+    pub fn run_to_exit_ticks_exit(&self, ticks: u64) -> (u64, Option<rsemu_core::exec::Exit>) {
+        match self {
+            Core::X86(cpu, _) => {
+                let run = cpu.run_to_exit_ticks(ticks);
+                (run.consumed.ticks, run.exit)
+            }
+            _ => (0, None),
+        }
+    }
+
+    /// The exit mask of an x86 core, or `None` where the architecture has no
+    /// such seam.
+    pub fn set_exit_mask(&self, mask: rsemu_core::exec::ExitMask) {
+        if let Core::X86(cpu, _) = self {
+            cpu.set_exit_mask(mask);
+        }
+    }
+
     pub fn set_breakpoint(&self, addr: u64) {
         if let Core::X86(cpu, _) = self {
             cpu.add_breakpoint(addr);
@@ -76,7 +96,10 @@ impl Core {
                 } else if is16 {
                     X86Config::I8086
                 } else {
-                    X86Config::I80486
+                    // A 32-bit part with SSE2: modern MSVC/Delphi binaries
+                    // reach for `movq xmm0, ..` in their startup code, and an
+                    // 80486 profile faults on the first one.
+                    X86Config::I686_SSE2
                 };
                 let cpu = if use_jit {
                     X86::new(cfg).with_engine(rsemu_cpu_x86::Engine::JitHost)
@@ -208,9 +231,13 @@ fn code64_rights() -> u32 {
 /// Put a 32-bit core in flat protected mode (`CS`/data bases 0, 4 GiB limits).
 fn setup_x86_protected(cpu: &X86, code_rights: u32) {
     use rsemu_cpu_x86::isa::seg;
-    use rsemu_cpu_x86::prot::{cr0, SegReg, Sys};
+    use rsemu_cpu_x86::prot::{cr0, cr4, SegReg, Sys};
     let mut sys = Sys::reset();
     sys.cr0 |= cr0::PE;
+    // What Windows sets before it runs any user code: the XMM state is
+    // handled by FXSAVE/FXRSTOR (`OSFXSR`) and SIMD exceptions go to #XF
+    // (`OSXMMEXCPT`). Without them every SSE instruction is #UD.
+    sys.cr4 |= cr4::OSFXSR | cr4::OSXMMEXCPT;
     sys.segs[usize::from(seg::CS)] = SegReg {
         selector: 0x08,
         base: 0,
@@ -256,8 +283,10 @@ fn setup_x86_64(cpu: &X86, space: &Arc<AddressSpace>) -> Result<(), crate::uc_er
         .map_err(|_| crate::uc_error::MAP)?;
 
     let mut sys = Sys::reset();
-    // CR4.PAE, EFER.LME, CR0.PE|PG.
+    // CR4.PAE, EFER.LME, CR0.PE|PG — and the two SIMD bits Windows sets, or
+    // every SSE instruction in a 64-bit process is #UD.
     sys.cr4 |= 1 << 5;
+    sys.cr4 |= rsemu_cpu_x86::prot::cr4::OSFXSR | rsemu_cpu_x86::prot::cr4::OSXMMEXCPT;
     sys.efer |= (1 << 8) | (1 << 10);
     sys.cr0 |= cr0::PE | cr0::PG;
     sys.cr3 = X64_PT_BASE;

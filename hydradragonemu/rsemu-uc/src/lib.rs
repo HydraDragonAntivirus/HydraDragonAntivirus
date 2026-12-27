@@ -325,6 +325,28 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         inner.core.run_to_exit_ticks(ticks)
     }
 
+    /// [`RsEmu::run_to_exit_ticks`], also answering *why* it stopped — the
+    /// exit a fault produced when `ExitReason::FAULT` is in the core's mask.
+    pub fn run_to_exit_ticks_exit(
+        &mut self,
+        ticks: u64,
+    ) -> (u64, Option<rsemu_core::exec::Exit>) {
+        let inner = self.inner_mut();
+        inner.core.run_to_exit_ticks_exit(ticks)
+    }
+
+    /// Ask the x86 core to hand faults to the host (`ExitReason::FAULT`)
+    /// instead of delivering them to the guest's IDT. A no-op on an
+    /// architecture with no such seam.
+    pub fn set_fault_exit(&mut self, on: bool) {
+        let inner = self.inner_mut();
+        let mut mask = rsemu_core::exec::ExitMask::NONE;
+        if on {
+            mask = mask.with(rsemu_core::exec::ExitReason::FAULT);
+        }
+        inner.core.set_exit_mask(mask);
+    }
+
     /// Arm a host breakpoint address that breaks out of JIT/block execution
     /// before executing the instruction at `addr` (x86 only).
     pub fn set_breakpoint(&mut self, addr: u64) {

@@ -478,6 +478,54 @@ struct SehFault {
     instruction: u64,
 }
 
+/// The Windows exception a core fault (`ExitReason::FAULT`) is reported to the
+/// guest's SEH chain as.
+///
+/// The JIT loop used to lose these: the x86 core delivers a fault to the guest
+/// IDT, and with no IDT set up — which is every unpacked sample — the run just
+/// stopped, a few hundred instructions in. With `ExitReason::FAULT` in the
+/// mask the core stops *at* the faulting instruction and answers with an
+/// [`Exit`](rsemu_uc::rsemu_core::exec::Exit) instead, and this turns that into
+/// the exception record [`begin_x86_seh`] needs.
+fn seh_fault_of(exit: &rsemu_uc::rsemu_core::exec::Exit) -> SehFault {
+    use rsemu_uc::rsemu_core::exec::Access as ExitAccess;
+    // `Exit::detail` carries the x86 vector, plus the error code where the
+    // vector pushes one.
+    let vector = (exit.detail & 0xff) as u8;
+    let code = match vector {
+        // #DE integer divide error.
+        0 => 0xc0000094,
+        // #DB debug.
+        1 => 0x80000004,
+        // #BP breakpoint.
+        3 => 0x80000003,
+        // #OF overflow.
+        4 => 0xc0000095,
+        // #BR bound range exceeded.
+        5 => 0xc000008c,
+        // #UD invalid opcode.
+        6 => 0xc000001d,
+        // #NM device not available, #MF x87 float error.
+        7 | 16 => 0xc000008e,
+        // #GP, #PF, #SS, #AC and the rest: an access violation.
+        _ => 0xc0000005,
+    };
+    // Windows' ExceptionInformation[0]: 0 read, 1 write, 8 execute.
+    let access = match exit.access {
+        ExitAccess::Write => 1,
+        ExitAccess::Execute => 8,
+        _ => 0,
+    };
+    // Only a page fault names the address it faulted on.
+    let address = if vector == 14 { exit.address } else { 0 };
+    SehFault {
+        code,
+        address,
+        access,
+        instruction: exit.pc,
+    }
+}
+
 #[derive(Clone)]
 struct SehDispatch {
     context: Vec<u8>,
@@ -3610,6 +3658,10 @@ impl UnpackerEngine {
             for &bp in &armed_bps {
                 uc.set_breakpoint(bp);
             }
+            // Faults come out of the core instead of going to the guest's IDT:
+            // there is no IDT to take them, and a run that just stops at one
+            // is the bug this loop used to have.
+            uc.set_fault_exit(true);
             // Clear dirty bits from initial image/stack setup so only runtime
             // writes count toward `written_pages` / W^X detection.
             let _ = uc.take_dirty_pages();
@@ -3628,7 +3680,7 @@ impl UnpackerEngine {
                         break;
                     }
                 }
-                let used = uc.run_to_exit_ticks(2_000_000);
+                let (used, exit) = uc.run_to_exit_ticks_exit(2_000_000);
                 let pc = uc.reg_read(pc_reg).unwrap_or(0);
                 let dirty_pages = uc.take_dirty_pages();
                 {
@@ -3649,6 +3701,25 @@ impl UnpackerEngine {
                     }
                     if let Some(st) = uc.jit_stats() {
                         hs.insn_count = st.retired.wrapping_add(st.interpreted);
+                    }
+                }
+                if let Some(exit) = exit {
+                    // An architectural fault: hand it to the guest's SEH chain,
+                    // exactly as the interpreted path does through its hooks.
+                    if exit.reason == rsemu_uc::rsemu_core::exec::ExitReason::FAULT {
+                        let fault = seh_fault_of(&exit);
+                        let next = if x64 {
+                            begin_x64_seh(uc, &self.hook_state, fault)
+                        } else {
+                            begin_x86_seh(uc, &self.hook_state, fault)
+                        };
+                        match next {
+                            Some(handler) => {
+                                let _ = uc.reg_write(pc_reg, handler);
+                                continue;
+                            }
+                            None => break,
+                        }
                     }
                 }
                 if pc == ENTRY_RETURN_ADDR {
@@ -3684,6 +3755,7 @@ impl UnpackerEngine {
             for &bp in &armed_bps {
                 uc.clear_breakpoint(bp);
             }
+            uc.set_fault_exit(false);
         } else {
         loop {
             // An SEH re-run starts only while the run's time is not used up.

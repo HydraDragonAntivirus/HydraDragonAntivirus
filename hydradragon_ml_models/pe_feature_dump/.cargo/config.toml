@@ -1,0 +1,5 @@
+[patch."https://github.com/HydraDragonAntivirus/rsemu-cpu-x86"]
+rsemu-cpu-x86 = { path = "C:/Users/semae/OneDrive/Belgeler/GitHub/HydraDragonAntivirus/hydradragonemu/rsemu-cpu-x86" }
+
+[patch."https://github.com/HydraDragonAntivirus/rsemu-jit"]
+rsemu-jit = { path = "C:/Users/semae/OneDrive/Belgeler/GitHub/HydraDragonAntivirus/hydradragonemu/rsemu-jit" }
