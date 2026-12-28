@@ -567,17 +567,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             })
         }
 
-        // ---- CWD (16-bit CDQ) --------------------------------------------
-        Mnemonic::Cwd => {
-            let ax = read_reg(inner, Register::AX)? & 0xffff;
-            let dx = if ax & 0x8000 != 0 { 0xffff } else { 0 };
-            write_reg(inner, Register::DX, dx);
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
         // ---- indirect CALL / JMP -----------------------------------------
         Mnemonic::Call | Mnemonic::Jmp
             if insn.op_kind(0) == OpKind::Register || insn.op_kind(0) == OpKind::Memory =>
@@ -599,100 +588,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
                 next_pc: inner.jit.state.rip,
                 wrote: m == Mnemonic::Call,
             });
-        }
-
-        // ---- XADD r/m, r -------------------------------------------------
-        Mnemonic::Xadd => {
-            let size = operand_size(&insn, 0)?;
-            let dst = read_op(inner, &insn, 0)?;
-            let src = read_op(inner, &insn, 1)?;
-            let res = dst.wrapping_add(src) & mask_for(size);
-            let f = add_flags(dst, src, 0, res, size);
-            store_flags(inner, &f, false);
-            // Intel: SRC <- DEST (original), then DEST <- sum, so a register
-            // that is both operands ends up holding the sum.
-            write_op(inner, &insn, 1, dst)?;
-            write_op(inner, &insn, 0, res)?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
-        // ---- CMPXCHG r/m, r ---------------------------------------------
-        Mnemonic::Cmpxchg => {
-            let size = operand_size(&insn, 0)?;
-            let acc = read_acc(inner, size);
-            let dst = read_op(inner, &insn, 0)?;
-            let src = read_op(inner, &insn, 1)?;
-            let res = acc.wrapping_sub(dst) & mask_for(size);
-            let f = sub_flags(acc, dst, 0, res, size);
-            store_flags(inner, &f, false);
-            if res == 0 {
-                write_op(inner, &insn, 0, src)?;
-            } else {
-                write_acc(inner, size, dst);
-            }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
-        // ---- double-precision shifts ------------------------------------
-        Mnemonic::Shrd | Mnemonic::Shld => {
-            let size = operand_size(&insn, 0)?;
-            let dst = read_op(inner, &insn, 0)? & mask_for(size);
-            let src = read_op(inner, &insn, 1)? & mask_for(size);
-            let count = if insn.op2_kind() == OpKind::Register {
-                read_reg(inner, Register::CL)?
-            } else {
-                insn.immediate(2)
-            };
-            let bits = bits_for(size);
-            let masked = (count & if bits == 64 { 63 } else { 31 }) as u32;
-            if masked == 0 {
-                return Some(SlowStep {
-                    next_pc: next,
-                    wrote: wrote(&insn),
-                });
-            }
-            let c = masked % bits;
-            let (res, cf, of) = if c == 0 {
-                let cf = if m == Mnemonic::Shrd {
-                    (dst >> (masked - 1)) & 1 != 0
-                } else {
-                    (dst >> (bits - masked)) & 1 != 0
-                };
-                (dst, cf, false)
-            } else if m == Mnemonic::Shrd {
-                let res = ((dst >> c) | (src << (bits - c))) & mask_for(size);
-                let cf = (dst >> (c - 1)) & 1 != 0;
-                let of = if masked == 1 {
-                    sign_bit(dst, size) != sign_bit(res, size)
-                } else {
-                    false
-                };
-                (res, cf, of)
-            } else {
-                let res = ((dst << c) | (src >> (bits - c))) & mask_for(size);
-                let cf = (dst >> (bits - c)) & 1 != 0;
-                let of = if masked == 1 {
-                    sign_bit(res, size) != sign_bit(dst, size)
-                } else {
-                    false
-                };
-                (res, cf, of)
-            };
-            let mut f = logic_flags(res, size);
-            f.cf = cf;
-            f.of = of;
-            store_flags(inner, &f, false);
-            write_op(inner, &insn, 0, res)?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
         }
 
         // ---- rotates (memory forms and RCL/RCR) -------------------------
@@ -787,112 +682,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             Some(SlowStep {
                 next_pc: next,
                 wrote: wrote(&insn),
-            })
-        }
-
-        // ---- MUL / IMUL (one operand forms and memory forms) ------------
-        Mnemonic::Mul => {
-            let size = operand_size(&insn, 0)?;
-            let src = read_op(inner, &insn, 0)? & mask_for(size);
-            let (lo, hi, carry) = match size {
-                8 => {
-                    let a = read_reg(inner, Register::RAX)?;
-                    let p = u128::from(a) * u128::from(src);
-                    (p as u64, (p >> 64) as u64, (p >> 64) != 0)
-                }
-                4 => {
-                    let a = read_reg(inner, Register::EAX)? & 0xffff_ffff;
-                    let p = a * src;
-                    (p & 0xffff_ffff, (p >> 32) & 0xffff_ffff, (p >> 32) != 0)
-                }
-                2 => {
-                    let a = read_reg(inner, Register::AX)? & 0xffff;
-                    let p = a * src;
-                    (p & 0xffff, (p >> 16) & 0xffff, (p >> 16) != 0)
-                }
-                _ => {
-                    let a = read_reg(inner, Register::AL)? & 0xff;
-                    let p = a * src;
-                    (p & 0xffff, 0, (p & 0xff00) != 0)
-                }
-            };
-            write_acc(inner, size, lo);
-            match size {
-                8 => write_reg(inner, Register::RDX, hi),
-                4 => write_reg(inner, Register::EDX, hi),
-                2 => write_reg(inner, Register::DX, hi),
-                _ => {}
-            }
-            let mut f = current_flags(inner);
-            f.cf = carry;
-            f.of = carry;
-            store_flags(inner, &f, false);
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
-        Mnemonic::Imul => {
-            let size = operand_size(&insn, 0)?;
-            let bits = bits_for(size);
-            let mask = mask_for(size);
-            let sext = |v: u64| -> i128 {
-                match size {
-                    1 => (v as u8) as i8 as i128,
-                    2 => (v as u16) as i16 as i128,
-                    4 => (v as u32) as i32 as i128,
-                    _ => v as i64 as i128,
-                }
-            };
-            let (res, overflow, writes_acc) = match insn.op_count() {
-                1 => {
-                    let src = read_op(inner, &insn, 0)? & mask;
-                    let a = read_acc(inner, size) & mask;
-                    let p = sext(a) * sext(src);
-                    let lo = (p as u64) & mask;
-                    let overflow = sext(lo) != p;
-                    write_acc(inner, size, lo);
-                    if bits == 64 {
-                        write_reg(inner, Register::RDX, ((p >> 64) as u64) & mask);
-                    } else if bits >= 16 {
-                        let hi = ((p >> bits) as u64) & mask;
-                        match size {
-                            4 => write_reg(inner, Register::EDX, hi),
-                            2 => write_reg(inner, Register::DX, hi),
-                            _ => {}
-                        }
-                    }
-                    (lo, overflow, true)
-                }
-                2 => {
-                    let dst = read_op(inner, &insn, 0)? & mask;
-                    let src = read_op(inner, &insn, 1)? & mask;
-                    let p = sext(dst) * sext(src);
-                    let res = (p as u64) & mask;
-                    let overflow = sext(res) != p;
-                    write_op(inner, &insn, 0, res)?;
-                    (res, overflow, false)
-                }
-                _ => {
-                    let src = read_op(inner, &insn, 1)? & mask;
-                    let imm = insn.immediate(2) as i32 as i64 as i128;
-                    let p = sext(src) * imm;
-                    let res = (p as u64) & mask;
-                    let overflow = sext(res) != p;
-                    write_op(inner, &insn, 0, res)?;
-                    (res, overflow, false)
-                }
-            };
-            let _ = res;
-            let _ = writes_acc;
-            let mut f = current_flags(inner);
-            f.cf = overflow;
-            f.of = overflow;
-            store_flags(inner, &f, false);
-            Some(SlowStep {
-                next_pc: next,
-                wrote: insn.op_count() >= 2 && insn.op_kind(0) == OpKind::Memory,
             })
         }
 
@@ -1052,42 +841,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
                     _ => 0,
                 };
                 write_reg(inner, insn.op0_register(), v);
-            }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
-        // ---- LODS (single, no REP) ---------------------------------------
-        Mnemonic::Lodsb | Mnemonic::Lodsw | Mnemonic::Lodsd | Mnemonic::Lodsq
-            if !insn.has_rep_prefix() && !insn.has_repne_prefix() =>
-        {
-            let size = match m {
-                Mnemonic::Lodsb => 1,
-                Mnemonic::Lodsw => 2,
-                Mnemonic::Lodsd => 4,
-                _ => 8,
-            };
-            let si = if inner.is_64 {
-                read_reg(inner, Register::RSI)?
-            } else {
-                read_reg(inner, Register::ESI)?
-            };
-            let addr = if inner.is_64 { si } else { si & 0xffff_ffff };
-            let v = read_mem(inner, addr, size)?;
-            write_acc(inner, size, v);
-            let step = size as u64;
-            let df = inner.jit.state.rflags & 0x400 != 0;
-            let new_si = if df {
-                addr.wrapping_sub(step)
-            } else {
-                addr.wrapping_add(step)
-            };
-            if inner.is_64 {
-                write_reg(inner, Register::RSI, new_si);
-            } else {
-                write_reg(inner, Register::ESI, new_si & 0xffff_ffff);
             }
             Some(SlowStep {
                 next_pc: next,
