@@ -3,7 +3,6 @@
 //! JIT speed (zero cycle accounting, inline soft-TLB, direct block chaining)
 //! and hands back to `rsemu` only for API stubs, SEH, or rare instructions.
 
-use std::sync::OnceLock;
 
 use hydradragonjit::{ExitReason, JitEngine};
 use crate::emu::{RegisterX86, RsEmu};
@@ -15,11 +14,11 @@ pub struct BurstResult {
     pub exit: ExitReason,
 }
 
+/// The hybrid burst runner is retired: `RsEmu`/`JitEngine` now *is* the JIT, so
+/// there is no interpreter to hand back to and no second engine's memory to
+/// keep in sync (that mirror is what lost the SEH scratch writes).
 pub fn enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("FAST_JIT").is_none_or(|v| v != "0")
-    })
+    false
 }
 
 const X86_REGS: [RegisterX86; 8] = [

@@ -441,7 +441,12 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             x if x == R::CH as i32 => st.regs[1] = (st.regs[1] & !0xff00) | ((value & 0xff) << 8),
             x if x == R::DH as i32 => st.regs[2] = (st.regs[2] & !0xff00) | ((value & 0xff) << 8),
             x if x == R::BH as i32 => st.regs[3] = (st.regs[3] & !0xff00) | ((value & 0xff) << 8),
-            x if x == R::RIP as i32 => st.rip = value,
+            x if x == R::RIP as i32 => {
+                if std::env::var_os("EMU_DEBUG").is_some() {
+                    eprintln!("[emu] write RIP={value:#x}");
+                }
+                st.rip = value
+            }
             x if x == R::EIP as i32 => st.rip = value & 0xffff_ffff,
             x if x == R::IP as i32 => st.rip = value & 0xffff,
             x if x == R::RFLAGS as i32 => st.rflags = value,
@@ -882,6 +887,32 @@ mod tests {
         assert_eq!(uc.reg_read(RegisterX86::R10 as i32).unwrap(), base + 0x49);
         assert_eq!(uc.reg_read(RegisterX86::RSP as i32).unwrap(), sp + 8);
         assert_eq!(uc.reg_read(RegisterX86::RIP as i32).unwrap(), base + 0x41);
+    }
+
+    #[test]
+    fn mov_indirect_through_pointer() {
+        let base = 0x10_0000u64;
+        let stack = 0x1f_0000u64;
+        // mov rdx, [rcx]; mov r8d, [rdx]; hlt
+        let code: &[u8] = &[
+            0x48, 0x8b, 0x11, // mov rdx, [rcx]
+            0x44, 0x8b, 0x02, // mov r8d, [rdx]
+            0xf4,
+        ];
+        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
+        uc.mem_map(stack, 0x2000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        let ptr = stack + 0x100;
+        let target = stack + 0x200;
+        uc.mem_write(ptr, &target.to_le_bytes()).unwrap();
+        uc.mem_write(target, &0x1234_5678u32.to_le_bytes()).unwrap();
+        uc.reg_write(RegisterX86::RCX as i32, ptr).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        assert_eq!(uc.reg_read(RegisterX86::RDX as i32).unwrap(), target);
+        assert_eq!(uc.reg_read(RegisterX86::R8 as i32).unwrap(), 0x1234_5678);
     }
 
     #[test]

@@ -170,10 +170,48 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         let inner = self.inner_mut();
         inner.sync_hooks(false);
         let before = inner.jit.state.insn_count;
+        let before_rip = inner.jit.state.rip;
         let exit = inner.jit.run(ticks.max(1));
+        if std::env::var_os("EMU_DEBUG").is_some() {
+            eprintln!("[emu-ticks] run from {:#x} rcx={:#x} rdx={:#x} -> exit={:?} rip={:#x}", before_rip, inner.jit.state.regs[1], inner.jit.state.regs[2], exit, inner.jit.state.rip);
+        }
         let used = inner.jit.state.insn_count - before;
         if std::env::var_os("EMU_DEBUG").is_some() {
-            eprintln!("[emu-ticks] exit={:?} used={} rip={:#x} fault={:#x} n={}", exit, used, inner.jit.state.rip, inner.jit.state.fault_addr, inner.jit.state.insn_count);
+            let mut buf = [0u8; 8];
+            let rcx = inner.jit.state.regs[1];
+            let ok = inner.jit.mem.read_bytes(rcx, &mut buf);
+            eprintln!("[emu-ticks] exit={:?} used={} rip={:#x} fault={:#x} n={} rcx={:#x} rdx={:#x} rsp={:#x} [rcx]={:#x} ok={}", exit, used, inner.jit.state.rip, inner.jit.state.fault_addr, inner.jit.state.insn_count, rcx, inner.jit.state.regs[2], inner.jit.state.regs[4], u64::from_le_bytes(buf), ok);
+            if used == 0 {
+                let page = rcx & !0xfff;
+                let slot = ((page >> 12) as usize) & (hydradragonjit::mem::TLB_ENTRIES - 1);
+                let e = inner.jit.mem.read_tlb[slot];
+                eprintln!("    tlb slot={} tag={:#x} delta={:#x} expect_page={:#x}", slot, e.guest_page, e.host_delta, page);
+                let rip = inner.jit.state.rip;
+                let mut c = [0u8; 16];
+                if inner.jit.mem.read_bytes(rip, &mut c) {
+                    use iced_x86::Formatter;
+                    let mut dec = iced_x86::Decoder::with_ip(64, &c, rip, iced_x86::DecoderOptions::NONE);
+                    let ins = dec.decode();
+                    let mut fmt = iced_x86::IntelFormatter::new();
+                    let mut out = String::new();
+                    fmt.format(&ins, &mut out);
+                    eprintln!("    at {rip:#x}: {out} | bytes {:02x?}", &c[..ins.len()]);
+                }
+                let mut prev = inner.jit.state.rip;
+                for _ in 0..3 {
+                    let mut c = [0u8; 16];
+                    if inner.jit.mem.read_bytes(prev, &mut c) {
+                        use iced_x86::Formatter;
+                        let mut dec = iced_x86::Decoder::with_ip(64, &c, prev, iced_x86::DecoderOptions::NONE);
+                        let ins = dec.decode();
+                        let mut fmt = iced_x86::IntelFormatter::new();
+                        let mut out = String::new();
+                        fmt.format(&ins, &mut out);
+                        eprintln!("    prev {prev:#x}: {out} | {:02x?}", &c[..ins.len()]);
+                    }
+                    break;
+                }
+            }
         }
         let pc = inner.jit.state.rip;
         let fault_addr = inner.jit.state.fault_addr;
