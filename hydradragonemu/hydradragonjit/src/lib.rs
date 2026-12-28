@@ -164,6 +164,38 @@ mod tests {
         assert_eq!(eng.state.regs[4], 0x80_1000);
     }
 
+
+    #[test]
+    fn cpuid_keeps_flags_and_sse_moves_round_trip() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        let data = 0x40_1000u64;
+        eng.mem.map(base, 0x4000).unwrap();
+        eng.mem.write_bytes(data, &[1u8, 2, 3, 4]);
+        // stc; cpuid (leaf 0: GenuineIntel); setc al (CF must survive);
+        // movdqu xmm0, [data]; movdqu [data+0x10], xmm0; hlt
+        let code: [u8; 28] = [
+            0xf9, // stc
+            0x31, 0xc0, // xor eax, eax  (leaf 0)  -- clears CF, so re-set below
+            0xf9, // stc
+            0x0f, 0xa2, // cpuid
+            0x0f, 0x92, 0xc1, // setb cl  (CF from the stc before cpuid)
+            0xf3, 0x0f, 0x6f, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00, // movdqu xmm0, [0x401000]
+            0xf3, 0x0f, 0x7f, 0x04, 0x25, 0x10, 0x10, 0x40, 0x00, // movdqu [0x401010], xmm0
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        let exit = eng.run(200);
+        assert_eq!(exit, ExitReason::Halted);
+        assert_eq!(eng.state.regs[1] & 0xff, 1, "CF survived cpuid");
+        // leaf 0 vendor string
+        assert_eq!(eng.state.regs[3] & 0xffff_ffff, 0x756e_6547);
+        let mut got = [0u8; 4];
+        eng.mem.read_bytes(data + 0x10, &mut got);
+        assert_eq!(got, [1u8, 2, 3, 4]);
+    }
+
     #[test]
     fn tight_alu_loop_speed_and_correctness() {
         let mut eng = JitEngine::new(false).unwrap();

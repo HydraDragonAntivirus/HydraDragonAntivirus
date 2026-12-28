@@ -326,7 +326,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     let inner = unsafe { &*rc.get() };
                     let addr = inner.jit.state.fault_addr;
                     let pc = inner.jit.state.rip;
-                    let (value, size) = super::slow::write_value(inner, pc)
+                    let (value, size) = super::store_value::write_value(inner, pc)
                         .unwrap_or((0, insn_mem_size(inner, pc)));
                     // The callbacks' return value is not a stop request here:
                     // the engine's own write hooks answer `true` and the memory
@@ -373,17 +373,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     inner.jit.set_hook_skip(pc);
                 }
                 ExitReason::Unsupported | ExitReason::Fault => {
-                    // First chance: the instruction the JIT does not emit may
-                    // still be one the slow-path executor implements.
-                    if exit == ExitReason::Unsupported {
-                        let inner = unsafe { &mut *rc.get() };
-                        let pc = inner.jit.state.rip;
-                        if let Some(step) = super::slow::try_exec(inner, pc) {
-                            let inner = unsafe { &mut *rc.get() };
-                            inner.jit.state.rip = step.next_pc;
-                            continue;
-                        }
-                    }
                     let inner = unsafe { &*rc.get() };
                     let pc = inner.jit.state.rip;
                     let vector = insn_vector(inner, pc);

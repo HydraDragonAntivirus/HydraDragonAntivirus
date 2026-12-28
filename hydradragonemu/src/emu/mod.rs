@@ -18,7 +18,7 @@
 //! `new` answers [`uc_error::ARCH`] for anything else.
 
 pub mod exec;
-pub mod slow;
+pub mod store_value;
 pub mod sys;
 pub use sys::*;
 
