@@ -99,6 +99,11 @@ pub trait GuestEmu {
         self.mem_read(addr, &mut buf)?;
         Ok(buf)
     }
+
+    /// Read the current instruction pointer (RIP/EIP on x86, PC on ARM/ARM64).
+    fn instruction_pointer(&self, is_64: bool) -> Result<u64, ()> {
+        self.reg_read(if is_64 { GuestReg::Rip } else { GuestReg::Eip })
+    }
 }
 
 impl GuestEmu for JitEngine {
@@ -242,6 +247,22 @@ impl<D> GuestEmu for RsEmu<'_, D> {
     #[inline]
     fn mem_protect(&mut self, addr: u64, size: u64) -> Result<(), ()> {
         RsEmu::mem_protect(self, addr, size, Prot::ALL).map_err(|_| ())
+    }
+
+    #[inline]
+    fn instruction_pointer(&self, is_64: bool) -> Result<u64, ()> {
+        match self.get_arch() {
+            rsemu_uc::uc_const::Arch::X86 => {
+                GuestEmu::reg_read(self, if is_64 { GuestReg::Rip } else { GuestReg::Eip })
+            }
+            rsemu_uc::uc_const::Arch::ARM => {
+                RsEmu::reg_read(self, rsemu_uc::RegisterARM::PC).map_err(|_| ())
+            }
+            rsemu_uc::uc_const::Arch::ARM64 => {
+                RsEmu::reg_read(self, rsemu_uc::RegisterARM64::PC).map_err(|_| ())
+            }
+            _ => Err(()),
+        }
     }
 }
 

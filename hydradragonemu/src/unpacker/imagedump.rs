@@ -1,7 +1,7 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
-use rsemu_uc::RsEmu;
+use super::guest_emu::GuestEmu;
 
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 
@@ -825,8 +825,8 @@ pub fn add_import_section_api(
 // ---------------------------------------------------------------------------
 
 /// Shared builder for dumping emulated PE memory into a valid PE image buffer.
-fn build_dump_bytes(
-    uc: &RsEmu<()>,
+fn build_dump_bytes<E: GuestEmu>(
+    uc: &E,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,
@@ -834,9 +834,8 @@ fn build_dump_bytes(
     let mem_size = virtualmemorysize as usize;
     let mut image_data = vec![0u8; mem_size];
 
-    uc.mem_read(base_addr, &mut image_data).map_err(|e| {
-        UnpackerError::EmulatorError(format!("failed to read emulated memory: {e}"))
-    })?;
+    uc.mem_read(base_addr, &mut image_data)
+        .map_err(|_| UnpackerError::EmulatorError("failed to read emulated memory".into()))?;
 
     let (opt_hdr_off, is_pe64, num_sections, _, section_hdr_offset) = parse_pe_headers(&image_data)
         .ok_or_else(|| {
@@ -871,28 +870,9 @@ fn build_dump_bytes(
     }
 
     // 1. Fix OEP from current instruction pointer
-    let ip = match uc.get_arch() {
-        rsemu_uc::uc_const::Arch::X86 => {
-            if is_pe64 {
-                uc.reg_read(rsemu_uc::RegisterX86::RIP)
-                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read RIP: {e}")))?
-                    as u64
-            } else {
-                uc.reg_read(rsemu_uc::RegisterX86::EIP)
-                    .map_err(|e| UnpackerError::EmulatorError(format!("failed to read EIP: {e}")))?
-                    as u64
-            }
-        }
-        rsemu_uc::uc_const::Arch::ARM => uc
-            .reg_read(rsemu_uc::RegisterARM::PC)
-            .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
-            as u64,
-        rsemu_uc::uc_const::Arch::ARM64 => uc
-            .reg_read(rsemu_uc::RegisterARM64::PC)
-            .map_err(|e| UnpackerError::EmulatorError(format!("failed to read PC: {e}")))?
-            as u64,
-        _ => base_addr,
-    };
+    let ip = uc
+        .instruction_pointer(is_pe64)
+        .map_err(|_| UnpackerError::EmulatorError("failed to read instruction pointer".into()))?;
 
     let oep_rva = if ip >= base_addr && ip < base_addr + (actual_image_size as u64) {
         (ip - base_addr) as u32
@@ -920,8 +900,8 @@ fn build_dump_bytes(
 }
 
 /// Main entry point - reads emulated state and writes PE to disk.
-pub fn dump_image(
-    uc: &RsEmu<()>,
+pub fn dump_image<E: GuestEmu>(
+    uc: &E,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,
@@ -944,8 +924,8 @@ pub fn dump_image(
 }
 
 /// Same as `dump_image` but returns the bytes instead of writing to a file.
-pub fn dump_image_to_bytes(
-    uc: &RsEmu<()>,
+pub fn dump_image_to_bytes<E: GuestEmu>(
+    uc: &E,
     base_addr: u64,
     virtualmemorysize: u64,
     ctx: &DumpContext,
