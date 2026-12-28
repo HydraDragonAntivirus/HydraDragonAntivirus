@@ -42,7 +42,7 @@ fn main() {
     let ep = entrypoint(&sample.opt_header);
 
     for i in 0..runs {
-        let mut eng = UnpackerEngine::new(sample.clone(), "memory").with_trace_mode(true);
+        let mut eng = UnpackerEngine::new(sample.clone(), "memory").with_trace_mode(true).with_jit(true);
         eng.init_uc().expect("init_uc");
         eng.set_controls(false, false);
         eng.set_end_addr(u64::MAX);

@@ -1789,7 +1789,7 @@ impl UnpackerEngine {
             log_mem_write: false,
             log_apicalls: false,
             trace_mode,
-            use_jit: true,
+            use_jit: false,
             behavior_trace: BehaviorTrace::default(),
             unique_blocks: 0,
             total_blocks: 0,
@@ -3632,6 +3632,20 @@ impl UnpackerEngine {
     /// Emulate from `start` (absolute address) for at most `timeout_us`
     /// microseconds and `count` instructions (0 = no limit).
     pub fn emu_from(&mut self, start: u64, timeout_us: u64, count: usize) -> UnpackerResult<()> {
+        // Windows calls nothing in a DLL whose entry point is 0: resource-only
+        // DLLs and IL-only assemblies (`.winmd`). Starting at the image base
+        // would run the `MZ` header as code until the budget ran out. An EXE
+        // is not covered: there Windows does start at the header.
+        const IMAGE_FILE_DLL: u16 = 0x2000;
+        if self.sample.opt_header.address_of_entry_point == 0
+            && self.sample.pe_header.characteristics & IMAGE_FILE_DLL != 0
+            && start == entrypoint(&self.sample.opt_header)
+        {
+            self.end = EmuEnd::Finished;
+            self.insn_count = 0;
+            self.stopped_by_limit = false;
+            return Ok(());
+        }
         let uc = self
             .uc
             .as_mut()
@@ -3749,6 +3763,12 @@ impl UnpackerEngine {
                     // exactly as the interpreted path does through its hooks.
                     if exit.reason == rsemu_uc::rsemu_core::exec::ExitReason::FAULT {
                         let fault = seh_fault_of(&exit);
+                        // The handler starts with `TF` clear, as under
+                        // Windows; left set, it traps on its own first
+                        // instruction and is dispatched again, forever.
+                        if let Ok(eflags) = uc.reg_read(RegisterX86::EFLAGS as i32) {
+                            let _ = uc.reg_write(RegisterX86::EFLAGS as i32, eflags & !0x100);
+                        }
                         let next = if x64 {
                             begin_x64_seh(uc, &self.hook_state, fault)
                         } else {
@@ -5601,7 +5621,8 @@ mod x64_unwind_tests {
 
         let pe = make_tiny_x64_pe(&code, 0x1000);
         let sample = Sample::from_bytes(&pe).unwrap();
-        let mut eng = UnpackerEngine::new(sample, "mem");
+        // The block loop is the one that routes processor exceptions.
+        let mut eng = UnpackerEngine::new(sample, "mem").with_jit(true);
         eng.init_uc().unwrap();
         let handler_va = eng.sample.base_addr + 0x1080;
         eng.hook_state
@@ -5698,7 +5719,7 @@ mod x64_unwind_tests {
         let sample = Sample::from_bytes(&pe).unwrap();
         let mut eng = UnpackerEngine::new(sample, "mem");
         eng.init_uc().unwrap();
-        eng.uc().unwrap();
+        eng.emu().unwrap();
         assert_eq!(eng.end, EmuEnd::EntryReturned);
 
         let uc = eng.emu_mut().unwrap();

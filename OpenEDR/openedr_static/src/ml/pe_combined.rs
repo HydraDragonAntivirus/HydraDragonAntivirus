@@ -549,7 +549,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     }
     let sample = Sample::from_bytes(data).ok()?;
     let ep = entrypoint(&sample.opt_header);
-    let mut eng = UnpackerEngine::new(sample, "memory").with_trace_mode(true);
+    let mut eng = UnpackerEngine::new(sample, "memory").with_trace_mode(true).with_jit(true);
     eng.init_uc().ok()?;
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
