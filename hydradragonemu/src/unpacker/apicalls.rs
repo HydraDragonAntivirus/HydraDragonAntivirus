@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use rsemu_uc::{Prot, RsEmu};
+use super::guest_emu::GuestEmu;
 
 /// String argument encoding type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,7 +628,7 @@ impl ApiState {
 /// Allocates memory from the dedicated network stub region (0x78000000..0x7F000000), avoiding 64KB padding per call.
 /// Maps 64KB pages on demand and never wraps around or overwrites previous structures.
 /// Returns 0 on allocation or mapping failure.
-pub fn alloc_net_stub(uc: &mut RsEmu<'_, ()>, api_state: &mut ApiState, size: usize) -> u64 {
+pub fn alloc_net_stub<E: GuestEmu>(uc: &mut E, api_state: &mut ApiState, size: usize) -> u64 {
     let aligned = (size + 15) & !15;
     let needed_end = api_state.net_stub_offset + (aligned as u64);
 
@@ -640,7 +640,7 @@ pub fn alloc_net_stub(uc: &mut RsEmu<'_, ()>, api_state: &mut ApiState, size: us
             log::warn!("Network stub pool exhausted (reached HOOK_ADDR limit)");
             return 0;
         }
-        if uc.mem_map(map_addr, 0x10000, Prot::ALL).is_err() {
+        if uc.mem_map(map_addr, 0x10000).is_err() {
             log::warn!("Failed to mem_map network stub page at {:#x}", map_addr);
             return 0;
         }
@@ -653,7 +653,7 @@ pub fn alloc_net_stub(uc: &mut RsEmu<'_, ()>, api_state: &mut ApiState, size: us
 }
 
 /// Parses a sockaddr_in structure at `addr`, returning (IPv4 bytes, port) if family == AF_INET (2).
-pub fn parse_sockaddr(uc: &RsEmu<'_, ()>, addr: u64, len: usize) -> Option<([u8; 4], u16)> {
+pub fn parse_sockaddr<E: GuestEmu>(uc: &E, addr: u64, len: usize) -> Option<([u8; 4], u16)> {
     if addr < 0x10000 || len < 8 {
         return None;
     }
@@ -754,7 +754,7 @@ pub fn is_cdecl_api(api_name: &str, dll_name: Option<&str>) -> bool {
 }
 
 /// Reads a null-terminated ANSI C-string from RsEmu memory (up to 512 bytes).
-pub fn read_ansi_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
+pub fn read_ansi_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -771,7 +771,7 @@ pub fn read_ansi_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option
 }
 
 /// Reads a null-terminated UTF-16LE wide string from RsEmu memory (up to 512 characters).
-pub fn read_wide_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option<String> {
+pub fn read_wide_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -797,7 +797,7 @@ pub fn read_wide_string(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> Option
 /// Heuristically probes whether an argument value points to a readable, valid null-terminated string.
 /// In accordance with safe probing: validates memory range (PE image/heap/stack, excludes null/low/kernel addresses),
 /// requires minimum 3 characters, valid printable content, and null termination.
-pub fn probe_string_arg(uc: &RsEmu<'_, ()>, val: u64, is_wide_hint: bool) -> Option<String> {
+pub fn probe_string_arg<E: GuestEmu>(uc: &E, val: u64, is_wide_hint: bool) -> Option<String> {
     if val < 0x10000 || val > 0x7FFFFFFF_FFFF {
         return None;
     }
@@ -840,7 +840,7 @@ pub fn probe_string_arg(uc: &RsEmu<'_, ()>, val: u64, is_wide_hint: bool) -> Opt
 /// on the stack for a 32-bit x86 stdcall invocation.
 /// Inspects backward up to 32 bytes to find the call instruction (indirect, direct, or register)
 /// and counts the preceding `push` opcodes.
-pub fn estimate_x86_stdcall_arg_count(uc: &RsEmu<'_, ()>, ret_addr: u64) -> Option<usize> {
+pub fn estimate_x86_stdcall_arg_count<E: GuestEmu>(uc: &E, ret_addr: u64) -> Option<usize> {
     if ret_addr < 2 {
         return None;
     }
@@ -950,7 +950,7 @@ pub fn guess_default_return(api_name: &str) -> u64 {
 }
 
 /// Writes a simulated WIN32_FIND_DATAA structure to the specified memory buffer (320 bytes).
-pub fn write_fake_find_data_a(uc: &mut RsEmu<'_, ()>, addr: u64, filename: &str) -> bool {
+pub fn write_fake_find_data_a<E: GuestEmu>(uc: &mut E, addr: u64, filename: &str) -> bool {
     if addr < 0x10000 {
         return false;
     }
@@ -976,7 +976,7 @@ pub fn write_fake_find_data_a(uc: &mut RsEmu<'_, ()>, addr: u64, filename: &str)
 }
 
 /// Writes a simulated WIN32_FIND_DATAW structure to the specified memory buffer (592 bytes).
-pub fn write_fake_find_data_w(uc: &mut RsEmu<'_, ()>, addr: u64, filename: &str) -> bool {
+pub fn write_fake_find_data_w<E: GuestEmu>(uc: &mut E, addr: u64, filename: &str) -> bool {
     if addr < 0x10000 {
         return false;
     }
@@ -1011,10 +1011,10 @@ pub const ALLOC_BASE: u64 = 0x2000_0000;
 pub const ALLOC_END: u64 = 0x7000_0000;
 
 /// `size` zeroed bytes from fresh pages in the VirtualAlloc area (0 when out of room).
-fn alloc_pages(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
+fn alloc_pages<E: GuestEmu>(uc: &mut E, st: &mut ApiState, size: u64) -> u64 {
     let len = (size.clamp(1, ALLOC_MAX) + 0xFFF) & !0xFFF;
     let addr = st.next_alloc_addr;
-    if addr.saturating_add(len) >= ALLOC_END || uc.mem_map(addr, len, Prot::ALL).is_err() {
+    if addr.saturating_add(len) >= ALLOC_END || uc.mem_map(addr, len).is_err() {
         return 0;
     }
     st.next_alloc_addr = addr + len + 0x10000;
@@ -1023,7 +1023,7 @@ fn alloc_pages(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
 
 /// HeapAlloc: 16-byte aligned blocks from a mapped arena (fresh RsEmu pages are
 /// zeroed), so thousands of small allocations do not each become a mapped region.
-fn heap_alloc(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
+fn heap_alloc<E: GuestEmu>(uc: &mut E, st: &mut ApiState, size: u64) -> u64 {
     let size = size.max(1);
     let addr = if size > HEAP_DIRECT {
         alloc_pages(uc, st, size)
@@ -1050,7 +1050,7 @@ fn heap_alloc(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, size: u64) -> u64 {
 }
 
 /// `bytes` written once per run under `key`; its address afterwards.
-fn scratch(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, key: &'static str, bytes: &[u8]) -> u64 {
+fn scratch<E: GuestEmu>(uc: &mut E, st: &mut ApiState, key: &'static str, bytes: &[u8]) -> u64 {
     if let Some(&a) = st.scratch.get(key) {
         return a;
     }
@@ -1086,7 +1086,7 @@ fn ptr_bytes(v: u64, is_64: bool) -> Vec<u8> {
 
 /// GetWindowsDirectory / GetSystemDirectory: the text when it fits in `cap` characters
 /// (returns its length), else the size needed (with the NUL), as Windows does.
-fn write_dir(uc: &mut RsEmu<'_, ()>, buf: u64, cap: u64, dir: &str, wide: bool) -> u64 {
+fn write_dir<E: GuestEmu>(uc: &mut E, buf: u64, cap: u64, dir: &str, wide: bool) -> u64 {
     let n = dir.len() as u64;
     if buf < 0x10000 || cap <= n {
         return n + 1;
@@ -1107,7 +1107,7 @@ const FAKE_MODULE_END: u64 = 0x7800_0000;
 /// `cmp word [eax], 'MZ'` holds) at a base of its own, registered under its name
 /// so GetModuleHandle finds it and GetProcAddress knows which DLL a function is
 /// from. A slot a real DLL already occupies is skipped. 0 when none is left.
-fn fake_module(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
+fn fake_module<E: GuestEmu>(uc: &mut E, st: &mut ApiState, name: &str) -> u64 {
     let file = name
         .rsplit(['\\', '/'])
         .next()
@@ -1126,7 +1126,7 @@ fn fake_module(uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str) -> u64 {
             .count() as u64
             * 0x1_0000;
     while base < FAKE_MODULE_END {
-        if uc.mem_map(base, 0x1000, Prot::ALL).is_ok() {
+        if uc.mem_map(base, 0x1000).is_ok() {
             let mut hdr = vec![0u8; 0x1000];
             hdr[0..2].copy_from_slice(b"MZ");
             hdr[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -1165,7 +1165,7 @@ fn system_info(is_64: bool) -> Vec<u8> {
 
 /// Characters of `unit` bytes at `addr`: `count` of them, or up to and with the
 /// NUL when `count` is -1 (at most 64K). None when unreadable.
-fn read_units(uc: &RsEmu<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<Vec<u32>> {
+fn read_units<E: GuestEmu>(uc: &E, addr: u64, count: i32, unit: u64) -> Option<Vec<u32>> {
     if addr < 0x10000 {
         return None;
     }
@@ -1189,7 +1189,7 @@ fn read_units(uc: &RsEmu<'_, ()>, addr: u64, count: i32, unit: u64) -> Option<Ve
 
 /// The WideCharToMultiByte / MultiByteToWideChar result: with no buffer (`cap` 0)
 /// the size needed, else the `unit`-byte characters written (0 when it does not fit).
-fn write_units(uc: &mut RsEmu<'_, ()>, dst: u64, cap: usize, data: &[u8], unit: usize) -> u64 {
+fn write_units<E: GuestEmu>(uc: &mut E, dst: u64, cap: usize, data: &[u8], unit: usize) -> u64 {
     let n = data.len() / unit;
     if cap == 0 {
         return n as u64;
@@ -1237,8 +1237,8 @@ fn host_image(path: &str, is_64: bool) -> Option<Vec<u8>> {
 /// arguments read one by one from the `va_list` at `va`. Returns the characters
 /// written, or -1 when it did not fit (as the `_s` / `n` variants do).
 #[allow(clippy::too_many_arguments)]
-fn vformat_into(
-    uc: &mut RsEmu<'_, ()>,
+fn vformat_into<E: GuestEmu>(
+    uc: &mut E,
     is_64: bool,
     buf: u64,
     count: u64,
@@ -1253,7 +1253,7 @@ fn vformat_into(
     };
     let mut slot = 0u64;
     let step = if is_64 { 8 } else { 4 };
-    let mut next = |uc: &RsEmu<'_, ()>, size: u64| -> u64 {
+    let mut next = |uc: &E, size: u64| -> u64 {
         let mut b = [0u8; 8];
         let n = if is_64 { 8 } else { size.max(4) };
         let _ = uc.mem_read(va + slot, &mut b[..n as usize]);
@@ -1293,10 +1293,10 @@ fn vformat_into(
 /// C printf formatting: flags `-+ 0#`, width and precision (`*` too), length
 /// modifiers `h l ll z j t I I32 I64 w`, conversions `d i u x X o c s S p f e g %`.
 /// `%s` is the format's own width (`%S` the other one); `%ls` / `%ws` wide, `%hs` narrow.
-fn format_c(
-    uc: &RsEmu<'_, ()>,
+fn format_c<E: GuestEmu>(
+    uc: &E,
     fmt: &[u32],
-    next: &mut dyn FnMut(&RsEmu<'_, ()>, u64) -> u64,
+    next: &mut dyn FnMut(&E, u64) -> u64,
     wide_fmt: bool,
     is_64: bool,
 ) -> String {
@@ -1333,7 +1333,7 @@ fn format_c(
             i += 1;
         }
         let num =
-            |i: &mut usize, next: &mut dyn FnMut(&RsEmu<'_, ()>, u64) -> u64| -> Option<usize> {
+            |i: &mut usize, next: &mut dyn FnMut(&E, u64) -> u64| -> Option<usize> {
                 if ch(*i) == '*' {
                     *i += 1;
                     return Some(next(uc, 4) as i32 as i64 as usize);
@@ -1540,7 +1540,7 @@ fn ordering(o: std::cmp::Ordering) -> u64 {
 
 /// lstrcpy(n): copies at most `max` characters of the NUL-terminated `src` (the last one
 /// becomes the NUL), units of 1 or 2 bytes. Returns `dst`, or 0 when it cannot.
-fn copy_z(uc: &mut RsEmu<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> u64 {
+fn copy_z<E: GuestEmu>(uc: &mut E, dst: u64, src: u64, max: u64, unit: u64) -> u64 {
     if dst < 0x10000 || src < 0x10000 || max == 0 {
         return 0;
     }
@@ -1574,7 +1574,7 @@ fn copy_z(uc: &mut RsEmu<'_, ()>, dst: u64, src: u64, max: u64, unit: u64) -> u6
 /// regions, so a sample calling VirtualAlloc again and again over its own image spent
 /// minutes inside the API hook, where the run's time limit cannot stop it. False when
 /// a run cannot be mapped.
-fn map_pages_at(uc: &mut RsEmu<'_, ()>, target: u64, len: u64) -> bool {
+fn map_pages_at<E: GuestEmu>(uc: &mut E, target: u64, len: u64) -> bool {
     // (start, mapped) of the run being collected.
     let mut run: Option<(u64, bool)> = None;
     for offset in (0..len).step_by(0x1000).chain(std::iter::once(len)) {
@@ -1591,8 +1591,8 @@ fn map_pages_at(uc: &mut RsEmu<'_, ()>, target: u64, len: u64) -> bool {
             }
             let run_len = page_addr - start;
             if was_mapped {
-                let _ = uc.mem_protect(start, run_len, Prot::ALL);
-            } else if uc.mem_map(start, run_len, Prot::ALL).is_err() {
+                let _ = uc.mem_protect(start, run_len);
+            } else if uc.mem_map(start, run_len).is_err() {
                 return false;
             }
         }
@@ -1601,8 +1601,8 @@ fn map_pages_at(uc: &mut RsEmu<'_, ()>, target: u64, len: u64) -> bool {
     true
 }
 
-pub fn handle_api_call(
-    uc: &mut RsEmu<'_, ()>,
+pub fn handle_api_call<E: GuestEmu>(
+    uc: &mut E,
     api_name: &str,
     args: &[u64],
     api_state: &mut ApiState,
@@ -1619,7 +1619,7 @@ pub fn handle_api_call(
         "ntallocatevirtualmemory" | "ntallocatevirtualmemoryex" => {
             // (process, *base, zero_bits, *size, type, protect)
             let (base_p, size_p) = (arg(args, 1), arg(args, 3));
-            let read = |uc: &RsEmu<'_, ()>, p: u64| -> Option<u64> {
+            let read = |uc: &E, p: u64| -> Option<u64> {
                 let mut b = [0u8; 8];
                 (p >= 0x10000 && uc.mem_read(p, &mut b).is_ok()).then(|| u64::from_le_bytes(b))
             };
@@ -1799,7 +1799,7 @@ pub fn handle_api_call(
             } else {
                 (at, buf)
             };
-            let Ok(b) = uc.mem_read_as_vec(src, n as usize) else {
+            let Ok(b) = uc.mem_read_vec(src, n as usize) else {
                 return 0xC000_0005;
             };
             if uc.mem_write(dst, &b).is_err() {
@@ -2232,7 +2232,7 @@ pub fn handle_api_call(
                 if addr.saturating_add(page_aligned) >= ALLOC_END {
                     return 0; // Out of memory
                 }
-                if uc.mem_map(addr, page_aligned, Prot::ALL).is_err() {
+                if uc.mem_map(addr, page_aligned).is_err() {
                     return 0;
                 }
                 api_state.next_alloc_addr =
@@ -2257,7 +2257,7 @@ pub fn handle_api_call(
                 if addr.saturating_add(page_aligned) >= ALLOC_END {
                     return 0;
                 }
-                if uc.mem_map(addr, page_aligned, Prot::ALL).is_err() {
+                if uc.mem_map(addr, page_aligned).is_err() {
                     return 0;
                 }
                 api_state.next_alloc_addr =
@@ -2402,7 +2402,7 @@ pub fn handle_api_call(
         "charnexta" | "charnextw" => {
             let p = args.first().copied().unwrap_or(0);
             let unit = if norm.ends_with('w') { 2 } else { 1 };
-            match uc.mem_read_as_vec(p, unit as usize) {
+            match uc.mem_read_vec(p, unit as usize) {
                 Ok(c) if c.iter().any(|&b| b != 0) => p + unit,
                 _ => p,
             }
@@ -2449,7 +2449,7 @@ pub fn handle_api_call(
         // --- C runtime memory / string functions ---
         "memcpy" | "memmove" => {
             let (dst, src, n) = (arg(args, 0), arg(args, 1), arg(args, 2).min(CRT_MAX));
-            if let Ok(b) = uc.mem_read_as_vec(src, n as usize) {
+            if let Ok(b) = uc.mem_read_vec(src, n as usize) {
                 let _ = uc.mem_write(dst, &b);
             }
             dst
@@ -2462,8 +2462,8 @@ pub fn handle_api_call(
         "memcmp" => {
             let n = arg(args, 2).min(CRT_MAX) as usize;
             match (
-                uc.mem_read_as_vec(arg(args, 0), n),
-                uc.mem_read_as_vec(arg(args, 1), n),
+                uc.mem_read_vec(arg(args, 0), n),
+                uc.mem_read_vec(arg(args, 1), n),
             ) {
                 (Ok(a), Ok(b)) => ordering(a.cmp(&b)),
                 _ => 0,
@@ -2552,7 +2552,7 @@ pub fn handle_api_call(
                 .unwrap_or(0)
                 .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
-                if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
+                if let Ok(data) = uc.mem_read_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
                 }
             }
@@ -2586,7 +2586,7 @@ pub fn handle_api_call(
             let name = if wide { wide_z("user") } else { ansi_z("user") };
             let chars = 5u32;
             let cap = if size_ptr >= 0x10000 {
-                uc.mem_read_as_vec(size_ptr, 4)
+                uc.mem_read_vec(size_ptr, 4)
                     .ok()
                     .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             } else {
@@ -2619,7 +2619,7 @@ pub fn handle_api_call(
                 .unwrap_or(0)
                 .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
-                if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
+                if let Ok(data) = uc.mem_read_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
                 }
             }
@@ -2645,7 +2645,7 @@ pub fn handle_api_call(
                 .unwrap_or(0)
                 .min(size);
             if new != 0 && old >= 0x10000 && keep > 0 {
-                if let Ok(data) = uc.mem_read_as_vec(old, keep as usize) {
+                if let Ok(data) = uc.mem_read_vec(old, keep as usize) {
                     let _ = uc.mem_write(new, &data);
                 }
             }

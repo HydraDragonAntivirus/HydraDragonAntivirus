@@ -88,6 +88,12 @@ pub trait GuestEmu {
     fn mem_map(&mut self, addr: u64, size: u64) -> Result<(), ()>;
     fn mem_unmap(&mut self, addr: u64, size: u64) -> Result<(), ()>;
 
+    /// Adjust page protection on an already-mapped region. Default no-op for
+    /// flat user-mode engines without per-page protection bits.
+    fn mem_protect(&mut self, _addr: u64, _size: u64) -> Result<(), ()> {
+        Ok(())
+    }
+
     fn mem_read_vec(&self, addr: u64, size: usize) -> Result<Vec<u8>, ()> {
         let mut buf = vec![0u8; size];
         self.mem_read(addr, &mut buf)?;
@@ -231,6 +237,11 @@ impl<D> GuestEmu for RsEmu<'_, D> {
     #[inline]
     fn mem_unmap(&mut self, addr: u64, size: u64) -> Result<(), ()> {
         RsEmu::mem_unmap(self, addr, size).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_protect(&mut self, addr: u64, size: u64) -> Result<(), ()> {
+        RsEmu::mem_protect(self, addr, size, Prot::ALL).map_err(|_| ())
     }
 }
 
