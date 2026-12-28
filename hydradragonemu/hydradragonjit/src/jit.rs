@@ -977,14 +977,14 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
-            // ALU [mem], imm
+            // ALU [mem], imm (1, 2, 4, 8 bytes)
             _ if alu_op_code(m).is_some()
                 && insn.op0_kind() == OpKind::Memory
                 && is_imm_kind(insn.op1_kind()) =>
             {
                 let (_, ext) = alu_op_code(m).unwrap();
                 let width = insn.memory_size().size();
-                if width != 4 && width != 8 {
+                if !matches!(width, 1 | 2 | 4 | 8) {
                     return EmitResult::Unsupported;
                 }
                 let imm = insn.immediate(1) as i64;
@@ -993,18 +993,37 @@ impl JitEngine {
                     return EmitResult::Unsupported;
                 }
                 let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, m != Mnemonic::Cmp, cur_ip, retired);
-                if width == 8 {
-                    self.code.load_r64(CodeBuf::RAX, ptr_reg, 0);
-                    self.code.alu_r64_imm32(ext, CodeBuf::RAX, imm as i32);
-                } else {
-                    self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
-                    self.code.alu_r32_imm32(ext, CodeBuf::RAX, imm as i32);
+                match width {
+                    8 => {
+                        self.code.load_r64(CodeBuf::RAX, ptr_reg, 0);
+                        self.code.alu_r64_imm32(ext, CodeBuf::RAX, imm as i32);
+                    }
+                    4 => {
+                        self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
+                        self.code.alu_r32_imm32(ext, CodeBuf::RAX, imm as i32);
+                    }
+                    2 => {
+                        self.code.load_u16_zext(CodeBuf::RAX, ptr_reg, 0);
+                        self.code.u8(0x66);
+                        self.code.u8(0x81);
+                        self.code.u8(0xc0 | (ext << 3) | CodeBuf::RAX);
+                        self.code.bytes(&(imm as u16).to_le_bytes());
+                    }
+                    1 => {
+                        self.code.load_u8_zext(CodeBuf::RAX, ptr_reg, 0);
+                        self.code.u8(0x80);
+                        self.code.u8(0xc0 | (ext << 3) | CodeBuf::RAX);
+                        self.code.u8(imm as u8);
+                    }
+                    _ => unreachable!(),
                 }
                 if m != Mnemonic::Cmp {
-                    if width == 8 {
-                        self.code.store_r64(ptr_reg, 0, CodeBuf::RAX);
-                    } else {
-                        self.code.store_r32(ptr_reg, 0, CodeBuf::RAX);
+                    match width {
+                        8 => self.code.store_r64(ptr_reg, 0, CodeBuf::RAX),
+                        4 => self.code.store_r32(ptr_reg, 0, CodeBuf::RAX),
+                        2 => self.code.store_u16(ptr_reg, 0, CodeBuf::RAX),
+                        1 => self.code.store_u8(ptr_reg, 0, CodeBuf::RAX),
+                        _ => unreachable!(),
                     }
                 }
                 EmitResult::Continue
@@ -1390,24 +1409,156 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
-            // STOSD (single, non-REP)
-            Mnemonic::Stosd if !insn.has_rep_prefix() && !insn.has_repne_prefix() => {
+            // STOSB / STOSD (single or REP, assumes DF=0)
+            Mnemonic::Stosb | Mnemonic::Stosd if !insn.has_repne_prefix() => {
+                let width = if m == Mnemonic::Stosd { 4 } else { 1 };
                 self.emit_save_flags();
-                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 7 * 8); // RDI
+                if insn.has_rep_prefix() {
+                    // One iteration per loop step inside the block: check ECX == 0 first.
+                    self.code.load_r64(CodeBuf::R11, CodeBuf::R12, OFF_REGS + 8); // ECX/RCX
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::R11, CodeBuf::R11);
+                    }
+                    let loop_top = self.code.len();
+                    self.code.test_r64_r64(CodeBuf::R11, CodeBuf::R11);
+                    let done = self.code.jcc_rel32_slot(0x4); // je done
+                    self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 7 * 8); // RDI
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
+                    }
+                    self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RCX);
+                    self.code.alu_r64_imm32(0, CodeBuf::RDX, width);
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                    }
+                    let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                    self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
+                    if width == 4 {
+                        self.code.store_r32(ptr_reg, 0, CodeBuf::RAX);
+                    } else {
+                        self.code.store_u8(ptr_reg, 0, CodeBuf::RAX);
+                    }
+                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 7 * 8, CodeBuf::RDX);
+                    self.code.alu_r64_imm32(5, CodeBuf::R11, 1);
+                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 8, CodeBuf::R11);
+                    let back = self.code.jmp_rel32_slot();
+                    self.code.patch_rel32(back, loop_top);
+                    let done_pos = self.code.len();
+                    self.code.patch_rel32(done, done_pos);
+                } else {
+                    self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 7 * 8);
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
+                    }
+                    self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RCX);
+                    self.code.alu_r64_imm32(0, CodeBuf::RDX, width);
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                    }
+                    let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                    self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
+                    if width == 4 {
+                        self.code.store_r32(ptr_reg, 0, CodeBuf::RAX);
+                    } else {
+                        self.code.store_u8(ptr_reg, 0, CodeBuf::RAX);
+                    }
+                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 7 * 8, CodeBuf::RDX);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // MOVSB / MOVSD (single or REP, assumes DF=0)
+            Mnemonic::Movsb | Mnemonic::Movsd if !insn.has_repne_prefix() => {
+                let width = if m == Mnemonic::Movsd { 4 } else { 1 };
+                self.emit_save_flags();
+                let loop_top = if insn.has_rep_prefix() {
+                    self.code.load_r64(CodeBuf::R11, CodeBuf::R12, OFF_REGS + 8);
+                    if !is_64 {
+                        self.code.mov_r32_r32_zext(CodeBuf::R11, CodeBuf::R11);
+                    }
+                    let top = self.code.len();
+                    self.code.test_r64_r64(CodeBuf::R11, CodeBuf::R11);
+                    Some((top, self.code.jcc_rel32_slot(0x4)))
+                } else {
+                    None
+                };
+                // Load [RSI]
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 6 * 8);
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
+                }
+                let src_ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                if width == 4 {
+                    self.code.load_r32(CodeBuf::RAX, src_ptr, 0);
+                } else {
+                    self.code.load_u8_zext(CodeBuf::RAX, src_ptr, 0);
+                }
+                // Store [RDI]
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 7 * 8);
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
+                }
+                let dst_ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                if width == 4 {
+                    self.code.store_r32(dst_ptr, 0, CodeBuf::RAX);
+                } else {
+                    self.code.store_u8(dst_ptr, 0, CodeBuf::RAX);
+                }
+                // Advance RSI and RDI
+                self.code.load_r64(CodeBuf::RDX, CodeBuf::R12, OFF_REGS + 6 * 8);
+                self.code.alu_r64_imm32(0, CodeBuf::RDX, width);
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                }
+                self.code.store_r64(CodeBuf::R12, OFF_REGS + 6 * 8, CodeBuf::RDX);
+                self.code.load_r64(CodeBuf::RDX, CodeBuf::R12, OFF_REGS + 7 * 8);
+                self.code.alu_r64_imm32(0, CodeBuf::RDX, width);
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                }
+                self.code.store_r64(CodeBuf::R12, OFF_REGS + 7 * 8, CodeBuf::RDX);
+                if let Some((top, done_slot)) = loop_top {
+                    self.code.alu_r64_imm32(5, CodeBuf::R11, 1);
+                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 8, CodeBuf::R11);
+                    let back = self.code.jmp_rel32_slot();
+                    self.code.patch_rel32(back, top);
+                    let done_pos = self.code.len();
+                    self.code.patch_rel32(done_slot, done_pos);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // SCASB / SCASD (single, non-REP, assumes DF=0)
+            Mnemonic::Scasb | Mnemonic::Scasd
+                if !insn.has_rep_prefix() && !insn.has_repne_prefix() =>
+            {
+                let width = if m == Mnemonic::Scasd { 4 } else { 1 };
+                self.emit_save_flags();
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 7 * 8);
                 if !is_64 {
                     self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
                 }
                 self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RCX);
-                self.code.alu_r64_imm32(0, CodeBuf::RDX, 4); // assume DF=0
+                self.code.alu_r64_imm32(0, CodeBuf::RDX, width);
                 if !is_64 {
                     self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
                 }
-                let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
-                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
-                self.code.store_r32(ptr_reg, 0, CodeBuf::RAX);
+                let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                if width == 4 {
+                    self.code.load_r32(CodeBuf::RCX, ptr_reg, 0);
+                    self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
+                    self.code.alu_r32_r32(0x39, CodeBuf::RAX, CodeBuf::RCX); // cmp eax, ecx
+                } else {
+                    self.code.load_u8_zext(CodeBuf::RCX, ptr_reg, 0);
+                    self.code.load_u8_zext(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
+                    self.code.u8(0x38);
+                    self.code.u8(0xc0 | (CodeBuf::RCX << 3) | CodeBuf::RAX); // cmp al, cl
+                }
                 self.code.store_r64(CodeBuf::R12, OFF_REGS + 7 * 8, CodeBuf::RDX);
-                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
-                self.code.load_flags(CodeBuf::R10);
                 EmitResult::Continue
             }
 
