@@ -753,7 +753,7 @@ pub fn is_cdecl_api(api_name: &str, dll_name: Option<&str>) -> bool {
     false
 }
 
-/// Reads a null-terminated ANSI C-string from RsEmu memory (up to 512 bytes).
+/// Reads a null-terminated ANSI C-string from guest memory (up to 512 bytes).
 pub fn read_ansi_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
@@ -770,7 +770,7 @@ pub fn read_ansi_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Optio
     Some(String::from_utf8_lossy(&buf[..len]).to_string())
 }
 
-/// Reads a null-terminated UTF-16LE wide string from RsEmu memory (up to 512 characters).
+/// Reads a null-terminated UTF-16LE wide string from guest memory (up to 512 characters).
 pub fn read_wide_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Option<String> {
     if addr < 0x10000 || addr > 0x7FFFFFFF_FFFF {
         return None;
@@ -1021,7 +1021,7 @@ fn alloc_pages<E: GuestEmu>(uc: &mut E, st: &mut ApiState, size: u64) -> u64 {
     addr
 }
 
-/// HeapAlloc: 16-byte aligned blocks from a mapped arena (fresh RsEmu pages are
+/// HeapAlloc: 16-byte aligned blocks from a mapped arena (fresh guest pages are
 /// zeroed), so thousands of small allocations do not each become a mapped region.
 fn heap_alloc<E: GuestEmu>(uc: &mut E, st: &mut ApiState, size: u64) -> u64 {
     let size = size.max(1);
@@ -1570,7 +1570,7 @@ fn copy_z<E: GuestEmu>(uc: &mut E, dst: u64, src: u64, max: u64, unit: u64) -> u
 /// Makes `[target, target + len)` readable, writable and executable for a
 /// VirtualAlloc at a given address: unmapped pages are mapped and mapped ones get the
 /// protection, each as runs of consecutive pages (one mem_map / mem_protect per run).
-/// A page at a time made a 64 MB request 16384 calls; every protect splits RsEmu's
+/// A page at a time made a 64 MB request 16384 calls; every protect splits the emulator's
 /// regions, so a sample calling VirtualAlloc again and again over its own image spent
 /// minutes inside the API hook, where the run's time limit cannot stop it. False when
 /// a run cannot be mapped.

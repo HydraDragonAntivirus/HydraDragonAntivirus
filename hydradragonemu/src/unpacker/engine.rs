@@ -1738,6 +1738,495 @@ pub struct UnpackerEngine {
     api_stub: Option<Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool>>,
 }
 
+fn run_api_stub<E: GuestEmu>(
+    uc: &mut E,
+    hook_state: &Rc<RefCell<HookState>>,
+    addr: u64,
+) -> bool {
+    if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR {
+        return true;
+    }
+    let state = hook_state.borrow();
+    // Check breakpoints
+    if state.breakpoints.contains(&addr) {
+        return true;
+    }
+
+    // Check end address
+    let end_addr = state.unpacker.endaddr;
+    if addr >= end_addr {
+        return true;
+    }
+
+    drop(state);
+
+    let mut guard = hook_state.borrow_mut();
+    let st = &mut *guard;
+    if addr >= st.hook_addr && addr < st.hook_addr + 0x100000 {
+        // API call via a patched IAT entry.
+        let total: usize = st.dllname_to_functionlist.values().map(Vec::len).sum();
+        if st.api_index_len != total {
+            st.api_index.clear();
+            for (dll, functions) in &st.dllname_to_functionlist {
+                for (name, hook_addr) in functions {
+                    st.api_index
+                        .entry(*hook_addr)
+                        .or_insert_with(|| (name.clone(), Some(dll.clone())));
+                }
+            }
+            st.api_index_len = total;
+        }
+        let (api_name_opt, dll_name_opt) = match st.api_index.get(&addr) {
+            Some((name, dll)) => (Some(name.clone()), dll.clone()),
+            None => apicalls::resolve_api_and_dll(addr, &st.dllname_to_functionlist),
+        };
+        let api_name = api_name_opt.unwrap_or_else(|| format!("UnknownHook_{:#x}", addr));
+        let norm = apicalls::normalize_api_name_cow(&api_name);
+
+        match st.apicall_counter.get_mut(&api_name) {
+            Some(c) => *c += 1,
+            None => {
+                st.apicall_counter.insert(api_name.clone(), 1);
+            }
+        }
+
+        if st.stops.apis.iter().any(|a| *a == norm) {
+            st.stop_hit = Some(StopHit::Api(api_name.clone(), addr));
+            true
+        } else if !st.trace_mode {
+            log::info!("API call: {}", api_name);
+            let is_add_veh =
+                norm == "addvectoredexceptionhandler" || norm == "rtladdvectoredexceptionhandler";
+            let is_remove_veh = norm == "removevectoredexceptionhandler"
+                || norm == "rtlremovevectoredexceptionhandler";
+            if is_add_veh || is_remove_veh {
+                if st.is_64 {
+                    if let Ok(rsp) = GuestEmu::reg_read(uc, GuestReg::Rsp) {
+                        let ret_addr = GuestEmu::mem_read_vec(uc, rsp, 8)
+                            .ok()
+                            .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                            .map(u64::from_le_bytes)
+                            .unwrap_or(0);
+                        let arg0 = GuestEmu::reg_read(uc, GuestReg::Rcx).unwrap_or(0);
+                        let arg1 = GuestEmu::reg_read(uc, GuestReg::Rdx).unwrap_or(0);
+                        let ret = apply_veh_call(st, is_add_veh, arg0, arg1);
+                        if ret_addr != 0
+                            && !(ret_addr >= st.hook_addr && ret_addr < st.hook_addr + 0x100000)
+                        {
+                            let _ = GuestEmu::reg_write(uc, GuestReg::Rax, ret);
+                            let _ = GuestEmu::reg_write(uc, GuestReg::Rsp, rsp + 8);
+                            let _ = GuestEmu::reg_write(uc, GuestReg::Rip, ret_addr);
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        true
+                    }
+                } else if let Ok(esp) = GuestEmu::reg_read(uc, GuestReg::Esp) {
+                    let rd32 = |a: u64| {
+                        GuestEmu::mem_read_vec(uc, a, 4)
+                            .ok()
+                            .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                            .map(u32::from_le_bytes)
+                            .unwrap_or(0) as u64
+                    };
+                    let ret_addr = rd32(esp);
+                    let arg0 = rd32(esp + 4);
+                    let arg1 = if is_add_veh { rd32(esp + 8) } else { 0 };
+                    let pop = if is_add_veh { 12 } else { 8 };
+                    let ret = apply_veh_call(st, is_add_veh, arg0, arg1);
+                    if ret_addr != 0
+                        && !(ret_addr >= st.hook_addr && ret_addr < st.hook_addr + 0x100000)
+                    {
+                        let _ = GuestEmu::reg_write(uc, GuestReg::Eax, ret & 0xFFFF_FFFF);
+                        let _ = GuestEmu::reg_write(uc, GuestReg::Esp, esp + pop);
+                        let _ = GuestEmu::reg_write(uc, GuestReg::Eip, ret_addr);
+                        false
+                    } else {
+                        true
+                    }
+                } else {
+                    true
+                }
+            } else {
+                true
+            }
+        } else {
+            let spec = apicalls::get_api_spec(&api_name)
+                .or_else(|| apicalls::get_ordinal_spec(&api_name, dll_name_opt.as_deref()));
+            let is_64 = st.is_64;
+            let hook_addr_base = st.hook_addr;
+
+            let (ret_addr, raw_args, pop_size, can_continue) = if !is_64 {
+                // x86 calling convention
+                if let Ok(esp) = GuestEmu::reg_read(uc, GuestReg::Esp) {
+                    let mut ret_buf = [0u8; 4];
+                    let ret = if GuestEmu::mem_read(uc, esp, &mut ret_buf).is_ok() {
+                        u32::from_le_bytes(ret_buf) as u64
+                    } else {
+                        0
+                    };
+
+                    let (arg_count, can_pop) = match spec {
+                        Some(s) => (s.arg_count, true),
+                        None => {
+                            // Unknown API: attempt call-site disassembly to count pushed arguments
+                            let estimate = match st.arg_count_cache.get(&ret) {
+                                Some(&c) => c,
+                                None => {
+                                    let c = apicalls::estimate_x86_stdcall_arg_count(uc, ret);
+                                    st.arg_count_cache.insert(ret, c);
+                                    c
+                                }
+                            };
+                            if let Some(count) = estimate {
+                                (count, true)
+                            } else if apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref()) {
+                                // The caller cleans the stack: only the return address is popped.
+                                (0, true)
+                            } else {
+                                // Indeterminate push count: safe stop to prevent stack corruption
+                                log::warn!(
+                                    "Indeterminate argument count for x86 API {}; stopping emulation safely",
+                                    api_name
+                                );
+                                (0, false)
+                            }
+                        }
+                    };
+
+                    if !can_pop {
+                        (ret, Vec::new(), 0, false)
+                    } else {
+                        let mut args = Vec::with_capacity(arg_count);
+                        for i in 0..arg_count {
+                            let arg_addr = esp + 4 * (i as u64 + 1);
+                            let mut arg_buf = [0u8; 4];
+                            let val = if GuestEmu::mem_read(uc, arg_addr, &mut arg_buf).is_ok() {
+                                u32::from_le_bytes(arg_buf) as u64
+                            } else {
+                                0
+                            };
+                            args.push(val);
+                        }
+                        // Handle __cdecl (caller cleans stack, only pop return address) vs __stdcall
+                        let is_cdecl = apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref());
+                        let pop = if is_cdecl {
+                            4
+                        } else {
+                            4 + (arg_count as u64) * 4
+                        };
+                        (ret, args, pop, true)
+                    }
+                } else {
+                    (0, Vec::new(), 0, false)
+                }
+            } else {
+                // x64 MS ABI (caller cleans stack)
+                if let Ok(rsp) = GuestEmu::reg_read(uc, GuestReg::Rsp) {
+                    let mut ret_buf = [0u8; 8];
+                    let ret = if GuestEmu::mem_read(uc, rsp, &mut ret_buf).is_ok() {
+                        u64::from_le_bytes(ret_buf)
+                    } else {
+                        0
+                    };
+                    let arg_count = spec.map(|s| s.arg_count).unwrap_or(4);
+                    let mut args = Vec::with_capacity(arg_count);
+                    for i in 0..arg_count {
+                        let val = match i {
+                            0 => GuestEmu::reg_read(uc, GuestReg::Rcx).unwrap_or(0),
+                            1 => GuestEmu::reg_read(uc, GuestReg::Rdx).unwrap_or(0),
+                            2 => GuestEmu::reg_read(uc, GuestReg::R8).unwrap_or(0),
+                            3 => GuestEmu::reg_read(uc, GuestReg::R9).unwrap_or(0),
+                            _ => {
+                                let arg_addr = rsp + 0x28 + (i as u64 - 4) * 8;
+                                let mut arg_buf = [0u8; 8];
+                                if GuestEmu::mem_read(uc, arg_addr, &mut arg_buf).is_ok() {
+                                    u64::from_le_bytes(arg_buf)
+                                } else {
+                                    0
+                                }
+                            }
+                        };
+                        args.push(val);
+                    }
+                    (ret, args, 8, true)
+                } else {
+                    (0, Vec::new(), 0, false)
+                }
+            };
+
+            let string_specs = spec.map(|s| s.string_args).unwrap_or(&[]);
+            let is_wide_hint = api_name.ends_with('w') || api_name.ends_with('W');
+            let mut formatted_args = Vec::with_capacity(raw_args.len());
+            let mut detected_strings = Vec::new();
+
+            for (idx, &arg_val) in raw_args.iter().enumerate() {
+                let str_val = if let Some(&(_, str_type)) =
+                    string_specs.iter().find(|(i, _)| *i == idx)
+                {
+                    match str_type {
+                        apicalls::StringType::Ansi => apicalls::read_ansi_string(uc, arg_val, 512),
+                        apicalls::StringType::Wide => apicalls::read_wide_string(uc, arg_val, 512),
+                    }
+                } else if norm == "readfile"
+                    || norm == "writefile"
+                    || norm == "send"
+                    || norm == "recv"
+                {
+                    // Do NOT probe string on raw file/network data buffers
+                    None
+                } else {
+                    apicalls::probe_string_arg(uc, arg_val, is_wide_hint)
+                };
+
+                if let Some(ref s) = str_val {
+                    detected_strings.push(s.clone());
+                    // Bound argument string length in trace (512 characters)
+                    if s.len() > 512 {
+                        let mut tr: String = s.chars().take(509).collect();
+                        tr.push_str("...");
+                        formatted_args.push(tr);
+                    } else {
+                        formatted_args.push(s.clone());
+                    }
+                } else {
+                    formatted_args.push(format!("{:#x}", arg_val));
+                }
+            }
+
+            // Check process termination APIs:
+            let is_terminate = norm == "terminateprocess";
+            let target_h = raw_args.first().copied().unwrap_or(0);
+            let is_self_termination =
+                !is_terminate || (target_h & 0xFFFFFFFF) == 0xFFFFFFFF || target_h == u64::MAX;
+
+            if norm == "exitprocess"
+                || norm == "corlexitprocess"
+                || norm == "exitthread"
+                || norm == "exit"
+                || norm == "quick_exit"
+                || norm == "abort"
+                || (is_terminate && is_self_termination)
+            {
+                st.behavior_trace.calls.push(ApiCall {
+                    api: api_name.clone(),
+                    args: formatted_args.clone(),
+                    ret: 0,
+                });
+                log::info!(
+                    "API [trace]: {} called -> terminating emulation cleanly",
+                    api_name
+                );
+                st.api_end = Some(EmuEnd::Exited);
+                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
+                    eprintln!("[engine-exit] {api_name} caller={ret_addr:#x}");
+                }
+                true
+            } else if !can_continue
+                || ret_addr == 0
+                || (ret_addr >= hook_addr_base
+                    && ret_addr < hook_addr_base + 0x100000
+                    && ret_addr != SEH_RETURN_ADDR
+                    && ret_addr != SEH64_RETURN_ADDR)
+            {
+                log::warn!(
+                    "Cannot continue from return address {:#x} for API {}, stopping emulation",
+                    ret_addr,
+                    api_name
+                );
+                st.api_end = Some(EmuEnd::Stopped);
+                let why = if !can_continue {
+                    "stack unreadable"
+                } else if ret_addr == 0 {
+                    "returns to 0"
+                } else {
+                    "returns into an API stub"
+                };
+                st.stop_api = Some(format!("{api_name} ({why})"));
+                true
+            } else {
+                // Execute stub logic with dllname_to_functionlist
+                let mut ret_val = apicalls::handle_api_call(
+                    uc,
+                    &api_name,
+                    &raw_args,
+                    &mut st.api_state,
+                    &mut st.dllname_to_functionlist,
+                );
+
+                // Model Windows VEH registration in-process (both x86 and x64, including
+                // handlers inside VirtualAlloc'd regions).
+                if norm == "addvectoredexceptionhandler" || norm == "rtladdvectoredexceptionhandler"
+                {
+                    let arg0 = raw_args.first().copied().unwrap_or(0);
+                    let arg1 = raw_args.get(1).copied().unwrap_or(0);
+                    ret_val = apply_veh_call(st, true, arg0, arg1);
+                } else if norm == "removevectoredexceptionhandler"
+                    || norm == "rtlremovevectoredexceptionhandler"
+                {
+                    let handle = raw_args.first().copied().unwrap_or(0);
+                    ret_val = apply_veh_call(st, false, handle, 0);
+                }
+
+                // Categorize behavior trace with deduplication
+                const MAX_CATEGORY_ITEMS: usize = 5000;
+                if norm.starts_with("createfile") {
+                    if let Some((p, is_write)) = st.api_state.file_handles.get(&ret_val) {
+                        if *is_write {
+                            if !st.behavior_trace.files_written.contains(p)
+                                && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.files_written.push(p.clone());
+                            }
+                        } else if !st.behavior_trace.files_read.contains(p)
+                            && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS
+                        {
+                            st.behavior_trace.files_read.push(p.clone());
+                        }
+                    }
+                } else if norm == "readfile" {
+                    let h = raw_args.first().copied().unwrap_or(0);
+                    if let Some((p, _)) = st.api_state.file_handles.get(&h) {
+                        if !st.behavior_trace.files_read.contains(p)
+                            && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS
+                        {
+                            st.behavior_trace.files_read.push(p.clone());
+                        }
+                    }
+                } else if norm == "writefile" {
+                    let h = raw_args.first().copied().unwrap_or(0);
+                    if let Some((p, _)) = st.api_state.file_handles.get(&h) {
+                        if !st.behavior_trace.files_written.contains(p)
+                            && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS
+                        {
+                            st.behavior_trace.files_written.push(p.clone());
+                        }
+                    }
+                } else if norm == "connect" || norm == "wsaconnect" {
+                    let sockaddr_ptr = raw_args.get(1).copied().unwrap_or(0);
+                    let namelen = raw_args.get(2).copied().unwrap_or(16) as usize;
+                    if let Some((ip, port)) = apicalls::parse_sockaddr(uc, sockaddr_ptr, namelen) {
+                        let endpoint = apicalls::format_endpoint(&st.api_state, ip, port);
+                        if !st.behavior_trace.network_targets.contains(&endpoint)
+                            && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS
+                        {
+                            st.behavior_trace.network_targets.push(endpoint.clone());
+                        }
+                        if formatted_args.len() > 1 {
+                            formatted_args[1] = format!("{:#x} ({})", sockaddr_ptr, endpoint);
+                        }
+                    }
+                } else if norm.starts_with("getaddrinfo") {
+                    let node_ptr = raw_args.get(0).copied().unwrap_or(0);
+                    let node_name = if norm.ends_with('w') {
+                        apicalls::read_wide_string(uc, node_ptr, 512)
+                    } else {
+                        apicalls::read_ansi_string(uc, node_ptr, 512)
+                    };
+                    if let Some(node) = node_name {
+                        if !st.behavior_trace.network_targets.contains(&node)
+                            && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS
+                        {
+                            st.behavior_trace.network_targets.push(node);
+                        }
+                    }
+                } else {
+                    for s in &detected_strings {
+                        if norm.starts_with("findfirstfile") {
+                            if !st.behavior_trace.files_read.contains(s)
+                                && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.files_read.push(s.clone());
+                            }
+                        } else if norm.starts_with("deletefile")
+                            || norm.starts_with("movefile")
+                            || norm.starts_with("copyfile")
+                        {
+                            if !st.behavior_trace.files_written.contains(s)
+                                && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.files_written.push(s.clone());
+                            }
+                        } else if norm.starts_with("reg") {
+                            if !st.behavior_trace.registry.contains(s)
+                                && st.behavior_trace.registry.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.registry.push(s.clone());
+                            }
+                        } else if norm.starts_with("createprocess")
+                            || norm.starts_with("shellexecute")
+                            || norm.starts_with("winexec")
+                        {
+                            if !st.behavior_trace.processes.contains(s)
+                                && st.behavior_trace.processes.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.processes.push(s.clone());
+                            }
+                        } else if norm.starts_with("winhttp")
+                            || norm.starts_with("internet")
+                            || norm.starts_with("urldownload")
+                            || norm.starts_with("gethostbyname")
+                        {
+                            if !st.behavior_trace.network_targets.contains(s)
+                                && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS
+                            {
+                                st.behavior_trace.network_targets.push(s.clone());
+                            }
+                        }
+                    }
+                }
+
+                // Record trace entry (bounded by call count and total payload budget)
+                const MAX_TRACE_CALLS: usize = 20_000;
+                const MAX_TRACE_BYTES: usize = 2 * 1024 * 1024; // 2 MB budget
+                let call_size = api_name.len()
+                    + formatted_args.iter().map(|s| s.len()).sum::<usize>()
+                    + 16;
+                if st.behavior_trace.calls.len() >= MAX_TRACE_CALLS
+                    || st.trace_bytes + call_size > MAX_TRACE_BYTES
+                {
+                    st.behavior_trace.truncated = true;
+                } else {
+                    st.trace_bytes += call_size;
+                    st.behavior_trace.calls.push(ApiCall {
+                        api: api_name.clone(),
+                        args: formatted_args.clone(),
+                        ret: ret_val,
+                    });
+                }
+
+                log::info!(
+                    "API [trace]: {}({}) -> {:#x}",
+                    api_name,
+                    formatted_args.join(", "),
+                    ret_val
+                );
+
+                // Fix stack and set instruction pointer to return address
+                if !is_64 {
+                    let _ = GuestEmu::reg_write(uc, GuestReg::Eax, ret_val & 0xFFFFFFFF);
+                    if let Ok(esp) = GuestEmu::reg_read(uc, GuestReg::Esp) {
+                        let _ = GuestEmu::reg_write(uc, GuestReg::Esp, esp + pop_size);
+                    }
+                    let _ = GuestEmu::reg_write(uc, GuestReg::Eip, ret_addr);
+                } else {
+                    let _ = GuestEmu::reg_write(uc, GuestReg::Rax, ret_val);
+                    if let Ok(rsp) = GuestEmu::reg_read(uc, GuestReg::Rsp) {
+                        let _ = GuestEmu::reg_write(uc, GuestReg::Rsp, rsp + pop_size);
+                    }
+                    let _ = GuestEmu::reg_write(uc, GuestReg::Rip, ret_addr);
+                }
+
+                false // Continue emulation from return address!
+            }
+        }
+    } else {
+        false
+    }
+}
+
 impl UnpackerEngine {
     pub fn new(sample: Sample, unpack_path: &str) -> Self {
         let peb_base = PEB_ADDR;
@@ -2483,425 +2972,7 @@ impl UnpackerEngine {
         // all memory ran this closure for every emulated instruction, most of the cost
         // of an emulation; the per-block work is in the block hook below.
         let api_stub: Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool> =
-            Rc::new(move |uc, addr| -> bool {
-                if addr == SEH_RETURN_ADDR || addr == SEH64_RETURN_ADDR || addr == ENTRY_RETURN_ADDR
-                {
-                    return true;
-                }
-                let state = hook_state.borrow();
-                // Check breakpoints
-                if state.breakpoints.contains(&addr) {
-                    return true;
-                }
-
-                // Check end address
-                let end_addr = state.unpacker.endaddr;
-                if addr >= end_addr {
-                    return true;
-                }
-
-                drop(state);
-
-                let stop = {
-                    let mut guard = hook_state.borrow_mut();
-                    let st = &mut *guard;
-                    if addr >= st.hook_addr && addr < st.hook_addr + 0x100000 {
-                        // API call via a patched IAT entry.
-                        let total: usize =
-                            st.dllname_to_functionlist.values().map(Vec::len).sum();
-                        if st.api_index_len != total {
-                            st.api_index.clear();
-                            for (dll, functions) in &st.dllname_to_functionlist {
-                                for (name, hook_addr) in functions {
-                                    st.api_index
-                                        .entry(*hook_addr)
-                                        .or_insert_with(|| (name.clone(), Some(dll.clone())));
-                                }
-                            }
-                            st.api_index_len = total;
-                        }
-                        let (api_name_opt, dll_name_opt) = match st.api_index.get(&addr) {
-                            Some((name, dll)) => (Some(name.clone()), dll.clone()),
-                            None => apicalls::resolve_api_and_dll(
-                                addr,
-                                &st.dllname_to_functionlist,
-                            ),
-                        };
-                        let api_name = api_name_opt.unwrap_or_else(|| format!("UnknownHook_{:#x}", addr));
-                        let norm = apicalls::normalize_api_name_cow(&api_name);
-
-                        match st.apicall_counter.get_mut(&api_name) {
-                            Some(c) => *c += 1,
-                            None => {
-                                st.apicall_counter.insert(api_name.clone(), 1);
-                            }
-                        }
-
-                        if st.stops.apis.iter().any(|a| *a == norm) {
-                            st.stop_hit = Some(StopHit::Api(api_name.clone(), addr));
-                            true
-                        } else if !st.trace_mode {
-                            log::info!("API call: {}", api_name);
-                            let is_add_veh = norm == "addvectoredexceptionhandler" || norm == "rtladdvectoredexceptionhandler";
-                            let is_remove_veh = norm == "removevectoredexceptionhandler" || norm == "rtlremovevectoredexceptionhandler";
-                            if is_add_veh || is_remove_veh {
-                                if st.is_64 {
-                                    if let Ok(rsp) = uc.reg_read(RegisterX86::RSP as i32) {
-                                        let ret_addr = uc.mem_read_as_vec(rsp, 8)
-                                            .ok().and_then(|b| <[u8; 8]>::try_from(b).ok())
-                                            .map(u64::from_le_bytes).unwrap_or(0);
-                                        let arg0 = uc.reg_read(RegisterX86::RCX as i32).unwrap_or(0);
-                                        let arg1 = uc.reg_read(RegisterX86::RDX as i32).unwrap_or(0);
-                                        let ret = apply_veh_call(st, is_add_veh, arg0, arg1);
-                                        if ret_addr != 0 && !(ret_addr >= st.hook_addr && ret_addr < st.hook_addr + 0x100000) {
-                                            let _ = uc.reg_write(RegisterX86::RAX as i32, ret);
-                                            let _ = uc.reg_write(RegisterX86::RSP as i32, rsp + 8);
-                                            let _ = uc.reg_write(RegisterX86::RIP as i32, ret_addr);
-                                            false
-                                        } else { true }
-                                    } else { true }
-                                } else if let Ok(esp) = uc.reg_read(RegisterX86::ESP as i32) {
-                                    let rd32 = |a: u64| uc.mem_read_as_vec(a, 4).ok()
-                                        .and_then(|b| <[u8; 4]>::try_from(b).ok())
-                                        .map(u32::from_le_bytes).unwrap_or(0) as u64;
-                                    let ret_addr = rd32(esp);
-                                    let arg0 = rd32(esp + 4);
-                                    let arg1 = if is_add_veh { rd32(esp + 8) } else { 0 };
-                                    let pop = if is_add_veh { 12 } else { 8 };
-                                    let ret = apply_veh_call(st, is_add_veh, arg0, arg1);
-                                    if ret_addr != 0 && !(ret_addr >= st.hook_addr && ret_addr < st.hook_addr + 0x100000) {
-                                        let _ = uc.reg_write(RegisterX86::EAX as i32, ret & 0xFFFF_FFFF);
-                                        let _ = uc.reg_write(RegisterX86::ESP as i32, esp + pop);
-                                        let _ = uc.reg_write(RegisterX86::EIP as i32, ret_addr);
-                                        false
-                                    } else { true }
-                                } else { true }
-                            } else { true }
-                        } else {
-                            let spec = apicalls::get_api_spec(&api_name).or_else(|| apicalls::get_ordinal_spec(&api_name, dll_name_opt.as_deref()));
-                                let is_64 = st.is_64;
-                                let hook_addr_base = st.hook_addr;
-
-                                let (ret_addr, raw_args, pop_size, can_continue) = if !is_64 {
-                                    // x86 calling convention
-                                    if let Ok(esp) = uc.reg_read(RegisterX86::ESP as i32) {
-                                        let mut ret_buf = [0u8; 4];
-                                        let ret = if uc.mem_read(esp, &mut ret_buf).is_ok() {
-                                            u32::from_le_bytes(ret_buf) as u64
-                                        } else {
-                                            0
-                                        };
-
-                                        let (arg_count, can_pop) = match spec {
-                                            Some(s) => (s.arg_count, true),
-                                            None => {
-                                                // Unknown API: attempt call-site disassembly to count pushed arguments
-                                                let estimate = match st.arg_count_cache.get(&ret) {
-                                                    Some(&c) => c,
-                                                    None => {
-                                                        let c = apicalls::estimate_x86_stdcall_arg_count(uc, ret);
-                                                        st.arg_count_cache.insert(ret, c);
-                                                        c
-                                                    }
-                                                };
-                                                if let Some(count) = estimate {
-                                                    (count, true)
-                                                } else if apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref()) {
-                                                    // The caller cleans the stack: only the return address is popped.
-                                                    (0, true)
-                                                } else {
-                                                    // Indeterminate push count: safe stop to prevent stack corruption
-                                                    log::warn!("Indeterminate argument count for x86 API {}; stopping emulation safely", api_name);
-                                                    (0, false)
-                                                }
-                                            }
-                                        };
-
-                                        if !can_pop {
-                                            (ret, Vec::new(), 0, false)
-                                        } else {
-                                            let mut args = Vec::with_capacity(arg_count);
-                                            for i in 0..arg_count {
-                                                let arg_addr = esp + 4 * (i as u64 + 1);
-                                                let mut arg_buf = [0u8; 4];
-                                                let val = if uc.mem_read(arg_addr, &mut arg_buf).is_ok() {
-                                                    u32::from_le_bytes(arg_buf) as u64
-                                                } else {
-                                                    0
-                                                };
-                                                args.push(val);
-                                            }
-                                            // Handle __cdecl (caller cleans stack, only pop return address) vs __stdcall
-                                            let is_cdecl = apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref());
-                                            let pop = if is_cdecl { 4 } else { 4 + (arg_count as u64) * 4 };
-                                            (ret, args, pop, true)
-                                        }
-                                    } else {
-                                        (0, Vec::new(), 0, false)
-                                    }
-                                } else {
-                                    // x64 MS ABI (caller cleans stack)
-                                    if let Ok(rsp) = uc.reg_read(RegisterX86::RSP as i32) {
-                                        let mut ret_buf = [0u8; 8];
-                                        let ret = if uc.mem_read(rsp, &mut ret_buf).is_ok() {
-                                            u64::from_le_bytes(ret_buf)
-                                        } else {
-                                            0
-                                        };
-                                        let arg_count = spec.map(|s| s.arg_count).unwrap_or(4);
-                                        let mut args = Vec::with_capacity(arg_count);
-                                        for i in 0..arg_count {
-                                            let val = match i {
-                                                0 => uc.reg_read(RegisterX86::RCX as i32).unwrap_or(0),
-                                                1 => uc.reg_read(RegisterX86::RDX as i32).unwrap_or(0),
-                                                2 => uc.reg_read(RegisterX86::R8 as i32).unwrap_or(0),
-                                                3 => uc.reg_read(RegisterX86::R9 as i32).unwrap_or(0),
-                                                _ => {
-                                                    let arg_addr = rsp + 0x28 + (i as u64 - 4) * 8;
-                                                    let mut arg_buf = [0u8; 8];
-                                                    if uc.mem_read(arg_addr, &mut arg_buf).is_ok() {
-                                                        u64::from_le_bytes(arg_buf)
-                                                    } else {
-                                                        0
-                                                    }
-                                                }
-                                            };
-                                            args.push(val);
-                                        }
-                                        (ret, args, 8, true)
-                                    } else {
-                                        (0, Vec::new(), 0, false)
-                                    }
-                                };
-
-                                let string_specs = spec.map(|s| s.string_args).unwrap_or(&[]);
-                                let is_wide_hint = api_name.ends_with('w') || api_name.ends_with('W');
-                                let mut formatted_args = Vec::with_capacity(raw_args.len());
-                                let mut detected_strings = Vec::new();
-
-                                for (idx, &arg_val) in raw_args.iter().enumerate() {
-                                    let str_val = if let Some(&(_, str_type)) = string_specs.iter().find(|(i, _)| *i == idx) {
-                                        match str_type {
-                                            apicalls::StringType::Ansi => apicalls::read_ansi_string(uc, arg_val, 512),
-                                            apicalls::StringType::Wide => apicalls::read_wide_string(uc, arg_val, 512),
-                                        }
-                                    } else if norm == "readfile" || norm == "writefile" || norm == "send" || norm == "recv" {
-                                        // Do NOT probe string on raw file/network data buffers
-                                        None
-                                    } else {
-                                        apicalls::probe_string_arg(uc, arg_val, is_wide_hint)
-                                    };
-
-                                    if let Some(ref s) = str_val {
-                                        detected_strings.push(s.clone());
-                                        // Bound argument string length in trace (512 characters)
-                                        if s.len() > 512 {
-                                            let mut tr: String = s.chars().take(509).collect();
-                                            tr.push_str("...");
-                                            formatted_args.push(tr);
-                                        } else {
-                                            formatted_args.push(s.clone());
-                                        }
-                                    } else {
-                                        formatted_args.push(format!("{:#x}", arg_val));
-                                    }
-                                }
-
-                                // Check process termination APIs:
-                                // Only halt emulation if terminating the current process ((target_h & 0xFFFFFFFF) == 0xFFFFFFFF || target_h == u64::MAX).
-                                // In Windows, NULL handle (0) is invalid (ERROR_INVALID_HANDLE) and cannot terminate the process; emulation continues.
-                                let is_terminate = norm == "terminateprocess";
-                                let target_h = raw_args.first().copied().unwrap_or(0);
-                                let is_self_termination = !is_terminate || (target_h & 0xFFFFFFFF) == 0xFFFFFFFF || target_h == u64::MAX;
-
-                                if norm == "exitprocess" || norm == "corlexitprocess" || norm == "exitthread" || norm == "exit" || norm == "quick_exit" || norm == "abort" || (is_terminate && is_self_termination) {
-                                    st.behavior_trace.calls.push(ApiCall {
-                                        api: api_name.clone(),
-                                        args: formatted_args.clone(),
-                                        ret: 0,
-                                    });
-                                    log::info!("API [trace]: {} called -> terminating emulation cleanly", api_name);
-                                    st.api_end = Some(EmuEnd::Exited);
-                                    if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                                        eprintln!("[engine-exit] {api_name} caller={ret_addr:#x}");
-                                    }
-                                    true
-                                } else if !can_continue
-                                    || ret_addr == 0
-                                    || (ret_addr >= hook_addr_base
-                                        && ret_addr < hook_addr_base + 0x100000
-                                        // A CRT frame handler (`_except_handler3`) called by the
-                                        // SEH dispatch returns to its sentinel, which ends the dispatch.
-                                        && ret_addr != SEH_RETURN_ADDR
-                                        && ret_addr != SEH64_RETURN_ADDR)
-                                {
-                                    log::warn!("Cannot continue from return address {:#x} for API {}, stopping emulation", ret_addr, api_name);
-                                    st.api_end = Some(EmuEnd::Stopped);
-                                    let why = if !can_continue {
-                                        "stack unreadable"
-                                    } else if ret_addr == 0 {
-                                        "returns to 0"
-                                    } else {
-                                        "returns into an API stub"
-                                    };
-                                    st.stop_api = Some(format!("{api_name} ({why})"));
-                                    true
-                                } else {
-                                    // Execute stub logic with dllname_to_functionlist
-                                    let mut ret_val = apicalls::handle_api_call(
-                                        uc,
-                                        &api_name,
-                                        &raw_args,
-                                        &mut st.api_state,
-                                        &mut st.dllname_to_functionlist,
-                                    );
-
-                                    // Model Windows VEH registration in-process (both x86 and x64, including
-                                    // handlers inside VirtualAlloc'd regions).
-                                    if norm == "addvectoredexceptionhandler" || norm == "rtladdvectoredexceptionhandler" {
-                                        let arg0 = raw_args.first().copied().unwrap_or(0);
-                                        let arg1 = raw_args.get(1).copied().unwrap_or(0);
-                                        ret_val = apply_veh_call(st, true, arg0, arg1);
-                                    } else if norm == "removevectoredexceptionhandler" || norm == "rtlremovevectoredexceptionhandler" {
-                                        let handle = raw_args.first().copied().unwrap_or(0);
-                                        ret_val = apply_veh_call(st, false, handle, 0);
-                                    }
-
-                                    // Categorize behavior trace with deduplication
-                                    const MAX_CATEGORY_ITEMS: usize = 5000;
-                                    if norm.starts_with("createfile") {
-                                        if let Some((p, is_write)) = st.api_state.file_handles.get(&ret_val) {
-                                            if *is_write {
-                                                if !st.behavior_trace.files_written.contains(p) && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.files_written.push(p.clone());
-                                                }
-                                            } else {
-                                                if !st.behavior_trace.files_read.contains(p) && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.files_read.push(p.clone());
-                                                }
-                                            }
-                                        }
-                                    } else if norm == "readfile" {
-                                        let h = raw_args.first().copied().unwrap_or(0);
-                                        if let Some((p, _)) = st.api_state.file_handles.get(&h) {
-                                            if !st.behavior_trace.files_read.contains(p) && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS {
-                                                st.behavior_trace.files_read.push(p.clone());
-                                            }
-                                        }
-                                    } else if norm == "writefile" {
-                                        let h = raw_args.first().copied().unwrap_or(0);
-                                        if let Some((p, _)) = st.api_state.file_handles.get(&h) {
-                                            if !st.behavior_trace.files_written.contains(p) && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS {
-                                                st.behavior_trace.files_written.push(p.clone());
-                                            }
-                                        }
-                                    } else if norm == "connect" || norm == "wsaconnect" {
-                                        let sockaddr_ptr = raw_args.get(1).copied().unwrap_or(0);
-                                        let namelen = raw_args.get(2).copied().unwrap_or(16) as usize;
-                                        if let Some((ip, port)) = apicalls::parse_sockaddr(uc, sockaddr_ptr, namelen) {
-                                            let endpoint = apicalls::format_endpoint(&st.api_state, ip, port);
-                                            if !st.behavior_trace.network_targets.contains(&endpoint) && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS {
-                                                st.behavior_trace.network_targets.push(endpoint.clone());
-                                            }
-                                            if formatted_args.len() > 1 {
-                                                formatted_args[1] = format!("{:#x} ({})", sockaddr_ptr, endpoint);
-                                            }
-                                        }
-                                    } else if norm.starts_with("getaddrinfo") {
-                                        // Only add the resolved hostname (node name) to network_targets, NOT the service/port string
-                                        let node_ptr = raw_args.get(0).copied().unwrap_or(0);
-                                        let node_name = if norm.ends_with('w') {
-                                            apicalls::read_wide_string(uc, node_ptr, 512)
-                                        } else {
-                                            apicalls::read_ansi_string(uc, node_ptr, 512)
-                                        };
-                                        if let Some(node) = node_name {
-                                            if !st.behavior_trace.network_targets.contains(&node) && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS {
-                                                st.behavior_trace.network_targets.push(node);
-                                            }
-                                        }
-                                    } else {
-                                        for s in &detected_strings {
-                                            if norm.starts_with("findfirstfile") {
-                                                if !st.behavior_trace.files_read.contains(s) && st.behavior_trace.files_read.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.files_read.push(s.clone());
-                                                }
-                                            } else if norm.starts_with("deletefile")
-                                                || norm.starts_with("movefile")
-                                                || norm.starts_with("copyfile")
-                                            {
-                                                if !st.behavior_trace.files_written.contains(s) && st.behavior_trace.files_written.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.files_written.push(s.clone());
-                                                }
-                                            } else if norm.starts_with("reg") {
-                                                if !st.behavior_trace.registry.contains(s) && st.behavior_trace.registry.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.registry.push(s.clone());
-                                                }
-                                            } else if norm.starts_with("createprocess")
-                                                || norm.starts_with("shellexecute")
-                                                || norm.starts_with("winexec")
-                                            {
-                                                if !st.behavior_trace.processes.contains(s) && st.behavior_trace.processes.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.processes.push(s.clone());
-                                                }
-                                            } else if norm.starts_with("winhttp")
-                                                || norm.starts_with("internet")
-                                                || norm.starts_with("urldownload")
-                                                || norm.starts_with("gethostbyname")
-                                            {
-                                                if !st.behavior_trace.network_targets.contains(s) && st.behavior_trace.network_targets.len() < MAX_CATEGORY_ITEMS {
-                                                    st.behavior_trace.network_targets.push(s.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Record trace entry (bounded by call count and total payload budget)
-                                    const MAX_TRACE_CALLS: usize = 20_000;
-                                    const MAX_TRACE_BYTES: usize = 2 * 1024 * 1024; // 2 MB budget
-                                    let call_size = api_name.len() + formatted_args.iter().map(|s| s.len()).sum::<usize>() + 16;
-                                    if st.behavior_trace.calls.len() >= MAX_TRACE_CALLS || st.trace_bytes + call_size > MAX_TRACE_BYTES {
-                                        st.behavior_trace.truncated = true;
-                                    } else {
-                                        st.trace_bytes += call_size;
-                                        st.behavior_trace.calls.push(ApiCall {
-                                            api: api_name.clone(),
-                                            args: formatted_args.clone(),
-                                            ret: ret_val,
-                                        });
-                                    }
-
-                                    log::info!(
-                                        "API [trace]: {}({}) -> {:#x}",
-                                        api_name,
-                                        formatted_args.join(", "),
-                                        ret_val
-                                    );
-
-                                    // Fix stack and set instruction pointer to return address
-                                    if !is_64 {
-                                        let _ = uc.reg_write(RegisterX86::EAX as i32, ret_val & 0xFFFFFFFF);
-                                        if let Ok(esp) = uc.reg_read(RegisterX86::ESP as i32) {
-                                            let _ = uc.reg_write(RegisterX86::ESP as i32, esp + pop_size);
-                                        }
-                                        let _ = uc.reg_write(RegisterX86::EIP as i32, ret_addr);
-                                    } else {
-                                        let _ = uc.reg_write(RegisterX86::RAX as i32, ret_val);
-                                        if let Ok(rsp) = uc.reg_read(RegisterX86::RSP as i32) {
-                                            let _ = uc.reg_write(RegisterX86::RSP as i32, rsp + pop_size);
-                                        }
-                                        let _ = uc.reg_write(RegisterX86::RIP as i32, ret_addr);
-                                    }
-
-                                    false // Continue emulation from return address!
-                                }
-                            }
-                    } else {
-                        false
-                    }
-                };
-                stop
-            });
+            Rc::new(move |uc, addr| run_api_stub(uc, &hook_state, addr));
         self.api_stub = Some(Rc::clone(&api_stub));
         let api_stub_hook = Rc::clone(&api_stub);
         let code_hook = uc
@@ -3816,14 +3887,38 @@ impl UnpackerEngine {
                                 sess.sync_to_uc(uc);
                                 break;
                             }
-                            if pc_now >= api_lo && pc_now < api_lo + 0x100000 {
-                                sess.sync_to_uc(uc);
-                                fast_needs_sync = true;
-                                if api_stub(uc, pc_now) {
-                                    pending_rsemu_dirty = uc.take_dirty_pages();
-                                    continue;
+                            if pc_now == SEH_RETURN_ADDR || pc_now == SEH64_RETURN_ADDR {
+                                let next = if x64 {
+                                    finish_x64_seh(sess.emu_mut(), &self.hook_state)
+                                } else {
+                                    finish_x86_seh(sess.emu_mut(), &self.hook_state)
+                                };
+                                match next {
+                                    Some(next_ip) => {
+                                        let _ = GuestEmu::reg_write(
+                                            sess.emu_mut(),
+                                            if x64 { GuestReg::Rip } else { GuestReg::Eip },
+                                            next_ip,
+                                        );
+                                        sess.mark_uc_dirty();
+                                        fast_misses = 0;
+                                        continue;
+                                    }
+                                    None => {
+                                        sess.sync_to_uc(uc);
+                                        break;
+                                    }
                                 }
-                                break;
+                            }
+                            if pc_now >= api_lo && pc_now < api_lo + 0x100000 {
+                                // Execute API stub directly on JitEngine — no rsemu sync needed!
+                                if run_api_stub(sess.emu_mut(), &self.hook_state, pc_now) {
+                                    sess.sync_to_uc(uc);
+                                    break;
+                                }
+                                sess.mark_uc_dirty();
+                                fast_misses = 0;
+                                continue;
                             }
                             // Sync back to rsemu to execute unsupported/unmapped/fault step.
                             sess.sync_to_uc(uc);

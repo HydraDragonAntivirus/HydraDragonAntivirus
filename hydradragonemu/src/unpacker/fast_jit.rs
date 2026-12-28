@@ -215,4 +215,14 @@ impl FastJitSession {
     pub fn rip(&self) -> u64 {
         self.eng.state.rip
     }
+
+    #[inline]
+    pub fn emu_mut(&mut self) -> &mut JitEngine {
+        &mut self.eng
+    }
+
+    #[inline]
+    pub fn mark_uc_dirty(&mut self) {
+        self.uc_dirty = true;
+    }
 }
