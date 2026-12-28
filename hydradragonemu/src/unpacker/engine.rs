@@ -584,22 +584,24 @@ struct RuntimeFunction64 {
     entry: u64,
 }
 
+use super::guest_emu::{GuestEmu, GuestReg};
+
 pub(crate) const SEH64_RETURN_ADDR: u64 = HOOK_ADDR + 0x0f1000;
 
-fn write_u64(uc: &mut RsEmu<'static, ()>, addr: u64, value: u64) -> bool {
-    uc.mem_write(addr, &value.to_le_bytes()).is_ok()
+fn write_u64<E: GuestEmu>(uc: &mut E, addr: u64, value: u64) -> bool {
+    GuestEmu::mem_write(uc, addr, &value.to_le_bytes()).is_ok()
 }
 
-fn read_u32(uc: &RsEmu<'static, ()>, addr: u64) -> Option<u32> {
+fn read_u32<E: GuestEmu>(uc: &E, addr: u64) -> Option<u32> {
     Some(u32::from_le_bytes(
-        uc.mem_read_as_vec(addr, 4).ok()?.try_into().ok()?,
+        GuestEmu::mem_read_vec(uc, addr, 4).ok()?.try_into().ok()?,
     ))
 }
 
 /// Locate a language handler for the faulting instruction in the PE x64
 /// RUNTIME_FUNCTION/.pdata table. Handles UNW_FLAG_EHANDLER and UHANDLER.
-fn x64_runtime_function(
-    uc: &RsEmu<'static, ()>,
+fn x64_runtime_function<E: GuestEmu>(
+    uc: &E,
     base: u64,
     image_size: u64,
     rva: u32,
@@ -660,19 +662,19 @@ fn context_write(c: &mut [u8], reg: u8, value: u64) -> Option<()> {
     Some(())
 }
 
-fn stack_read_u64(uc: &RsEmu<'static, ()>, address: u64) -> Option<u64> {
+fn stack_read_u64<E: GuestEmu>(uc: &E, address: u64) -> Option<u64> {
     if address < STACK_ADDR || address.checked_add(8)? > STACK_ADDR + STACK_SIZE {
         return None;
     }
     Some(u64::from_le_bytes(
-        uc.mem_read_as_vec(address, 8).ok()?.try_into().ok()?,
+        GuestEmu::mem_read_vec(uc, address, 8).ok()?.try_into().ok()?,
     ))
 }
 
 /// Apply one Windows x64 UNWIND_INFO to a CONTEXT and return the caller's
 /// control PC and stack pointer. Also collects a language handler at this frame.
-fn x64_unwind_one(
-    uc: &RsEmu<'static, ()>,
+fn x64_unwind_one<E: GuestEmu>(
+    uc: &E,
     base: u64,
     image_size: u64,
     rf: RuntimeFunction64,
@@ -681,7 +683,7 @@ fn x64_unwind_one(
     chain_depth: u8,
 ) -> Option<(u64, u64, Option<Seh64Handler>)> {
     let info = base.checked_add((rf.unwind & !3) as u64)?;
-    let header = uc.mem_read_as_vec(info, 4).ok()?;
+    let header = GuestEmu::mem_read_vec(uc, info, 4).ok()?;
     let version = header[0] & 7;
     let flags = header[0] >> 3;
     let unwind_rva = (rf.unwind & !3) as u64;
@@ -713,7 +715,7 @@ fn x64_unwind_one(
     let code_addr = info.checked_add(4)?;
     let mut slots = Vec::with_capacity(count_codes);
     for i in 0..count_codes {
-        let bytes = uc.mem_read_as_vec(code_addr + (i * 2) as u64, 2).ok()?;
+        let bytes = GuestEmu::mem_read_vec(uc, code_addr + (i * 2) as u64, 2).ok()?;
         slots.push((
             bytes[0],
             bytes[1] & 0x0f,
@@ -805,7 +807,7 @@ fn x64_unwind_one(
                 if address < STACK_ADDR || address.checked_add(16)? > STACK_ADDR + STACK_SIZE {
                     return None;
                 }
-                let xmm = uc.mem_read_as_vec(address, 16).ok()?;
+                let xmm = GuestEmu::mem_read_vec(uc, address, 16).ok()?;
                 let xmm_offset = 0x1a0 + (opinfo as usize - 6) * 16;
                 context
                     .get_mut(xmm_offset..xmm_offset + 16)?
@@ -978,8 +980,8 @@ fn x64_iced_memory_address(ins: &iced_x86::Instruction, context: &[u8]) -> Optio
 /// If RIP is in an x64 epilog, execute its remaining stack/register effects on
 /// the saved CONTEXT. Returns the next caller PC and RSP; `None` means the code
 /// at RIP is not a recognized Windows epilog and normal UNWIND_INFO applies.
-fn x64_unwind_epilog(
-    uc: &RsEmu<'static, ()>,
+fn x64_unwind_epilog<E: GuestEmu>(
+    uc: &E,
     base: u64,
     rf: RuntimeFunction64,
     context: &mut [u8],
@@ -989,9 +991,9 @@ fn x64_unwind_epilog(
         return None;
     }
     let info = base.checked_add((rf.unwind & !3) as u64)?;
-    let frame_reg = uc.mem_read_as_vec(info + 3, 1).ok()?[0] & 0x0f;
+    let frame_reg = GuestEmu::mem_read_vec(uc, info + 3, 1).ok()?[0] & 0x0f;
     let max_len = (base + rf.end as u64 - control_pc).min(96) as usize;
-    let bytes = uc.mem_read_as_vec(control_pc, max_len).ok()?;
+    let bytes = GuestEmu::mem_read_vec(uc, control_pc, max_len).ok()?;
     let mut decoder = Decoder::with_ip(64, &bytes, control_pc, DecoderOptions::NONE);
     let mut rsp = context_read(context, 4)?;
     let mut adjusted_rsp = false;
@@ -1087,7 +1089,7 @@ fn x64_unwind_epilog(
                         if recognized && ins.op0_kind() == OpKind::Memory =>
                     {
                         let address = x64_iced_memory_address(&ins, context)?;
-                        u64::from_le_bytes(uc.mem_read_as_vec(address, 8).ok()?.try_into().ok()?)
+                        u64::from_le_bytes(GuestEmu::mem_read_vec(uc, address, 8).ok()?.try_into().ok()?)
                     }
                     _ => return None,
                 };
@@ -1107,8 +1109,8 @@ fn x64_unwind_epilog(
     None
 }
 
-fn x64_unwind_chain(
-    uc: &RsEmu<'static, ()>,
+fn x64_unwind_chain<E: GuestEmu>(
+    uc: &E,
     base: u64,
     image_size: u64,
     rva: u32,
@@ -1170,76 +1172,78 @@ fn x64_unwind_chain(
     handlers
 }
 
-fn x64_context(uc: &RsEmu<'static, ()>) -> Option<Vec<u8>> {
+fn x64_context<E: GuestEmu>(uc: &E) -> Option<Vec<u8>> {
     let mut c = vec![0u8; 0x4d0];
     let put = |buf: &mut [u8], off: usize, val: u64| {
         buf[off..off + 8].copy_from_slice(&val.to_le_bytes());
     };
     c[0x30..0x34].copy_from_slice(&0x0010_000bu32.to_le_bytes());
     for (off, reg) in [
-        (0x78, RegisterX86::RAX),
-        (0x80, RegisterX86::RCX),
-        (0x88, RegisterX86::RDX),
-        (0x90, RegisterX86::RBX),
-        (0x98, RegisterX86::RSP),
-        (0xa0, RegisterX86::RBP),
-        (0xa8, RegisterX86::RSI),
-        (0xb0, RegisterX86::RDI),
-        (0xb8, RegisterX86::R8),
-        (0xc0, RegisterX86::R9),
-        (0xc8, RegisterX86::R10),
-        (0xd0, RegisterX86::R11),
-        (0xd8, RegisterX86::R12),
-        (0xe0, RegisterX86::R13),
-        (0xe8, RegisterX86::R14),
-        (0xf0, RegisterX86::R15),
-        (0xf8, RegisterX86::RIP),
+        (0x78, GuestReg::Rax),
+        (0x80, GuestReg::Rcx),
+        (0x88, GuestReg::Rdx),
+        (0x90, GuestReg::Rbx),
+        (0x98, GuestReg::Rsp),
+        (0xa0, GuestReg::Rbp),
+        (0xa8, GuestReg::Rsi),
+        (0xb0, GuestReg::Rdi),
+        (0xb8, GuestReg::R8),
+        (0xc0, GuestReg::R9),
+        (0xc8, GuestReg::R10),
+        (0xd0, GuestReg::R11),
+        (0xd8, GuestReg::R12),
+        (0xe0, GuestReg::R13),
+        (0xe8, GuestReg::R14),
+        (0xf0, GuestReg::R15),
+        (0xf8, GuestReg::Rip),
     ] {
-        put(&mut c, off, uc.reg_read(reg as i32).ok()?);
+        put(&mut c, off, GuestEmu::reg_read(uc, reg).ok()?);
     }
-    let flags = uc.reg_read(RegisterX86::EFLAGS as i32).ok()? as u32;
+    let flags = GuestEmu::reg_read(uc, GuestReg::Eflags).ok()? as u32;
     c[0x44..0x48].copy_from_slice(&flags.to_le_bytes());
     Some(c)
 }
 
-fn restore_x64_context(uc: &mut RsEmu<'static, ()>, c: &[u8]) -> Option<u64> {
+fn restore_x64_context<E: GuestEmu>(uc: &mut E, c: &[u8]) -> Option<u64> {
     for (off, reg) in [
-        (0x78, RegisterX86::RAX),
-        (0x80, RegisterX86::RCX),
-        (0x88, RegisterX86::RDX),
-        (0x90, RegisterX86::RBX),
-        (0x98, RegisterX86::RSP),
-        (0xa0, RegisterX86::RBP),
-        (0xa8, RegisterX86::RSI),
-        (0xb0, RegisterX86::RDI),
-        (0xb8, RegisterX86::R8),
-        (0xc0, RegisterX86::R9),
-        (0xc8, RegisterX86::R10),
-        (0xd0, RegisterX86::R11),
-        (0xd8, RegisterX86::R12),
-        (0xe0, RegisterX86::R13),
-        (0xe8, RegisterX86::R14),
-        (0xf0, RegisterX86::R15),
-        (0xf8, RegisterX86::RIP),
+        (0x78, GuestReg::Rax),
+        (0x80, GuestReg::Rcx),
+        (0x88, GuestReg::Rdx),
+        (0x90, GuestReg::Rbx),
+        (0x98, GuestReg::Rsp),
+        (0xa0, GuestReg::Rbp),
+        (0xa8, GuestReg::Rsi),
+        (0xb0, GuestReg::Rdi),
+        (0xb8, GuestReg::R8),
+        (0xc0, GuestReg::R9),
+        (0xc8, GuestReg::R10),
+        (0xd0, GuestReg::R11),
+        (0xd8, GuestReg::R12),
+        (0xe0, GuestReg::R13),
+        (0xe8, GuestReg::R14),
+        (0xf0, GuestReg::R15),
+        (0xf8, GuestReg::Rip),
     ] {
-        uc.reg_write(
-            reg as i32,
+        GuestEmu::reg_write(
+            uc,
+            reg,
             u64::from_le_bytes(c[off..off + 8].try_into().ok()?),
         )
         .ok()?;
     }
     let ip = u64::from_le_bytes(c[0xf8..0x100].try_into().ok()?);
-    uc.reg_write(
-        RegisterX86::EFLAGS as i32,
+    GuestEmu::reg_write(
+        uc,
+        GuestReg::Eflags,
         u32::from_le_bytes(c[0x44..0x48].try_into().ok()?) as u64,
     )
     .ok()?;
     Some(ip)
 }
 
-fn setup_x64_handler(uc: &mut RsEmu<'static, ()>, active: &Seh64Dispatch) -> Option<u64> {
+fn setup_x64_handler<E: GuestEmu>(uc: &mut E, active: &Seh64Dispatch) -> Option<u64> {
     let handler = active.handlers.get(active.next_handler)?;
-    uc.mem_write(active.context_ptr, &handler.context).ok()?;
+    GuestEmu::mem_write(uc, active.context_ptr, &handler.context).ok()?;
     let mut disp = [0u8; 0x50];
     for (off, value) in [
         (0x00, handler.control_pc),
@@ -1252,30 +1256,24 @@ fn setup_x64_handler(uc: &mut RsEmu<'static, ()>, active: &Seh64Dispatch) -> Opt
     ] {
         disp[off..off + 8].copy_from_slice(&value.to_le_bytes());
     }
-    uc.mem_write(active.dispatcher_context, &disp).ok()?;
+    GuestEmu::mem_write(uc, active.dispatcher_context, &disp).ok()?;
     let call_rsp = (active.prior_rsp.checked_sub(0x80)? & !0xf) - 8;
     write_u64(uc, call_rsp, SEH64_RETURN_ADDR).then_some(())?;
     if handler.table {
-        uc.reg_write(RegisterX86::RCX as i32, active.exception_record)
-            .ok()?;
-        uc.reg_write(RegisterX86::RDX as i32, handler.establisher_frame)
-            .ok()?;
-        uc.reg_write(RegisterX86::R8 as i32, active.context_ptr)
-            .ok()?;
-        uc.reg_write(RegisterX86::R9 as i32, active.dispatcher_context)
-            .ok()?;
+        GuestEmu::reg_write(uc, GuestReg::Rcx, active.exception_record).ok()?;
+        GuestEmu::reg_write(uc, GuestReg::Rdx, handler.establisher_frame).ok()?;
+        GuestEmu::reg_write(uc, GuestReg::R8, active.context_ptr).ok()?;
+        GuestEmu::reg_write(uc, GuestReg::R9, active.dispatcher_context).ok()?;
     } else {
-        uc.reg_write(RegisterX86::RCX as i32, active.exception_pointers)
-            .ok()?;
+        GuestEmu::reg_write(uc, GuestReg::Rcx, active.exception_pointers).ok()?;
     }
-    uc.reg_write(RegisterX86::RSP as i32, call_rsp).ok()?;
-    uc.reg_write(RegisterX86::RIP as i32, handler.address)
-        .ok()?;
+    GuestEmu::reg_write(uc, GuestReg::Rsp, call_rsp).ok()?;
+    GuestEmu::reg_write(uc, GuestReg::Rip, handler.address).ok()?;
     Some(handler.address)
 }
 
-fn begin_x64_seh(
-    uc: &mut RsEmu<'static, ()>,
+fn begin_x64_seh<E: GuestEmu>(
+    uc: &mut E,
     shared: &Rc<RefCell<HookState>>,
     fault: SehFault,
 ) -> Option<u64> {
@@ -1311,7 +1309,7 @@ fn begin_x64_seh(
     if handlers.is_empty() {
         return None;
     }
-    let rsp = uc.reg_read(RegisterX86::RSP as i32).ok()?;
+    let rsp = GuestEmu::reg_read(uc, GuestReg::Rsp).ok()?;
     let reserve = 0x800u64;
     let record = (rsp.checked_sub(reserve)? & !0xf) + 0x100;
     let ctx_ptr = record + 0x100;
@@ -1326,10 +1324,10 @@ fn begin_x64_seh(
         er[0x20..0x28].copy_from_slice(&(fault.access as u64).to_le_bytes());
         er[0x28..0x30].copy_from_slice(&fault.address.to_le_bytes());
     }
-    uc.mem_write(record, &er).ok()?;
-    uc.mem_write(ctx_ptr, &ctx).ok()?;
-    uc.mem_write(ptrs, &record.to_le_bytes()).ok()?;
-    uc.mem_write(ptrs + 8, &ctx_ptr.to_le_bytes()).ok()?;
+    GuestEmu::mem_write(uc, record, &er).ok()?;
+    GuestEmu::mem_write(uc, ctx_ptr, &ctx).ok()?;
+    GuestEmu::mem_write(uc, ptrs, &record.to_le_bytes()).ok()?;
+    GuestEmu::mem_write(uc, ptrs + 8, &ctx_ptr.to_le_bytes()).ok()?;
     let active = Seh64Dispatch {
         context_ptr: ctx_ptr,
         exception_record: record,
@@ -1345,9 +1343,9 @@ fn begin_x64_seh(
     Some(handler)
 }
 
-fn finish_x64_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
+fn finish_x64_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let mut active = shared.borrow_mut().seh64_active.take()?;
-    let ret = uc.reg_read(RegisterX86::RAX as i32).ok()? as u32;
+    let ret = GuestEmu::reg_read(uc, GuestReg::Rax).ok()? as u32;
     let is_table = active
         .handlers
         .get(active.next_handler)
@@ -1355,7 +1353,7 @@ fn finish_x64_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) 
     let continue_exec = if is_table { ret == 0 } else { ret == u32::MAX };
     let continue_search = if is_table { ret == 1 } else { ret == 0 };
     if continue_exec {
-        let context = uc.mem_read_as_vec(active.context_ptr, 0x4d0).ok()?;
+        let context = GuestEmu::mem_read_vec(uc, active.context_ptr, 0x4d0).ok()?;
         return restore_x64_context(uc, &context);
     }
     if !continue_search {
@@ -1381,8 +1379,8 @@ fn x86_segment_descriptor(base: u32, limit: u32, access: u8, flags: u8) -> [u8; 
     ]
 }
 
-fn dispatch_next_x86_seh_frame(
-    uc: &mut RsEmu<'static, ()>,
+fn dispatch_next_x86_seh_frame<E: GuestEmu>(
+    uc: &mut E,
     image_base: u64,
     image_size: u64,
     start_frame: u32,
@@ -1396,7 +1394,7 @@ fn dispatch_next_x86_seh_frame(
         if frame < STACK_ADDR as u32 || frame as u64 + 8 > STACK_ADDR + STACK_SIZE {
             return None;
         }
-        let words = uc.mem_read_as_vec(frame as u64, 8).ok()?;
+        let words = GuestEmu::mem_read_vec(uc, frame as u64, 8).ok()?;
         let next = u32::from_le_bytes(words[0..4].try_into().ok()?);
         let handler = u32::from_le_bytes(words[4..8].try_into().ok()?);
         if handler == 0 {
@@ -1407,10 +1405,10 @@ fn dispatch_next_x86_seh_frame(
             let args = [SEH_RETURN_ADDR as u32, record, frame, ctx_ptr, disp_ptr];
             for value in args.iter().rev() {
                 sp = sp.checked_sub(4)?;
-                uc.mem_write(sp as u64, &value.to_le_bytes()).ok()?;
+                GuestEmu::mem_write(uc, sp as u64, &value.to_le_bytes()).ok()?;
             }
-            uc.reg_write(RegisterX86::ESP as i32, sp as u64).ok()?;
-            uc.reg_write(RegisterX86::EIP as i32, handler as u64).ok()?;
+            GuestEmu::reg_write(uc, GuestReg::Esp, sp as u64).ok()?;
+            GuestEmu::reg_write(uc, GuestReg::Eip, handler as u64).ok()?;
             return Some((handler, next, sp));
         }
         if next <= frame || next == u32::MAX {
@@ -1420,31 +1418,32 @@ fn dispatch_next_x86_seh_frame(
     }
 }
 
-fn restore_x86_seh_context(uc: &mut RsEmu<'static, ()>, ctx: &[u8]) -> Option<u64> {
+fn restore_x86_seh_context<E: GuestEmu>(uc: &mut E, ctx: &[u8]) -> Option<u64> {
     for (off, reg) in [
-        (0x9c, RegisterX86::EDI),
-        (0xa0, RegisterX86::ESI),
-        (0xa4, RegisterX86::EBX),
-        (0xa8, RegisterX86::EDX),
-        (0xac, RegisterX86::ECX),
-        (0xb0, RegisterX86::EAX),
-        (0xb4, RegisterX86::EBP),
-        (0xc0, RegisterX86::EFLAGS),
-        (0xc4, RegisterX86::ESP),
+        (0x9c, GuestReg::Edi),
+        (0xa0, GuestReg::Esi),
+        (0xa4, GuestReg::Ebx),
+        (0xa8, GuestReg::Edx),
+        (0xac, GuestReg::Ecx),
+        (0xb0, GuestReg::Eax),
+        (0xb4, GuestReg::Ebp),
+        (0xc0, GuestReg::Eflags),
+        (0xc4, GuestReg::Esp),
     ] {
-        uc.reg_write(
-            reg as i32,
+        GuestEmu::reg_write(
+            uc,
+            reg,
             u32::from_le_bytes(ctx[off..off + 4].try_into().ok()?) as u64,
         )
         .ok()?;
     }
     let ip = u32::from_le_bytes(ctx[0xb8..0xbc].try_into().ok()?);
-    uc.reg_write(RegisterX86::EIP as i32, ip as u64).ok()?;
+    GuestEmu::reg_write(uc, GuestReg::Eip, ip as u64).ok()?;
     Some(ip as u64)
 }
 
-fn begin_x86_seh(
-    uc: &mut RsEmu<'static, ()>,
+fn begin_x86_seh<E: GuestEmu>(
+    uc: &mut E,
     shared: &Rc<RefCell<HookState>>,
     fault: SehFault,
 ) -> Option<u64> {
@@ -1471,49 +1470,47 @@ fn begin_x86_seh(
         return None;
     }
     shared.borrow_mut().seh_count = seh_count + 1;
-    let head = u32::from_le_bytes(uc.mem_read_as_vec(TEB_ADDR, 4).ok()?.try_into().ok()?);
+    let head = u32::from_le_bytes(
+        GuestEmu::mem_read_vec(uc, TEB_ADDR, 4)
+            .ok()?
+            .try_into()
+            .ok()?,
+    );
     if veh_handlers.is_empty() && (head == u32::MAX || head == 0) {
         return None;
     }
-    let esp = uc.reg_read(RegisterX86::ESP as i32).ok()? as u32;
+    let esp = GuestEmu::reg_read(uc, GuestReg::Esp).ok()? as u32;
     let mut context = vec![0u8; 0x2cc];
     let put = |buf: &mut [u8], off: usize, value: u32| {
         buf[off..off + 4].copy_from_slice(&value.to_le_bytes());
     };
     put(&mut context, 0x00, 0x0001_0007); // CONTEXT_FULL | CONTEXT_i386
     for (off, reg) in [
-        (0x9c, RegisterX86::EDI),
-        (0xa0, RegisterX86::ESI),
-        (0xa4, RegisterX86::EBX),
-        (0xa8, RegisterX86::EDX),
-        (0xac, RegisterX86::ECX),
-        (0xb0, RegisterX86::EAX),
-        (0xb4, RegisterX86::EBP),
-        (0xb8, RegisterX86::EIP),
-        (0xc0, RegisterX86::EFLAGS),
-        (0xc4, RegisterX86::ESP),
+        (0x9c, GuestReg::Edi),
+        (0xa0, GuestReg::Esi),
+        (0xa4, GuestReg::Ebx),
+        (0xa8, GuestReg::Edx),
+        (0xac, GuestReg::Ecx),
+        (0xb0, GuestReg::Eax),
+        (0xb4, GuestReg::Ebp),
+        (0xb8, GuestReg::Eip),
+        (0xc0, GuestReg::Eflags),
+        (0xc4, GuestReg::Esp),
     ] {
-        put(&mut context, off, uc.reg_read(reg as i32).ok()? as u32);
+        put(&mut context, off, GuestEmu::reg_read(uc, reg).ok()? as u32);
     }
-    for (off, reg) in [
-        (0x8c, RegisterX86::GS),
-        (0x90, RegisterX86::FS),
-        (0x94, RegisterX86::ES),
-        (0x98, RegisterX86::DS),
-        (0xbc, RegisterX86::CS),
-        (0xc8, RegisterX86::SS),
-    ] {
-        put(
-            &mut context,
-            off,
-            uc.reg_read(reg as i32).unwrap_or(0) as u32,
-        );
-    }
+    // Segment selectors are constants in flat user mode (0x23/0x2b/0x3b).
+    put(&mut context, 0x8c, 0);
+    put(&mut context, 0x90, 0x3b);
+    put(&mut context, 0x94, 0x2b);
+    put(&mut context, 0x98, 0x2b);
+    put(&mut context, 0xbc, 0x23);
+    put(&mut context, 0xc8, 0x2b);
     let record = esp.checked_sub(0x500)?;
     let ctx_ptr = record.checked_add(0x80)?;
     let disp_ptr = ctx_ptr.checked_add(0x2cc)?;
     let ptrs = disp_ptr.checked_add(0x20)?;
-    uc.mem_write(ctx_ptr as u64, &context).ok()?;
+    GuestEmu::mem_write(uc, ctx_ptr as u64, &context).ok()?;
     let mut er = vec![0u8; 80];
     er[0..4].copy_from_slice(&fault.code.to_le_bytes());
     er[12..16].copy_from_slice(&(fault.instruction as u32).to_le_bytes());
@@ -1523,19 +1520,19 @@ fn begin_x86_seh(
         er[20..24].copy_from_slice(&fault.access.to_le_bytes());
         er[24..28].copy_from_slice(&(fault.address as u32).to_le_bytes());
     }
-    uc.mem_write(record as u64, &er).ok()?;
-    uc.mem_write(disp_ptr as u64, &[0u8; 32]).ok()?;
-    uc.mem_write(ptrs as u64, &record.to_le_bytes()).ok()?;
-    uc.mem_write(ptrs as u64 + 4, &ctx_ptr.to_le_bytes()).ok()?;
+    GuestEmu::mem_write(uc, record as u64, &er).ok()?;
+    GuestEmu::mem_write(uc, disp_ptr as u64, &[0u8; 32]).ok()?;
+    GuestEmu::mem_write(uc, ptrs as u64, &record.to_le_bytes()).ok()?;
+    GuestEmu::mem_write(uc, ptrs as u64 + 4, &ctx_ptr.to_le_bytes()).ok()?;
 
     if let Some(&handler) = veh_handlers.first() {
         let mut sp = record;
         for value in [ptrs, SEH_RETURN_ADDR as u32] {
             sp = sp.checked_sub(4)?;
-            uc.mem_write(sp as u64, &value.to_le_bytes()).ok()?;
+            GuestEmu::mem_write(uc, sp as u64, &value.to_le_bytes()).ok()?;
         }
-        uc.reg_write(RegisterX86::ESP as i32, sp as u64).ok()?;
-        uc.reg_write(RegisterX86::EIP as i32, handler as u64).ok()?;
+        GuestEmu::reg_write(uc, GuestReg::Esp, sp as u64).ok()?;
+        GuestEmu::reg_write(uc, GuestReg::Eip, handler as u64).ok()?;
         shared.borrow_mut().seh_active = Some(SehDispatch {
             context,
             exception_record: record,
@@ -1567,7 +1564,7 @@ fn begin_x86_seh(
     Some(handler as u64)
 }
 
-fn finish_x86_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
+fn finish_x86_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
     let (mut active, seh_count, image_base, image_size) = {
         let mut state = shared.borrow_mut();
         (
@@ -1577,10 +1574,8 @@ fn finish_x86_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) 
             state.image_size,
         )
     };
-    active.context = uc
-        .mem_read_as_vec(active.context_record as u64, 0x2cc)
-        .ok()?;
-    let eax = uc.reg_read(RegisterX86::EAX as i32).ok()? as u32;
+    active.context = GuestEmu::mem_read_vec(uc, active.context_record as u64, 0x2cc).ok()?;
+    let eax = GuestEmu::reg_read(uc, GuestReg::Eax).ok()? as u32;
 
     // Active x86 VEH pass before FS:[0] frame handlers
     if active.veh_index < active.veh_handlers.len() {
@@ -1598,11 +1593,10 @@ fn finish_x86_seh(uc: &mut RsEmu<'static, ()>, shared: &Rc<RefCell<HookState>>) 
             let mut sp = active.exception_record;
             for value in [active.exception_pointers, SEH_RETURN_ADDR as u32] {
                 sp = sp.checked_sub(4)?;
-                uc.mem_write(sp as u64, &value.to_le_bytes()).ok()?;
+                GuestEmu::mem_write(uc, sp as u64, &value.to_le_bytes()).ok()?;
             }
-            uc.reg_write(RegisterX86::ESP as i32, sp as u64).ok()?;
-            uc.reg_write(RegisterX86::EIP as i32, next_veh as u64)
-                .ok()?;
+            GuestEmu::reg_write(uc, GuestReg::Esp, sp as u64).ok()?;
+            GuestEmu::reg_write(uc, GuestReg::Eip, next_veh as u64).ok()?;
             let mut state = shared.borrow_mut();
             state.seh_count = seh_count + 1;
             state.seh_active = Some(active);
