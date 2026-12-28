@@ -171,6 +171,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         inner.sync_hooks(false);
         let before = inner.jit.state.insn_count;
         let before_rip = inner.jit.state.rip;
+        let trap_flag = inner.jit.state.rflags & 0x100 != 0;
         let exit = inner.jit.run(ticks.max(1));
         if std::env::var_os("EMU_DEBUG").is_some() {
             eprintln!("[emu-ticks] run from {:#x} rcx={:#x} rdx={:#x} -> exit={:?} rip={:#x}", before_rip, inner.jit.state.regs[1], inner.jit.state.regs[2], exit, inner.jit.state.rip);
@@ -240,7 +241,11 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 if !inner.fault_exit {
                     return (used, None);
                 }
-                let vector = insn_vector(inner, pc).unwrap_or(6);
+                let vector = if trap_flag {
+                    1
+                } else {
+                    insn_vector(inner, pc).unwrap_or(6)
+                };
                 (
                     used,
                     Some(CoreExit {

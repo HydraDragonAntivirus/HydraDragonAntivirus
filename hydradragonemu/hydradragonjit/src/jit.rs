@@ -195,6 +195,9 @@ pub struct JitEngine {
     /// Code/block hook PC already reported for the block about to run: consumed
     /// once so the hooked instruction can actually execute.
     hook_skip_pc: u64,
+    /// Largest number of guest instructions one block may hold. 1 while the
+    /// guest trap flag is set, so every instruction traps (single-step).
+    insn_cap: usize,
     /// Tracks how many blocks were compiled and executed.
     pub compiled_blocks: u64,
     pub executed_entries: u64,
@@ -218,6 +221,7 @@ impl JitEngine {
             block_hook: false,
             mem_write_hook: false,
             hook_skip_pc: u64::MAX,
+            insn_cap: MAX_BLOCK_INSNS,
             compiled_blocks: 0,
             executed_entries: 0,
         })
@@ -300,6 +304,14 @@ impl JitEngine {
     /// Run until `budget` guest instructions execute, W^X triggers, a fault /
     /// unmapped access occurs, or an unsupported instruction is reached.
     pub fn run(&mut self, budget: u64) -> ExitReason {
+        // The guest trap flag: every instruction traps (#DB), so a block may
+        // only hold one instruction and the run answers with a fault.
+        let single_step = self.state.rflags & 0x100 != 0;
+        let want_cap = if single_step { 1 } else { MAX_BLOCK_INSNS };
+        if self.insn_cap != want_cap {
+            self.insn_cap = want_cap;
+            self.flush();
+        }
         let start_insns = self.state.insn_count;
         self.state.insn_limit = start_insns.saturating_add(budget);
         self.state.exit = ExitReason::None as u32;
@@ -377,6 +389,12 @@ impl JitEngine {
                 );
             }
 
+            if single_step {
+                // One instruction retired: deliver the single-step trap.
+                self.state.fault_addr = self.state.rip;
+                self.state.exit = ExitReason::Fault as u32;
+                return ExitReason::Fault;
+            }
             match self.state.exit_reason() {
                 ExitReason::None => {
                     // Normal block exit: lazily chain predecessors if `rip` is cached.
@@ -435,7 +453,7 @@ impl JitEngine {
     }
 
     fn compile_block(&mut self, start_pc: u64) -> Option<CompiledBlock> {
-        let max_bytes = (PAGE_SIZE - (start_pc & PAGE_MASK) as usize).min(MAX_BLOCK_INSNS * 15);
+        let max_bytes = (PAGE_SIZE - (start_pc & PAGE_MASK) as usize).min(self.insn_cap * 15);
         let mut fetch_buf = [0u8; MAX_BLOCK_INSNS * 15];
         if self.mem.perms_of(start_pc) & PROT_EXEC == 0 {
             self.state.fault_addr = start_pc;
@@ -491,7 +509,7 @@ impl JitEngine {
         let max_bytes = PAGE_SIZE - (start_pc & PAGE_MASK) as usize;
 
         let mut last_ip = start_pc;
-        while count < MAX_BLOCK_INSNS && decoder.can_decode() {
+        while count < self.insn_cap && decoder.can_decode() {
             let cur_ip = decoder.ip();
             if (cur_ip - start_pc) as usize >= max_bytes {
                 break;
@@ -1549,8 +1567,10 @@ impl JitEngine {
                     self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
                 }
                 self.code.store_r64(CodeBuf::R12, sp_off, CodeBuf::RDX);
-                // Keep bit 1 set, mask out VM/RF/TF (0x100) for safety on host CPU.
-                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_0ed5);
+                // Keep bit 1 set and the arithmetic + system flags (including
+                // TF, which the runner turns into single-step traps); mask out
+                // the high flags that would disturb the host CPU.
+                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_1fd5);
                 self.code.alu_r64_imm32(1, CodeBuf::RAX, 0x2);
                 self.code.store_r64(CodeBuf::R12, OFF_RFLAGS, CodeBuf::RAX);
                 self.code.load_flags(CodeBuf::RAX);
