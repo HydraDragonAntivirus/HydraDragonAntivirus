@@ -19,6 +19,7 @@
 //!   (offsets around the final RSP), so a pin can only affect data the stub
 //!   demonstrably wrote.
 
+use crate::unpacker::guest_emu::GuestEmu;
 use crate::unpacker::vm_devirt::PeImageView;
 use rsemu_uc::uc_const::{Arch, Mode, Prot};
 use rsemu_uc::{RegisterX86, RsEmu};
@@ -87,10 +88,9 @@ impl Rng {
     }
 }
 
-fn read_u64(uc: &RsEmu<'static, ()>, addr: u64) -> Option<u64> {
-    let mut b = [0u8; 8];
-    uc.mem_read_as_vec(addr, 8).ok()?.iter().enumerate().for_each(|(i, v)| b[i] = *v);
-    Some(u64::from_le_bytes(b))
+fn read_u64<E: GuestEmu>(uc: &E, addr: u64) -> Option<u64> {
+    let bytes = uc.mem_read_vec(addr, 8).ok()?;
+    Some(u64::from_le_bytes(bytes.try_into().ok()?))
 }
 
 impl ConcolicProbe {
