@@ -152,6 +152,8 @@ pub struct JitEngine {
     trampoline: TrampolineFn,
     epilogue_ptr: *const u8,
     blocks: HashMap<u64, CompiledBlock>,
+    /// 4 KiB-aligned guest pages that have at least one compiled block.
+    code_pages: std::collections::BTreeSet<u64>,
     /// Tracks how many blocks were compiled and executed.
     pub compiled_blocks: u64,
     pub executed_entries: u64,
@@ -169,13 +171,20 @@ impl JitEngine {
             trampoline,
             epilogue_ptr,
             blocks: HashMap::new(),
+            code_pages: std::collections::BTreeSet::new(),
             compiled_blocks: 0,
             executed_entries: 0,
         })
     }
 
+    #[inline]
+    pub fn has_code_on_page(&self, page: u64) -> bool {
+        self.code_pages.contains(&(page & !PAGE_MASK))
+    }
+
     pub fn flush(&mut self) {
         self.blocks.clear();
+        self.code_pages.clear();
         let (tramp_ptr, epilogue_ptr) = {
             self.code.clear();
             emit_trampoline(&mut self.code)
@@ -397,6 +406,7 @@ impl JitEngine {
             });
         }
 
+        self.code_pages.insert(start_pc & !PAGE_MASK);
         Some(CompiledBlock { entry, exits })
     }
 

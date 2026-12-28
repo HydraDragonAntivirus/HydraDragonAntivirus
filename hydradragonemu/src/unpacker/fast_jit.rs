@@ -112,10 +112,14 @@ impl FastJitSession {
         };
         if !dirty_pages.is_empty() {
             let mut page_buf = [0u8; 0x1000];
+            let mut hit_code = false;
             for &pfn in dirty_pages {
                 let page = pfn << 12;
                 if page >= self.api_lo && page < self.api_hi {
                     continue;
+                }
+                if self.eng.has_code_on_page(page) {
+                    hit_code = true;
                 }
                 if uc.mem_read(page, &mut page_buf).is_ok() {
                     if !self.eng.mem.write_bytes(page, &page_buf)
@@ -126,7 +130,9 @@ impl FastJitSession {
                     self.eng.mem.mark_written(page);
                 }
             }
-            self.eng.flush();
+            if hit_code {
+                self.eng.flush();
+            }
         }
         if self.is_64 {
             for (i, &r) in X64_REGS.iter().enumerate() {
@@ -156,7 +162,7 @@ impl FastJitSession {
             RegisterX86::EIP as i32
         };
         let mut page_buf = [0u8; 0x1000];
-        for &page in self.eng.mem.written_pages() {
+        for page in self.eng.mem.take_pending_sync() {
             if self.eng.mem.read_bytes(page, &mut page_buf) {
                 let _ = uc.mem_write(page, &page_buf);
             }

@@ -44,8 +44,10 @@ pub struct MemSpace {
     pub write_tlb: Box<[TlbEntry; TLB_ENTRIES]>,
     /// 4096-bit bloom filter over written pages `(page >> 12) & 4095`.
     wx_filter: [u64; 64],
-    /// Exact set of written 4 KiB-aligned guest pages.
+    /// Exact set of written 4 KiB-aligned guest pages (sticky for W^X).
     written_pages: BTreeSet<u64>,
+    /// Subset of written pages not yet synced back to an external emulator.
+    pending_sync: BTreeSet<u64>,
     pub wx_enabled: bool,
 }
 
@@ -63,6 +65,7 @@ impl MemSpace {
             write_tlb: Box::new([TlbEntry::EMPTY; TLB_ENTRIES]),
             wx_filter: [0; 64],
             written_pages: BTreeSet::new(),
+            pending_sync: BTreeSet::new(),
             wx_enabled: true,
         }
     }
@@ -181,6 +184,7 @@ impl MemSpace {
         let bit = ((page >> 12) as usize) & 4095;
         self.wx_filter[bit >> 6] |= 1u64 << (bit & 63);
         self.written_pages.insert(page);
+        self.pending_sync.insert(page);
     }
 
     #[inline]
@@ -205,5 +209,17 @@ impl MemSpace {
     #[inline]
     pub fn written_pages(&self) -> &BTreeSet<u64> {
         &self.written_pages
+    }
+
+    /// Return and clear pages written since the last sync. Also resets
+    /// `write_tlb` so subsequent writes re-record into `pending_sync`.
+    pub fn take_pending_sync(&mut self) -> Vec<u64> {
+        if self.pending_sync.is_empty() {
+            return Vec::new();
+        }
+        let out: Vec<u64> = self.pending_sync.iter().copied().collect();
+        self.pending_sync.clear();
+        self.write_tlb.fill(TlbEntry::EMPTY);
+        out
     }
 }
