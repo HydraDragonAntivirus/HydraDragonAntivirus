@@ -25,6 +25,7 @@ use serde::Serialize;
 use rsemu_uc::RegisterX86;
 use rsemu_uc::uc_const::HookType as UcHookType;
 
+use crate::unpacker::guest_emu::{GuestEmu, GuestReg};
 use crate::unpacker::UnpackerEngine;
 use crate::unpacker::apicalls;
 use crate::unpacker::engine::{
@@ -485,27 +486,27 @@ pub fn canon_reg(reg: Register) -> Option<(&'static str, bool)> {
     }
 }
 
-fn read_canon_reg_val<'a>(uc: &rsemu_uc::RsEmu<'a, ()>, reg: Register) -> Option<u64> {
-    let uc_reg = match canon_reg(reg)?.0 {
-        "RAX" => RegisterX86::RAX,
-        "RBX" => RegisterX86::RBX,
-        "RCX" => RegisterX86::RCX,
-        "RDX" => RegisterX86::RDX,
-        "RSI" => RegisterX86::RSI,
-        "RDI" => RegisterX86::RDI,
-        "RBP" => RegisterX86::RBP,
-        "RSP" => RegisterX86::RSP,
-        "R8" => RegisterX86::R8,
-        "R9" => RegisterX86::R9,
-        "R10" => RegisterX86::R10,
-        "R11" => RegisterX86::R11,
-        "R12" => RegisterX86::R12,
-        "R13" => RegisterX86::R13,
-        "R14" => RegisterX86::R14,
-        "R15" => RegisterX86::R15,
+fn read_canon_reg_val<E: GuestEmu>(uc: &E, reg: Register) -> Option<u64> {
+    let g_reg = match canon_reg(reg)?.0 {
+        "RAX" => GuestReg::Rax,
+        "RBX" => GuestReg::Rbx,
+        "RCX" => GuestReg::Rcx,
+        "RDX" => GuestReg::Rdx,
+        "RSI" => GuestReg::Rsi,
+        "RDI" => GuestReg::Rdi,
+        "RBP" => GuestReg::Rbp,
+        "RSP" => GuestReg::Rsp,
+        "R8" => GuestReg::R8,
+        "R9" => GuestReg::R9,
+        "R10" => GuestReg::R10,
+        "R11" => GuestReg::R11,
+        "R12" => GuestReg::R12,
+        "R13" => GuestReg::R13,
+        "R14" => GuestReg::R14,
+        "R15" => GuestReg::R15,
         _ => return None,
     };
-    let full = uc.reg_read(uc_reg as i32).ok()?;
+    let full = GuestEmu::reg_read(uc, g_reg).ok()?;
     let val = match reg {
         Register::AH | Register::BH | Register::CH | Register::DH => (full >> 8) & 0xFF,
         r if r.size() == 1 => full & 0xFF,

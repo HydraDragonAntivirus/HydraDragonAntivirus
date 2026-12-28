@@ -31,6 +31,7 @@ use rsemu_uc::uc_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
 use rsemu_uc::{RegisterX86, RsEmu};
 
 use crate::unpacker::engine::{OptionalHeader, Section, parse_pe_bytes};
+use crate::unpacker::guest_emu::GuestEmu;
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
 use crate::unpacker::imagedump;
 
@@ -1525,17 +1526,17 @@ fn map_api_set_to_dll(name_lower: &str) -> &str {
     }
 }
 
-fn read_uc_cstr(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> String {
+fn read_uc_cstr<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> String {
     if addr < 0x1000 {
         return String::new();
     }
     let mut buf = vec![0u8; max_len];
-    if uc.mem_read(addr, &mut buf).is_err() {
+    if GuestEmu::mem_read(uc, addr, &mut buf).is_err() {
         // Fallback byte-by-byte if near page boundary
         buf.clear();
         let mut b = [0u8; 1];
         for i in 0..max_len {
-            if uc.mem_read(addr + i as u64, &mut b).is_err() || b[0] == 0 {
+            if GuestEmu::mem_read(uc, addr + i as u64, &mut b).is_err() || b[0] == 0 {
                 break;
             }
             buf.push(b[0]);
@@ -1546,12 +1547,12 @@ fn read_uc_cstr(uc: &RsEmu<'_, ()>, addr: u64, max_len: usize) -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-fn read_uc_wstr(uc: &RsEmu<'_, ()>, addr: u64, max_chars: usize) -> String {
+fn read_uc_wstr<E: GuestEmu>(uc: &E, addr: u64, max_chars: usize) -> String {
     if addr < 0x1000 {
         return String::new();
     }
     let mut buf = vec![0u8; max_chars * 2];
-    if uc.mem_read(addr, &mut buf).is_err() {
+    if GuestEmu::mem_read(uc, addr, &mut buf).is_err() {
         return String::new();
     }
     let mut u16s = Vec::with_capacity(max_chars);
@@ -1565,12 +1566,12 @@ fn read_uc_wstr(uc: &RsEmu<'_, ()>, addr: u64, max_chars: usize) -> String {
     String::from_utf16_lossy(&u16s)
 }
 
-fn read_uc_unicode_string(uc: &RsEmu<'_, ()>, us_ptr: u64) -> String {
+fn read_uc_unicode_string<E: GuestEmu>(uc: &E, us_ptr: u64) -> String {
     if us_ptr < 0x1000 {
         return String::new();
     }
     let mut hdr = [0u8; 16];
-    if uc.mem_read(us_ptr, &mut hdr).is_err() {
+    if GuestEmu::mem_read(uc, us_ptr, &mut hdr).is_err() {
         return String::new();
     }
     let byte_len = u16::from_le_bytes([hdr[0], hdr[1]]) as usize;
@@ -1580,7 +1581,7 @@ fn read_uc_unicode_string(uc: &RsEmu<'_, ()>, us_ptr: u64) -> String {
     }
     let cap = byte_len.min(512);
     let mut raw = vec![0u8; cap];
-    if uc.mem_read(buf_p, &mut raw).is_err() {
+    if GuestEmu::mem_read(uc, buf_p, &mut raw).is_err() {
         return String::new();
     }
     let u16s: Vec<u16> = raw
