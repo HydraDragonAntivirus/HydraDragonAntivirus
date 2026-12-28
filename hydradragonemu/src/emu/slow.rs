@@ -221,18 +221,6 @@ fn note_write(inner: &mut Inner<'_, impl Sized>, addr: u64, size: usize) {
     }
 }
 
-fn write_mem(inner: &mut Inner<'_, impl Sized>, addr: u64, size: usize, value: u64) -> Option<()> {
-    if inner.jit.mem.perms_of(addr) & PROT_WRITE == 0 {
-        return None;
-    }
-    let bytes = value.to_le_bytes();
-    if size > 8 || !inner.jit.mem.write_bytes(addr, &bytes[..size]) {
-        return None;
-    }
-    note_write(inner, addr, size);
-    Some(())
-}
-
 pub(crate) fn read_op(inner: &Inner<'_, impl Sized>, insn: &Instruction, op: u32) -> Option<u64> {
     match insn.op_kind(op) {
         OpKind::Register => {
@@ -247,18 +235,6 @@ pub(crate) fn read_op(inner: &Inner<'_, impl Sized>, insn: &Instruction, op: u32
             read_mem(inner, ea(inner, insn)?, size)
         }
         _ => Some(insn.immediate(op)),
-    }
-}
-
-fn write_op(inner: &mut Inner<'_, impl Sized>, insn: &Instruction, op: u32, value: u64) -> Option<()> {
-    let size = operand_size(insn, op)?;
-    match insn.op_kind(op) {
-        OpKind::Register => {
-            write_reg(inner, insn.op_register(op), value);
-            Some(())
-        }
-        OpKind::Memory => write_mem(inner, ea(inner, insn)?, size, value),
-        _ => None,
     }
 }
 
@@ -277,27 +253,6 @@ fn operand_size(insn: &Instruction, op: u32) -> Option<usize> {
     }
 }
 
-fn mask_for(size: usize) -> u64 {
-    match size {
-        1 => 0xff,
-        2 => 0xffff,
-        4 => 0xffff_ffff,
-        _ => u64::MAX,
-    }
-}
-
-fn bits_for(size: usize) -> u32 {
-    (size * 8) as u32
-}
-
-fn parity(v: u64) -> bool {
-    (v as u8).count_ones() % 2 == 0
-}
-
-fn sign_bit(v: u64, size: usize) -> bool {
-    (v >> (size * 8 - 1)) & 1 != 0
-}
-
 #[derive(Default, Clone, Copy)]
 struct F {
     cf: bool,
@@ -306,160 +261,6 @@ struct F {
     zf: bool,
     sf: bool,
     of: bool,
-}
-
-fn store_flags(inner: &mut Inner<'_, impl Sized>, f: &F, keep_cf: bool) {
-    const MASK: u64 = 0x1 | 0x4 | 0x10 | 0x40 | 0x80 | 0x800;
-    let mut r = inner.jit.state.rflags;
-    if keep_cf {
-        r &= !(MASK & !0x1);
-    } else {
-        r &= !MASK;
-        if f.cf {
-            r |= 0x1;
-        }
-    }
-    if f.pf {
-        r |= 0x4;
-    }
-    if f.af {
-        r |= 0x10;
-    }
-    if f.zf {
-        r |= 0x40;
-    }
-    if f.sf {
-        r |= 0x80;
-    }
-    if f.of {
-        r |= 0x800;
-    }
-    inner.jit.state.rflags = r;
-}
-
-fn flags_cf(inner: &Inner<'_, impl Sized>) -> bool {
-    inner.jit.state.rflags & 1 != 0
-}
-
-fn logic_flags(res: u64, size: usize) -> F {
-    F {
-        cf: false,
-        pf: parity(res),
-        af: false,
-        zf: (res & mask_for(size)) == 0,
-        sf: sign_bit(res, size),
-        of: false,
-    }
-}
-
-fn add_flags(a: u64, b: u64, carry: u64, res: u64, size: usize) -> F {
-    let bits = bits_for(size);
-    let mask = mask_for(size);
-    let a = a & mask;
-    let b = b & mask;
-    let sum = a as u128 + b as u128 + carry as u128;
-    F {
-        cf: (sum >> bits) & 1 != 0,
-        pf: parity(res),
-        af: ((a ^ b ^ res) & 0x10) != 0,
-        zf: res & mask == 0,
-        sf: sign_bit(res, size),
-        of: (((a ^ res) & (b ^ res)) >> (bits - 1)) & 1 != 0,
-    }
-}
-
-fn sub_flags(a: u64, b: u64, borrow: u64, res: u64, size: usize) -> F {
-    let bits = bits_for(size);
-    let mask = mask_for(size);
-    let a = a & mask;
-    let b = b & mask;
-    F {
-        cf: (a as u128) < (b as u128 + borrow as u128),
-        pf: parity(res),
-        af: ((a ^ b ^ res) & 0x10) != 0,
-        zf: res & mask == 0,
-        sf: sign_bit(res, size),
-        of: (((a ^ b) & (a ^ res)) >> (bits - 1)) & 1 != 0,
-    }
-}
-
-fn cc_true(cc: u8, f: &F) -> bool {
-    match cc & 0xf {
-        0x0 => f.of,
-        0x1 => !f.of,
-        0x2 => f.cf,
-        0x3 => !f.cf,
-        0x4 => f.zf,
-        0x5 => !f.zf,
-        0x6 => f.cf || f.zf,
-        0x7 => !f.cf && !f.zf,
-        0x8 => f.sf,
-        0x9 => !f.sf,
-        0xa => f.pf,
-        0xb => !f.pf,
-        0xc => f.sf != f.of,
-        0xd => f.sf == f.of,
-        0xe => f.zf || (f.sf != f.of),
-        _ => !f.zf && (f.sf == f.of),
-    }
-}
-
-fn current_flags(inner: &Inner<'_, impl Sized>) -> F {
-    let r = inner.jit.state.rflags;
-    F {
-        cf: r & 0x1 != 0,
-        pf: r & 0x4 != 0,
-        af: r & 0x10 != 0,
-        zf: r & 0x40 != 0,
-        sf: r & 0x80 != 0,
-        of: r & 0x800 != 0,
-    }
-}
-
-fn setcc_code(m: Mnemonic) -> Option<u8> {
-    use Mnemonic::*;
-    Some(match m {
-        Seto => 0,
-        Setno => 1,
-        Setb => 2,
-        Setae => 3,
-        Sete => 4,
-        Setne => 5,
-        Setbe => 6,
-        Seta => 7,
-        Sets => 8,
-        Setns => 9,
-        Setp => 10,
-        Setnp => 11,
-        Setl => 12,
-        Setge => 13,
-        Setle => 14,
-        Setg => 15,
-        _ => return Option::None,
-    })
-}
-
-fn cmovcc_code(m: Mnemonic) -> Option<u8> {
-    use Mnemonic::*;
-    Some(match m {
-        Cmovo => 0,
-        Cmovno => 1,
-        Cmovb => 2,
-        Cmovae => 3,
-        Cmove => 4,
-        Cmovne => 5,
-        Cmovbe => 6,
-        Cmova => 7,
-        Cmovs => 8,
-        Cmovns => 9,
-        Cmovp => 10,
-        Cmovnp => 11,
-        Cmovl => 12,
-        Cmovge => 13,
-        Cmovle => 14,
-        Cmovg => 15,
-        _ => return Option::None,
-    })
 }
 
 /// Execute one guest instruction the JIT does not emit. Returns `None` when
@@ -485,9 +286,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
         fmt.format(&insn, &mut out);
         eprintln!("[slow] {out}");
     }
-    let wrote = |i: &Instruction| -> bool {
-        (0..i.op_count()).any(|op| i.op_kind(op) == OpKind::Memory)
-    };
 
     match m {
         // ---- CPUID: report a plain SSE2-era Intel part -------------------
@@ -512,213 +310,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
 
         // ---- fences and hints -------------------------------------------
         Mnemonic::Lfence | Mnemonic::Mfence | Mnemonic::Sfence | Mnemonic::Pause => {
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
-        // ---- general ALU (1/2-byte and immediate forms) -------------------
-        Mnemonic::Add
-        | Mnemonic::Or
-        | Mnemonic::And
-        | Mnemonic::Sub
-        | Mnemonic::Xor
-        | Mnemonic::Cmp
-        | Mnemonic::Adc
-        | Mnemonic::Sbb => {
-            let size = operand_size(&insn, 0)?;
-            let mask = mask_for(size);
-            let a = read_op(inner, &insn, 0)? & mask;
-            let b = read_op(inner, &insn, 1)? & mask;
-            let carry = match m {
-                Mnemonic::Adc | Mnemonic::Sbb => u64::from(flags_cf(inner)),
-                _ => 0,
-            };
-            let (res, f) = match m {
-                Mnemonic::Add | Mnemonic::Adc => {
-                    let res = a.wrapping_add(b).wrapping_add(carry) & mask;
-                    (res, add_flags(a, b, carry, res, size))
-                }
-                Mnemonic::Sub | Mnemonic::Sbb | Mnemonic::Cmp => {
-                    let res = a.wrapping_sub(b).wrapping_sub(carry) & mask;
-                    (res, sub_flags(a, b, carry, res, size))
-                }
-                Mnemonic::And => {
-                    let res = (a & b) & mask;
-                    (res, logic_flags(res, size))
-                }
-                Mnemonic::Or => {
-                    let res = (a | b) & mask;
-                    (res, logic_flags(res, size))
-                }
-                _ => {
-                    let res = (a ^ b) & mask;
-                    (res, logic_flags(res, size))
-                }
-            };
-            store_flags(inner, &f, false);
-            if m != Mnemonic::Cmp {
-                write_op(inner, &insn, 0, res)?;
-            }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: m != Mnemonic::Cmp && wrote(&insn),
-            })
-        }
-
-        // ---- indirect CALL / JMP -----------------------------------------
-        Mnemonic::Call | Mnemonic::Jmp
-            if insn.op_kind(0) == OpKind::Register || insn.op_kind(0) == OpKind::Memory =>
-        {
-            let target = read_op(inner, &insn, 0)?;
-            if m == Mnemonic::Call {
-                let step = if inner.is_64 { 8 } else { 4 };
-                let sp = read_reg(inner, Register::RSP)?;
-                let new_sp = sp.wrapping_sub(step) & if inner.is_64 { u64::MAX } else { 0xffff_ffff };
-                write_mem(inner, new_sp, step as usize, next)?;
-                write_reg(inner, Register::RSP, new_sp);
-            }
-            inner.jit.state.rip = if inner.is_64 {
-                target
-            } else {
-                target & 0xffff_ffff
-            };
-            return Some(SlowStep {
-                next_pc: inner.jit.state.rip,
-                wrote: m == Mnemonic::Call,
-            });
-        }
-
-        // ---- rotates (memory forms and RCL/RCR) -------------------------
-        Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr => {
-            let size = operand_size(&insn, 0)?;
-            let v = read_op(inner, &insn, 0)? & mask_for(size);
-            let count = if insn.op1_kind() == OpKind::Register {
-                read_reg(inner, Register::CL)?
-            } else {
-                insn.immediate(1)
-            };
-            let bits = bits_for(size);
-            let masked = (count & if bits == 64 { 63 } else { 31 }) as u32;
-            if masked != 0 {
-                let c = masked % bits;
-                let mask = mask_for(size);
-                let msb = 1u64 << (bits - 1);
-                let old_cf = u64::from(flags_cf(inner));
-                let (res, cf, of) = match m {
-                    Mnemonic::Rol => {
-                        let res = if c == 0 {
-                            v
-                        } else {
-                            ((v << c) | (v >> (bits - c))) & mask
-                        };
-                        let cf = res & 1 != 0;
-                        let of = ((res & msb) != 0) != cf;
-                        (res, cf, of)
-                    }
-                    Mnemonic::Ror => {
-                        let res = if c == 0 {
-                            v
-                        } else {
-                            ((v >> c) | (v << (bits - c))) & mask
-                        };
-                        let cf = res & msb != 0;
-                        let of = ((res >> (bits - 2)) & 1 != 0) != cf;
-                        (res, cf, of)
-                    }
-                    Mnemonic::Rcl => {
-                        let res = if c == 0 {
-                            v
-                        } else if c == 1 {
-                            ((v << 1) | old_cf) & mask
-                        } else {
-                            let wide = (u128::from(old_cf) << bits) | u128::from(v);
-                            let rot = c as u32;
-                            let total = bits + 1;
-                            let wide = ((wide << rot) | (wide >> (total - rot)))
-                                & ((1u128 << total) - 1);
-                            ((wide >> 1) as u64) & mask
-                        };
-                        let cf = if c == 0 {
-                            old_cf != 0
-                        } else if c == 1 {
-                            (v & msb) != 0
-                        } else {
-                            let wide = (u128::from(old_cf) << bits) | u128::from(v);
-                            let rot = c as u32;
-                            let total = bits + 1;
-                            let shifted = ((wide << rot) | (wide >> (total - rot)))
-                                & ((1u128 << total) - 1);
-                            shifted & 1 != 0
-                        };
-                        (res, cf, false)
-                    }
-                    _ => {
-                        // RCR
-                        let res = if c == 0 {
-                            v
-                        } else if c == 1 {
-                            ((v >> 1) | (old_cf << (bits - 1))) & mask
-                        } else {
-                            let wide = (u128::from(old_cf) << bits) | u128::from(v);
-                            let rot = c as u32;
-                            let total = bits + 1;
-                            let shifted = ((wide >> rot) | (wide << (total - rot)))
-                                & ((1u128 << total) - 1);
-                            ((shifted >> 1) as u64) & mask
-                        };
-                        let cf = (v & 1) != 0;
-                        (res, cf, false)
-                    }
-                };
-                // Rotates touch CF (and OF for a count of one) only.
-                let mut f = current_flags(inner);
-                f.cf = cf;
-                f.of = if masked == 1 { of } else { f.of };
-                store_flags(inner, &f, false);
-                write_op(inner, &insn, 0, res)?;
-            }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
-        // ---- MOVSX / MOVSXD / MOVZX -------------------------------------
-        Mnemonic::Movsx | Mnemonic::Movsxd | Mnemonic::Movzx => {
-            let dst_size = operand_size(&insn, 0)?;
-            let src_size = if insn.op1_kind() == OpKind::Memory {
-                insn.memory_size().size()
-            } else {
-                operand_size(&insn, 1)?
-            };
-            let raw = read_op(inner, &insn, 1)?;
-            let res = match m {
-                Mnemonic::Movzx => raw & mask_for(src_size),
-                _ => match src_size {
-                    1 => (raw as u8) as i8 as i64 as u64,
-                    2 => (raw as u16) as i16 as i64 as u64,
-                    4 => (raw as u32) as i32 as i64 as u64,
-                    _ => raw,
-                },
-            };
-            write_op(inner, &insn, 0, res & mask_for(dst_size))?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
-        // ---- CMOVcc -----------------------------------------------------
-        m if cmovcc_code(m).is_some() => {
-            let cc = cmovcc_code(m)?;
-            let f = current_flags(inner);
-            if cc_true(cc, &f) {
-                let size = operand_size(&insn, 0)?;
-                let v = read_op(inner, &insn, 1)?;
-                write_op(inner, &insn, 0, v & mask_for(size))?;
-            }
             Some(SlowStep {
                 next_pc: next,
                 wrote: false,
@@ -861,24 +452,13 @@ fn is_special_reg(reg: Register) -> bool {
     )
 }
 
-fn read_acc(inner: &Inner<'_, impl Sized>, size: usize) -> u64 {
-    let reg = match size {
-        1 => Register::AL,
-        2 => Register::AX,
-        4 => Register::EAX,
-        _ => Register::RAX,
-    };
-    read_reg(inner, reg).unwrap_or(0)
-}
-
-fn write_acc(inner: &mut Inner<'_, impl Sized>, size: usize, value: u64) {
-    let reg = match size {
-        1 => Register::AL,
-        2 => Register::AX,
-        4 => Register::EAX,
-        _ => Register::RAX,
-    };
-    write_reg(inner, reg, value);
+fn mask_for(size: usize) -> u64 {
+    match size {
+        1 => 0xff,
+        2 => 0xffff,
+        4 => 0xffff_ffff,
+        _ => u64::MAX,
+    }
 }
 
 /// The value a memory-writing instruction is about to store, for the memory

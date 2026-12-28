@@ -124,6 +124,46 @@ mod tests {
         assert_eq!(eng.state.regs[6], buf.wrapping_sub(4));
     }
 
+
+    #[test]
+    fn rotates_and_adc_on_memory_and_call_reg_work() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        let data = 0x40_1000u64;
+        eng.mem.map(base, 0x4000).unwrap();
+        eng.mem.write_bytes(data, &0x01u64.to_le_bytes());
+        // mov rax, 0x10; mov [data+8], rax; stc; adc qword ptr [data+8], 0;
+        // rol qword ptr [data], 8; call rbx; hlt; (target) mov rax, 0x99; ret
+        let code: [u8; 52] = [
+            0x48, 0xc7, 0xc0, 0x10, 0x00, 0x00, 0x00, // mov rax, 0x10
+            0x48, 0x89, 0x04, 0x25, 0x08, 0x10, 0x40, 0x00, // mov [0x401008], rax
+            0xf9, // stc
+            0x48, 0x83, 0x14, 0x25, 0x08, 0x10, 0x40, 0x00, 0x00, // adc qword [0x401008], 0
+            0x48, 0xc1, 0x04, 0x25, 0x00, 0x10, 0x40, 0x00, 0x08, // rol qword [0x401000], 8
+            0x48, 0xc7, 0xc3, 0x2c, 0x00, 0x40, 0x00, // mov rbx, 0x40002c
+            0xff, 0xd3, // call rbx
+            0xf4, // hlt
+            0x48, 0xc7, 0xc0, 0x99, 0x00, 0x00, 0x00, // mov rax, 0x99
+            0xc3, // ret
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.mem.map(0x80_0000, 0x4000).unwrap();
+        eng.state.regs[4] = 0x80_1000; // RSP
+        let exit = eng.run(200);
+        assert_eq!(exit, ExitReason::Halted);
+        // adc wrote 0x10 + 0 + CF(1) = 0x11
+        let mut m = [0u8; 8];
+        eng.mem.read_bytes(data + 8, &mut m);
+        assert_eq!(u64::from_le_bytes(m), 0x11);
+        // rol 0x01 by 8 -> 0x100
+        eng.mem.read_bytes(data, &mut m);
+        assert_eq!(u64::from_le_bytes(m), 0x100);
+        // the call returned and the target set RAX
+        assert_eq!(eng.state.regs[0], 0x99);
+        assert_eq!(eng.state.regs[4], 0x80_1000);
+    }
+
     #[test]
     fn tight_alu_loop_speed_and_correctness() {
         let mut eng = JitEngine::new(false).unwrap();
