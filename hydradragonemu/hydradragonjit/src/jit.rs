@@ -332,8 +332,9 @@ impl JitEngine {
         let ok_pos = self.code.len();
         self.code.patch_rel32(ok_budget, ok_pos);
 
-        // Load guest RFLAGS into host RFLAGS.
+        // Load guest RFLAGS into host RFLAGS (never leak guest TF into host!).
         self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_RFLAGS);
+        self.code.alu_r64_imm32(4, CodeBuf::RAX, !0x100i32);
         self.code.load_flags(CodeBuf::RAX);
 
         let mut count = 0usize;
@@ -1339,8 +1340,8 @@ impl JitEngine {
                     self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
                 }
                 self.code.store_r64(CodeBuf::R12, sp_off, CodeBuf::RDX);
-                // Keep bit 1 set, mask out VM/RF/TF for safety in user mode.
-                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_0fd5);
+                // Keep bit 1 set, mask out VM/RF/TF (0x100) for safety on host CPU.
+                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_0ed5);
                 self.code.alu_r64_imm32(1, CodeBuf::RAX, 0x2);
                 self.code.store_r64(CodeBuf::R12, OFF_RFLAGS, CodeBuf::RAX);
                 self.code.load_flags(CodeBuf::RAX);
