@@ -178,6 +178,8 @@ pub struct JitEngine {
     blocks: HashMap<u64, CompiledBlock>,
     /// 4 KiB-aligned guest pages that have at least one compiled block.
     code_pages: std::collections::BTreeSet<u64>,
+    /// Optional execution breakpoints (zero overhead when empty).
+    breakpoints: std::collections::BTreeSet<u64>,
     /// Tracks how many blocks were compiled and executed.
     pub compiled_blocks: u64,
     pub executed_entries: u64,
@@ -196,9 +198,31 @@ impl JitEngine {
             epilogue_ptr,
             blocks: HashMap::new(),
             code_pages: std::collections::BTreeSet::new(),
+            breakpoints: std::collections::BTreeSet::new(),
             compiled_blocks: 0,
             executed_entries: 0,
         })
+    }
+
+    pub fn add_breakpoint(&mut self, addr: u64) {
+        if self.breakpoints.insert(addr) && !self.blocks.is_empty() {
+            self.flush();
+        }
+    }
+
+    pub fn remove_breakpoint(&mut self, addr: u64) {
+        if self.breakpoints.remove(&addr) && !self.blocks.is_empty() {
+            self.flush();
+        }
+    }
+
+    pub fn clear_breakpoints(&mut self) {
+        if !self.breakpoints.is_empty() {
+            self.breakpoints.clear();
+            if !self.blocks.is_empty() {
+                self.flush();
+            }
+        }
     }
 
     #[inline]
@@ -230,6 +254,13 @@ impl JitEngine {
                 return ExitReason::Budget;
             }
             let pc = self.state.rip;
+
+            // Block-entry breakpoint check (zero overhead when empty).
+            if !self.breakpoints.is_empty() && self.breakpoints.contains(&pc) {
+                self.state.fault_addr = pc;
+                self.state.exit = ExitReason::Breakpoint as u32;
+                return ExitReason::Breakpoint;
+            }
 
             // Block-entry W^X check (flat user mode).
             if self.state.wx_stop != 0 && self.mem.is_written(pc) {
@@ -270,6 +301,11 @@ impl JitEngine {
                 ExitReason::None => {
                     // Normal block exit: lazily chain predecessors if `rip` is cached.
                     let next_pc = self.state.rip;
+                    if !self.breakpoints.is_empty() && self.breakpoints.contains(&next_pc) {
+                        self.state.fault_addr = next_pc;
+                        self.state.exit = ExitReason::Breakpoint as u32;
+                        return ExitReason::Breakpoint;
+                    }
                     if self.state.wx_stop != 0 && self.mem.is_written(next_pc) {
                         if self.state.wx_hit == 0 {
                             self.state.wx_hit = next_pc;
@@ -371,6 +407,10 @@ impl JitEngine {
         while count < MAX_BLOCK_INSNS && decoder.can_decode() {
             let cur_ip = decoder.ip();
             if (cur_ip - start_pc) as usize >= max_bytes {
+                break;
+            }
+            // Stop block right before an armed breakpoint (after at least 1 insn).
+            if count > 0 && !self.breakpoints.is_empty() && self.breakpoints.contains(&cur_ip) {
                 break;
             }
             decoder.decode_out(&mut insn);

@@ -103,6 +103,13 @@ impl FastJitSession {
         self.eng.state.wx_stop = u32::from(enabled);
     }
 
+    pub fn set_breakpoints(&mut self, bps: &[u64]) {
+        self.eng.clear_breakpoints();
+        for &bp in bps {
+            self.eng.add_breakpoint(bp);
+        }
+    }
+
     /// Pull registers and any pages written by `rsemu` into `self.eng`.
     pub fn sync_from_uc<D>(&mut self, uc: &mut RsEmu<'_, D>, dirty_pages: &[u64]) {
         let pc_reg = if self.is_64 {

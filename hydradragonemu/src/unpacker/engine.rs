@@ -3755,9 +3755,9 @@ impl UnpackerEngine {
         if self.use_jit
             && let Some(api_stub) = self.api_stub.clone()
         {
-            let (x64, api_lo, armed_bps, has_user_bps) = {
+            let (x64, api_lo, armed_bps, user_bps) = {
                 let hs = self.hook_state.borrow();
-                let has_user_bps = !hs.breakpoints.is_empty();
+                let user_bps: Vec<u64> = hs.breakpoints.clone();
                 let mut bps = vec![SEH_RETURN_ADDR, SEH64_RETURN_ADDR, ENTRY_RETURN_ADDR];
                 for &b in &hs.breakpoints {
                     bps.push(b);
@@ -3769,7 +3769,7 @@ impl UnpackerEngine {
                 }
                 bps.sort_unstable();
                 bps.dedup();
-                (hs.is_64, hs.hook_addr, bps, has_user_bps)
+                (hs.is_64, hs.hook_addr, bps, user_bps)
             };
             let pc_reg = if x64 {
                 RegisterX86::RIP as i32
@@ -3791,7 +3791,7 @@ impl UnpackerEngine {
             let _ = uc.reg_write(pc_reg, run_from);
             let mut fast_insns: u64 = 0;
             let mut fast_session: Option<super::fast_jit::FastJitSession> = None;
-            let mut use_fast_jit = super::fast_jit::enabled() && !has_user_bps;
+            let mut use_fast_jit = super::fast_jit::enabled();
             let mut fast_wx_stop = true;
             let mut fast_needs_sync = true;
             let mut pending_rsemu_dirty: Vec<u64> = Vec::new();
@@ -3823,6 +3823,11 @@ impl UnpackerEngine {
                             api_lo,
                             fast_wx_stop,
                         );
+                        if let Some(sess) = fast_session.as_mut()
+                            && !user_bps.is_empty()
+                        {
+                            sess.set_breakpoints(&user_bps);
+                        }
                         fast_needs_sync = true;
                     }
                     if let Some(sess) = fast_session.as_mut() {
@@ -3873,6 +3878,10 @@ impl UnpackerEngine {
                                 fast_wx_stop = false;
                                 sess.set_wx_stop(false);
                                 uc.set_wx_stop(false);
+                            }
+                            if br.exit == hydradragonjit::ExitReason::Breakpoint {
+                                sess.sync_to_uc(uc);
+                                break;
                             }
                             if matches!(
                                 br.exit,

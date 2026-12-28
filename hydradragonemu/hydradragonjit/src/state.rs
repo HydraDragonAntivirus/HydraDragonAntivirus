@@ -22,6 +22,7 @@ pub enum ExitReason {
     Fault = 7,
     ApiStub = 8,
     Halted = 9,
+    Breakpoint = 10,
 }
 
 #[repr(C)]
@@ -87,6 +88,7 @@ impl CpuState {
             7 => ExitReason::Fault,
             8 => ExitReason::ApiStub,
             9 => ExitReason::Halted,
+            10 => ExitReason::Breakpoint,
             _ => ExitReason::None,
         }
     }

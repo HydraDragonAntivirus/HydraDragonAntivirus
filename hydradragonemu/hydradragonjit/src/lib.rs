@@ -152,4 +152,32 @@ mod tests {
         assert_eq!(eng.state.xmm[1][0], 0x1234_5678);
         assert_eq!(eng.state.xmm[0], [0, 0]);
     }
+
+    #[test]
+    fn breakpoint_stops_before_armed_instruction() {
+        let mut eng = JitEngine::new(false).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // mov eax, 1 (5) | mov ebx, 2 (5) | hlt (1)
+        let code: [u8; 11] = [
+            0xb8, 0x01, 0x00, 0x00, 0x00,
+            0xbb, 0x02, 0x00, 0x00, 0x00,
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.add_breakpoint(base + 5);
+
+        let exit = eng.run(100);
+        assert_eq!(exit, ExitReason::Breakpoint);
+        assert_eq!(eng.state.rip, base + 5);
+        assert_eq!(eng.state.regs[0], 1);
+        assert_eq!(eng.state.regs[state::REG_RBX], 0);
+
+        // Removing the breakpoint and resuming finishes cleanly.
+        eng.remove_breakpoint(base + 5);
+        let exit2 = eng.run(100);
+        assert_eq!(exit2, ExitReason::Halted);
+        assert_eq!(eng.state.regs[state::REG_RBX], 2);
+    }
 }
