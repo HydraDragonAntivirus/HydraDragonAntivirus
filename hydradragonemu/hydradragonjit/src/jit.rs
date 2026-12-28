@@ -1293,6 +1293,103 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // POPFD / POPFQ
+            Mnemonic::Popfd | Mnemonic::Popfq => {
+                let step = if is_64 { 8 } else { 4 };
+                let sp_off = OFF_REGS + (REG_RSP as i32) * 8;
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, sp_off);
+                self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RCX);
+                self.code.alu_r64_imm32(0, CodeBuf::RDX, step);
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                }
+                let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                if is_64 {
+                    self.code.load_r64(CodeBuf::RAX, ptr_reg, 0);
+                } else {
+                    self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
+                }
+                self.code.store_r64(CodeBuf::R12, sp_off, CodeBuf::RDX);
+                // Keep bit 1 set, mask out VM/RF/TF for safety in user mode.
+                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_0fd5);
+                self.code.alu_r64_imm32(1, CodeBuf::RAX, 0x2);
+                self.code.store_r64(CodeBuf::R12, OFF_RFLAGS, CodeBuf::RAX);
+                self.code.load_flags(CodeBuf::RAX);
+                EmitResult::Continue
+            }
+
+            // IMUL r, r (2-operand signed multiply)
+            Mnemonic::Imul
+                if insn.op_count() == 2
+                    && insn.op0_kind() == OpKind::Register
+                    && insn.op1_kind() == OpKind::Register =>
+            {
+                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if width != 4 && width != 8 {
+                    return EmitResult::Unsupported;
+                }
+                if !self.emit_load_reg(CodeBuf::RAX, insn.op0_register())
+                    || !self.emit_load_reg(CodeBuf::RCX, insn.op1_register())
+                {
+                    return EmitResult::Unsupported;
+                }
+                if width == 8 {
+                    self.code.u8(0x48);
+                }
+                self.code.u8(0x0f);
+                self.code.u8(0xaf);
+                self.code.u8(0xc1); // imul eax, ecx
+                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
+                EmitResult::Continue
+            }
+
+            // BT r, r
+            Mnemonic::Bt
+                if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Register =>
+            {
+                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if width != 4 && width != 8 {
+                    return EmitResult::Unsupported;
+                }
+                if !self.emit_load_reg(CodeBuf::RAX, insn.op0_register())
+                    || !self.emit_load_reg(CodeBuf::RCX, insn.op1_register())
+                {
+                    return EmitResult::Unsupported;
+                }
+                if width == 8 {
+                    self.code.u8(0x48);
+                }
+                self.code.u8(0x0f);
+                self.code.u8(0xa3);
+                self.code.u8(0xc8); // bt eax, ecx
+                EmitResult::Continue
+            }
+
+            // LODSD (single, non-REP)
+            Mnemonic::Lodsd if !insn.has_rep_prefix() && !insn.has_repne_prefix() => {
+                self.emit_save_flags();
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 6 * 8); // RSI
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RCX, CodeBuf::RCX);
+                }
+                self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RCX);
+                self.code.alu_r64_imm32(0, CodeBuf::RDX, 4); // assume DF=0
+                if !is_64 {
+                    self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
+                }
+                let ptr_reg = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                self.code.load_r32(CodeBuf::RAX, ptr_reg, 0);
+                self.code.store_r64(CodeBuf::R12, OFF_REGS, CodeBuf::RAX);
+                self.code.store_r64(CodeBuf::R12, OFF_REGS + 6 * 8, CodeBuf::RDX);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
             // STOSD (single, non-REP)
             Mnemonic::Stosd if !insn.has_rep_prefix() && !insn.has_repne_prefix() => {
                 self.emit_save_flags();
