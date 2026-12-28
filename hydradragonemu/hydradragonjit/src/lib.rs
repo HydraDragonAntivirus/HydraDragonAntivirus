@@ -92,4 +92,64 @@ mod tests {
         assert_eq!(eng.state.regs[0], 0x1234);
         assert_eq!(eng.state.regs[state::REG_RSP], stack + 0x3000);
     }
+
+    #[test]
+    fn inc_dec_preserves_carry_flag() {
+        let mut eng = JitEngine::new(false).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // stc; mov eax, 0; inc eax; adc eax, 10; dec eax; adc eax, 100; hlt
+        let code: [u8; 16] = [
+            0xf9, // stc (CF=1)
+            0xb8, 0x00, 0x00, 0x00, 0x00, // mov eax, 0
+            0x40, // inc eax (eax=1, CF stays 1)
+            0x83, 0xd0, 0x0a, // adc eax, 10 -> unsupported imm? use reg below
+            0xf4, 0x90, 0x90, 0x90, 0x90, 0x90,
+        ];
+        let _ = code;
+        // stc; xor ecx, ecx; inc eax (0->1, CF stays 1); adc eax, ecx (1+0+1=2); dec eax (2->1, CF=0); hlt
+        let code2: [u8; 13] = [
+            0x31, 0xc0, // xor eax, eax
+            0x31, 0xc9, // xor ecx, ecx
+            0xf9, // stc (CF=1)
+            0x40, // inc eax -> 1, CF stays 1
+            0x11, 0xc8, // adc eax, ecx -> 2, CF=0
+            0xf9, // stc (CF=1)
+            0x48, // dec eax -> 1, CF stays 1
+            0x11, 0xc8, // adc eax, ecx -> 2, CF=0
+            0xf4, // hlt
+        ];
+        eng.mem.write_bytes(base, &code2);
+        eng.state.rip = base;
+
+        let exit = eng.run(100);
+        assert_eq!(exit, ExitReason::Halted);
+        assert_eq!(eng.state.regs[0], 2);
+    }
+
+    #[test]
+    fn xmm_movd_and_xorps_work() {
+        let mut eng = JitEngine::new(false).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // mov eax, 0x12345678; movd xmm0, eax; movd xmm1, eax; xorps xmm0, xmm1; movd ebx, xmm0; hlt
+        let code: [u8; 22] = [
+            0xb8, 0x78, 0x56, 0x34, 0x12, // mov eax, 0x12345678
+            0x66, 0x0f, 0x6e, 0xc0, // movd xmm0, eax
+            0x66, 0x0f, 0x6e, 0xc8, // movd xmm1, eax
+            0x0f, 0x57, 0xc1, // xorps xmm0, xmm1
+            0x66, 0x0f, 0x7e, 0xc3, // movd ebx, xmm0
+            0xf4, // hlt
+            0x90,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.regs[state::REG_RBX] = 0xdead_beef;
+
+        let exit = eng.run(100);
+        assert_eq!(exit, ExitReason::Halted);
+        assert_eq!(eng.state.regs[state::REG_RBX], 0);
+        assert_eq!(eng.state.xmm[1][0], 0x1234_5678);
+        assert_eq!(eng.state.xmm[0], [0, 0]);
+    }
 }

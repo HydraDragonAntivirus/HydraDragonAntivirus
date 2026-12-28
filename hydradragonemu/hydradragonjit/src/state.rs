@@ -51,6 +51,8 @@ pub struct CpuState {
     pub wx_stop: u32,
     /// Reserved padding for 8-byte alignment.
     pub _pad: u32,
+    /// XMM0..XMM15 (16 × 128-bit registers, little-endian `[lo, hi]`).
+    pub xmm: [[u64; 2]; 16],
 }
 
 impl CpuState {
@@ -69,6 +71,7 @@ impl CpuState {
             is_64: u32::from(is_64),
             wx_stop: 0,
             _pad: 0,
+            xmm: [[0; 2]; 16],
         }
     }
 
@@ -100,3 +103,4 @@ pub const OFF_INSN_LIMIT: i32 = OFF_INSN_COUNT + 8;
 pub const OFF_FAULT_ADDR: i32 = OFF_INSN_LIMIT + 8;
 pub const OFF_WX_HIT: i32 = OFF_FAULT_ADDR + 8;
 pub const OFF_EXIT: i32 = OFF_WX_HIT + 8;
+pub const OFF_XMM: i32 = OFF_EXIT + 16;

@@ -90,6 +90,21 @@ impl MemSpace {
         Ok(())
     }
 
+    pub fn unmap(&mut self, base: u64, size: usize) -> bool {
+        let end = base.saturating_add(size as u64);
+        let before = self.regions.len();
+        self.regions.retain(|r| {
+            let r_end = r.base.saturating_add(r.data.len() as u64);
+            !(r.base < end && r_end > base)
+        });
+        if self.regions.len() != before {
+            self.read_tlb.fill(TlbEntry::EMPTY);
+            self.write_tlb.fill(TlbEntry::EMPTY);
+            return true;
+        }
+        false
+    }
+
     pub fn write_bytes(&mut self, addr: u64, src: &[u8]) -> bool {
         let mut remaining = src;
         let mut cur = addr;
