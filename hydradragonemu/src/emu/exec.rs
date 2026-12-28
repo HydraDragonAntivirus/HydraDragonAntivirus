@@ -373,6 +373,16 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     inner.jit.set_hook_skip(pc);
                 }
                 ExitReason::Unsupported | ExitReason::Fault => {
+                    // x87 is answered by the facade: the JIT has no floating
+                    // point stack of its own.
+                    if exit == ExitReason::Unsupported {
+                        let inner = unsafe { &mut *rc.get() };
+                        let pc = inner.jit.state.rip;
+                        if let Some(next) = super::x87::try_exec(inner, pc) {
+                            inner.jit.state.rip = next;
+                            continue;
+                        }
+                    }
                     let inner = unsafe { &*rc.get() };
                     let pc = inner.jit.state.rip;
                     let vector = insn_vector(inner, pc);

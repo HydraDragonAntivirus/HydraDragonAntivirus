@@ -19,6 +19,7 @@
 
 pub mod exec;
 pub mod store_value;
+pub mod x87;
 pub mod sys;
 pub use sys::*;
 
@@ -927,6 +928,39 @@ mod tests {
         uc.emu_start(base, 0, 0, 0).unwrap();
         let got = uc.mem_read_as_vec(out, 16).unwrap();
         assert_eq!(got, src);
+    }
+
+    #[test]
+    fn x87_load_arith_store_and_compare_work() {
+        let base = 0x10_0000u64;
+        let data = 0x10_1000u64;
+        let out = 0x10_1008u64;
+        // fld qword [rax]; fadd qword [rax]; fstp qword [rbx];
+        // fld qword [rax]; fcom qword [rax]; fnstsw ax; hlt
+        let code: &[u8] = &[
+            0xdd, 0x00, // fld qword [rax]
+            0xdc, 0x00, // fadd qword [rax]
+            0xdd, 0x1b, // fstp qword [rbx]
+            0xdd, 0x00, // fld qword [rax]
+            0xdc, 0x10, // fcom qword [rax]
+            0xdf, 0xe0, // fnstsw ax
+            0xf4, // hlt
+        ];
+        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        uc.mem_write(data, &2.5f64.to_le_bytes()).unwrap();
+        uc.reg_write(RegisterX86::RAX as i32, data).unwrap();
+        uc.reg_write(RegisterX86::RBX as i32, out).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(out, 8).unwrap();
+        let v = f64::from_le_bytes(got.try_into().unwrap());
+        assert_eq!(v, 5.0);
+        // equal operands: C3 set (bit 14), C0/C2 clear
+        let ax = uc.reg_read(RegisterX86::RAX as i32).unwrap() & 0xffff;
+        assert_eq!(ax & ((1 << 14) | (1 << 10) | (1 << 8)), 1 << 14);
     }
 
     #[test]

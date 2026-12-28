@@ -70,6 +70,17 @@ pub struct CpuState {
     pub memhook_skip_addr: u64,
     /// XMM0..XMM15 (16 × 128-bit registers, little-endian `[lo, hi]`).
     pub xmm: [[u64; 2]; 16],
+    /// x87 register stack, kept as `f64` bit patterns (rare instructions are
+    /// executed by the emulator facade, which owns this area).
+    pub x87: [u64; 8],
+    /// Index of ST(0) inside `x87`.
+    pub x87_top: u32,
+    /// x87 control word.
+    pub x87_cw: u32,
+    /// x87 status word.
+    pub x87_sw: u32,
+    /// MXCSR (SSE control/status).
+    pub mxcsr: u32,
 }
 
 impl CpuState {
@@ -92,6 +103,11 @@ impl CpuState {
             _pad2: 0,
             memhook_skip_addr: u64::MAX,
             xmm: [[0; 2]; 16],
+            x87: [0; 8],
+            x87_top: 0,
+            x87_cw: 0x037f,
+            x87_sw: 0,
+            mxcsr: 0x1f80,
         }
     }
 
