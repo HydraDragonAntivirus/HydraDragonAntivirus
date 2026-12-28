@@ -202,6 +202,9 @@ pub(crate) fn ea(inner: &Inner<'_, impl Sized>, insn: &Instruction) -> Option<u6
 }
 
 pub(crate) fn read_mem(inner: &Inner<'_, impl Sized>, addr: u64, size: usize) -> Option<u64> {
+    if size == 0 || size > 8 {
+        return None;
+    }
     if inner.jit.mem.perms_of(addr) & PROT_READ == 0 {
         return None;
     }
@@ -475,6 +478,13 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
     }
     let m = insn.mnemonic();
     let next = insn.next_ip();
+    if std::env::var_os("EMU_DEBUG_SLOW").is_some() {
+        use iced_x86::Formatter;
+        let mut fmt = iced_x86::IntelFormatter::new();
+        let mut out = String::new();
+        fmt.format(&insn, &mut out);
+        eprintln!("[slow] {out}");
+    }
     let wrote = |i: &Instruction| -> bool {
         (0..i.op_count()).any(|op| i.op_kind(op) == OpKind::Memory)
     };
@@ -505,19 +515,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             Some(SlowStep {
                 next_pc: next,
                 wrote: false,
-            })
-        }
-
-        // ---- XCHG r/m, r -------------------------------------------------
-        Mnemonic::Xchg => {
-            let a = read_op(inner, &insn, 0)?;
-            let b = read_op(inner, &insn, 1)?;
-            let size = operand_size(&insn, 0)?;
-            write_op(inner, &insn, 0, b & mask_for(size))?;
-            write_op(inner, &insn, 1, a & mask_for(size))?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
             })
         }
 
@@ -570,23 +567,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             })
         }
 
-        // ---- BSWAP r -----------------------------------------------------
-        Mnemonic::Bswap => {
-            let size = operand_size(&insn, 0)?;
-            let v = read_op(inner, &insn, 0)?;
-            let res = match size {
-                8 => v.swap_bytes(),
-                4 => u64::from((v as u32).swap_bytes()),
-                2 => u64::from((v as u16).swap_bytes()),
-                _ => return None,
-            };
-            write_op(inner, &insn, 0, res)?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
         // ---- CWD (16-bit CDQ) --------------------------------------------
         Mnemonic::Cwd => {
             let ax = read_reg(inner, Register::AX)? & 0xffff;
@@ -621,20 +601,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             });
         }
 
-        // ---- TEST r/m, imm ----------------------------------------------
-        Mnemonic::Test => {
-            let size = operand_size(&insn, 0)?;
-            let a = read_op(inner, &insn, 0)?;
-            let b = read_op(inner, &insn, 1)?;
-            let res = (a & b) & mask_for(size);
-            let f = logic_flags(res, size);
-            store_flags(inner, &f, false);
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
         // ---- XADD r/m, r -------------------------------------------------
         Mnemonic::Xadd => {
             let size = operand_size(&insn, 0)?;
@@ -667,45 +633,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             } else {
                 write_acc(inner, size, dst);
             }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
-        // ---- INC / DEC (memory forms and LOCK variants) ------------------
-        Mnemonic::Inc | Mnemonic::Dec => {
-            let size = operand_size(&insn, 0)?;
-            let v = read_op(inner, &insn, 0)?;
-            let (res, f) = if m == Mnemonic::Inc {
-                let res = v.wrapping_add(1) & mask_for(size);
-                (res, add_flags(v, 1, 0, res, size))
-            } else {
-                let res = v.wrapping_sub(1) & mask_for(size);
-                (res, sub_flags(v, 1, 0, res, size))
-            };
-            store_flags(inner, &f, true);
-            write_op(inner, &insn, 0, res)?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
-        // ---- NEG / NOT memory -------------------------------------------
-        Mnemonic::Neg | Mnemonic::Not => {
-            let size = operand_size(&insn, 0)?;
-            let v = read_op(inner, &insn, 0)?;
-            let res = if m == Mnemonic::Neg {
-                (0u64.wrapping_sub(v)) & mask_for(size)
-            } else {
-                (!v) & mask_for(size)
-            };
-            if m == Mnemonic::Neg {
-                let f = sub_flags(0, v, 0, res, size);
-                store_flags(inner, &f, false);
-            }
-            write_op(inner, &insn, 0, res)?;
             Some(SlowStep {
                 next_pc: next,
                 wrote: wrote(&insn),
@@ -994,17 +921,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
             })
         }
 
-        // ---- SETcc ------------------------------------------------------
-        m if setcc_code(m).is_some() => {
-            let cc = setcc_code(m)?;
-            let f = current_flags(inner);
-            write_op(inner, &insn, 0, u64::from(cc_true(cc, &f)))?;
-            Some(SlowStep {
-                next_pc: next,
-                wrote: wrote(&insn),
-            })
-        }
-
         // ---- CMOVcc -----------------------------------------------------
         m if cmovcc_code(m).is_some() => {
             let cc = cmovcc_code(m)?;
@@ -1014,32 +930,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
                 let v = read_op(inner, &insn, 1)?;
                 write_op(inner, &insn, 0, v & mask_for(size))?;
             }
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-
-        // ---- CBW / CWDE / CDQE ------------------------------------------
-        Mnemonic::Cbw => {
-            let v = read_reg(inner, Register::AL)? as u8 as i8 as i16 as u16;
-            write_reg(inner, Register::AX, u64::from(v));
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-        Mnemonic::Cwde => {
-            let v = read_reg(inner, Register::AX)? as u16 as i16 as i32 as u32;
-            write_reg(inner, Register::EAX, u64::from(v));
-            Some(SlowStep {
-                next_pc: next,
-                wrote: false,
-            })
-        }
-        Mnemonic::Cdqe => {
-            let v = read_reg(inner, Register::EAX)? as u32 as i32 as i64 as u64;
-            write_reg(inner, Register::RAX, v);
             Some(SlowStep {
                 next_pc: next,
                 wrote: false,
@@ -1252,6 +1142,12 @@ pub(crate) fn write_value(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<(i64
         return None;
     }
     let size = insn.memory_size().size().max(1);
+    if size > 8 {
+        // A 16-byte SIMD store: report the low quadword of the source.
+        let reg = insn.op_register(if insn.op_count() >= 2 { 1 } else { 0 });
+        let value = xmm(reg).map(|x| inner.jit.state.xmm[x][0]).unwrap_or(0);
+        return Some((value as i64, 8));
+    }
     let mask = mask_for(size);
     let src = if insn.op_count() >= 2 {
         read_op(inner, &insn, 1).unwrap_or(0) & mask

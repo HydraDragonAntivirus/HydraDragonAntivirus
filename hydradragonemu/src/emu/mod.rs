@@ -905,6 +905,31 @@ mod tests {
     }
 
     #[test]
+    fn movups_load_and_store_roundtrip() {
+        let base = 0x10_0000u64;
+        let data = 0x10_1000u64;
+        let out = 0x10_2000u64;
+        // mov rax, data; mov rbx, out; movups xmm0, [rax]; movups [rbx], xmm0; hlt
+        let code: &[u8] = &[
+            0x48, 0xb8, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0xbb, 0x00, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x0f, 0x10, 0x00, // movups xmm0, [rax]
+            0x0f, 0x11, 0x03, // movups [rbx], xmm0
+            0xf4,
+        ];
+        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        let src: Vec<u8> = (0u8..16).collect();
+        uc.mem_write(data, &src).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(out, 16).unwrap();
+        assert_eq!(got, src);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
