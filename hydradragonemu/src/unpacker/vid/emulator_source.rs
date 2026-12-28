@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
-use rsemu_uc::RsEmu;
+use crate::emu::RsEmu;
 
 use crate::unpacker::engine::{
     EmuEnd, PeArch, Sample, Section as EngineSection, StopHit, Stops, UnpackerEngine, entrypoint,

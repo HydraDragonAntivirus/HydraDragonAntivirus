@@ -22,8 +22,8 @@ use iced_x86::{
     IntelFormatter, Mnemonic, OpKind as IcedOpKind, Register,
 };
 use serde::Serialize;
-use rsemu_uc::RegisterX86;
-use rsemu_uc::uc_const::HookType as UcHookType;
+use crate::emu::RegisterX86;
+use crate::emu::uc_const::HookType as UcHookType;
 
 use crate::unpacker::guest_emu::{GuestEmu, GuestReg};
 use crate::unpacker::UnpackerEngine;

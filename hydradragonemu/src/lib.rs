@@ -12,6 +12,7 @@
 // Nothing in this crate touches the existing hydradragonav scanner.
 
 pub mod disinfect;
+pub mod emu;
 pub mod emulator;
 pub mod error;
 pub mod extract;

@@ -15430,7 +15430,7 @@ pub fn devirtualize_pe_bytes(
 mod tests {
     use super::*;
     use crate::unpacker::engine::{Sample, UnpackerEngine};
-    use rsemu_uc::RegisterX86;
+    use crate::emu::RegisterX86;
 
     fn assemble_at(
         bitness: u32,

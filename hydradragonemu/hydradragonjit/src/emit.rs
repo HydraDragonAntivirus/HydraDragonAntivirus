@@ -131,6 +131,53 @@ impl CodeBuf {
         off
     }
 
+    /// Reserve a 4-byte immediate placeholder and return its byte offset.
+    #[inline]
+    pub fn patch_slot_u32(&mut self) -> usize {
+        let off = self.len;
+        self.u32(0);
+        off
+    }
+
+    /// Patch a previously reserved 4-byte immediate.
+    #[inline]
+    pub fn patch_u32(&mut self, slot_off: usize, value: u32) {
+        unsafe {
+            ptr::copy_nonoverlapping(
+                value.to_le_bytes().as_ptr(),
+                self.base.add(slot_off),
+                4,
+            );
+        }
+    }
+
+    /// `cmp [base + disp], imm8` (r/m64 against a sign-extended imm8).
+    #[inline]
+    pub fn cmp_r64_mem_imm8(&mut self, base: u8, disp: i32, imm: i8) {
+        self.rex(true, 0, 0, base);
+        self.u8(0x83);
+        self.modrm_disp(7, base, disp);
+        self.u8(imm as u8);
+    }
+
+    /// `lea dst, [base + disp32]` (never touches flags; base must not be
+    /// RSP/R12, which would need a SIB byte).
+    #[inline]
+    pub fn lea_r64_disp32(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(true, dst, 0, base);
+        self.u8(0x8d);
+        self.u8(0x80 | ((dst & 7) << 3) | (base & 7));
+        self.i32(disp);
+    }
+
+    /// `cmp r64, r64` (opcode 0x39: `cmp rm64, r64`).
+    #[inline]
+    pub fn cmp_r64_r64(&mut self, a: u8, b: u8) {
+        self.rex(true, b, 0, a);
+        self.u8(0x39);
+        self.u8(0xc0 | ((b & 7) << 3) | (a & 7));
+    }
+
     /// Patch a previously reserved `rel32` displacement to jump to `target_off`.
     #[inline]
     pub fn patch_rel32(&mut self, slot_off: usize, target_off: usize) {

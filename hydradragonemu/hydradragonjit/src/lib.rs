@@ -8,7 +8,9 @@ pub mod mem;
 pub mod state;
 
 pub use jit::JitEngine;
-pub use mem::{MemSpace, PAGE_MASK, PAGE_SIZE};
+pub use mem::{
+    MemSpace, PAGE_MASK, PAGE_SIZE, PROT_ALL, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
+};
 pub use state::{CpuState, ExitReason};
 
 #[cfg(test)]

@@ -19,6 +19,13 @@ pub const PAGE_MASK: u64 = (PAGE_SIZE as u64) - 1;
 pub const TLB_ENTRIES: usize = 4096;
 pub const TLB_MASK: usize = TLB_ENTRIES - 1;
 
+/// Page permission bits (the `uc_prot` values).
+pub const PROT_NONE: u8 = 0;
+pub const PROT_READ: u8 = 1;
+pub const PROT_WRITE: u8 = 2;
+pub const PROT_EXEC: u8 = 4;
+pub const PROT_ALL: u8 = PROT_READ | PROT_WRITE | PROT_EXEC;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TlbEntry {
@@ -36,6 +43,8 @@ impl TlbEntry {
 pub struct Region {
     pub base: u64,
     pub data: Vec<u8>,
+    /// Permission bits for the whole region (`PROT_*`).
+    pub perms: u8,
 }
 
 pub struct MemSpace {
@@ -71,6 +80,15 @@ impl MemSpace {
     }
 
     pub fn map(&mut self, base: u64, size: usize) -> Result<(), &'static str> {
+        self.map_with_perms(base, size, PROT_ALL)
+    }
+
+    pub fn map_with_perms(
+        &mut self,
+        base: u64,
+        size: usize,
+        perms: u8,
+    ) -> Result<(), &'static str> {
         let aligned_base = base & !PAGE_MASK;
         let aligned_end = (base + size as u64 + PAGE_MASK) & !PAGE_MASK;
         let alloc_size = (aligned_end - aligned_base) as usize;
@@ -86,8 +104,64 @@ impl MemSpace {
         self.regions.push(Region {
             base: aligned_base,
             data: vec![0u8; alloc_size],
+            perms,
         });
+        self.invalidate_tlbs();
         Ok(())
+    }
+
+    #[inline]
+    fn invalidate_tlbs(&mut self) {
+        self.read_tlb.fill(TlbEntry::EMPTY);
+        self.write_tlb.fill(TlbEntry::EMPTY);
+    }
+
+    /// Change the permission bits of every already-mapped page overlapping
+    /// `[base, base + size)`. Returns false when nothing overlaps.
+    pub fn protect(&mut self, base: u64, size: usize, perms: u8) -> bool {
+        let end = base.saturating_add(size as u64);
+        let mut found = false;
+        for r in self.regions.iter_mut() {
+            let r_end = r.base.saturating_add(r.data.len() as u64);
+            if r.base < end && r_end > base {
+                r.perms = perms;
+                found = true;
+            }
+        }
+        if found {
+            self.invalidate_tlbs();
+        }
+        found
+    }
+
+    /// `(base, size, perms)` for every mapped region, in mapping order.
+    pub fn region_ranges(&self) -> Vec<(u64, usize, u8)> {
+        self.regions
+            .iter()
+            .map(|r| (r.base, r.data.len(), r.perms))
+            .collect()
+    }
+
+    /// `(base, size, perms)` of the region containing `addr`.
+    pub fn region_of(&self, addr: u64) -> Option<(u64, usize, u8)> {
+        self.regions
+            .iter()
+            .find(|r| addr >= r.base && addr < r.base + r.data.len() as u64)
+            .map(|r| (r.base, r.data.len(), r.perms))
+    }
+
+    /// Permission bits of the page containing `addr` (0 when unmapped).
+    #[inline]
+    pub fn perms_of(&self, addr: u64) -> u8 {
+        let page = addr & !PAGE_MASK;
+        match self
+            .regions
+            .iter()
+            .find(|r| page >= r.base && page < r.base + r.data.len() as u64)
+        {
+            Some(r) => r.perms,
+            None => PROT_NONE,
+        }
     }
 
     pub fn unmap(&mut self, base: u64, size: usize) -> bool {
@@ -98,8 +172,7 @@ impl MemSpace {
             !(r.base < end && r_end > base)
         });
         if self.regions.len() != before {
-            self.read_tlb.fill(TlbEntry::EMPTY);
-            self.write_tlb.fill(TlbEntry::EMPTY);
+            self.invalidate_tlbs();
             return true;
         }
         false
@@ -157,11 +230,14 @@ impl MemSpace {
 
     /// Translate a guest page into a host pointer for `read_tlb` or `write_tlb`.
     #[inline]
-    fn host_page_mut(&mut self, page: u64) -> Option<*mut u8> {
+    fn host_page_mut_perm(&mut self, page: u64, need: u8) -> Option<*mut u8> {
         let r = self
             .regions
             .iter_mut()
             .find(|r| page >= r.base && page + PAGE_SIZE as u64 <= r.base + r.data.len() as u64)?;
+        if r.perms & need != need {
+            return None;
+        }
         let off = (page - r.base) as usize;
         Some(unsafe { r.data.as_mut_ptr().add(off) })
     }
@@ -169,7 +245,7 @@ impl MemSpace {
     #[inline]
     pub fn fill_read_tlb(&mut self, addr: u64) -> Option<*mut u8> {
         let page = addr & !PAGE_MASK;
-        let host_page = self.host_page_mut(page)?;
+        let host_page = self.host_page_mut_perm(page, PROT_READ)?;
         let slot = ((page >> 12) as usize) & TLB_MASK;
         self.read_tlb[slot] = TlbEntry {
             guest_page: page,
@@ -181,7 +257,7 @@ impl MemSpace {
     #[inline]
     pub fn fill_write_tlb(&mut self, addr: u64) -> Option<*mut u8> {
         let page = addr & !PAGE_MASK;
-        let host_page = self.host_page_mut(page)?;
+        let host_page = self.host_page_mut_perm(page, PROT_WRITE)?;
         let slot = ((page >> 12) as usize) & TLB_MASK;
         self.write_tlb[slot] = TlbEntry {
             guest_page: page,

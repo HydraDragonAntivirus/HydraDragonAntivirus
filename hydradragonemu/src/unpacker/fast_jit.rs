@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use hydradragonjit::{ExitReason, JitEngine};
-use rsemu_uc::{RegisterX86, RsEmu};
+use crate::emu::{RegisterX86, RsEmu};
 
 pub struct BurstResult {
     pub insns: u64,

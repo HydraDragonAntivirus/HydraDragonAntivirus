@@ -1,0 +1,905 @@
+//! `emu` — the in-crate, RsEmu-shaped facade over `hydradragonjit`.
+//!
+//! `hydradragonemu` used to emulate guest code through the external `rsemu-uc`
+//! crate. This module keeps the API the engine, the disinfector, the VID stub
+//! emulator and the VM tooling were written against, but runs everything on
+//! the crate's own `hydradragonjit::JitEngine`:
+//!
+//! * registers, memory with per-page permissions, regions, dirty pages, W^X,
+//!   breakpoints and fault exits are a thin layer over `JitEngine::state` and
+//!   `JitEngine::mem`;
+//! * hooks (code, block, memory, interrupt, invalid-instruction, syscall) are
+//!   served by the JIT's hook exits — the JIT stops *before* the instruction
+//!   (or store) a hook is armed for, this module fires the callbacks with the
+//!   same re-entrant `&mut RsEmu` the RsEmu API hands out, and then resumes
+//!   with the hook skipped for exactly one retirement.
+//!
+//! Only x86 / x86-64 guests are supported (that is all the JIT can execute);
+//! `new` answers [`uc_error::ARCH`] for anything else.
+
+pub mod exec;
+pub mod slow;
+pub mod sys;
+pub use sys::*;
+
+/// The constant surface under the name the RsEmu callers import it by.
+pub mod uc_const {
+    pub use super::sys::*;
+
+    pub const SECOND_SCALE: u64 = 1_000_000;
+    pub const MILLISECOND_SCALE: u64 = 1_000;
+}
+
+use std::cell::UnsafeCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
+
+use hydradragonjit::{ExitReason, JitEngine};
+
+/// What `rsemu_core::exec` exposed to the callers that inspect a fault exit.
+pub mod rsemu_core {
+    pub mod exec {
+        /// The exit reasons of a run (the JIT's own `ExitReason`).
+        pub use hydradragonjit::ExitReason;
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Access {
+            Read,
+            Write,
+            Execute,
+        }
+
+        /// Why a run stopped, in the shape the SEH dispatcher expects:
+        /// `detail & 0xff` is the x86 exception vector, `access` the page-fault
+        /// access kind and `address` the faulting guest address.
+        #[derive(Debug, Clone, Copy)]
+        pub struct Exit {
+            pub reason: ExitReason,
+            pub detail: u64,
+            pub access: Access,
+            pub address: u64,
+            pub pc: u64,
+        }
+    }
+
+    pub use exec::Exit as ExecExit;
+}
+
+use rsemu_core::exec::{Access as ExitAccess, Exit as CoreExit};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UcHookId(pub u64);
+
+type CodeCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a>;
+type MemCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
+type IntrCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u32) + 'a>;
+type InvalidCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) -> bool + 'a>;
+type SysCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) + 'a>;
+
+enum HookEntry<'a, D> {
+    Code {
+        begin: u64,
+        end: u64,
+        cb: CodeCb<'a, D>,
+    },
+    Block {
+        begin: u64,
+        end: u64,
+        cb: CodeCb<'a, D>,
+    },
+    Mem {
+        kind: i32,
+        begin: u64,
+        end: u64,
+        cb: MemCb<'a, D>,
+    },
+    Intr(IntrCb<'a, D>),
+    Invalid(InvalidCb<'a, D>),
+    Sys {
+        begin: u64,
+        end: u64,
+        cb: SysCb<'a, D>,
+    },
+}
+
+struct RegionEntry {
+    size: u64,
+    perms: u8,
+}
+
+/// Instruction counters the engine reads back through `jit_stats`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JitStats {
+    /// Retired guest instructions.
+    pub retired: u64,
+    /// Instructions executed by an interpreted path (always 0 here).
+    pub interpreted: u64,
+}
+
+pub struct Inner<'a, D: 'a> {
+    arch: Arch,
+    is_64: bool,
+    data: D,
+    jit: JitEngine,
+    hooks: Vec<(UcHookId, HookEntry<'a, D>)>,
+    next_id: u64,
+    stopped: bool,
+    /// Registers the x86 core has no architectural slot for (GDTR, IDTR, …).
+    extra_regs: HashMap<i32, u64>,
+    regions: BTreeMap<u64, RegionEntry>,
+    seg_selectors: HashMap<i32, u16>,
+    cr0: u64,
+    cr2: u64,
+    cr3: u64,
+    cr4: u64,
+    gdtr_base: u64,
+    gdtr_limit: u32,
+    /// Hand faults to the caller as `ExitReason::FAULT` instead of stopping.
+    fault_exit: bool,
+}
+
+pub struct RsEmu<'a, D: 'a> {
+    inner: Rc<UnsafeCell<Inner<'a, D>>>,
+}
+
+fn range_matches(begin: u64, end: u64, address: u64) -> bool {
+    (begin == 0 || address >= begin) && (end == 0 || address <= end)
+}
+
+fn prot_to_perms(prot: Prot) -> u8 {
+    let mut p = 0u8;
+    if prot.0 & Prot::READ.0 != 0 {
+        p |= hydradragonjit::PROT_READ;
+    }
+    if prot.0 & Prot::WRITE.0 != 0 {
+        p |= hydradragonjit::PROT_WRITE;
+    }
+    if prot.0 & Prot::EXEC.0 != 0 {
+        p |= hydradragonjit::PROT_EXEC;
+    }
+    p
+}
+
+fn perms_to_prot(perms: u8) -> u32 {
+    let mut p = 0;
+    if perms & hydradragonjit::PROT_READ != 0 {
+        p |= Prot::READ.0;
+    }
+    if perms & hydradragonjit::PROT_WRITE != 0 {
+        p |= Prot::WRITE.0;
+    }
+    if perms & hydradragonjit::PROT_EXEC != 0 {
+        p |= Prot::EXEC.0;
+    }
+    p as u32
+}
+
+impl<'a> RsEmu<'a, ()> {
+    pub fn new(arch: Arch, mode: Mode) -> Result<RsEmu<'a, ()>, uc_error> {
+        Self::new_with_data(arch, mode, ())
+    }
+}
+
+impl<'a, D: 'a> RsEmu<'a, D> {
+    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<RsEmu<'a, D>, uc_error> {
+        Self::new_with_data_engine(arch, mode, data, false)
+    }
+
+    /// `use_jit` is accepted for source compatibility: every run goes through
+    /// the JIT.
+    pub fn new_with_data_engine(
+        arch: Arch,
+        mode: Mode,
+        data: D,
+        _use_jit: bool,
+    ) -> Result<RsEmu<'a, D>, uc_error> {
+        if arch != Arch::X86 {
+            return Err(uc_error::ARCH);
+        }
+        let is_64 = mode.0 & Mode::MODE_64.0 != 0;
+        let jit = JitEngine::new(is_64).map_err(|_| uc_error::NOMEM)?;
+        Ok(RsEmu {
+            inner: Rc::new(UnsafeCell::new(Inner {
+                arch,
+                is_64,
+                data,
+                jit,
+                hooks: Vec::new(),
+                next_id: 1,
+                stopped: false,
+                extra_regs: HashMap::new(),
+                regions: BTreeMap::new(),
+                seg_selectors: HashMap::new(),
+                cr0: 1,
+                cr2: 0,
+                cr3: 0,
+                cr4: 0,
+                gdtr_base: 0,
+                gdtr_limit: 0,
+                fault_exit: false,
+            })),
+        })
+    }
+
+    #[inline]
+    fn inner_mut(&mut self) -> &mut Inner<'a, D> {
+        // SAFETY: the cell is uniquely borrowed while no callback is running;
+        // re-entrant hook callbacks go through the same cell by design, the
+        // way the RsEmu API's `&mut RsEmu` callbacks do.
+        unsafe { &mut *self.inner.get() }
+    }
+
+    #[inline]
+    fn inner_ref(&self) -> &Inner<'a, D> {
+        // SAFETY: see `inner_mut`.
+        unsafe { &*self.inner.get() }
+    }
+
+    pub fn get_data(&self) -> &D {
+        &self.inner_ref().data
+    }
+
+    pub fn get_data_mut(&mut self) -> &mut D {
+        &mut self.inner_mut().data
+    }
+
+    pub fn get_arch(&self) -> Arch {
+        self.inner_ref().arch
+    }
+
+    /// True for a 64-bit guest (PE32+).
+    pub fn is_64(&self) -> bool {
+        self.inner_ref().is_64
+    }
+
+    pub fn jit_stats(&self) -> Option<JitStats> {
+        let inner = self.inner_ref();
+        Some(JitStats {
+            retired: inner.jit.state.insn_count,
+            interpreted: 0,
+        })
+    }
+
+    // ---------------------------------------------------------------- regs
+
+    pub fn reg_read<T: Into<i32>>(&self, regid: T) -> Result<u64, uc_error> {
+        let id = regid.into();
+        let inner = self.inner_ref();
+        use RegisterX86 as R;
+        let st = &inner.jit.state;
+        let g = |i: usize| st.regs[i];
+        let v = match id {
+            x if x == R::RAX as i32 => g(0),
+            x if x == R::RCX as i32 => g(1),
+            x if x == R::RDX as i32 => g(2),
+            x if x == R::RBX as i32 => g(3),
+            x if x == R::RSP as i32 => g(4),
+            x if x == R::RBP as i32 => g(5),
+            x if x == R::RSI as i32 => g(6),
+            x if x == R::RDI as i32 => g(7),
+            x if x == R::R8 as i32 => g(8),
+            x if x == R::R9 as i32 => g(9),
+            x if x == R::R10 as i32 => g(10),
+            x if x == R::R11 as i32 => g(11),
+            x if x == R::R12 as i32 => g(12),
+            x if x == R::R13 as i32 => g(13),
+            x if x == R::R14 as i32 => g(14),
+            x if x == R::R15 as i32 => g(15),
+            x if x == R::EAX as i32 => g(0) & 0xffff_ffff,
+            x if x == R::ECX as i32 => g(1) & 0xffff_ffff,
+            x if x == R::EDX as i32 => g(2) & 0xffff_ffff,
+            x if x == R::EBX as i32 => g(3) & 0xffff_ffff,
+            x if x == R::ESP as i32 => g(4) & 0xffff_ffff,
+            x if x == R::EBP as i32 => g(5) & 0xffff_ffff,
+            x if x == R::ESI as i32 => g(6) & 0xffff_ffff,
+            x if x == R::EDI as i32 => g(7) & 0xffff_ffff,
+            x if x == R::R8D as i32 => g(8) & 0xffff_ffff,
+            x if x == R::R9D as i32 => g(9) & 0xffff_ffff,
+            x if x == R::R10D as i32 => g(10) & 0xffff_ffff,
+            x if x == R::R11D as i32 => g(11) & 0xffff_ffff,
+            x if x == R::R12D as i32 => g(12) & 0xffff_ffff,
+            x if x == R::R13D as i32 => g(13) & 0xffff_ffff,
+            x if x == R::R14D as i32 => g(14) & 0xffff_ffff,
+            x if x == R::R15D as i32 => g(15) & 0xffff_ffff,
+            x if x == R::AX as i32 => g(0) & 0xffff,
+            x if x == R::CX as i32 => g(1) & 0xffff,
+            x if x == R::DX as i32 => g(2) & 0xffff,
+            x if x == R::BX as i32 => g(3) & 0xffff,
+            x if x == R::SP as i32 => g(4) & 0xffff,
+            x if x == R::BP as i32 => g(5) & 0xffff,
+            x if x == R::SI as i32 => g(6) & 0xffff,
+            x if x == R::DI as i32 => g(7) & 0xffff,
+            x if x == R::AL as i32 => g(0) & 0xff,
+            x if x == R::CL as i32 => g(1) & 0xff,
+            x if x == R::DL as i32 => g(2) & 0xff,
+            x if x == R::BL as i32 => g(3) & 0xff,
+            x if x == R::AH as i32 => (g(0) >> 8) & 0xff,
+            x if x == R::CH as i32 => (g(1) >> 8) & 0xff,
+            x if x == R::DH as i32 => (g(2) >> 8) & 0xff,
+            x if x == R::BH as i32 => (g(3) >> 8) & 0xff,
+            x if x == R::RIP as i32 => st.rip,
+            x if x == R::EIP as i32 => st.rip & 0xffff_ffff,
+            x if x == R::IP as i32 => st.rip & 0xffff,
+            x if x == R::RFLAGS as i32 => st.rflags,
+            x if x == R::EFLAGS as i32 => st.rflags & 0xffff_ffff,
+            x if x == R::FS_BASE as i32 => st.fs_base,
+            x if x == R::GS_BASE as i32 => st.gs_base,
+            x if x == R::CR0 as i32 => inner.cr0,
+            x if x == R::CR2 as i32 => inner.cr2,
+            x if x == R::CR3 as i32 => inner.cr3,
+            x if x == R::CR4 as i32 => inner.cr4,
+            x if x == R::CS as i32
+                || x == R::DS as i32
+                || x == R::ES as i32
+                || x == R::FS as i32
+                || x == R::GS as i32
+                || x == R::SS as i32 =>
+            {
+                let default = if x == R::CS as i32 { 0x08 } else { 0x10 };
+                *inner.seg_selectors.get(&id).unwrap_or(&default) as u64
+            }
+            _ => *inner.extra_regs.get(&id).unwrap_or(&0),
+        };
+        Ok(v)
+    }
+
+    pub fn reg_write<T: Into<i32>>(&mut self, regid: T, value: u64) -> Result<(), uc_error> {
+        let id = regid.into();
+        let inner = self.inner_mut();
+        use RegisterX86 as R;
+        if id == R::CR0 as i32 {
+            let was = inner.cr0;
+            inner.cr0 = value;
+            // Entering protected mode: the FS selector set earlier now has a
+            // descriptor to resolve its base from.
+            if was & 1 == 0 && value & 1 != 0 {
+                let sel = *inner.seg_selectors.get(&(R::FS as i32)).unwrap_or(&0x18);
+                inner.resolve_fs_base(sel);
+            }
+            return Ok(());
+        }
+        if id == R::CR2 as i32 {
+            inner.cr2 = value;
+            return Ok(());
+        }
+        if id == R::CR3 as i32 {
+            inner.cr3 = value;
+            return Ok(());
+        }
+        if id == R::CR4 as i32 {
+            inner.cr4 = value;
+            return Ok(());
+        }
+        if id == R::FS_BASE as i32 {
+            inner.jit.state.fs_base = value;
+            return Ok(());
+        }
+        if id == R::GS_BASE as i32 {
+            inner.jit.state.gs_base = value;
+            return Ok(());
+        }
+        if id == R::CS as i32
+            || id == R::DS as i32
+            || id == R::ES as i32
+            || id == R::FS as i32
+            || id == R::GS as i32
+            || id == R::SS as i32
+        {
+            inner.seg_selectors.insert(id, value as u16);
+            if id == R::FS as i32 {
+                inner.resolve_fs_base(value as u16);
+            }
+            return Ok(());
+        }
+        let st = &mut inner.jit.state;
+        match id {
+            x if x == R::RAX as i32 => st.regs[0] = value,
+            x if x == R::RCX as i32 => st.regs[1] = value,
+            x if x == R::RDX as i32 => st.regs[2] = value,
+            x if x == R::RBX as i32 => st.regs[3] = value,
+            x if x == R::RSP as i32 => st.regs[4] = value,
+            x if x == R::RBP as i32 => st.regs[5] = value,
+            x if x == R::RSI as i32 => st.regs[6] = value,
+            x if x == R::RDI as i32 => st.regs[7] = value,
+            x if x == R::R8 as i32 => st.regs[8] = value,
+            x if x == R::R9 as i32 => st.regs[9] = value,
+            x if x == R::R10 as i32 => st.regs[10] = value,
+            x if x == R::R11 as i32 => st.regs[11] = value,
+            x if x == R::R12 as i32 => st.regs[12] = value,
+            x if x == R::R13 as i32 => st.regs[13] = value,
+            x if x == R::R14 as i32 => st.regs[14] = value,
+            x if x == R::R15 as i32 => st.regs[15] = value,
+            x if x == R::EAX as i32 => st.regs[0] = value & 0xffff_ffff,
+            x if x == R::ECX as i32 => st.regs[1] = value & 0xffff_ffff,
+            x if x == R::EDX as i32 => st.regs[2] = value & 0xffff_ffff,
+            x if x == R::EBX as i32 => st.regs[3] = value & 0xffff_ffff,
+            x if x == R::ESP as i32 => st.regs[4] = value & 0xffff_ffff,
+            x if x == R::EBP as i32 => st.regs[5] = value & 0xffff_ffff,
+            x if x == R::ESI as i32 => st.regs[6] = value & 0xffff_ffff,
+            x if x == R::EDI as i32 => st.regs[7] = value & 0xffff_ffff,
+            x if x == R::R8D as i32 => st.regs[8] = value & 0xffff_ffff,
+            x if x == R::R9D as i32 => st.regs[9] = value & 0xffff_ffff,
+            x if x == R::R10D as i32 => st.regs[10] = value & 0xffff_ffff,
+            x if x == R::R11D as i32 => st.regs[11] = value & 0xffff_ffff,
+            x if x == R::R12D as i32 => st.regs[12] = value & 0xffff_ffff,
+            x if x == R::R13D as i32 => st.regs[13] = value & 0xffff_ffff,
+            x if x == R::R14D as i32 => st.regs[14] = value & 0xffff_ffff,
+            x if x == R::R15D as i32 => st.regs[15] = value & 0xffff_ffff,
+            x if x == R::AX as i32 => st.regs[0] = (st.regs[0] & !0xffff) | (value & 0xffff),
+            x if x == R::CX as i32 => st.regs[1] = (st.regs[1] & !0xffff) | (value & 0xffff),
+            x if x == R::DX as i32 => st.regs[2] = (st.regs[2] & !0xffff) | (value & 0xffff),
+            x if x == R::BX as i32 => st.regs[3] = (st.regs[3] & !0xffff) | (value & 0xffff),
+            x if x == R::SP as i32 => st.regs[4] = (st.regs[4] & !0xffff) | (value & 0xffff),
+            x if x == R::BP as i32 => st.regs[5] = (st.regs[5] & !0xffff) | (value & 0xffff),
+            x if x == R::SI as i32 => st.regs[6] = (st.regs[6] & !0xffff) | (value & 0xffff),
+            x if x == R::DI as i32 => st.regs[7] = (st.regs[7] & !0xffff) | (value & 0xffff),
+            x if x == R::AL as i32 => st.regs[0] = (st.regs[0] & !0xff) | (value & 0xff),
+            x if x == R::CL as i32 => st.regs[1] = (st.regs[1] & !0xff) | (value & 0xff),
+            x if x == R::DL as i32 => st.regs[2] = (st.regs[2] & !0xff) | (value & 0xff),
+            x if x == R::BL as i32 => st.regs[3] = (st.regs[3] & !0xff) | (value & 0xff),
+            x if x == R::AH as i32 => st.regs[0] = (st.regs[0] & !0xff00) | ((value & 0xff) << 8),
+            x if x == R::CH as i32 => st.regs[1] = (st.regs[1] & !0xff00) | ((value & 0xff) << 8),
+            x if x == R::DH as i32 => st.regs[2] = (st.regs[2] & !0xff00) | ((value & 0xff) << 8),
+            x if x == R::BH as i32 => st.regs[3] = (st.regs[3] & !0xff00) | ((value & 0xff) << 8),
+            x if x == R::RIP as i32 => st.rip = value,
+            x if x == R::EIP as i32 => st.rip = value & 0xffff_ffff,
+            x if x == R::IP as i32 => st.rip = value & 0xffff,
+            x if x == R::RFLAGS as i32 => st.rflags = value,
+            x if x == R::EFLAGS as i32 => st.rflags = (st.rflags & !0xffff_ffff) | (value & 0xffff_ffff),
+            _ => {
+                inner.extra_regs.insert(id, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// Table-register writes (GDTR / IDTR) arrive as a `uc_x86_mmr` slice.
+    pub fn reg_write_long<T: Into<i32>>(&self, regid: T, value: &[u8]) -> Result<(), uc_error> {
+        let id = regid.into();
+        let inner = unsafe { &mut *self.inner.get() };
+        if value.len() >= std::mem::size_of::<uc_x86_mmr>() {
+            let mut mmr = uc_x86_mmr {
+                selector: 0,
+                base: 0,
+                limit: 0,
+                flags: 0,
+            };
+            // SAFETY: both sides are plain repr(C) POD of the same size.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    value.as_ptr(),
+                    (&mut mmr as *mut uc_x86_mmr).cast::<u8>(),
+                    std::mem::size_of::<uc_x86_mmr>(),
+                );
+            }
+            if id == RegisterX86::GDTR as i32 {
+                inner.gdtr_base = mmr.base;
+                inner.gdtr_limit = mmr.limit;
+                return Ok(());
+            }
+            if id == RegisterX86::IDTR as i32 {
+                inner.extra_regs.insert(id, mmr.base);
+                return Ok(());
+            }
+        }
+        let mut v = 0u64;
+        for (i, b) in value.iter().take(8).enumerate() {
+            v |= (*b as u64) << (i * 8);
+        }
+        inner.extra_regs.insert(id, v);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- memory
+
+    pub fn mem_map(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
+        if size == 0 {
+            return Err(uc_error::ARG);
+        }
+        let inner = self.inner_mut();
+        let end = address.checked_add(size).ok_or(uc_error::MAP)?;
+        for (&base, entry) in inner.regions.iter() {
+            let r_end = base.saturating_add(entry.size);
+            if address < r_end && end > base {
+                return Err(uc_error::MAP);
+            }
+        }
+        let p = prot_to_perms(perms);
+        inner
+            .jit
+            .mem
+            .map_with_perms(address, size as usize, p)
+            .map_err(|_| uc_error::MAP)?;
+        inner.regions.insert(
+            address,
+            RegionEntry {
+                size,
+                perms: p,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn mem_unmap(&mut self, address: u64, size: u64) -> Result<(), uc_error> {
+        let inner = self.inner_mut();
+        let end = address.checked_add(size).ok_or(uc_error::ARG)?;
+        let mut bases: Vec<u64> = Vec::new();
+        for (base, entry) in inner.regions.iter() {
+            let r_end = base.saturating_add(entry.size);
+            if address < r_end && end > *base {
+                bases.push(*base);
+            }
+        }
+        if bases.is_empty() {
+            return Err(uc_error::MAP);
+        }
+        for base in bases {
+            if let Some(entry) = inner.regions.remove(&base) {
+                inner.jit.mem.unmap(base, entry.size as usize);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mem_protect(&mut self, address: u64, size: u64, perms: Prot) -> Result<(), uc_error> {
+        let inner = self.inner_mut();
+        let p = prot_to_perms(perms);
+        let mut found = false;
+        for (&base, entry) in inner.regions.iter_mut() {
+            let r_end = base.saturating_add(entry.size);
+            if address <= base && address.saturating_add(size) >= r_end {
+                entry.perms = p;
+                found = true;
+            }
+        }
+        if found {
+            inner.jit.mem.protect(address, size as usize, p);
+            Ok(())
+        } else {
+            Err(uc_error::MAP)
+        }
+    }
+
+    /// Host-side read. Like RsEmu's debug view of memory, the parts of `buf`
+    /// that fall outside a mapped region read as zero instead of failing: the
+    /// callers scan fixed windows (a whole region, a stack frame) that may run
+    /// past the last mapped page.
+    pub fn mem_read(&self, address: u64, buf: &mut [u8]) -> Result<(), uc_error> {
+        let inner = self.inner_ref();
+        let mut cur = address;
+        let mut done = 0usize;
+        while done < buf.len() {
+            let chunk = (0x1000 - (cur & 0xfff)) as usize;
+            let n = chunk.min(buf.len() - done);
+            if !inner.jit.mem.read_bytes(cur, &mut buf[done..done + n]) {
+                buf[done..done + n].fill(0);
+            }
+            cur = cur.wrapping_add(n as u64);
+            done += n;
+        }
+        Ok(())
+    }
+
+    pub fn mem_read_as_vec(&self, address: u64, size: usize) -> Result<Vec<u8>, uc_error> {
+        let mut buf = vec![0u8; size];
+        self.mem_read(address, &mut buf)?;
+        Ok(buf)
+    }
+
+    pub fn mem_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), uc_error> {
+        if self.inner_mut().jit.mem.write_bytes(address, bytes) {
+            Ok(())
+        } else {
+            Err(uc_error::WRITE_UNMAPPED)
+        }
+    }
+
+    pub fn mem_regions(&self) -> Result<Vec<MemRegion>, uc_error> {
+        let inner = self.inner_ref();
+        Ok(inner
+            .regions
+            .iter()
+            .map(|(&base, entry)| MemRegion {
+                begin: base,
+                end: base.saturating_add(entry.size),
+                perms: perms_to_prot(entry.perms),
+            })
+            .collect())
+    }
+
+    /// `(base, size)` of every mapped region.
+    pub fn region_ranges(&self) -> Vec<(u64, usize)> {
+        self.inner_ref()
+            .regions
+            .iter()
+            .map(|(&base, entry)| (base, entry.size as usize))
+            .collect()
+    }
+}
+
+impl<'a, D: 'a> Inner<'a, D> {
+    /// Resolve the FS base from the GDT descriptor the host installed, the way
+    /// a 32-bit protected-mode CPU cache would.
+    fn resolve_fs_base(&mut self, selector: u16) {
+        if selector == 0 {
+            self.jit.state.fs_base = 0;
+            return;
+        }
+        if self.cr0 & 1 == 0 || self.gdtr_base == 0 {
+            self.jit.state.fs_base = (selector as u64) << 4;
+            return;
+        }
+        let addr = self.gdtr_base + u64::from(selector & !3);
+        let mut b = [0u8; 8];
+        if self.jit.mem.read_bytes(addr, &mut b) {
+            let base = u64::from(b[2])
+                | (u64::from(b[3]) << 8)
+                | (u64::from(b[4]) << 16)
+                | (u64::from(b[7]) << 24);
+            self.jit.state.fs_base = base;
+        }
+    }
+}
+
+// --------------------------------------------------------------------- hooks
+
+fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> RsEmu<'a, D> {
+    RsEmu {
+        inner: Rc::clone(rc),
+    }
+}
+
+fn code_ranges_of<'a, D>(inner: &Inner<'a, D>) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    for (_, entry) in inner.hooks.iter() {
+        if let HookEntry::Code { begin, end, .. } = entry {
+            out.push((*begin, if *end == 0 { u64::MAX } else { *end }));
+        }
+    }
+    out
+}
+
+impl<'a, D: 'a> Inner<'a, D> {
+    /// Tell the JIT which hook exits to emit. `with_hooks = false` disables all
+    /// of them (the block-chaining fast path the engine's JIT loop uses).
+    fn sync_hooks(&mut self, with_hooks: bool) {
+        if !with_hooks {
+            self.jit.set_hooks(Vec::new(), false, false);
+            return;
+        }
+        let ranges = code_ranges_of(self);
+        let block = self
+            .hooks
+            .iter()
+            .any(|(_, e)| matches!(e, HookEntry::Block { .. }));
+        let mem_write = self.hooks.iter().any(|(_, e)| match e {
+            HookEntry::Mem { kind, .. } => kind & HookType::MEM_WRITE.0 != 0,
+            _ => false,
+        });
+        self.jit.set_hooks(ranges, block, mem_write);
+    }
+
+    fn has_sys_hook(&self, pc: u64) -> bool {
+        self.hooks.iter().any(|(_, e)| match e {
+            HookEntry::Sys { begin, end, .. } => range_matches(*begin, *end, pc),
+            _ => false,
+        })
+    }
+
+    fn has_intr_hook(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|(_, e)| matches!(e, HookEntry::Intr(_)))
+    }
+
+    fn has_invalid_hook(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|(_, e)| matches!(e, HookEntry::Invalid(_)))
+    }
+
+    fn has_mem_hook(&self) -> bool {
+        self.hooks
+            .iter()
+            .any(|(_, e)| matches!(e, HookEntry::Mem { .. }))
+    }
+}
+
+fn fire_code_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64, size: u32) {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Code { begin, end, cb } = entry {
+            if range_matches(*begin, *end, pc) {
+                cb(&mut uc, pc, size);
+            }
+        }
+    }
+}
+
+fn fire_block_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64, size: u32) {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Block { begin, end, cb } = entry {
+            if range_matches(*begin, *end, pc) {
+                cb(&mut uc, pc, size);
+            }
+        }
+    }
+}
+
+fn fire_sys_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Sys { begin, end, cb } = entry {
+            if range_matches(*begin, *end, pc) {
+                cb(&mut uc);
+            }
+        }
+    }
+}
+
+fn fire_intr_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, vector: u32) -> bool {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    let mut fired = false;
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Intr(cb) = entry {
+            cb(&mut uc, vector);
+            fired = true;
+        }
+    }
+    fired
+}
+
+/// Fire the invalid-instruction hooks; true when one of them took the fault.
+fn fire_invalid_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> bool {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    let mut handled = false;
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Invalid(cb) = entry {
+            if cb(&mut uc) {
+                handled = true;
+            }
+        }
+    }
+    handled
+}
+
+/// Fire the memory hooks for one access; true when one of them handled it.
+fn fire_mem_hooks<'a, D>(
+    rc: &Rc<UnsafeCell<Inner<'a, D>>>,
+    mem_type: MemType,
+    addr: u64,
+    size: usize,
+    value: i64,
+) -> bool {
+    let mut uc = mk_uc(rc);
+    let inner = unsafe { &mut *rc.get() };
+    let type_bit = match mem_type {
+        MemType::READ | MemType::READ_AFTER => HookType::MEM_READ.0,
+        MemType::WRITE => HookType::MEM_WRITE.0,
+        MemType::READ_UNMAPPED => HookType::MEM_READ_UNMAPPED.0,
+        MemType::WRITE_UNMAPPED => HookType::MEM_WRITE_UNMAPPED.0,
+        MemType::FETCH_UNMAPPED => HookType::MEM_FETCH_UNMAPPED.0,
+        MemType::READ_PROT => HookType::MEM_READ_PROT.0,
+        MemType::WRITE_PROT => HookType::MEM_WRITE_PROT.0,
+        MemType::FETCH_PROT => HookType::MEM_FETCH_PROT.0,
+        MemType::FETCH => HookType::MEM_FETCH.0,
+    };
+    let mut handled = false;
+    for (_, entry) in inner.hooks.iter_mut() {
+        if let HookEntry::Mem {
+            kind,
+            begin,
+            end,
+            cb,
+        } = entry
+        {
+            if *kind & type_bit != 0 && range_matches(*begin, *end, addr) {
+                if cb(&mut uc, mem_type, addr, size, value) {
+                    handled = true;
+                }
+            }
+        }
+    }
+    handled
+}
+
+/// Decode the instruction at `pc` for its memory operand width.
+fn insn_mem_size(inner: &Inner<'_, impl Sized>, pc: u64) -> usize {
+    let mut buf = [0u8; 16];
+    if !inner.jit.mem.read_bytes(pc, &mut buf) {
+        return 1;
+    }
+    let bitness = if inner.is_64 { 64 } else { 32 };
+    let mut dec = iced_x86::Decoder::with_ip(bitness, &buf, pc, iced_x86::DecoderOptions::NONE);
+    let insn = dec.decode();
+    insn.memory_size().size().max(1)
+}
+
+/// Decode the instruction at `pc` and report its exception vector when it
+/// raises one (`int3`, `int n`, `div` by zero, `ud2`, …).
+fn insn_vector(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<u32> {
+    use iced_x86::Mnemonic;
+    let mut buf = [0u8; 16];
+    if !inner.jit.mem.read_bytes(pc, &mut buf) {
+        return None;
+    }
+    let bitness = if inner.is_64 { 64 } else { 32 };
+    let mut dec = iced_x86::Decoder::with_ip(bitness, &buf, pc, iced_x86::DecoderOptions::NONE);
+    let insn = dec.decode();
+    match insn.mnemonic() {
+        Mnemonic::Int3 => Some(3),
+        Mnemonic::Into => Some(4),
+        Mnemonic::Int => Some(insn.immediate8() as u32),
+        Mnemonic::Ud0 | Mnemonic::Ud1 | Mnemonic::Ud2 => Some(6),
+        Mnemonic::Div | Mnemonic::Idiv => Some(0),
+        Mnemonic::Bound => Some(5),
+        _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn emu64(code: &[u8], base: u64) -> RsEmu<'static, ()> {
+        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        uc
+    }
+
+    #[test]
+    fn push_lea_pop_ret_roundtrip() {
+        let base = 0x10_0000u64;
+        let stack = 0x20_0000u64;
+        let ret_addr = 0x10_0040u64;
+        let code: &[u8] = &[
+            0x41, 0x56, // push r14
+            0x4c, 0x8d, 0x35, 0x00, 0x00, 0x00, 0x00, // lea r14, [rip+0]
+            0x4f, 0x8d, 0x14, 0x32, // lea r10, [r10+r14]
+            0x41, 0x5e, // pop r14
+            0xc3, // ret
+        ];
+        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
+        uc.mem_map(stack, 0x2000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        uc.mem_write(base + 0x40, &[0xf4]).unwrap(); // hlt
+        let sp = stack + 0x1000;
+        uc.mem_write(sp, &ret_addr.to_le_bytes()).unwrap();
+        uc.reg_write(RegisterX86::RSP as i32, sp).unwrap();
+        uc.reg_write(RegisterX86::R10 as i32, 0x40).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        assert_eq!(uc.reg_read(RegisterX86::R10 as i32).unwrap(), base + 0x49);
+        assert_eq!(uc.reg_read(RegisterX86::RSP as i32).unwrap(), sp + 8);
+        assert_eq!(uc.reg_read(RegisterX86::RIP as i32).unwrap(), base + 0x41);
+    }
+
+    #[test]
+    fn sbb_uses_carry_from_sub() {
+        // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
+        let base = 0x10_0000u64;
+        let code: &[u8] = &[
+            0x48, 0xc7, 0xc0, 0x05, 0x00, 0x00, 0x00, // mov rax, 5
+            0x48, 0xc7, 0xc2, 0x09, 0x00, 0x00, 0x00, // mov rdx, 9
+            0x4d, 0x31, 0xc9, // xor r9, r9
+            0x48, 0x29, 0xd0, // sub rax, rdx
+            0x49, 0x83, 0xd9, 0x00, // sbb r9, 0
+            0xf4, // hlt
+        ];
+        let mut uc = emu64(code, base);
+        uc.set_fault_exit(true);
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        assert_eq!(uc.reg_read(RegisterX86::R9 as i32).unwrap(), u64::MAX);
+    }
+}

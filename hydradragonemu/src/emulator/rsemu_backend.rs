@@ -8,8 +8,8 @@
 use super::{CodeHookFn, EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, MemHookFn};
 use crate::error::{AvError, AvResult};
 use crate::filetype::Pe32File;
-use rsemu_uc::uc_const::{Arch, HookType as UcHookType, Mode, Prot};
-use rsemu_uc::{RegisterX86, UcHookId, RsEmu};
+use crate::emu::uc_const::{Arch, HookType as UcHookType, Mode, Prot};
+use crate::emu::{RegisterX86, UcHookId, RsEmu};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -32,7 +32,7 @@ fn map_prot(prot: u32) -> Prot {
 }
 
 fn map_reg(reg: u32) -> Option<RegisterX86> {
-    use rsemu_uc::RegisterX86 as R;
+    use crate::emu::RegisterX86 as R;
     let r = reg as i32;
     Some(match r {
         x if x == R::RAX as i32 => R::RAX,

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::HashSet, error::Error, fmt, num::NonZeroUsize};
 
-use rsemu_uc::{
+use crate::emu::{
     MemType, RegisterX86, RsEmu,
     uc_const::{Arch, HookType, Mode, Prot, uc_error},
 };

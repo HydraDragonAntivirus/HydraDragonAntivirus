@@ -27,8 +27,8 @@ use iced_x86::{
     BlockEncoderOptions, Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register,
 };
 use serde::Serialize;
-use rsemu_uc::uc_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
-use rsemu_uc::{RegisterX86, RsEmu};
+use crate::emu::uc_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
+use crate::emu::{RegisterX86, RsEmu};
 
 use crate::unpacker::engine::{OptionalHeader, Section, parse_pe_bytes};
 use crate::unpacker::guest_emu::GuestEmu;

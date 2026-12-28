@@ -2801,7 +2801,7 @@ pub fn handle_api_call<E: GuestEmu>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsemu_uc::{Arch, Mode, Prot, RsEmu};
+    use crate::emu::{Arch, Mode, Prot, RsEmu};
 
     #[test]
     fn test_normalize_api_name() {

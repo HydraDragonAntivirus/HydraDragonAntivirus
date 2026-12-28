@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
-use rsemu_uc::uc_const::{
+use crate::emu::uc_const::{
     Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
-use rsemu_uc::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, RsEmu, X86Insn};
+use crate::emu::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, RsEmu, X86Insn};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -499,10 +499,10 @@ struct SehFault {
 /// IDT, and with no IDT set up — which is every unpacked sample — the run just
 /// stopped, a few hundred instructions in. With `ExitReason::FAULT` in the
 /// mask the core stops *at* the faulting instruction and answers with an
-/// [`Exit`](rsemu_uc::rsemu_core::exec::Exit) instead, and this turns that into
+/// [`Exit`](crate::emu::rsemu_core::exec::Exit) instead, and this turns that into
 /// the exception record [`begin_x86_seh`] needs.
-fn seh_fault_of(exit: &rsemu_uc::rsemu_core::exec::Exit) -> SehFault {
-    use rsemu_uc::rsemu_core::exec::Access as ExitAccess;
+fn seh_fault_of(exit: &crate::emu::rsemu_core::exec::Exit) -> SehFault {
+    use crate::emu::rsemu_core::exec::Access as ExitAccess;
     // `Exit::detail` carries the x86 vector, plus the error code where the
     // vector pushes one.
     let vector = (exit.detail & 0xff) as u8;
@@ -2737,7 +2737,7 @@ impl UnpackerEngine {
             ));
             uc.mem_write(GDT_ADDR, &gdt)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write GDT: {:?}", e)))?;
-            let gdtr = rsemu_uc::uc_const::uc_x86_mmr {
+            let gdtr = crate::emu::uc_const::uc_x86_mmr {
                 selector: 0,
                 base: GDT_ADDR,
                 limit: 31,
@@ -2745,7 +2745,7 @@ impl UnpackerEngine {
             };
             let gdtr_bytes = unsafe {
                 std::slice::from_raw_parts(
-                    (&gdtr as *const rsemu_uc::uc_const::uc_x86_mmr).cast::<u8>(),
+                    (&gdtr as *const crate::emu::uc_const::uc_x86_mmr).cast::<u8>(),
                     std::mem::size_of_val(&gdtr),
                 )
             };
@@ -4002,7 +4002,7 @@ impl UnpackerEngine {
                 if let Some(exit) = exit {
                     // An architectural fault: hand it to the guest's SEH chain,
                     // exactly as the interpreted path does through its hooks.
-                    if exit.reason == rsemu_uc::rsemu_core::exec::ExitReason::FAULT {
+                    if exit.reason == hydradragonjit::ExitReason::Fault {
                         let fault = seh_fault_of(&exit);
                         // The handler starts with `TF` clear, as under
                         // Windows; left set, it traps on its own first
@@ -4148,6 +4148,9 @@ impl UnpackerEngine {
                 .unwrap_or(0);
             self.stop_api = hs.stop_api.clone();
             self.stop_hit = hs.stop_hit.clone();
+            if std::env::var_os("EMU_DEBUG").is_some() {
+                eprintln!("[engine] end pc={:#x} stop_hit={:?} insn_count={} stopped_by_limit={} api_end={:?}", pc, hs.stop_hit, hs.insn_count, hs.stopped_by_limit, hs.api_end);
+            }
             self.end = if !matches!(result, Ok(_) | Err(uc_error::OK)) {
                 EmuEnd::Fault
             } else if pc == ENTRY_RETURN_ADDR {

@@ -23,6 +23,14 @@ pub enum ExitReason {
     ApiStub = 8,
     Halted = 9,
     Breakpoint = 10,
+    /// A code hook is armed for `fault_addr`; the host fires it and resumes.
+    CodeHook = 11,
+    /// A block hook is armed; the host fires it for `fault_addr` with
+    /// `block_bytes` and resumes.
+    BlockHook = 12,
+    /// A memory-write hook is armed; `fault_addr` is the guest address the
+    /// instruction about to execute writes to. The store has not happened yet.
+    MemWriteHook = 13,
 }
 
 #[repr(C)]
@@ -52,6 +60,14 @@ pub struct CpuState {
     pub wx_stop: u32,
     /// Reserved padding for 8-byte alignment.
     pub _pad: u32,
+    /// Byte length of the block just entered (block hooks only).
+    pub block_bytes: u32,
+    /// Reserved padding.
+    pub _pad2: u32,
+    /// Guest address whose memory-write hook has already fired this run: the
+    /// next store to it is reported once and then re-executed with the skip
+    /// armed so the instruction can actually retire.
+    pub memhook_skip_addr: u64,
     /// XMM0..XMM15 (16 × 128-bit registers, little-endian `[lo, hi]`).
     pub xmm: [[u64; 2]; 16],
 }
@@ -72,6 +88,9 @@ impl CpuState {
             is_64: u32::from(is_64),
             wx_stop: 0,
             _pad: 0,
+            block_bytes: 0,
+            _pad2: 0,
+            memhook_skip_addr: u64::MAX,
             xmm: [[0; 2]; 16],
         }
     }
@@ -89,6 +108,9 @@ impl CpuState {
             8 => ExitReason::ApiStub,
             9 => ExitReason::Halted,
             10 => ExitReason::Breakpoint,
+            11 => ExitReason::CodeHook,
+            12 => ExitReason::BlockHook,
+            13 => ExitReason::MemWriteHook,
             _ => ExitReason::None,
         }
     }
@@ -105,4 +127,13 @@ pub const OFF_INSN_LIMIT: i32 = OFF_INSN_COUNT + 8;
 pub const OFF_FAULT_ADDR: i32 = OFF_INSN_LIMIT + 8;
 pub const OFF_WX_HIT: i32 = OFF_FAULT_ADDR + 8;
 pub const OFF_EXIT: i32 = OFF_WX_HIT + 8;
-pub const OFF_XMM: i32 = OFF_EXIT + 16;
+pub const OFF_BLOCK_BYTES: i32 = OFF_EXIT + 16;
+pub const OFF_MEMHOOK_SKIP: i32 = OFF_BLOCK_BYTES + 8;
+pub const OFF_XMM: i32 = OFF_MEMHOOK_SKIP + 8;
+
+// The generated code addresses `CpuState` by these constants; a layout change
+// must fail the build, not corrupt a register.
+const _: () = assert!(std::mem::offset_of!(CpuState, exit) as i32 == OFF_EXIT);
+const _: () = assert!(std::mem::offset_of!(CpuState, block_bytes) as i32 == OFF_BLOCK_BYTES);
+const _: () = assert!(std::mem::offset_of!(CpuState, memhook_skip_addr) as i32 == OFF_MEMHOOK_SKIP);
+const _: () = assert!(std::mem::offset_of!(CpuState, xmm) as i32 == OFF_XMM);

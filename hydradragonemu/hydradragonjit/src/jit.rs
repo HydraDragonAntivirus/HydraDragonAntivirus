@@ -6,9 +6,11 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register}
 
 use crate::emit::CodeBuf;
 use crate::mem::{MemSpace, PAGE_MASK, PAGE_SIZE};
+use crate::mem::PROT_EXEC;
 use crate::state::{
-    CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE, OFF_INSN_COUNT,
-    OFF_INSN_LIMIT, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_XMM, REG_RSP,
+    CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE,
+    OFF_INSN_COUNT, OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_XMM,
+    REG_RSP,
 };
 
 const CODE_BUF_SIZE: usize = 32 * 1024 * 1024; // 32 MiB RWX cache
@@ -167,6 +169,8 @@ struct ChainSite {
 struct CompiledBlock {
     entry: *const u8,
     exits: Vec<ChainSite>,
+    /// Byte length of the guest instructions in this block.
+    bytes: u32,
 }
 
 pub struct JitEngine {
@@ -180,6 +184,17 @@ pub struct JitEngine {
     code_pages: std::collections::BTreeSet<u64>,
     /// Optional execution breakpoints (zero overhead when empty).
     breakpoints: std::collections::BTreeSet<u64>,
+    /// Address ranges with a per-instruction code hook. A block never covers an
+    /// instruction inside one, so the hook fires at the block entry landing on
+    /// it (zero overhead when empty).
+    pub code_hook_ranges: Vec<(u64, u64)>,
+    /// Report every basic-block entry (block hooks).
+    pub block_hook: bool,
+    /// Report every guest store before it happens (memory write hooks).
+    pub mem_write_hook: bool,
+    /// Code/block hook PC already reported for the block about to run: consumed
+    /// once so the hooked instruction can actually execute.
+    hook_skip_pc: u64,
     /// Tracks how many blocks were compiled and executed.
     pub compiled_blocks: u64,
     pub executed_entries: u64,
@@ -199,9 +214,50 @@ impl JitEngine {
             blocks: HashMap::new(),
             code_pages: std::collections::BTreeSet::new(),
             breakpoints: std::collections::BTreeSet::new(),
+            code_hook_ranges: Vec::new(),
+            block_hook: false,
+            mem_write_hook: false,
+            hook_skip_pc: u64::MAX,
             compiled_blocks: 0,
             executed_entries: 0,
         })
+    }
+
+    /// Install the hook shape: code-hook ranges, block hooks, memory write
+    /// hooks. Changing any of them recompiles every block.
+    pub fn set_hooks(&mut self, code_ranges: Vec<(u64, u64)>, block_hook: bool, mem_write: bool) {
+        let mut ranges = code_ranges;
+        for r in ranges.iter_mut() {
+            if r.1 == 0 {
+                r.1 = u64::MAX;
+            }
+        }
+        let same = self.code_hook_ranges == ranges
+            && self.block_hook == block_hook
+            && self.mem_write_hook == mem_write;
+        if !same {
+            self.code_hook_ranges = ranges;
+            self.block_hook = block_hook;
+            self.mem_write_hook = mem_write;
+            if !self.blocks.is_empty() {
+                self.flush();
+            }
+        }
+    }
+
+    /// True when `pc` falls inside a registered code-hook range.
+    #[inline]
+    pub fn has_code_hook_at(&self, pc: u64) -> bool {
+        self.code_hook_ranges
+            .iter()
+            .any(|&(lo, hi)| pc >= lo && pc <= hi)
+    }
+
+    /// Tell the engine the hook at `pc` has been reported, so the next run
+    /// executes past it instead of reporting it again.
+    #[inline]
+    pub fn set_hook_skip(&mut self, pc: u64) {
+        self.hook_skip_pc = pc;
     }
 
     pub fn add_breakpoint(&mut self, addr: u64) {
@@ -269,6 +325,30 @@ impl JitEngine {
                 }
                 self.state.exit = ExitReason::WxHit as u32;
                 return ExitReason::WxHit;
+            }
+
+            // Hook exits: a code hook armed for this instruction, or a block
+            // hook. The host reports the hook and resumes with `set_hook_skip`.
+            if self.hook_skip_pc == pc {
+                self.hook_skip_pc = u64::MAX;
+            } else if self.has_code_hook_at(pc) {
+                self.state.fault_addr = pc;
+                self.state.exit = ExitReason::CodeHook as u32;
+                return ExitReason::CodeHook;
+            } else if self.block_hook {
+                if !self.blocks.contains_key(&pc) {
+                    match self.compile_block(pc) {
+                        Some(b) => {
+                            self.blocks.insert(pc, b);
+                            self.compiled_blocks += 1;
+                        }
+                        None => return self.state.exit_reason(),
+                    }
+                }
+                self.state.block_bytes = self.blocks.get(&pc).map_or(0, |b| b.bytes);
+                self.state.fault_addr = pc;
+                self.state.exit = ExitReason::BlockHook as u32;
+                return ExitReason::BlockHook;
             }
 
             let entry = match self.blocks.get(&pc) {
@@ -357,6 +437,11 @@ impl JitEngine {
     fn compile_block(&mut self, start_pc: u64) -> Option<CompiledBlock> {
         let max_bytes = (PAGE_SIZE - (start_pc & PAGE_MASK) as usize).min(MAX_BLOCK_INSNS * 15);
         let mut fetch_buf = [0u8; MAX_BLOCK_INSNS * 15];
+        if self.mem.perms_of(start_pc) & PROT_EXEC == 0 {
+            self.state.fault_addr = start_pc;
+            self.state.exit = ExitReason::UnmappedFetch as u32;
+            return None;
+        }
         let fetch_len = {
             let Some(bytes) = self.mem.slice_from(start_pc) else {
                 self.state.fault_addr = start_pc;
@@ -392,6 +477,7 @@ impl JitEngine {
         let ok_pos = self.code.len();
         self.code.patch_rel32(ok_budget, ok_pos);
 
+
         // Load guest RFLAGS into host RFLAGS (never leak guest TF into host!).
         self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_RFLAGS);
         self.code.alu_r64_imm32(4, CodeBuf::RAX, !0x100i32);
@@ -404,6 +490,7 @@ impl JitEngine {
         let start_page = start_pc & !PAGE_MASK;
         let max_bytes = PAGE_SIZE - (start_pc & PAGE_MASK) as usize;
 
+        let mut last_ip = start_pc;
         while count < MAX_BLOCK_INSNS && decoder.can_decode() {
             let cur_ip = decoder.ip();
             if (cur_ip - start_pc) as usize >= max_bytes {
@@ -411,6 +498,10 @@ impl JitEngine {
             }
             // Stop block right before an armed breakpoint (after at least 1 insn).
             if count > 0 && !self.breakpoints.is_empty() && self.breakpoints.contains(&cur_ip) {
+                break;
+            }
+            // A hooked instruction starts a block of its own so the hook fires.
+            if count > 0 && self.has_code_hook_at(cur_ip) {
                 break;
             }
             decoder.decode_out(&mut insn);
@@ -450,11 +541,14 @@ impl JitEngine {
                 }
             }
 
+            last_ip = next_ip;
             // Do not cross a guest page boundary within one block.
             if (next_ip & !PAGE_MASK) != start_page {
                 break;
             }
         }
+
+        let bytes = last_ip.saturating_sub(start_pc) as u32;
 
         if !terminated {
             let fall_pc = decoder.ip();
@@ -472,13 +566,17 @@ impl JitEngine {
         }
 
         self.code_pages.insert(start_pc & !PAGE_MASK);
-        Some(CompiledBlock { entry, exits })
+        Some(CompiledBlock { entry, exits, bytes })
     }
 
+    /// Advance the retired-instruction counter. Must not disturb the guest
+    /// flags, which live in the host RFLAGS at this point: an `add` here would
+    /// clobber them before `emit_save_flags` runs, so the count is added with
+    /// `lea`.
     fn emit_count_add(&mut self, n: i32) {
         if n > 0 {
             self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_INSN_COUNT);
-            self.code.alu_r64_imm32(0, CodeBuf::R10, n); // add
+            self.code.lea_r64_disp32(CodeBuf::R10, CodeBuf::R10, n);
             self.code.store_r64(CodeBuf::R12, OFF_INSN_COUNT, CodeBuf::R10);
         }
     }
@@ -518,6 +616,12 @@ impl JitEngine {
         } else {
             ExitReason::UnmappedRead
         };
+        // Keep the guest store address for the memory-write hook check, which
+        // runs once the TLB translation has succeeded (so a TLB refill retry
+        // cannot report the same store twice).
+        if is_write && self.mem_write_hook {
+            self.code.mov_r64_r64(CodeBuf::R15, addr_reg);
+        }
         // Save guest flags in R11? No, caller preserves flags when needed.
         // We save flags into CpuState before calling the miss path!
         self.code.mov_r64_r64(CodeBuf::R8, addr_reg);
@@ -544,6 +648,30 @@ impl JitEngine {
 
         let done_pos = self.code.len();
         self.code.patch_rel32(done, done_pos);
+        if is_write && self.mem_write_hook {
+            // Report the store before it happens, unless this is the re-run of
+            // an instruction whose store was just reported (`memhook_skip_addr`).
+            self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_MEMHOOK_SKIP);
+            self.code.cmp_r64_r64(CodeBuf::R10, CodeBuf::R15);
+            let report = self.code.jcc_rel32_slot(0x5); // jne report
+            // Already reported for this store: consume the skip and write.
+            self.code.mov_r64_imm64(CodeBuf::R10, u64::MAX);
+            self.code.store_r64(CodeBuf::R12, OFF_MEMHOOK_SKIP, CodeBuf::R10);
+            let skip_done = self.code.jmp_rel32_slot();
+            let report_pos = self.code.len();
+            self.code.patch_rel32(report, report_pos);
+            self.code.store_r64(CodeBuf::R12, OFF_FAULT_ADDR, CodeBuf::R15);
+            self.code.store_m32_imm32(
+                CodeBuf::R12,
+                OFF_EXIT,
+                ExitReason::MemWriteHook as u32,
+            );
+            self.emit_count_add(retired as i32);
+            self.emit_store_rip(cur_ip);
+            self.emit_jmp_epilogue();
+            let skip_done_pos = self.code.len();
+            self.code.patch_rel32(skip_done, skip_done_pos);
+        }
         addr_reg
     }
 
@@ -557,11 +685,9 @@ impl JitEngine {
         let mut started = false;
         if base != Register::None {
             if base == Register::RIP || base == Register::EIP {
-                let target = if is_64 {
-                    insn.next_ip().wrapping_add(disp)
-                } else {
-                    (insn.next_ip() as u32).wrapping_add(disp as u32) as u64
-                };
+                // iced already resolved the RIP-relative displacement into an
+                // absolute address (it knows the instruction's IP).
+                let target = disp;
                 self.code.mov_r64_imm64(dst, target);
                 return true;
             }

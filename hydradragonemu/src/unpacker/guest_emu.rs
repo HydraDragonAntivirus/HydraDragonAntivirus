@@ -173,6 +173,114 @@ impl GuestEmu for JitEngine {
     }
 }
 
+impl GuestEmu for crate::emu::RsEmu<'_, ()> {
+    #[inline]
+    fn reg_read(&self, reg: GuestReg) -> Result<u64, ()> {
+        use crate::emu::RegisterX86 as R;
+        let id = match reg {
+            GuestReg::Rax | GuestReg::Eax => R::RAX,
+            GuestReg::Rcx | GuestReg::Ecx => R::RCX,
+            GuestReg::Rdx | GuestReg::Edx => R::RDX,
+            GuestReg::Rbx | GuestReg::Ebx => R::RBX,
+            GuestReg::Rsp | GuestReg::Esp => R::RSP,
+            GuestReg::Rbp | GuestReg::Ebp => R::RBP,
+            GuestReg::Rsi | GuestReg::Esi => R::RSI,
+            GuestReg::Rdi | GuestReg::Edi => R::RDI,
+            GuestReg::R8 => R::R8,
+            GuestReg::R9 => R::R9,
+            GuestReg::R10 => R::R10,
+            GuestReg::R11 => R::R11,
+            GuestReg::R12 => R::R12,
+            GuestReg::R13 => R::R13,
+            GuestReg::R14 => R::R14,
+            GuestReg::R15 => R::R15,
+            GuestReg::Rip => R::RIP,
+            GuestReg::Eip => R::EIP,
+            GuestReg::Rflags => R::RFLAGS,
+            GuestReg::Eflags => R::EFLAGS,
+            GuestReg::FsBase => R::FS_BASE,
+            GuestReg::GsBase => R::GS_BASE,
+        };
+        let v = self.reg_read(id).map_err(|_| ())?;
+        Ok(match reg {
+            GuestReg::Eax
+            | GuestReg::Ecx
+            | GuestReg::Edx
+            | GuestReg::Ebx
+            | GuestReg::Esp
+            | GuestReg::Ebp
+            | GuestReg::Esi
+            | GuestReg::Edi
+            | GuestReg::Eip
+            | GuestReg::Eflags => v & 0xffff_ffff,
+            _ => v,
+        })
+    }
+
+    #[inline]
+    fn reg_write(&mut self, reg: GuestReg, value: u64) -> Result<(), ()> {
+        use crate::emu::RegisterX86 as R;
+        let id = match reg {
+            GuestReg::Rax => R::RAX,
+            GuestReg::Eax => R::EAX,
+            GuestReg::Rcx => R::RCX,
+            GuestReg::Ecx => R::ECX,
+            GuestReg::Rdx => R::RDX,
+            GuestReg::Edx => R::EDX,
+            GuestReg::Rbx => R::RBX,
+            GuestReg::Ebx => R::EBX,
+            GuestReg::Rsp => R::RSP,
+            GuestReg::Esp => R::ESP,
+            GuestReg::Rbp => R::RBP,
+            GuestReg::Ebp => R::EBP,
+            GuestReg::Rsi => R::RSI,
+            GuestReg::Esi => R::ESI,
+            GuestReg::Rdi => R::RDI,
+            GuestReg::Edi => R::EDI,
+            GuestReg::R8 => R::R8,
+            GuestReg::R9 => R::R9,
+            GuestReg::R10 => R::R10,
+            GuestReg::R11 => R::R11,
+            GuestReg::R12 => R::R12,
+            GuestReg::R13 => R::R13,
+            GuestReg::R14 => R::R14,
+            GuestReg::R15 => R::R15,
+            GuestReg::Rip => R::RIP,
+            GuestReg::Eip => R::EIP,
+            GuestReg::Rflags => R::RFLAGS,
+            GuestReg::Eflags => R::EFLAGS,
+            GuestReg::FsBase => R::FS_BASE,
+            GuestReg::GsBase => R::GS_BASE,
+        };
+        self.reg_write(id, value).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_read(&self, addr: u64, buf: &mut [u8]) -> Result<(), ()> {
+        crate::emu::RsEmu::mem_read(self, addr, buf).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), ()> {
+        crate::emu::RsEmu::mem_write(self, addr, bytes).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_map(&mut self, addr: u64, size: u64) -> Result<(), ()> {
+        crate::emu::RsEmu::mem_map(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_unmap(&mut self, addr: u64, size: u64) -> Result<(), ()> {
+        crate::emu::RsEmu::mem_unmap(self, addr, size).map_err(|_| ())
+    }
+
+    #[inline]
+    fn mem_protect(&mut self, addr: u64, size: u64) -> Result<(), ()> {
+        crate::emu::RsEmu::mem_protect(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

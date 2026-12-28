@@ -21,8 +21,8 @@
 
 use crate::unpacker::guest_emu::GuestEmu;
 use crate::unpacker::vm_devirt::PeImageView;
-use rsemu_uc::uc_const::{Arch, Mode, Prot};
-use rsemu_uc::{RegisterX86, RsEmu};
+use crate::emu::uc_const::{Arch, Mode, Prot};
+use crate::emu::{RegisterX86, RsEmu};
 
 /// Sentinel return address: unmapped, so a run that falls through instead of
 /// `ret`-ing faults loudly instead of wandering through the image.
@@ -233,7 +233,7 @@ impl ConcolicProbe {
                         eprintln!("[concolic] first intr/exception vector={intno}");
                     }
                 });
-                use rsemu_uc::uc_const::HookType as HT;
+                use crate::emu::uc_const::HookType as HT;
                 uc.add_mem_hook(
                     HT::MEM_READ_UNMAPPED
                         | HT::MEM_WRITE_UNMAPPED
