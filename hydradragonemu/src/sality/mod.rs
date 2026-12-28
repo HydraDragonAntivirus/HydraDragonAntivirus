@@ -117,7 +117,7 @@ impl Module for SalityModule {
 
 impl ScanModule for SalityModule {
     fn on_initialize(&mut self) -> AvResult<()> {
-        // RsEmu is created fresh per scan call; the definition must load.
+        // GuestCpu is created fresh per scan call; the definition must load.
         if Self::rules().is_empty() {
             return Err(crate::error::AvError::InvalidArgument);
         }

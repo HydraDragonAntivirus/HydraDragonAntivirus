@@ -1,10 +1,10 @@
 //! The memory-touching loop the Unicorn reference (`out/bench_unicorn_mem.py`)
-//! runs, through the rsemu x86 host code generator:
+//! runs, through the JIT code generator:
 //!   mov rax, [rsp] ; add rax, 1 ; mov [rsp], rax ; cmp rax, rcx ; jb back
 
 use std::time::Instant;
 
-use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, GuestCpu};
 
 const CODE: u64 = 0x1000;
 const STACK: u64 = 0x10000;
@@ -26,8 +26,8 @@ fn main() {
 
     for mode in ["interp-block", "jit-block"] {
         let jit = mode == "jit-block";
-        let mut uc: RsEmu<()> =
-            RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), jit).unwrap();
+        let mut uc: GuestCpu<()> =
+            GuestCpu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), jit).unwrap();
         uc.mem_map(CODE, 0x1000, Prot::ALL).unwrap();
         uc.mem_map(STACK, 0x10000, Prot::ALL).unwrap();
         uc.mem_write(CODE, &code).unwrap();

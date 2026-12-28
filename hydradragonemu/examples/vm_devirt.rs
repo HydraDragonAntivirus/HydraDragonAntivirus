@@ -170,7 +170,7 @@ fn run_binary_devirt(
     }
 
     // `--concolic`: probe the opaque_in_caller_store entries with randomized
-    // RsEmu contexts and report invariant caller-stack qwords.
+    // GuestCpu contexts and report invariant caller-stack qwords.
     if concolic {
         if let Ok(view) = PeImageView::from_pe_bytes(pe_bytes) {
             let probe = ConcolicProbe::default();

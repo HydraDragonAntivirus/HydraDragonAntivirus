@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, GuestCpu};
 
 const CODE: u64 = 0x1000;
 const STACK: u64 = 0x10000;
@@ -17,7 +17,7 @@ fn run(nops: usize, iters: u64) {
     let code_len = code.len() as u64;
     let per_iter = (nops + 3) as u64;
 
-    let mut uc: RsEmu<()> = RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), true).unwrap();
+    let mut uc: GuestCpu<()> = GuestCpu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), true).unwrap();
     uc.mem_map(CODE, 0x1000, Prot::ALL).unwrap();
     uc.mem_map(STACK, 0x10000, Prot::ALL).unwrap();
     uc.mem_write(CODE, &code).unwrap();

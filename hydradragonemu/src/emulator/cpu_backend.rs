@@ -1,15 +1,15 @@
-// emulator/rsemu_backend.rs — CPU emulator backend on `rsemu-uc` (pure Rust
-// RsEmu-compatible facade over rsemu-cpu-x86 / rsemu-core AddressSpace).
+// emulator/cpu_backend.rs — CPU emulator backend on the in-crate `emu` facade
+// (the RsEmu-shaped layer over `hydradragonjit`).
 //
-// Ported from the legacy C backend to `rsemu-uc`, keeping the `Emulator` trait
-// contract used by the scanner. The engine is now the rsemu-based `rsemu-uc`
-// crate, which emulates x86-16/32/64 in pure Rust.
+// Ported from the legacy C backend to the `emu` facade, keeping the `Emulator` trait
+// contract used by the scanner. The engine is the JIT back end in `src/emu`,
+// which emulates x86-16/32/64.
 
 use super::{CodeHookFn, EmulObserver, EmulateOrigin, Emulator, HookHandle, HookType, MemHookFn};
 use crate::error::{AvError, AvResult};
 use crate::filetype::Pe32File;
 use crate::emu::uc_const::{Arch, HookType as UcHookType, Mode, Prot};
-use crate::emu::{RegisterX86, UcHookId, RsEmu};
+use crate::emu::{RegisterX86, UcHookId, GuestCpu};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -79,8 +79,8 @@ fn map_reg(reg: u32) -> Option<RegisterX86> {
     })
 }
 
-pub struct RsemuEmulator {
-    uc: RsEmu<'static, ()>,
+pub struct CpuEmulator {
+    uc: GuestCpu<'static, ()>,
     observers: Vec<(HookHandle, Box<dyn EmulObserver>)>,
     code_hooks: Rc<RefCell<Vec<(u64, CodeHookFn)>>>,
     mem_hooks: Rc<RefCell<Vec<(u64, HookType, MemHookFn)>>>,
@@ -89,12 +89,12 @@ pub struct RsemuEmulator {
     _hook_ids: Vec<UcHookId>,
 }
 
-impl RsemuEmulator {
+impl CpuEmulator {
     pub fn new() -> AvResult<Self> {
-        let mut uc: RsEmu<'static, ()> =
-            RsEmu::new(Arch::X86, Mode::MODE_32).map_err(|e| {
+        let mut uc: GuestCpu<'static, ()> =
+            GuestCpu::new(Arch::X86, Mode::MODE_32).map_err(|e| {
                 AvError::EmulatorInternal {
-                    reason: format!("create rsemu x86-32 instance: {e}"),
+                    reason: format!("create guest CPU instance: {e}"),
                 }
             })?;
         let code_hooks: Rc<RefCell<Vec<(u64, CodeHookFn)>>> = Rc::new(RefCell::new(Vec::new()));
@@ -193,13 +193,13 @@ impl RsemuEmulator {
     }
 }
 
-impl Default for RsemuEmulator {
+impl Default for CpuEmulator {
     fn default() -> Self {
-        Self::new().expect("failed to create rsemu x86-32 instance")
+        Self::new().expect("failed to create the guest CPU instance")
     }
 }
 
-impl Emulator for RsemuEmulator {
+impl Emulator for CpuEmulator {
     fn read_register(&self, reg: u32) -> AvResult<u64> {
         let r = map_reg(reg).ok_or_else(|| AvError::EmulatorInternal {
             reason: format!("unsupported register {reg}"),
@@ -356,12 +356,12 @@ mod tests {
 
     #[test]
     fn create_emulator() {
-        assert!(RsemuEmulator::new().is_ok());
+        assert!(CpuEmulator::new().is_ok());
     }
 
     #[test]
     fn read_write_register() {
-        let mut emu = RsemuEmulator::new().unwrap();
+        let mut emu = CpuEmulator::new().unwrap();
         emu.map_region(0x1000, 0x1000, 7).unwrap();
         emu.write_register(RegisterX86::EAX as u32, 0xDEAD_BEEF).unwrap();
         assert_eq!(emu.read_register(RegisterX86::EAX as u32).unwrap(), 0xDEAD_BEEF);
@@ -369,7 +369,7 @@ mod tests {
 
     #[test]
     fn read_write_memory() {
-        let mut emu = RsemuEmulator::new().unwrap();
+        let mut emu = CpuEmulator::new().unwrap();
         emu.map_region(0x2000, 0x1000, 7).unwrap();
         emu.write_memory(0x2000, b"hello").unwrap();
         assert_eq!(emu.read_memory(0x2000, 5).unwrap(), b"hello");

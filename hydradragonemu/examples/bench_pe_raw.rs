@@ -1,11 +1,11 @@
-//! Raw rsemu speed on a PE image: map the image, run from the entry point with the JIT
+//! Raw emulation speed on a PE image: map the image, run from the entry point with the JIT
 //! (no engine hooks, no breakpoints), and report retired instructions / second.
 //!
 //! `bench_pe_raw <file> [iters] [jit=1|0]`
 
 use std::time::Instant;
 
-use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, GuestCpu};
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: bench_pe_raw <file> [iters] [jit]");
@@ -28,8 +28,8 @@ fn main() {
     let size = u32::from_le_bytes([data[opt + 56], data[opt + 57], data[opt + 58], data[opt + 59]]) as u64;
     let hdr = u32::from_le_bytes([data[opt + 60], data[opt + 61], data[opt + 62], data[opt + 63]]) as usize;
     let secs = opt + if is64 { 240 } else { 224 };
-    let mut uc: RsEmu<()> =
-        RsEmu::new_with_data_engine(Arch::X86, if is64 { Mode::MODE_64 } else { Mode::MODE_32 }, (), jit).unwrap();
+    let mut uc: GuestCpu<()> =
+        GuestCpu::new_with_data_engine(Arch::X86, if is64 { Mode::MODE_64 } else { Mode::MODE_32 }, (), jit).unwrap();
     uc.mem_map(base, (size + 0xfff) & !0xfff, Prot::ALL).unwrap();
     let mut img = vec![0u8; ((size + 0xfff) & !0xfff) as usize];
     img[..hdr.min(data.len())].copy_from_slice(&data[..hdr.min(data.len())]);

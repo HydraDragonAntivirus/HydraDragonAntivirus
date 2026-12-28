@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use hydradragonjit::ExitReason;
 
-use super::rsemu_core::exec::{Access as ExitAccess, Exit as CoreExit, ExitReason as UcExitReason};
+use super::exit::{Access as ExitAccess, Exit as CoreExit, ExitReason as UcExitReason};
 use super::*;
 
-impl<'a, D: 'a> RsEmu<'a, D> {
+impl<'a, D: 'a> GuestCpu<'a, D> {
     // ----------------------------------------------------------- breakpoints
 
     pub fn set_breakpoint(&mut self, addr: u64) {
@@ -68,7 +68,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>, u64, u32) + 'a,
     {
         self.push_hook(HookEntry::Code {
             begin,
@@ -84,7 +84,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>, u64, u32) + 'a,
     {
         self.push_hook(HookEntry::Block {
             begin,
@@ -101,7 +101,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>, MemType, u64, usize, i64) -> bool + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>, MemType, u64, usize, i64) -> bool + 'a,
     {
         self.push_hook(HookEntry::Mem {
             kind: hook_type.0,
@@ -113,14 +113,14 @@ impl<'a, D: 'a> RsEmu<'a, D> {
 
     pub fn add_intr_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>, u32) + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>, u32) + 'a,
     {
         self.push_hook(HookEntry::Intr(Box::new(callback)))
     }
 
     pub fn add_insn_invalid_hook<F>(&mut self, callback: F) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>) -> bool + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>) -> bool + 'a,
     {
         self.push_hook(HookEntry::Invalid(Box::new(callback)))
     }
@@ -133,7 +133,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         callback: F,
     ) -> Result<UcHookId, uc_error>
     where
-        F: FnMut(&mut RsEmu<'a, D>) + 'a,
+        F: FnMut(&mut GuestCpu<'a, D>) + 'a,
     {
         self.push_hook(HookEntry::Sys {
             begin,
@@ -165,7 +165,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
 
     /// Run blocks until the tick budget ends, a breakpoint is hit, or a fault
     /// is reported (`set_fault_exit`). Hooks are *not* fired: this is the
-    /// block-chained path, exactly like RsEmu's JIT loop.
+    /// block-chained path, exactly like GuestCpu's JIT loop.
     pub fn run_to_exit_ticks_exit(&mut self, ticks: u64) -> (u64, Option<CoreExit>) {
         let inner = self.inner_mut();
         inner.sync_hooks(false);

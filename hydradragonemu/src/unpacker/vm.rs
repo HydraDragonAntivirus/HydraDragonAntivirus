@@ -1,5 +1,5 @@
 //! Static VM/mutation section classifier and opt-in trace-based VM
-//! devirtualizer built on top of RsEmu + `iced-x86`.
+//! devirtualizer built on top of GuestCpu + `iced-x86`.
 //!
 //! Designed for two complementary use cases:
 //! 1. Fast static pre-classification of executable sections (`detect_vm_sections`)

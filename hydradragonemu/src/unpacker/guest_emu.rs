@@ -1,5 +1,5 @@
 //! Engine-agnostic guest CPU/memory interface for `UnpackerEngine`,
-//! `api_stub`, and SEH dispatch — decoupling them from `rsemu_uc::RsEmu` so
+//! `api_stub`, and SEH dispatch — decoupling them from a concrete engine so
 //! `hydradragonjit::JitEngine` can replace it incrementally.
 
 use hydradragonjit::JitEngine;
@@ -173,7 +173,7 @@ impl GuestEmu for JitEngine {
     }
 }
 
-impl GuestEmu for crate::emu::RsEmu<'_, ()> {
+impl GuestEmu for crate::emu::GuestCpu<'_, ()> {
     #[inline]
     fn reg_read(&self, reg: GuestReg) -> Result<u64, ()> {
         use crate::emu::RegisterX86 as R;
@@ -257,27 +257,27 @@ impl GuestEmu for crate::emu::RsEmu<'_, ()> {
 
     #[inline]
     fn mem_read(&self, addr: u64, buf: &mut [u8]) -> Result<(), ()> {
-        crate::emu::RsEmu::mem_read(self, addr, buf).map_err(|_| ())
+        crate::emu::GuestCpu::mem_read(self, addr, buf).map_err(|_| ())
     }
 
     #[inline]
     fn mem_write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), ()> {
-        crate::emu::RsEmu::mem_write(self, addr, bytes).map_err(|_| ())
+        crate::emu::GuestCpu::mem_write(self, addr, bytes).map_err(|_| ())
     }
 
     #[inline]
     fn mem_map(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        crate::emu::RsEmu::mem_map(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
+        crate::emu::GuestCpu::mem_map(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
     }
 
     #[inline]
     fn mem_unmap(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        crate::emu::RsEmu::mem_unmap(self, addr, size).map_err(|_| ())
+        crate::emu::GuestCpu::mem_unmap(self, addr, size).map_err(|_| ())
     }
 
     #[inline]
     fn mem_protect(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        crate::emu::RsEmu::mem_protect(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
+        crate::emu::GuestCpu::mem_protect(self, addr, size, crate::emu::Prot::ALL).map_err(|_| ())
     }
 }
 

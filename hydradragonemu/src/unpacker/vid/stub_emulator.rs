@@ -1,7 +1,7 @@
 use std::{cell::RefCell, collections::HashSet, error::Error, fmt, num::NonZeroUsize};
 
 use crate::emu::{
-    MemType, RegisterX86, RsEmu,
+    MemType, RegisterX86, GuestCpu,
     uc_const::{Arch, HookType, Mode, Prot, uc_error},
 };
 
@@ -117,7 +117,7 @@ pub enum EmulationError {
     },
     X86AddressOutsideRange(u64),
     StackOverlapsModule,
-    RsEmu {
+    GuestCpu {
         operation: &'static str,
         source: uc_error,
     },
@@ -125,7 +125,7 @@ pub enum EmulationError {
 
 impl EmulationError {
     fn emulator(operation: &'static str, source: uc_error) -> Self {
-        Self::RsEmu { operation, source }
+        Self::GuestCpu { operation, source }
     }
 }
 
@@ -135,7 +135,7 @@ impl fmt::Display for EmulationError {
             Self::EmptyModuleSnapshot => formatter.write_str("the module snapshot is empty"),
             Self::UnalignedModuleBase(address) => write!(
                 formatter,
-                "module base 0x{address:x} is not aligned to a RsEmu page"
+                "module base 0x{address:x} is not aligned to a GuestCpu page"
             ),
             Self::AddressOverflow => formatter.write_str("emulator address arithmetic overflowed"),
             Self::AddressOutsideModule {
@@ -154,8 +154,8 @@ impl fmt::Display for EmulationError {
             Self::StackOverlapsModule => {
                 formatter.write_str("the synthetic stack overlaps the module snapshot")
             }
-            Self::RsEmu { operation, source } => {
-                write!(formatter, "{operation}: RsEmu error {source:?}")
+            Self::GuestCpu { operation, source } => {
+                write!(formatter, "{operation}: GuestCpu error {source:?}")
             }
         }
     }
@@ -171,7 +171,7 @@ pub struct StubEmulator {
     stack_base: u64,
     module_snapshot: Vec<u8>,
     extra_data_regions: Vec<(u64, Vec<u8>)>,
-    cached_emulator: RefCell<Option<RsEmu<'static, ExecutionMonitor>>>,
+    cached_emulator: RefCell<Option<GuestCpu<'static, ExecutionMonitor>>>,
     mapped_extra_regions: RefCell<Vec<(u64, u64, usize)>>,
 }
 
@@ -250,7 +250,7 @@ impl StubEmulator {
                 dirty_pages: Vec::new(),
                 dirty_page_set: HashSet::new(),
             };
-            let mut emu = RsEmu::new_with_data(Arch::X86, mode, execution_monitor)
+            let mut emu = GuestCpu::new_with_data(Arch::X86, mode, execution_monitor)
                 .map_err(|source| EmulationError::emulator("cannot create the emulator", source))?;
 
             emu
@@ -280,7 +280,7 @@ impl StubEmulator {
         let mut emu_ref = self.cached_emulator.borrow_mut();
         let emu = emu_ref
             .as_mut()
-            .expect("cached RsEmu instance must be initialized");
+            .expect("cached GuestCpu instance must be initialized");
 
         let stack_pointer = synthetic_stack_pointer(self.stack_base);
         let run_result = self.run_stub_once(
@@ -300,7 +300,7 @@ impl StubEmulator {
 
     fn run_stub_once(
         &self,
-        emu: &mut RsEmu<'static, ExecutionMonitor>,
+        emu: &mut GuestCpu<'static, ExecutionMonitor>,
         stub_entry_address: u64,
         stack_pointer: u64,
         return_address: Option<u64>,
@@ -367,7 +367,7 @@ impl StubEmulator {
 
     fn restore_dirty_pages(
         &self,
-        emu: &mut RsEmu<'static, ExecutionMonitor>,
+        emu: &mut GuestCpu<'static, ExecutionMonitor>,
     ) -> Result<(), EmulationError> {
         const ZERO_PAGE: [u8; PAGE_SIZE as usize] = [0u8; PAGE_SIZE as usize];
         let dirty_pages = {
@@ -405,7 +405,7 @@ impl StubEmulator {
 
     fn map_extra_data_regions(
         &self,
-        emu: &mut RsEmu<'_, ExecutionMonitor>,
+        emu: &mut GuestCpu<'_, ExecutionMonitor>,
     ) -> Vec<(u64, u64, usize)> {
         let mut mapped_extra = Vec::new();
         if self.extra_data_regions.is_empty() {
@@ -489,7 +489,7 @@ fn record_dirty_range(monitor: &mut ExecutionMonitor, address: u64, size: usize)
 }
 
 fn restore_snapshot_page(
-    emu: &mut RsEmu<'static, ExecutionMonitor>,
+    emu: &mut GuestCpu<'static, ExecutionMonitor>,
     page_addr: u64,
     snapshot: &[u8],
     offset: usize,
@@ -511,7 +511,7 @@ fn restore_snapshot_page(
 }
 
 fn initialize_registers(
-    emu: &mut RsEmu<'_, ExecutionMonitor>,
+    emu: &mut GuestCpu<'_, ExecutionMonitor>,
     architecture: Architecture,
     stack_pointer: u64,
     return_address: Option<u64>,
@@ -578,7 +578,7 @@ fn initialize_registers(
 }
 
 fn install_dirty_write_hook(
-    emu: &mut RsEmu<'_, ExecutionMonitor>,
+    emu: &mut GuestCpu<'_, ExecutionMonitor>,
 ) -> Result<(), EmulationError> {
     emu
         .add_mem_hook(
@@ -594,7 +594,7 @@ fn install_dirty_write_hook(
         .map_err(|source| EmulationError::emulator("cannot install the dirty write hook", source))
 }
 
-fn install_stop_hooks(emu: &mut RsEmu<'_, ExecutionMonitor>) -> Result<(), EmulationError> {
+fn install_stop_hooks(emu: &mut GuestCpu<'_, ExecutionMonitor>) -> Result<(), EmulationError> {
     emu
         .add_code_hook(1, 0, |emu, address, _instruction_size| {
             let stop_reason = {
@@ -654,7 +654,7 @@ fn install_stop_hooks(emu: &mut RsEmu<'_, ExecutionMonitor>) -> Result<(), Emula
 }
 
 fn read_general_registers(
-    emu: &RsEmu<'_, ExecutionMonitor>,
+    emu: &GuestCpu<'_, ExecutionMonitor>,
     architecture: Architecture,
 ) -> Result<Vec<RegisterReading>, EmulationError> {
     let registers: &[(GeneralRegister, RegisterX86)] = match architecture {
@@ -703,7 +703,7 @@ fn read_general_registers(
 }
 
 fn read_stack_pointer(
-    emu: &RsEmu<'_, ExecutionMonitor>,
+    emu: &GuestCpu<'_, ExecutionMonitor>,
     architecture: Architecture,
 ) -> Result<u64, EmulationError> {
     let stack_pointer_register = match architecture {
@@ -716,7 +716,7 @@ fn read_stack_pointer(
 }
 
 fn read_stack_address(
-    emu: &RsEmu<'_, ExecutionMonitor>,
+    emu: &GuestCpu<'_, ExecutionMonitor>,
     architecture: Architecture,
     stack_pointer: u64,
 ) -> Result<u64, EmulationError> {

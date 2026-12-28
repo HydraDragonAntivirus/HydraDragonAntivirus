@@ -2801,7 +2801,7 @@ pub fn handle_api_call<E: GuestEmu>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emu::{Arch, Mode, Prot, RsEmu};
+    use crate::emu::{Arch, Mode, Prot, GuestCpu};
 
     #[test]
     fn test_normalize_api_name() {
@@ -2837,7 +2837,7 @@ mod tests {
 
     #[test]
     fn test_handle_api_call_state_and_dynamic_resolution() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mem_addr = 0x10000u64;
         uc.mem_map(mem_addr, 0x2000, Prot::ALL).expect("mem_map");
 
@@ -2934,7 +2934,7 @@ mod tests {
 
     #[test]
     fn test_string_reading_and_probing() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mem_addr = 0x20000u64;
         uc.mem_map(mem_addr, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -2968,7 +2968,7 @@ mod tests {
 
     #[test]
     fn test_estimate_x86_stdcall_arg_count() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let code_addr = 0x30000u64;
         uc.mem_map(code_addr, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -2990,10 +2990,10 @@ mod tests {
 
     #[test]
     fn crt_memory_and_string_functions() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).expect("GuestCpu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut GuestCpu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
@@ -3033,10 +3033,10 @@ mod tests {
 
     #[test]
     fn test_string_and_system_info_handlers() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut GuestCpu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let buf = call(&mut uc, &mut st, "HeapAlloc", &[0x150000, 0, 0x400]);
@@ -3176,10 +3176,10 @@ mod tests {
     #[test]
     fn huge_heap_request_is_recorded_as_mapped() {
         // A program asks for 16 GB, then reallocates: the copy must stay within what was mapped.
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut GuestCpu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
         let huge = 16u64 << 30;
@@ -3195,10 +3195,10 @@ mod tests {
 
     #[test]
     fn test_crt_startup_heap_and_environment() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut st = ApiState::default();
         let mut dll_map = HashMap::new();
-        let mut call = |uc: &mut RsEmu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
+        let mut call = |uc: &mut GuestCpu<'_, ()>, st: &mut ApiState, name: &str, args: &[u64]| {
             handle_api_call(uc, name, args, st, &mut dll_map)
         };
 
@@ -3241,7 +3241,7 @@ mod tests {
             ),
             0
         );
-        let rd = |uc: &RsEmu<'_, ()>, a: u64| {
+        let rd = |uc: &GuestCpu<'_, ()>, a: u64| {
             u32::from_le_bytes(uc.mem_read_as_vec(a, 4).unwrap().try_into().unwrap()) as u64
         };
         assert_eq!(rd(&uc, outs), 1);
@@ -3260,7 +3260,7 @@ mod tests {
 
     #[test]
     fn test_virtualalloc_mapping_and_out_pointers() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
 
@@ -3313,7 +3313,7 @@ mod tests {
 
     #[test]
     fn test_cdecl_detection_and_find_data_structures() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mem = 0x40000u64;
         uc.mem_map(mem, 0x1000, Prot::ALL).expect("mem_map");
 
@@ -3355,7 +3355,7 @@ mod tests {
 
     #[test]
     fn test_module_handles_and_alloc_safety() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
         state
@@ -3443,7 +3443,7 @@ mod tests {
 
     #[test]
     fn test_network_stubs_dns_and_sockaddr() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("RsEmu new");
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("GuestCpu new");
         let mut state = ApiState::default();
         let mut dll_map = HashMap::new();
 

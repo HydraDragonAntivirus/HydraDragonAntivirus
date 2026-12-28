@@ -1,4 +1,4 @@
-//! `emu` — the in-crate, RsEmu-shaped facade over `hydradragonjit`.
+//! `emu` — the in-crate, GuestCpu-shaped facade over `hydradragonjit`.
 //!
 //! `hydradragonemu` used to emulate guest code through the external `rsemu-uc`
 //! crate. This module keeps the API the engine, the disinfector, the VID stub
@@ -11,7 +11,7 @@
 //! * hooks (code, block, memory, interrupt, invalid-instruction, syscall) are
 //!   served by the JIT's hook exits — the JIT stops *before* the instruction
 //!   (or store) a hook is armed for, this module fires the callbacks with the
-//!   same re-entrant `&mut RsEmu` the RsEmu API hands out, and then resumes
+//!   same re-entrant `&mut GuestCpu` the GuestCpu API hands out, and then resumes
 //!   with the hook skipped for exactly one retirement.
 //!
 //! Only x86 / x86-64 guests are supported (that is all the JIT can execute);
@@ -23,7 +23,7 @@ pub mod x87;
 pub mod sys;
 pub use sys::*;
 
-/// The constant surface under the name the RsEmu callers import it by.
+/// The constant surface under the name the GuestCpu callers import it by.
 pub mod uc_const {
     pub use super::sys::*;
 
@@ -37,44 +37,41 @@ use std::rc::Rc;
 
 use hydradragonjit::JitEngine;
 
-/// What `rsemu_core::exec` exposed to the callers that inspect a fault exit.
-pub mod rsemu_core {
-    pub mod exec {
-        /// The exit reasons of a run (the JIT's own `ExitReason`).
-        pub use hydradragonjit::ExitReason;
+/// How a run ended, for the callers that inspect a fault exit.
+pub mod exit {
+    /// The exit reasons of a run (the JIT's own `ExitReason`).
+    pub use hydradragonjit::ExitReason;
 
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Access {
-            Read,
-            Write,
-            Execute,
-        }
-
-        /// Why a run stopped, in the shape the SEH dispatcher expects:
-        /// `detail & 0xff` is the x86 exception vector, `access` the page-fault
-        /// access kind and `address` the faulting guest address.
-        #[derive(Debug, Clone, Copy)]
-        pub struct Exit {
-            pub reason: ExitReason,
-            pub detail: u64,
-            pub access: Access,
-            pub address: u64,
-            pub pc: u64,
-        }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Access {
+        Read,
+        Write,
+        Execute,
     }
 
-    pub use exec::Exit as ExecExit;
+    /// Why a run stopped, in the shape the SEH dispatcher expects:
+    /// `detail & 0xff` is the x86 exception vector, `access` the page-fault
+    /// access kind and `address` the faulting guest address.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Exit {
+        pub reason: ExitReason,
+        pub detail: u64,
+        pub access: Access,
+        pub address: u64,
+        pub pc: u64,
+    }
+
 }
 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UcHookId(pub u64);
 
-type CodeCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u64, u32) + 'a>;
-type MemCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
-type IntrCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>, u32) + 'a>;
-type InvalidCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) -> bool + 'a>;
-type SysCb<'a, D> = Box<dyn FnMut(&mut RsEmu<'a, D>) + 'a>;
+type CodeCb<'a, D> = Box<dyn FnMut(&mut GuestCpu<'a, D>, u64, u32) + 'a>;
+type MemCb<'a, D> = Box<dyn FnMut(&mut GuestCpu<'a, D>, MemType, u64, usize, i64) -> bool + 'a>;
+type IntrCb<'a, D> = Box<dyn FnMut(&mut GuestCpu<'a, D>, u32) + 'a>;
+type InvalidCb<'a, D> = Box<dyn FnMut(&mut GuestCpu<'a, D>) -> bool + 'a>;
+type SysCb<'a, D> = Box<dyn FnMut(&mut GuestCpu<'a, D>) + 'a>;
 
 enum HookEntry<'a, D> {
     Code {
@@ -138,7 +135,7 @@ pub struct Inner<'a, D: 'a> {
     fault_exit: bool,
 }
 
-pub struct RsEmu<'a, D: 'a> {
+pub struct GuestCpu<'a, D: 'a> {
     inner: Rc<UnsafeCell<Inner<'a, D>>>,
 }
 
@@ -174,14 +171,14 @@ fn perms_to_prot(perms: u8) -> u32 {
     p as u32
 }
 
-impl<'a> RsEmu<'a, ()> {
-    pub fn new(arch: Arch, mode: Mode) -> Result<RsEmu<'a, ()>, uc_error> {
+impl<'a> GuestCpu<'a, ()> {
+    pub fn new(arch: Arch, mode: Mode) -> Result<GuestCpu<'a, ()>, uc_error> {
         Self::new_with_data(arch, mode, ())
     }
 }
 
-impl<'a, D: 'a> RsEmu<'a, D> {
-    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<RsEmu<'a, D>, uc_error> {
+impl<'a, D: 'a> GuestCpu<'a, D> {
+    pub fn new_with_data(arch: Arch, mode: Mode, data: D) -> Result<GuestCpu<'a, D>, uc_error> {
         Self::new_with_data_engine(arch, mode, data, false)
     }
 
@@ -192,13 +189,13 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         mode: Mode,
         data: D,
         _use_jit: bool,
-    ) -> Result<RsEmu<'a, D>, uc_error> {
+    ) -> Result<GuestCpu<'a, D>, uc_error> {
         if arch != Arch::X86 {
             return Err(uc_error::ARCH);
         }
         let is_64 = mode.0 & Mode::MODE_64.0 != 0;
         let jit = JitEngine::new(is_64).map_err(|_| uc_error::NOMEM)?;
-        Ok(RsEmu {
+        Ok(GuestCpu {
             inner: Rc::new(UnsafeCell::new(Inner {
                 arch,
                 is_64,
@@ -225,7 +222,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
     fn inner_mut(&mut self) -> &mut Inner<'a, D> {
         // SAFETY: the cell is uniquely borrowed while no callback is running;
         // re-entrant hook callbacks go through the same cell by design, the
-        // way the RsEmu API's `&mut RsEmu` callbacks do.
+        // way the GuestCpu API's `&mut GuestCpu` callbacks do.
         unsafe { &mut *self.inner.get() }
     }
 
@@ -560,7 +557,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         }
     }
 
-    /// Host-side read. Like RsEmu's debug view of memory, the parts of `buf`
+    /// Host-side read. Like GuestCpu's debug view of memory, the parts of `buf`
     /// that fall outside a mapped region read as zero instead of failing: the
     /// callers scan fixed windows (a whole region, a stack frame) that may run
     /// past the last mapped page.
@@ -643,8 +640,8 @@ impl<'a, D: 'a> Inner<'a, D> {
 
 // --------------------------------------------------------------------- hooks
 
-fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> RsEmu<'a, D> {
-    RsEmu {
+fn mk_uc<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>) -> GuestCpu<'a, D> {
+    GuestCpu {
         inner: Rc::clone(rc),
     }
 }
@@ -843,8 +840,8 @@ fn insn_vector(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<u32> {
 mod tests {
     use super::*;
 
-    fn emu64(code: &[u8], base: u64) -> RsEmu<'static, ()> {
-        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+    fn emu64(code: &[u8], base: u64) -> GuestCpu<'static, ()> {
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
         uc.mem_write(base, code).unwrap();
         uc
@@ -862,7 +859,7 @@ mod tests {
             0x41, 0x5e, // pop r14
             0xc3, // ret
         ];
-        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
         uc.mem_map(stack, 0x2000, Prot::ALL).unwrap();
         uc.mem_write(base, code).unwrap();
@@ -889,7 +886,7 @@ mod tests {
             0x44, 0x8b, 0x02, // mov r8d, [rdx]
             0xf4,
         ];
-        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         uc.mem_map(base, 0x10_000, Prot::ALL).unwrap();
         uc.mem_map(stack, 0x2000, Prot::ALL).unwrap();
         uc.mem_write(base, code).unwrap();
@@ -918,7 +915,7 @@ mod tests {
             0x0f, 0x11, 0x03, // movups [rbx], xmm0
             0xf4,
         ];
-        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
         uc.mem_write(base, code).unwrap();
         let src: Vec<u8> = (0u8..16).collect();
@@ -946,7 +943,7 @@ mod tests {
             0xdf, 0xe0, // fnstsw ax
             0xf4, // hlt
         ];
-        let mut uc: RsEmu<'static, ()> = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
         uc.mem_write(base, code).unwrap();
         uc.mem_write(data, &2.5f64.to_le_bytes()).unwrap();

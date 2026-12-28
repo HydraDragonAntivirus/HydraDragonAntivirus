@@ -1,4 +1,4 @@
-//! rsemu x86-64 throughput: interpreter vs JIT engine (rsemu-jit).
+//! x86-64 throughput of the emulator facade (budgeted JIT runs).
 //!
 //! Same hot loop as the Unicorn reference test:
 //!   inc rax ; cmp rax, rcx ; jb -8
@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, GuestCpu};
 
 const CODE: u64 = 0x1000;
 const STACK: u64 = 0x10000;
@@ -31,7 +31,7 @@ fn main() {
 
     for mode in ["interp-step", "interp-block", "jit-block", "hooked-step"] {
         let jit = mode == "jit-block";
-        let mut uc: RsEmu<()> = match RsEmu::new_with_data_engine(
+        let mut uc: GuestCpu<()> = match GuestCpu::new_with_data_engine(
             Arch::X86,
             Mode::MODE_64,
             (),

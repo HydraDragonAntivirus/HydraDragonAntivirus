@@ -8,7 +8,7 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register}
 use crate::emu::uc_const::{
     Arch, HookType as UcHookType, MemType, Mode, Prot, SECOND_SCALE, uc_error,
 };
-use crate::emu::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, RsEmu, X86Insn};
+use crate::emu::{RegisterARM, RegisterARM64, RegisterX86, UcHookId, GuestCpu, X86Insn};
 
 use crate::unpacker::apicalls::{self, ApiState};
 use crate::unpacker::error::{UnpackerError, UnpackerResult};
@@ -77,7 +77,7 @@ const KDRV_ADDR: u64 = 0x0028_0000;
 const KDRV_SIZE: u64 = 0x10000;
 const HOOK_ADDR: u64 = 0x7F000000;
 // Keep the synthetic RET target away from the mapped region's trailing page;
-// RsEmu may fetch a small instruction window past a basic block boundary.
+// GuestCpu may fetch a small instruction window past a basic block boundary.
 pub(crate) const SEH_RETURN_ADDR: u64 = HOOK_ADDR + 0x0F0000;
 /// Return address of the entry point: an EXE's start routine or a DLL's DllMain that
 /// returns lands here and the run ends cleanly (it used to return to address 0 and end
@@ -318,7 +318,7 @@ impl Sample {
     }
 
     /// Parse a PE image from raw bytes without invoking static VMProtect LZMA
-    /// unpacking first, allowing the RsEmu emulator itself to execute the
+    /// unpacking first, allowing the GuestCpu emulator itself to execute the
     /// packer or protector loader stub and unpack/resolve imports at runtime.
     pub fn from_bytes_raw(raw: &[u8]) -> UnpackerResult<Self> {
         Self::from_bytes_with_options(raw, false)
@@ -378,7 +378,7 @@ impl Sample {
 }
 
 // ---------------------------------------------------------------------------
-// Hook state shared with RsEmu callbacks
+// Hook state shared with GuestCpu callbacks
 // ---------------------------------------------------------------------------
 
 struct HookState {
@@ -433,7 +433,7 @@ struct HookState {
     /// pointed at host data in the real process). Bounded by `faults`.
     map_on_fault: bool,
     faults: u32,
-    /// Pending x86 access violation captured by RsEmu's invalid-memory hook.
+    /// Pending x86 access violation captured by GuestCpu's invalid-memory hook.
     seh_fault: Option<SehFault>,
     /// Active frame while an x86 SEH handler runs.
     seh_active: Option<SehDispatch>,
@@ -451,10 +451,10 @@ struct HookState {
     hook_addr: u64,
     start_time: Instant,
     /// End of the run's time limit (all SEH re-runs of one `emu_from` together),
-    /// checked in the block hook instead of RsEmu's own timer (see `emu_from`).
+    /// checked in the block hook instead of GuestCpu's own timer (see `emu_from`).
     deadline: Option<Instant>,
     /// Instruction budget of the run (0 = none) and instructions run so far, counted
-    /// per block in the block hook instead of RsEmu's `count`, which adds a code hook
+    /// per block in the block hook instead of GuestCpu's `count`, which adds a code hook
     /// on every instruction and halved the emulation speed.
     insn_budget: u64,
     insn_count: u64,
@@ -499,10 +499,10 @@ struct SehFault {
 /// IDT, and with no IDT set up — which is every unpacked sample — the run just
 /// stopped, a few hundred instructions in. With `ExitReason::FAULT` in the
 /// mask the core stops *at* the faulting instruction and answers with an
-/// [`Exit`](crate::emu::rsemu_core::exec::Exit) instead, and this turns that into
+/// [`Exit`](crate::emu::exit::Exit) instead, and this turns that into
 /// the exception record [`begin_x86_seh`] needs.
-fn seh_fault_of(exit: &crate::emu::rsemu_core::exec::Exit) -> SehFault {
-    use crate::emu::rsemu_core::exec::Access as ExitAccess;
+fn seh_fault_of(exit: &crate::emu::exit::Exit) -> SehFault {
+    use crate::emu::exit::Access as ExitAccess;
     // `Exit::detail` carries the x86 vector, plus the error code where the
     // vector pushes one.
     let vector = (exit.detail & 0xff) as u8;
@@ -1732,10 +1732,10 @@ pub struct UnpackerEngine {
     /// The last run was stopped by the instruction budget or time limit.
     pub stopped_by_limit: bool,
 
-    pub(crate) uc: Option<RsEmu<'static, ()>>,
+    pub(crate) uc: Option<GuestCpu<'static, ()>>,
     hook_ids: Vec<UcHookId>,
     hook_state: Rc<RefCell<HookState>>,
-    api_stub: Option<Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool>>,
+    api_stub: Option<Rc<dyn for<'a> Fn(&mut GuestCpu<'a, ()>, u64) -> bool>>,
 }
 
 fn run_api_stub<E: GuestEmu>(
@@ -2353,7 +2353,7 @@ impl UnpackerEngine {
         self
     }
 
-    /// Enable the x86/x64 `rsemu-jit` host backend for `emu_from` (A/B opt-in).
+    /// Run `emu_from` through the block-chained JIT loop (A/B opt-in).
     pub fn with_jit(mut self, use_jit: bool) -> Self {
         self.use_jit = use_jit;
         self
@@ -2395,7 +2395,7 @@ impl UnpackerEngine {
     /// complement) so `GsDriverEntry` / `__security_init_cookie` does not fail with `int 29h`.
     fn init_security_cookie(
         &self,
-        uc: &mut RsEmu<'static, ()>,
+        uc: &mut GuestCpu<'static, ()>,
         image_base: u64,
         virtual_size: u64,
         is_64: bool,
@@ -2411,11 +2411,11 @@ impl UnpackerEngine {
         };
         let dir_va = image_base.saturating_add(lc_dir.virtual_address as u64);
         let img_end = image_base.saturating_add(virtual_size);
-        let read_u32_mem = |uc: &RsEmu<'static, ()>, va: u64| -> Option<u32> {
+        let read_u32_mem = |uc: &GuestCpu<'static, ()>, va: u64| -> Option<u32> {
             let b = uc.mem_read_as_vec(va, 4).ok()?;
             <[u8; 4]>::try_from(b).ok().map(u32::from_le_bytes)
         };
-        let read_u64_mem = |uc: &RsEmu<'static, ()>, va: u64| -> Option<u64> {
+        let read_u64_mem = |uc: &GuestCpu<'static, ()>, va: u64| -> Option<u64> {
             let b = uc.mem_read_as_vec(va, 8).ok()?;
             <[u8; 8]>::try_from(b).ok().map(u64::from_le_bytes)
         };
@@ -2480,7 +2480,7 @@ impl UnpackerEngine {
     /// and `RegistryPath` `UNICODE_STRING`) when `Subsystem == 1` (NATIVE) on x86/x64.
     fn init_kernel_driver_env(
         &self,
-        uc: &mut RsEmu<'static, ()>,
+        uc: &mut GuestCpu<'static, ()>,
         arch: PeArch,
         image_base: u64,
         virtual_size: u64,
@@ -2572,17 +2572,17 @@ impl UnpackerEngine {
     }
 
     // ------------------------------------------------------------------
-    // init_uc — set up RsEmu, map PE, load DLLs, hook imports
+    // init_uc — set up GuestCpu, map PE, load DLLs, hook imports
     // ------------------------------------------------------------------
 
     pub fn init_uc(&mut self) -> UnpackerResult<()> {
         let arch = PeArch::from_pe(self.sample.pe_header.machine, self.sample.opt_header.magic);
         let is_64 = arch.is_64();
         let mut uc = match arch {
-            PeArch::X86 => RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_32, (), self.use_jit),
-            PeArch::X64 => RsEmu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), self.use_jit),
-            PeArch::Arm32 => RsEmu::new(Arch::ARM, Mode::THUMB),
-            PeArch::Arm64 => RsEmu::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
+            PeArch::X86 => GuestCpu::new_with_data_engine(Arch::X86, Mode::MODE_32, (), self.use_jit),
+            PeArch::X64 => GuestCpu::new_with_data_engine(Arch::X86, Mode::MODE_64, (), self.use_jit),
+            PeArch::Arm32 => GuestCpu::new(Arch::ARM, Mode::THUMB),
+            PeArch::Arm64 => GuestCpu::new(Arch::ARM64, Mode::LITTLE_ENDIAN),
         }
         .map_err(|e| UnpackerError::EmulatorError(format!("uc_open: {:?}", e)))?;
 
@@ -2655,7 +2655,7 @@ impl UnpackerEngine {
                 .filter(|d| d.virtual_address != 0)
             {
                 let w = if is_64 { 8usize } else { 4 };
-                let rd = |uc: &RsEmu<'static, ()>, at: u64, n: usize| -> u64 {
+                let rd = |uc: &GuestCpu<'static, ()>, at: u64, n: usize| -> u64 {
                     let mut b = [0u8; 8];
                     let _ = uc.mem_read(at, &mut b[..n]);
                     u64::from_le_bytes(b)
@@ -2719,7 +2719,7 @@ impl UnpackerEngine {
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {:?}", e)))?;
         }
 
-        // In 32-bit mode RsEmu ignores FS_BASE writes. Install a real FS
+        // In 32-bit mode GuestCpu ignores FS_BASE writes. Install a real FS
         // segment descriptor so fs:[0] addresses the TEB's ExceptionList.
         // Explicit flat 32-bit CS/SS/data descriptors also keep stack pushes
         // from wrapping through a default 16-bit SS cache.
@@ -2971,7 +2971,7 @@ impl UnpackerEngine {
         // API hook: a code hook over the patched-IAT stub region only. A code hook over
         // all memory ran this closure for every emulated instruction, most of the cost
         // of an emulation; the per-block work is in the block hook below.
-        let api_stub: Rc<dyn for<'a> Fn(&mut RsEmu<'a, ()>, u64) -> bool> =
+        let api_stub: Rc<dyn for<'a> Fn(&mut GuestCpu<'a, ()>, u64) -> bool> =
             Rc::new(move |uc, addr| run_api_stub(uc, &hook_state, addr));
         self.api_stub = Some(Rc::clone(&api_stub));
         let api_stub_hook = Rc::clone(&api_stub);
@@ -3304,7 +3304,7 @@ impl UnpackerEngine {
                         let Ok(mut st) = sys_state.try_borrow_mut() else {
                             return;
                         };
-                        let reg = |uc: &RsEmu<'_, ()>, r: RegisterX86| {
+                        let reg = |uc: &GuestCpu<'_, ()>, r: RegisterX86| {
                             uc.reg_read(r as i32).unwrap_or(0)
                         };
                         let ssn = reg(uc, RegisterX86::RAX) as u32;
@@ -3384,14 +3384,14 @@ impl UnpackerEngine {
         Ok(())
     }
 
-    /// The RsEmu instance after `init_uc`, for callers that read emulated memory.
-    pub fn uc(&self) -> Option<&RsEmu<'static, ()>> {
+    /// The GuestCpu instance after `init_uc`, for callers that read emulated memory.
+    pub fn uc(&self) -> Option<&GuestCpu<'static, ()>> {
         self.uc.as_ref()
     }
 
-    /// The RsEmu instance after `init_uc`, for callers that add their own hooks
+    /// The GuestCpu instance after `init_uc`, for callers that add their own hooks
     /// (the disinfector) or read emulated memory after `emu`.
-    pub fn emu_mut(&mut self) -> Option<&mut RsEmu<'static, ()>> {
+    pub fn emu_mut(&mut self) -> Option<&mut GuestCpu<'static, ()>> {
         self.uc.as_mut()
     }
 
@@ -3451,7 +3451,7 @@ impl UnpackerEngine {
         snapshots
     }
 
-    /// Read the RVA-mapped live image buffer directly from RsEmu memory, page by page,
+    /// Read the RVA-mapped live image buffer directly from GuestCpu memory, page by page,
     /// zero-filling any unmapped interior pages while failing if the header page is unreadable.
     pub fn read_image_snapshot(&self) -> UnpackerResult<Vec<u8>> {
         let uc = self
@@ -3648,7 +3648,7 @@ impl UnpackerEngine {
         // Room for the frames the function builds above ours, aligned as at a call.
         let base = (sp.saturating_sub(0x1000)) & !0xF;
         let word = if is_64 { 8 } else { 4 };
-        let put = |uc: &mut RsEmu<'static, ()>, at: u64, v: u64| {
+        let put = |uc: &mut GuestCpu<'static, ()>, at: u64, v: u64| {
             uc.mem_write(at, &v.to_le_bytes()[..word as usize])
                 .map_err(|e| format!("{e:?}"))
         };
@@ -3730,7 +3730,7 @@ impl UnpackerEngine {
             hs.log_apicalls = self.log_apicalls;
             hs.trace_mode = self.trace_mode;
             hs.start_time = self.start_time;
-            // RsEmu's own time limit starts a timer thread at every emu_start that
+            // GuestCpu's own time limit starts a timer thread at every emu_start that
             // polls with usleep(2) and is joined at the end: on Windows each sleep is a
             // scheduler tick (~15 ms), so every run cost at least 15-30 ms and every
             // SEH re-run as much again (a 2 KB DLL with 32 exceptions took a second).
@@ -4034,7 +4034,7 @@ impl UnpackerEngine {
     /// reads their first bytes for the syscall number, and their `syscall` is hooked.
     fn redirect_dll_exports(
         &mut self,
-        uc: &mut RsEmu<'static, ()>,
+        uc: &mut GuestCpu<'static, ()>,
         dll_dir: &Path,
         dlls: &[(String, u64, u32)],
     ) {
@@ -4067,7 +4067,7 @@ impl UnpackerEngine {
 
     fn parse_and_patch_imports(
         &mut self,
-        uc: &mut RsEmu<'static, ()>,
+        uc: &mut GuestCpu<'static, ()>,
         image_base: u64,
     ) -> UnpackerResult<()> {
         let raw = &self.sample.raw_bytes;
@@ -4205,7 +4205,7 @@ impl UnpackerEngine {
 
                     all_imports.push(format!("{}.{}", dll_name, func_name));
 
-                    // Patch IAT in RsEmu memory
+                    // Patch IAT in GuestCpu memory
                     let iat_addr =
                         image_base + (first_thunk.wrapping_add(thunk_idx * thunk_size)) as u64;
                     if is_64 {
@@ -4830,7 +4830,7 @@ pub(crate) fn collect_strings_from_bytes(
 
 impl Drop for UnpackerEngine {
     fn drop(&mut self) {
-        // Hooks are removed when RsEmu is dropped
+        // Hooks are removed when GuestCpu is dropped
     }
 }
 
@@ -4895,7 +4895,7 @@ pub fn merge_ranges(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
     merged
 }
 
-pub fn read_cstring(uc: &RsEmu<'_, ()>, addr: u64) -> String {
+pub fn read_cstring(uc: &GuestCpu<'_, ()>, addr: u64) -> String {
     let mut buf = Vec::new();
     let mut offset = 0u64;
 
@@ -5005,7 +5005,7 @@ pub fn system_dll_dir_for(is_64: bool) -> std::path::PathBuf {
 /// Maps a system DLL at its image base. A DLL of the other bitness (an x86 kernel32 for
 /// an x64 sample) is refused: its exports and loader entries would be wrong there.
 fn load_dll_into_emu(
-    uc: &mut RsEmu<'static, ()>,
+    uc: &mut GuestCpu<'static, ()>,
     dll_path: &str,
     is_64: bool,
 ) -> UnpackerResult<(u64, u64)> {
@@ -5197,7 +5197,7 @@ fn syscall_table(ntdll: &Path) -> HashMap<u32, String> {
 }
 
 fn setup_ldr_entries(
-    uc: &mut RsEmu<'static, ()>,
+    uc: &mut GuestCpu<'static, ()>,
     ldr: u64,
     base: u64,
     region_end: u64,
@@ -5224,7 +5224,7 @@ fn setup_ldr_entries(
     let n = modules.len() as u64;
     let entry = |i: u64| base + i * entry_size;
     let mut names_at = entry(n);
-    let write = |uc: &mut RsEmu<'static, ()>, at: u64, v: u64| -> UnpackerResult<()> {
+    let write = |uc: &mut GuestCpu<'static, ()>, at: u64, v: u64| -> UnpackerResult<()> {
         let b = v.to_le_bytes();
         uc.mem_write(at, &b[..ptr as usize])
             .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR: {e:?}")))
@@ -5301,7 +5301,7 @@ fn setup_ldr_entries(
             (0x18, 0x20, 0x24, 0x2C, 0x34)
         };
         write(uc, e + dll, *dll_base)?;
-        let put = |uc: &mut RsEmu<'static, ()>, at: u64, b: &[u8]| {
+        let put = |uc: &mut GuestCpu<'static, ()>, at: u64, b: &[u8]| {
             uc.mem_write(at, b)
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write LDR entry: {e:?}")))
         };
@@ -5316,7 +5316,7 @@ fn setup_ldr_entries(
 /// Index of the section that holds `addr` (an absolute address in the emulated image).
 /// Instructions in the basic block at `addr` (`size` bytes), decoded from the
 /// emulator's memory. At least 1; x86 / x64 only (other code: one per 4 bytes).
-fn analyze_block_insns(uc: &RsEmu<'_, ()>, addr: u64, size: u32, is_64: bool) -> (u32, bool) {
+fn analyze_block_insns(uc: &GuestCpu<'_, ()>, addr: u64, size: u32, is_64: bool) -> (u32, bool) {
     let mut buf = vec![0u8; size as usize];
     if size == 0 || uc.mem_read(addr, &mut buf).is_err() {
         return ((size / 4).max(1), false);
@@ -5542,12 +5542,12 @@ pub fn parse_pe_bytes(
 mod x64_unwind_tests {
     use super::*;
 
-    fn put32(uc: &mut RsEmu<'static, ()>, address: u64, value: u32) {
+    fn put32(uc: &mut GuestCpu<'static, ()>, address: u64, value: u32) {
         uc.mem_write(address, &value.to_le_bytes()).unwrap();
     }
 
     fn runtime_function(
-        uc: &mut RsEmu<'static, ()>,
+        uc: &mut GuestCpu<'static, ()>,
         table: u64,
         begin: u32,
         end: u32,
@@ -5560,7 +5560,7 @@ mod x64_unwind_tests {
 
     #[test]
     fn x64_unwind_walks_multiple_runtime_functions_and_calls_each_handler() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         let base = 0x400000u64;
         uc.mem_map(base, 0x10000, Prot::ALL).unwrap();
         uc.mem_map(STACK_ADDR, STACK_SIZE, Prot::ALL).unwrap();
@@ -5593,7 +5593,7 @@ mod x64_unwind_tests {
 
     #[test]
     fn x64_epilog_executes_remaining_stack_adjust_pop_and_return() {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         let base = 0x400000u64;
         uc.mem_map(base, 0x10000, Prot::ALL).unwrap();
         uc.mem_map(STACK_ADDR, STACK_SIZE, Prot::ALL).unwrap();

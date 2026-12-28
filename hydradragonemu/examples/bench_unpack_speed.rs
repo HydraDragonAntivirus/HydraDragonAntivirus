@@ -1,4 +1,4 @@
-//! rsemu vs Unicorn emulation speed on real PEs: the same generic unpacker run
+//! Emulation speed on real PEs: the same generic unpacker run
 //! `openedr_static::ml::pe_combined::run_emulation` does (trace mode, 20M instructions,
 //! 20 s), reporting wall time and retired instructions per file.
 //!

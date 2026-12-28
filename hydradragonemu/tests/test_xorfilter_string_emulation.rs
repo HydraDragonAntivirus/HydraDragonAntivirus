@@ -1,6 +1,6 @@
-//! Integration test proving that RsEmu CPU Emulation extracts XOR-filter obfuscated strings.
+//! Integration test proving that GuestCpu CPU Emulation extracts XOR-filter obfuscated strings.
 
-use hydradragonemu::emu::RsEmu;
+use hydradragonemu::emu::GuestCpu;
 use hydradragonemu::emu::uc_const::{Arch, HookType, Mode, Prot};
 use std::sync::{Arc, Mutex};
 
@@ -86,7 +86,7 @@ fn test_xorfilter_obfuscated_string_recovery_with_emulator() {
     let captured_writes = Arc::new(Mutex::new(Vec::<(u64, u8)>::new()));
     let captured_clone = Arc::clone(&captured_writes);
 
-    let mut uc = RsEmu::new(Arch::X86, Mode::MODE_32).expect("Init RsEmu x86-32");
+    let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_32).expect("Init GuestCpu x86-32");
 
     uc.mem_map(code_addr, 0x1000, Prot::ALL).expect("map code");
     uc.mem_map(table_addr, 0x1000, Prot::READ)

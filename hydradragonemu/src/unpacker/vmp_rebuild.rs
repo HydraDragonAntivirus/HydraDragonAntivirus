@@ -13,7 +13,7 @@
 //!
 //! This module recovers those structures completely generically (no sample-specific
 //! hardcoded constants), rebuilds `.import`, probes `VMProtectRuntime` + `LoaderData`
-//! inside RsEmu across VMP 3.5 and VMP 3.12+ layouts, emits an RWX `.vmpinit`
+//! inside GuestCpu across VMP 3.5 and VMP 3.12+ layouts, emits an RWX `.vmpinit`
 //! bootstrap section, clears ASLR + relocations, and updates `AddressOfEntryPoint`.
 
 use std::cell::RefCell;
@@ -28,7 +28,7 @@ use iced_x86::{
 };
 use serde::Serialize;
 use crate::emu::uc_const::{Arch, HookType as UcHookType, Mode, Prot, X86Insn};
-use crate::emu::{RegisterX86, RsEmu};
+use crate::emu::{RegisterX86, GuestCpu};
 
 use crate::unpacker::engine::{OptionalHeader, Section, parse_pe_bytes};
 use crate::unpacker::guest_emu::GuestEmu;
@@ -1592,7 +1592,7 @@ fn read_uc_unicode_string<E: GuestEmu>(uc: &E, us_ptr: u64) -> String {
 }
 
 fn parse_and_map_system_dll(
-    uc: &mut RsEmu<'_, ()>,
+    uc: &mut GuestCpu<'_, ()>,
     dll_path: &Path,
     base: u64,
 ) -> Option<(LoadedDll, HashMap<u32, String>)> {
@@ -1811,7 +1811,7 @@ struct LoaderCaptureRun {
 }
 
 fn probe_live_cpuid_env(ld_ptr: u64, os_build: u16) -> u32 {
-    let Ok(mut uc) = RsEmu::new(Arch::X86, Mode::MODE_64) else {
+    let Ok(mut uc) = GuestCpu::new(Arch::X86, Mode::MODE_64) else {
         return ld_ptr as u32 ^ ((os_build as u32) << 7);
     };
     let code_va = 0x0004_0000u64;
@@ -1869,7 +1869,7 @@ struct CaptureState {
 
 fn load_loader_dll_by_name(
     st: &mut CaptureState,
-    uc: &mut RsEmu<'_, ()>,
+    uc: &mut GuestCpu<'_, ()>,
     sys32: &Path,
     raw_name: &str,
 ) -> u64 {
@@ -1909,7 +1909,7 @@ fn load_loader_dll_by_name(
 
 fn resolve_loader_export(
     st: &mut CaptureState,
-    uc: &mut RsEmu<'_, ()>,
+    uc: &mut GuestCpu<'_, ()>,
     sys32: &Path,
     base: u64,
     raw_proc: u64,
@@ -2001,7 +2001,7 @@ fn resolve_loader_export(
 }
 
 fn handle_loader_api(
-    uc: &mut RsEmu<'_, ()>,
+    uc: &mut GuestCpu<'_, ()>,
     st: &Rc<RefCell<CaptureState>>,
     img_base: u64,
     heap_base: u64,
@@ -2096,7 +2096,7 @@ fn handle_loader_api(
 }
 
 fn install_lzma_hook(
-    uc: &mut RsEmu<'_, ()>,
+    uc: &mut GuestCpu<'_, ()>,
     entry_va: u64,
     smap: Rc<HashMap<u64, (u64, Vec<u8>)>>,
     state: Rc<RefCell<CaptureState>>,
@@ -2326,8 +2326,8 @@ fn run_packed_loader_capture(
     let map_size = ((packed_opt.size_of_image as u64 + 0xFFF) & !0xFFF).max(0x2000);
     let img_end = (img_base + map_size + 0xFF_FFFF) & !0xFF_FFFF;
 
-    let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64)
-        .map_err(|e| CaptureErr::Fatal(format!("RsEmu init failed: {e:?}")))?;
+    let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64)
+        .map_err(|e| CaptureErr::Fatal(format!("GuestCpu init failed: {e:?}")))?;
     uc.mem_map(img_base, map_size, Prot::ALL).map_err(|e| {
         CaptureErr::Fatal(format!(
             "mem_map(img_base={img_base:#x}, {map_size:#x}) failed: {e:?}"
@@ -3447,7 +3447,7 @@ pub fn debug_capture_run(packed_pe: &[u8], warnings: &mut Vec<String>) {
 
 /// Generically captures a complete `LoaderDataPlan` and invariant packed-loader image
 /// patches across VMP 3.x / 3.12+ by executing the original packed loader twice inside
-/// RsEmu under different heap, DLL, sys, stack, and mapping addresses and `OSBuildNumber`
+/// GuestCpu under different heap, DLL, sys, stack, and mapping addresses and `OSBuildNumber`
 /// values, then diffing environment-bound fields.
 fn capture_loader_data_via_packed_loader(
     packed_pe: &[u8],
@@ -3646,7 +3646,7 @@ fn capture_loader_data_via_packed_loader(
 }
 
 /// Populates synthetic Windows x64 process environment and probes `VMProtectRuntime`
-/// inside RsEmu to extract a verified `LoaderDataPlan` (VMP 3.5 fallback).
+/// inside GuestCpu to extract a verified `LoaderDataPlan` (VMP 3.5 fallback).
 fn probe_loader_data(
     pe: &[u8],
     opt: &OptionalHeader,
@@ -3712,7 +3712,7 @@ fn probe_vmp35_single(
 ) -> Option<LoaderDataPlan> {
     let run_probe =
         |ld_ptr: u64, os_build: u16, seed_bytes: &[u8]| -> (bool, Vec<(usize, u32)>, u64) {
-            let Ok(mut uc) = RsEmu::new(Arch::X86, Mode::MODE_64) else {
+            let Ok(mut uc) = GuestCpu::new(Arch::X86, Mode::MODE_64) else {
                 return (false, Vec::new(), 0);
             };
             if uc.mem_map(img_base, map_size, Prot::ALL).is_err() {
@@ -4167,7 +4167,7 @@ fn emit_vmpinit_section(
     Ok(actual_rva)
 }
 
-/// Runs the packed-loader RsEmu capture once before `vm_devirt` lifting so
+/// Runs the packed-loader GuestCpu capture once before `vm_devirt` lifting so
 /// `vm_devirt` can mark loader-written internal slots and `g_loader_data` mutable
 /// instead of constant-folding stale pre-loader disk bytes.
 pub fn pre_capture_vmp_loader_state(
@@ -5157,7 +5157,7 @@ mod tests {
             0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
         ]);
         pe[0x1020] = 0xC3; // __security_init_cookie stub: ret
-        // 0x1030: mov eax, 0x77; ret (so RsEmu verifies clean execution at OEP!)
+        // 0x1030: mov eax, 0x77; ret (so GuestCpu verifies clean execution at OEP!)
         pe[0x1030..0x1036].copy_from_slice(&[0xB8, 0x77, 0x00, 0x00, 0x00, 0xC3]);
 
         // .vmp1 loader @ 0x3000: mov eax, key32; ...; rol eax, cl; IMPORT_INFO with negative + positive i32 keys!
@@ -5200,7 +5200,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_vmp_pe_fixes_signed_keys_preserves_stack_and_runs_in_rsemu() {
+    fn rebuild_vmp_pe_fixes_signed_keys_preserves_stack_and_runs_in_the_jit() {
         let (mut pe, pos_key, neg_key) = build_test_pe64_with_vmp_imports();
         let orig = pe.clone();
 
@@ -5218,8 +5218,8 @@ mod tests {
         assert_ne!(vmp0.characteristics & IMAGE_SCN_MEM_WRITE, 0);
         assert_eq!(opt.address_of_entry_point, rep.init_stub_rva.unwrap());
 
-        // Map rebuilt PE in RsEmu, resolve `.import` IAT slots as OS loader, run from .vmpinit -> OEP!
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        // Map rebuilt PE in GuestCpu, resolve `.import` IAT slots as OS loader, run from .vmpinit -> OEP!
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         let base = opt.image_base;
         let map_sz = ((opt.size_of_image as u64 + 0xFFF) & !0xFFF).max(0x2000);
         uc.mem_map(base, map_sz, Prot::ALL).unwrap();
@@ -5311,7 +5311,7 @@ mod tests {
     }
 
     #[test]
-    fn vmpinit_patches_env_xor_and_g_loader_data_in_rsemu() {
+    fn vmpinit_patches_env_xor_and_g_loader_data_in_the_jit() {
         let mut pe = vec![0u8; 0x3000];
         pe[0..2].copy_from_slice(b"MZ");
         pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
@@ -5411,7 +5411,7 @@ mod tests {
         assert_eq!(init_rva, 0x4000);
 
         let (_d, _p, opt_out, _) = parse_pe_bytes(&pe).unwrap();
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).unwrap();
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
         let map_sz = ((opt_out.size_of_image as u64 + 0xFFF) & !0xFFF).max(0x2000);
         uc.mem_map(image_base, map_sz, Prot::ALL).unwrap();
         uc.mem_write(image_base, &pe).unwrap();

@@ -1,7 +1,7 @@
 //! What a memory-writing instruction is about to store.
 //!
 //! The JIT reports a guest store to the memory-write hooks *before* it
-//! happens, with the guest address; the RsEmu-shaped hook signature also
+//! happens, with the guest address; the GuestCpu-shaped hook signature also
 //! carries the value, so this decodes the instruction at the current IP and
 //! works out the value it will write. That keeps the hook contract intact
 //! without the JIT having to thread the value register into the hook exit.

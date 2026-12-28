@@ -1,11 +1,11 @@
-//! Faz 3.1 — RsEmu concolic probe for statically-unresolvable devirt values.
+//! Faz 3.1 — GuestCpu concolic probe for statically-unresolvable devirt values.
 //!
 //! Some VMENTER stubs compute caller-stack values from data the symbolic lifter
 //! cannot model (loads through opaque addresses, MBA chains over them). The
 //! lifter rejects those stores (`opaque_in_caller_store`) instead of guessing.
 //!
 //! This probe answers the question statistically: run the ORIGINAL stub in
-//! RsEmu from its entry with several randomized input contexts (GPRs, RFLAGS,
+//! GuestCpu from its entry with several randomized input contexts (GPRs, RFLAGS,
 //! stack garbage), stop when it returns to a sentinel return address, and
 //! snapshot the caller-stack qwords. A qword that is byte-for-byte identical
 //! across every context is an invariant the lifter may pin as a constant. A
@@ -22,7 +22,7 @@
 use crate::unpacker::guest_emu::GuestEmu;
 use crate::unpacker::vm_devirt::PeImageView;
 use crate::emu::uc_const::{Arch, Mode, Prot};
-use crate::emu::{RegisterX86, RsEmu};
+use crate::emu::{RegisterX86, GuestCpu};
 
 /// Sentinel return address: unmapped, so a run that falls through instead of
 /// `ret`-ing faults loudly instead of wandering through the image.
@@ -139,7 +139,7 @@ impl ConcolicProbe {
         entry_va: u64,
         rng: &mut Rng,
     ) -> Result<ConcolicContext, String> {
-        let mut uc = RsEmu::new(Arch::X86, Mode::MODE_64).map_err(|e| e.to_string())?;
+        let mut uc = GuestCpu::new(Arch::X86, Mode::MODE_64).map_err(|e| e.to_string())?;
         // Map the image exactly as the static view sees it.
         let base = view.image_base & !0xFFF;
         let size = ((view.image_size + 0xFFF) & !0xFFF) as usize;
