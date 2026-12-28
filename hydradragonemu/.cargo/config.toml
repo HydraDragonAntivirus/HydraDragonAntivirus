@@ -1,5 +1,0 @@
-[patch."https://github.com/HydraDragonAntivirus/rsemu-cpu-x86"]
-rsemu-cpu-x86 = { path = "rsemu-cpu-x86" }
-
-[patch."https://github.com/HydraDragonAntivirus/rsemu-jit"]
-rsemu-jit = { path = "rsemu-jit" }
