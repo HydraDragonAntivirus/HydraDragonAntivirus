@@ -81,6 +81,26 @@ impl Core {
         }
     }
 
+    pub fn set_wx_stop(&self, enabled: bool) {
+        if let Core::X86(cpu, _) = self {
+            cpu.set_wx_stop(enabled);
+        }
+    }
+
+    pub fn clear_wx_pages(&self) {
+        if let Core::X86(cpu, _) = self {
+            cpu.clear_wx_pages();
+        }
+    }
+
+    pub fn take_wx_hit(&self) -> Option<u64> {
+        if let Core::X86(cpu, _) = self {
+            cpu.take_wx_hit()
+        } else {
+            None
+        }
+    }
+
     pub fn new_with_engine(
         arch: Arch,
         mode: Mode,

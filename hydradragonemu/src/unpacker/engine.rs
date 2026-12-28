@@ -3720,6 +3720,8 @@ impl UnpackerEngine {
             // Clear dirty bits from initial image/stack setup so only runtime
             // writes count toward `written_pages` / W^X detection.
             let _ = uc.take_dirty_pages();
+            uc.clear_wx_pages();
+            uc.set_wx_stop(true);
             let _ = uc.reg_write(pc_reg, run_from);
             loop {
                 {
@@ -3736,27 +3738,51 @@ impl UnpackerEngine {
                     }
                 }
                 let (used, exit) = uc.run_to_exit_ticks_exit(2_000_000);
+                let wx_hit = uc.take_wx_hit();
                 let pc = uc.reg_read(pc_reg).unwrap_or(0);
                 let dirty_pages = uc.take_dirty_pages();
+                let mut stop_for_wx = false;
+                let mut disable_wx = false;
                 {
                     let mut hs = self.hook_state.borrow_mut();
                     for page in dirty_pages {
                         hs.written_pages.insert(page);
                     }
-                    if !hs.written_pages.is_empty() && hs.written_pages.contains(&(pc >> 12)) {
-                        let page = pc >> 12;
+                    let wx_pc = wx_hit.or_else(|| {
+                        (!hs.written_pages.is_empty() && hs.written_pages.contains(&(pc >> 12)))
+                            .then_some(pc.max((pc >> 12) << 12))
+                    });
+                    if let Some(hit_pc) = wx_pc {
+                        let page = hit_pc >> 12;
                         if hs.wx_hit.is_none() {
-                            hs.wx_hit = Some(pc.max(page << 12));
+                            hs.wx_hit = Some(hit_pc.max(page << 12));
                         }
-                        let in_image = pc >= hs.image_base
-                            && pc < hs.image_base.saturating_add(hs.image_size);
+                        let in_image = hit_pc >= hs.image_base
+                            && hit_pc < hs.image_base.saturating_add(hs.image_size);
                         if !in_image && hs.wx_alloc_hit.is_none() {
-                            hs.wx_alloc_hit = Some(pc.max(page << 12));
+                            hs.wx_alloc_hit = Some(hit_pc.max(page << 12));
+                        }
+                        if wx_hit.is_some() {
+                            if hs.stops.write_execute {
+                                hs.stop_hit = Some(StopHit::WriteExecute(hit_pc));
+                                stop_for_wx = true;
+                            } else if hs.unpacker.write_execute_control {
+                                log::warn!("Write-execute at {:#x}", hit_pc);
+                                stop_for_wx = true;
+                            } else {
+                                disable_wx = true;
+                            }
                         }
                     }
                     if let Some(st) = uc.jit_stats() {
                         hs.insn_count = st.retired.wrapping_add(st.interpreted);
                     }
+                }
+                if stop_for_wx {
+                    break;
+                }
+                if disable_wx {
+                    uc.set_wx_stop(false);
                 }
                 if let Some(exit) = exit {
                     // An architectural fault: hand it to the guest's SEH chain,

@@ -358,6 +358,23 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         self.inner_ref().core.clear_breakpoint(addr);
     }
 
+    /// Enable or disable stopping the JIT engine on the first execution of a
+    /// guest page written since [`Self::clear_wx_pages`] (x86 only).
+    pub fn set_wx_stop(&mut self, enabled: bool) {
+        self.inner_ref().core.set_wx_stop(enabled);
+    }
+
+    /// Clear recorded written pages and any pending W^X hit (x86 only).
+    pub fn clear_wx_pages(&mut self) {
+        self.inner_ref().core.clear_wx_pages();
+    }
+
+    /// Return and clear the first guest PC caught executing a written page
+    /// (x86 only).
+    pub fn take_wx_hit(&mut self) -> Option<u64> {
+        self.inner_ref().core.take_wx_hit()
+    }
+
     /// Return guest 4 KiB page numbers written since the last call (and clear
     /// each mapped region's dirty bitmap). Used for W^X / unpack detection on
     /// the JIT path where `MEM_WRITE` hooks do not fire.
