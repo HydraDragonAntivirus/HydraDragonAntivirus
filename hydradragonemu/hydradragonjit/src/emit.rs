@@ -170,6 +170,76 @@ impl CodeBuf {
         self.i32(disp);
     }
 
+
+    /// An SSE instruction with a memory operand at `[base + disp]`:
+    /// `prefix opcode... modrm(reg=xmm, [base + disp])`.
+    #[inline]
+    pub fn sse_mem_op(&mut self, prefix: Option<u8>, op: &[u8], xmm: u8, base: u8, disp: i32) {
+        if let Some(p) = prefix {
+            self.u8(p);
+        }
+        let rex = 0x40 | (if xmm >= 8 { 4 } else { 0 }) | (if base >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        for b in op {
+            self.u8(*b);
+        }
+        self.u8(0x80 | ((xmm & 7) << 3) | 0x04); // mod=10, rm=SIB
+        self.u8(0x20 | (base & 7)); // scale 0, no index, base
+        self.i32(disp);
+    }
+
+    /// An SSE instruction with a GPR operand: `prefix opcode... modrm(xmm, gp)`.
+    #[inline]
+    pub fn sse_gp_op(&mut self, prefix: Option<u8>, op: &[u8], rex_w: bool, xmm: u8, gp: u8) {
+        if let Some(p) = prefix {
+            self.u8(p);
+        }
+        let rex = 0x40
+            | (if rex_w { 8 } else { 0 })
+            | (if xmm >= 8 { 4 } else { 0 })
+            | (if gp >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        for b in op {
+            self.u8(*b);
+        }
+        self.u8(0xc0 | ((xmm & 7) << 3) | (gp & 7));
+    }
+
+
+    /// Like [`CodeBuf::sse_mem_op`] but with a trailing imm8 operand.
+    #[inline]
+    pub fn sse_mem_op_with_imm(
+        &mut self,
+        prefix: Option<u8>,
+        op: &[u8],
+        xmm: u8,
+        base: u8,
+        disp: i32,
+        imm: u8,
+    ) {
+        self.sse_mem_op(prefix, op, xmm, base, disp);
+        self.u8(imm);
+    }
+
+    /// `pslldq`/`psrldq` style shift-by-immediate (the XMM is the r/m operand).
+    #[inline]
+    pub fn sse_xmm_imm(&mut self, op: &[u8], ext: u8, xmm: u8, imm: u8) {
+        self.u8(0x66);
+        let rex = 0x40 | (if xmm >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        for b in op {
+            self.u8(*b);
+        }
+        self.u8(0xc0 | ((ext & 7) << 3) | (xmm & 7));
+        self.u8(imm);
+    }
+
     /// `cmp r64, r64` (opcode 0x39: `cmp rm64, r64`).
     #[inline]
     pub fn cmp_r64_r64(&mut self, a: u8, b: u8) {

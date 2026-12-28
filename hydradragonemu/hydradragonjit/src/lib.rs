@@ -196,6 +196,131 @@ mod tests {
         assert_eq!(got, [1u8, 2, 3, 4]);
     }
 
+
+    /// Runs each instruction on its own and reports the ones the JIT does not
+    /// implement. The engine must never crash: an unsupported instruction has
+    /// to come back as `ExitReason::Unsupported`.
+    #[test]
+    fn pand_roundtrip() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        eng.mem.write_bytes(base, &[0x66, 0x0f, 0xdb, 0xc1, 0xf4]); // pand xmm0, xmm1; hlt
+        eng.mem.map(0x40_2000, 0x4000).unwrap();
+        eng.mem.map(0x60_0000, 0x4000).unwrap();
+        eng.state.regs[4] = 0x60_2000;
+        eng.state.regs[0] = 0x40_2000;
+        eng.state.regs[1] = 0x40_2100;
+        eng.state.regs[6] = 0x40_2000;
+        eng.state.regs[7] = 0x40_2200;
+        eng.state.rip = base;
+        eng.state.xmm[0] = [0xff00_ff00_ff00_ff00, 0x0f0f_0f0f_0f0f_0f0f];
+        eng.state.xmm[1] = [0x0ff0_0ff0_0ff0_0ff0, 0xffff_0000_ffff_0000];
+        let exit = eng.run(10);
+        eprintln!("exit={exit:?} xmm0={:#x?}", eng.state.xmm[0]);
+    }
+
+    #[test]
+    fn instruction_coverage_survey() {
+        let cases: &[(&str, &[u8])] = &[
+            ("rep movsb", &[0xf3, 0xa4]),
+            ("rep stosb", &[0xf3, 0xaa]),
+            ("rep stosd", &[0xf3, 0xab]),
+            ("rep stosq", &[0xf3, 0x48, 0xab]),
+            ("repe cmpsb", &[0xf3, 0xa6]),
+            ("repne scasb", &[0xf2, 0xae]),
+            ("rep lodsb", &[0xf3, 0xac]),
+            ("movsb", &[0xa4]),
+            ("movsd", &[0xa5]),
+            ("movsq", &[0x48, 0xa5]),
+            ("stosq", &[0x48, 0xab]),
+            ("scasq", &[0x48, 0xaf]),
+            ("cmpsq", &[0x48, 0xa7]),
+            ("rep movsq", &[0xf3, 0x48, 0xa5]),
+            ("cdq", &[0x99]),
+            ("cqo", &[0x48, 0x99]),
+            ("shl cl", &[0xd2, 0xe0]),
+            ("neg dword [rax]", &[0xf7, 0x18]),
+            ("xchg eax, ecx", &[0x91]),
+            ("bsf rax, rcx", &[0x48, 0x0f, 0xbc, 0xc1]),
+            ("bsr rax, rcx", &[0x48, 0x0f, 0xbd, 0xc1]),
+            ("bt [rax], rcx", &[0x48, 0x0f, 0xa3, 0x08]),
+            ("bts rax, rcx", &[0x48, 0x0f, 0xab, 0xc8]),
+            ("cmpsd xmm0, xmm1", &[0x0f, 0xc2, 0xc1, 0x00]),
+            ("pxor xmm0, xmm1", &[0x66, 0x0f, 0xef, 0xc1]),
+            ("pand xmm0, xmm1", &[0x66, 0x0f, 0xdb, 0xc1]),
+            ("paddd xmm0, xmm1", &[0x66, 0x0f, 0xfe, 0xc1]),
+            ("pcmpeqb xmm0, xmm1", &[0x66, 0x0f, 0x74, 0xc1]),
+            ("pslldq xmm0, 4", &[0x66, 0x0f, 0x73, 0xf8, 0x04]),
+            ("punpcklbw xmm0, xmm1", &[0x66, 0x0f, 0x60, 0xc1]),
+            ("movdqa xmm0, [rax]", &[0x66, 0x0f, 0x6f, 0x00]),
+            ("addsd xmm0, xmm1", &[0xf2, 0x0f, 0x58, 0xc1]),
+            ("cvtsi2sd xmm0, eax", &[0xf2, 0x0f, 0x2a, 0xc0]),
+            ("fldz", &[0xd9, 0xee]),
+            ("fstp qword [rax]", &[0xdd, 0x18]),
+            ("fnstcw [rax]", &[0xd9, 0x38]),
+            ("fld dword [rax]", &[0xd9, 0x00]),
+            ("fabs", &[0xd9, 0xe1]),
+            ("lahf", &[0x9f]),
+            ("sahf", &[0x9e]),
+            ("rdtsc", &[0x0f, 0x31]),
+            ("rdtscp", &[0x0f, 0x01, 0xf9]),
+            ("xgetbv", &[0x0f, 0x01, 0xd0]),
+            ("int3", &[0xcc]),
+            ("int 0x2e", &[0xcd, 0x2e]),
+            ("syscall", &[0x0f, 0x05]),
+            ("cdqe", &[0x48, 0x98]),
+            ("cwde", &[0x98]),
+            ("cbw", &[0x66, 0x98]),
+            ("hlt", &[0xf4]),
+            ("std", &[0xfd]),
+            ("cld", &[0xfc]),
+            ("stc", &[0xf9]),
+            ("cmc", &[0xf5]),
+            ("pushad", &[0x60]),
+            ("aam", &[0xd4, 0x0a]),
+            ("aad", &[0xd5, 0x0a]),
+            ("das", &[0x2f]),
+            ("daa", &[0x27]),
+            ("enter 0x10, 0", &[0xc8, 0x10, 0x00, 0x00]),
+            ("leave", &[0xc9]),
+            ("ret 8", &[0xc2, 0x08, 0x00]),
+        ];
+
+        let mut unsupported = Vec::new();
+        for (name, bytes) in cases {
+            let mut eng = JitEngine::new(true).unwrap();
+            let base = 0x40_0000u64;
+            eng.mem.map(base, 0x2000).unwrap();
+            eng.mem.map(0x40_2000, 0x4000).unwrap();
+            eng.mem.map(0x60_0000, 0x4000).unwrap();
+            let mut code = bytes.to_vec();
+            code.push(0xf4); // hlt
+            eng.mem.write_bytes(base, &code);
+            eng.state.rip = base;
+            eng.state.regs[4] = 0x60_2000; // RSP
+            eng.state.regs[0] = 0x40_2000; // RAX (a readable buffer)
+            eng.state.regs[1] = 0x40_2100; // RCX
+            eng.state.regs[6] = 0x40_2000; // RSI
+            eng.state.regs[7] = 0x40_2200; // RDI
+            let exit = eng.run(64);
+            if exit == ExitReason::Unsupported {
+                unsupported.push(*name);
+            }
+        }
+        // The remaining gaps are the x87 stack and the two instructions the
+        // emulator facade answers itself (syscall / int 0x2e hooks).
+        let known = ["fldz", "fstp qword [rax]", "fnstcw [rax]", "fld dword [rax]", "fabs", "int 0x2e", "syscall"];
+        let unexpected: Vec<&&str> = unsupported
+            .iter()
+            .filter(|n| !known.contains(n))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "new unsupported instructions: {unexpected:#?}"
+        );
+    }
+
     #[test]
     fn tight_alu_loop_speed_and_correctness() {
         let mut eng = JitEngine::new(false).unwrap();
