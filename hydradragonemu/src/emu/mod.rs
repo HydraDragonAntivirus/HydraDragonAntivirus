@@ -34,7 +34,7 @@ use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use hydradragonjit::{ExitReason, JitEngine};
+use hydradragonjit::JitEngine;
 
 /// What `rsemu_core::exec` exposed to the callers that inspect a fault exit.
 pub mod rsemu_core {
@@ -65,7 +65,6 @@ pub mod rsemu_core {
     pub use exec::Exit as ExecExit;
 }
 
-use rsemu_core::exec::{Access as ExitAccess, Exit as CoreExit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UcHookId(pub u64);
@@ -441,12 +440,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             x if x == R::CH as i32 => st.regs[1] = (st.regs[1] & !0xff00) | ((value & 0xff) << 8),
             x if x == R::DH as i32 => st.regs[2] = (st.regs[2] & !0xff00) | ((value & 0xff) << 8),
             x if x == R::BH as i32 => st.regs[3] = (st.regs[3] & !0xff00) | ((value & 0xff) << 8),
-            x if x == R::RIP as i32 => {
-                if std::env::var_os("EMU_DEBUG").is_some() {
-                    eprintln!("[emu] write RIP={value:#x}");
-                }
-                st.rip = value
-            }
+            x if x == R::RIP as i32 => st.rip = value,
             x if x == R::EIP as i32 => st.rip = value & 0xffff_ffff,
             x if x == R::IP as i32 => st.rip = value & 0xffff,
             x if x == R::RFLAGS as i32 => st.rflags = value,
@@ -703,11 +697,6 @@ impl<'a, D: 'a> Inner<'a, D> {
             .any(|(_, e)| matches!(e, HookEntry::Invalid(_)))
     }
 
-    fn has_mem_hook(&self) -> bool {
-        self.hooks
-            .iter()
-            .any(|(_, e)| matches!(e, HookEntry::Mem { .. }))
-    }
 }
 
 fn fire_code_hooks<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64, size: u32) {

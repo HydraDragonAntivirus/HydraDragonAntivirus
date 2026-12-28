@@ -399,6 +399,12 @@ impl JitEngine {
                 ExitReason::None => {
                     // Normal block exit: lazily chain predecessors if `rip` is cached.
                     let next_pc = self.state.rip;
+                    // A hook armed at the next instruction has to fire before it
+                    // runs, so do not chain past it — loop back to the entry
+                    // check instead.
+                    if self.block_hook || self.has_code_hook_at(next_pc) {
+                        continue;
+                    }
                     if !self.breakpoints.is_empty() && self.breakpoints.contains(&next_pc) {
                         self.state.fault_addr = next_pc;
                         self.state.exit = ExitReason::Breakpoint as u32;
@@ -1570,9 +1576,28 @@ impl JitEngine {
                 // Keep bit 1 set and the arithmetic + system flags (including
                 // TF, which the runner turns into single-step traps); mask out
                 // the high flags that would disturb the host CPU.
-                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_1fd5);
+                self.code.alu_r64_imm32(4, CodeBuf::RAX, 0x0000_0fd5);
                 self.code.alu_r64_imm32(1, CodeBuf::RAX, 0x2);
                 self.code.store_r64(CodeBuf::R12, OFF_RFLAGS, CodeBuf::RAX);
+                // The trap flag stays in the guest flags for the runner to
+                // single-step on, but must not reach the host CPU.
+                // A `popf` that raises TF traps right after itself: exit before
+                // the host flags are reloaded (the exit path does not need them).
+                self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RAX);
+                self.code.alu_r64_imm32(4, CodeBuf::RDX, 0x100);
+                self.code.alu_r64_imm32(4, CodeBuf::RAX, !0x100);
+                self.code.test_r64_r64(CodeBuf::RDX, CodeBuf::RDX);
+                let no_trap = self.code.jcc_rel32_slot(0x4); // je
+                self.code.store_m32_imm32(
+                    CodeBuf::R12,
+                    OFF_EXIT,
+                    ExitReason::Fault as u32,
+                );
+                self.emit_count_add((retired + 1) as i32);
+                self.emit_store_rip(next_ip);
+                self.emit_jmp_epilogue();
+                let no_trap_pos = self.code.len();
+                self.code.patch_rel32(no_trap, no_trap_pos);
                 self.code.load_flags(CodeBuf::RAX);
                 EmitResult::Continue
             }

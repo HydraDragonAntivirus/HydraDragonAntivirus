@@ -1328,12 +1328,6 @@ fn begin_x64_seh<E: GuestEmu>(
     GuestEmu::mem_write(uc, ctx_ptr, &ctx).ok()?;
     GuestEmu::mem_write(uc, ptrs, &record.to_le_bytes()).ok()?;
     GuestEmu::mem_write(uc, ptrs + 8, &ctx_ptr.to_le_bytes()).ok()?;
-    if std::env::var_os("EMU_DEBUG").is_some() {
-        match GuestEmu::mem_read_vec(uc, ptrs, 8) {
-            Ok(v) => eprintln!("[seh] record={record:#x} ptrs={ptrs:#x} [ptrs]={:#x}", u64::from_le_bytes(v.try_into().unwrap_or([0; 8]))),
-            Err(_) => eprintln!("[seh] readback failed at {ptrs:#x}"),
-        }
-    }
     let active = Seh64Dispatch {
         context_ptr: ctx_ptr,
         exception_record: record,
@@ -4023,9 +4017,6 @@ impl UnpackerEngine {
                         };
                         match next {
                             Some(handler) => {
-                                if std::env::var_os("EMU_DEBUG").is_some() {
-                                    eprintln!("[engine-jit] seh handler={handler:#x}");
-                                }
                                 let _ = uc.reg_write(pc_reg, handler);
                                 continue;
                             }
@@ -4157,9 +4148,6 @@ impl UnpackerEngine {
                 .unwrap_or(0);
             self.stop_api = hs.stop_api.clone();
             self.stop_hit = hs.stop_hit.clone();
-            if std::env::var_os("EMU_DEBUG").is_some() {
-                eprintln!("[engine] end pc={:#x} stop_hit={:?} insn_count={} stopped_by_limit={} api_end={:?}", pc, hs.stop_hit, hs.insn_count, hs.stopped_by_limit, hs.api_end);
-            }
             self.end = if !matches!(result, Ok(_) | Err(uc_error::OK)) {
                 EmuEnd::Fault
             } else if pc == ENTRY_RETURN_ADDR {

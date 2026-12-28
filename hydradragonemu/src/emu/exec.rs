@@ -170,50 +170,9 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         let inner = self.inner_mut();
         inner.sync_hooks(false);
         let before = inner.jit.state.insn_count;
-        let before_rip = inner.jit.state.rip;
         let trap_flag = inner.jit.state.rflags & 0x100 != 0;
         let exit = inner.jit.run(ticks.max(1));
-        if std::env::var_os("EMU_DEBUG").is_some() {
-            eprintln!("[emu-ticks] run from {:#x} rcx={:#x} rdx={:#x} -> exit={:?} rip={:#x}", before_rip, inner.jit.state.regs[1], inner.jit.state.regs[2], exit, inner.jit.state.rip);
-        }
         let used = inner.jit.state.insn_count - before;
-        if std::env::var_os("EMU_DEBUG").is_some() {
-            let mut buf = [0u8; 8];
-            let rcx = inner.jit.state.regs[1];
-            let ok = inner.jit.mem.read_bytes(rcx, &mut buf);
-            eprintln!("[emu-ticks] exit={:?} used={} rip={:#x} fault={:#x} n={} rcx={:#x} rdx={:#x} rsp={:#x} [rcx]={:#x} ok={}", exit, used, inner.jit.state.rip, inner.jit.state.fault_addr, inner.jit.state.insn_count, rcx, inner.jit.state.regs[2], inner.jit.state.regs[4], u64::from_le_bytes(buf), ok);
-            if used == 0 {
-                let page = rcx & !0xfff;
-                let slot = ((page >> 12) as usize) & (hydradragonjit::mem::TLB_ENTRIES - 1);
-                let e = inner.jit.mem.read_tlb[slot];
-                eprintln!("    tlb slot={} tag={:#x} delta={:#x} expect_page={:#x}", slot, e.guest_page, e.host_delta, page);
-                let rip = inner.jit.state.rip;
-                let mut c = [0u8; 16];
-                if inner.jit.mem.read_bytes(rip, &mut c) {
-                    use iced_x86::Formatter;
-                    let mut dec = iced_x86::Decoder::with_ip(64, &c, rip, iced_x86::DecoderOptions::NONE);
-                    let ins = dec.decode();
-                    let mut fmt = iced_x86::IntelFormatter::new();
-                    let mut out = String::new();
-                    fmt.format(&ins, &mut out);
-                    eprintln!("    at {rip:#x}: {out} | bytes {:02x?}", &c[..ins.len()]);
-                }
-                let mut prev = inner.jit.state.rip;
-                for _ in 0..3 {
-                    let mut c = [0u8; 16];
-                    if inner.jit.mem.read_bytes(prev, &mut c) {
-                        use iced_x86::Formatter;
-                        let mut dec = iced_x86::Decoder::with_ip(64, &c, prev, iced_x86::DecoderOptions::NONE);
-                        let ins = dec.decode();
-                        let mut fmt = iced_x86::IntelFormatter::new();
-                        let mut out = String::new();
-                        fmt.format(&ins, &mut out);
-                        eprintln!("    prev {prev:#x}: {out} | {:02x?}", &c[..ins.len()]);
-                    }
-                    break;
-                }
-            }
-        }
         let pc = inner.jit.state.rip;
         let fault_addr = inner.jit.state.fault_addr;
         match exit {
@@ -241,7 +200,7 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 if !inner.fault_exit {
                     return (used, None);
                 }
-                let vector = if trap_flag {
+                let vector = if trap_flag || inner.jit.state.rflags & 0x100 != 0 {
                     1
                 } else {
                     insn_vector(inner, pc).unwrap_or(6)
@@ -259,6 +218,16 @@ impl<'a, D: 'a> RsEmu<'a, D> {
             }
             _ => (used, None),
         }
+    }
+
+    /// Blocks until the tick budget is spent, returning the ticks consumed.
+    pub fn run_budget(&mut self, ticks: u64) -> u64 {
+        self.run_to_exit_ticks_exit(ticks).0
+    }
+
+    /// [`Self::run_budget`] under the name the older callers used.
+    pub fn run_to_exit_ticks(&mut self, ticks: u64) -> u64 {
+        self.run_to_exit_ticks_exit(ticks).0
     }
 
     /// Run from `begin` until `until` (0 = no end address), `timeout`
@@ -295,17 +264,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 let inner = unsafe { &*rc.get() };
                 (inner.stopped, inner.jit.state.rip)
             };
-            if std::env::var_os("EMU_DEBUG").is_some() {
-                let inner = unsafe { &*rc.get() };
-                eprintln!(
-                    "[emu] loop pc={:#x} stopped={} until={:#x} done={} elapsed_us={}",
-                    pc,
-                    stopped,
-                    until,
-                    inner.jit.state.insn_count - start_insns,
-                    start.elapsed().as_micros()
-                );
-            }
             if stopped {
                 break;
             }
@@ -343,9 +301,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 let inner = unsafe { &mut *rc.get() };
                 inner.jit.run(budget)
             };
-            if std::env::var_os("EMU_DEBUG").is_some() {
-                eprintln!("[emu] exit={:?} pc={:#x} rip={:#x} n={}", exit, unsafe { &*rc.get() }.jit.state.fault_addr, unsafe { &*rc.get() }.jit.state.rip, unsafe { &*rc.get() }.jit.state.insn_count);
-            }
             match exit {
                 ExitReason::Budget | ExitReason::None => continue,
                 ExitReason::Breakpoint => break,
@@ -355,7 +310,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     let inner = unsafe { &mut *rc.get() };
                     let hook_pc = inner.jit.state.fault_addr;
                     let size = insn_len(inner, hook_pc) as u32;
-                    drop(inner);
                     fire_code_hooks(&rc, hook_pc, size);
                     let inner = unsafe { &mut *rc.get() };
                     inner.jit.set_hook_skip(hook_pc);
@@ -364,31 +318,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     let inner = unsafe { &mut *rc.get() };
                     let hook_pc = inner.jit.state.fault_addr;
                     let size = inner.jit.state.block_bytes;
-                    if std::env::var_os("EMU_DEBUG").is_some() {
-                        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        eprintln!("[emu] #{} blockhook pc={:#x} size={} rip={:#x}", n, hook_pc, size, inner.jit.state.rip);
-                        if std::env::var_os("EMU_DEBUG_CODE").is_some() {
-                            let mut b = vec![0u8; size as usize];
-                            if inner.jit.mem.read_bytes(hook_pc, &mut b) {
-                                let mut dec = iced_x86::Decoder::with_ip(
-                                    if inner.is_64 { 64 } else { 32 },
-                                    &b,
-                                    hook_pc,
-                                    iced_x86::DecoderOptions::NONE,
-                                );
-                                use iced_x86::Formatter;
-                                let mut fmt = iced_x86::IntelFormatter::new();
-                                while dec.can_decode() {
-                                    let insn = dec.decode();
-                                    let mut out = String::new();
-                                    fmt.format(&insn, &mut out);
-                                    eprintln!("    {:#x}: {out}", insn.ip());
-                                }
-                            }
-                        }
-                    }
-                    drop(inner);
                     fire_block_hooks(&rc, hook_pc, size);
                     let inner = unsafe { &mut *rc.get() };
                     inner.jit.set_hook_skip(hook_pc);
@@ -396,12 +325,13 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                 ExitReason::MemWriteHook => {
                     let inner = unsafe { &*rc.get() };
                     let addr = inner.jit.state.fault_addr;
-                    let size = insn_mem_size(inner, inner.jit.state.rip);
-                    drop(inner);
+                    let pc = inner.jit.state.rip;
+                    let (value, size) = super::slow::write_value(inner, pc)
+                        .unwrap_or((0, insn_mem_size(inner, pc)));
                     // The callbacks' return value is not a stop request here:
                     // the engine's own write hooks answer `true` and the memory
                     // breakpoints are checked for stopping from the block hook.
-                    let _ = fire_mem_hooks(&rc, MemType::WRITE, addr, size, 0);
+                    let _ = fire_mem_hooks(&rc, MemType::WRITE, addr, size, value);
                     let inner = unsafe { &mut *rc.get() };
                     inner.jit.state.memhook_skip_addr = addr;
                     // Resume inside the block: the block hook for this entry has
@@ -413,7 +343,6 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                     let inner = unsafe { &*rc.get() };
                     let addr = inner.jit.state.fault_addr;
                     let mapped = inner.jit.mem.region_of(addr).is_some();
-                    drop(inner);
                     let (mem_type, prot_type) = match exit {
                         ExitReason::UnmappedWrite => (MemType::WRITE_UNMAPPED, MemType::WRITE_PROT),
                         ExitReason::UnmappedFetch => {
@@ -456,14 +385,10 @@ impl<'a, D: 'a> RsEmu<'a, D> {
                         }
                     }
                     let inner = unsafe { &*rc.get() };
-                    if std::env::var_os("EMU_DEBUG").is_some() {
-                        eprintln!("[emu] unsupported/fault at {:#x}: {}", inner.jit.state.rip, disasm_at(inner, inner.jit.state.rip));
-                    }
                     let pc = inner.jit.state.rip;
                     let vector = insn_vector(inner, pc);
                     let has_intr = inner.has_intr_hook();
                     let has_invalid = inner.has_invalid_hook();
-                    drop(inner);
                     if has_intr && let Some(v) = vector {
                         fire_intr_hooks(&rc, v);
                         let inner = unsafe { &mut *rc.get() };
@@ -519,7 +444,6 @@ fn instruction_hook_step<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> O
     if is_syscall {
         let inner = unsafe { &*rc.get() };
         if inner.has_sys_hook(pc) {
-            drop(inner);
             fire_sys_hooks(rc, pc);
             return Some(pc + 2);
         }
@@ -565,21 +489,4 @@ fn insn_len(inner: &Inner<'_, impl Sized>, pc: u64) -> u64 {
     let insn: Instruction = dec.decode();
     let len = insn.len().max(1) as u64;
     len
-}
-
-fn disasm_at(inner: &Inner<'_, impl Sized>, pc: u64) -> String {
-    let mut buf = [0u8; 16];
-    if !inner.jit.mem.read_bytes(pc, &mut buf) {
-        return "<unmapped>".into();
-    }
-    let bitness = if inner.is_64 { 64 } else { 32 };
-    let mut dec = iced_x86::Decoder::with_ip(bitness, &buf, pc, iced_x86::DecoderOptions::NONE);
-    let insn = dec.decode();
-    let mut fmt = iced_x86::IntelFormatter::new();
-    let mut out = String::new();
-    {
-        use iced_x86::Formatter;
-        fmt.format(&insn, &mut out);
-    }
-    format!("{out} ({:?})", insn.mnemonic())
 }

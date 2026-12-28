@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use hydradragonemu::rsemu_uc::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: bench_pe_raw <file> [iters] [jit]");
@@ -57,6 +57,6 @@ fn main() {
     let dt = t0.elapsed().as_secs_f64();
     let st = uc.jit_stats().unwrap();
     let insns = st.retired + st.interpreted;
-    println!("{:.3}s insns={} rate={:.1} M/s blocks={} compiled={} translated={} invalidated={} interpreted={}",
-        dt, insns, insns as f64 / dt / 1e6, st.blocks, st.compiled, st.translated, st.invalidated, st.interpreted);
+    println!("{:.3}s insns={} rate={:.1} M/s interpreted={}",
+        dt, insns, insns as f64 / dt / 1e6, st.interpreted);
 }

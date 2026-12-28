@@ -2,11 +2,11 @@ use std::time::Instant;
 
 use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
 use iced_x86::{Decoder, DecoderOptions, Formatter, IntelFormatter};
-use rsemu_uc::RegisterX86;
+use hydradragonemu::emu::RegisterX86;
 
 const DEFAULT_SAMPLE: &str = r"C:\Users\semae\OneDrive\Belgeler\usbdosyalar\datamaliciousorder\Adware.Gator.444.Trojan.Autorun_1.Worm.Win32.Convagent.gen.vir";
 
-fn disasm(uc: &rsemu_uc::RsEmu<'_, ()>, start: u64, len: usize) {
+fn disasm(uc: &hydradragonemu::emu::RsEmu<'_, ()>, start: u64, len: usize) {
     let mut buf = vec![0u8; len];
     if uc.mem_read(start, &mut buf).is_err() {
         return;

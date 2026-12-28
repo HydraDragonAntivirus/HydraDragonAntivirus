@@ -1,7 +1,7 @@
 //! Integration test proving that RsEmu CPU Emulation extracts XOR-filter obfuscated strings.
 
-use hydradragonemu::rsemu_uc::RsEmu;
-use hydradragonemu::rsemu_uc::uc_const::{Arch, HookType, Mode, Prot};
+use hydradragonemu::emu::RsEmu;
+use hydradragonemu::emu::uc_const::{Arch, HookType, Mode, Prot};
 use std::sync::{Arc, Mutex};
 
 #[test]

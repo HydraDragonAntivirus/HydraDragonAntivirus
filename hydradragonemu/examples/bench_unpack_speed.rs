@@ -52,8 +52,7 @@ fn main() {
         let stats = eng.emu_mut().and_then(|uc| uc.jit_stats());
         if std::env::var_os("BENCH_STATS").is_some() {
             if let Some(s) = stats {
-                eprintln!("blocks={} compiled={} chained={} self_linked={} translated={} invalidated={} retired={} interpreted={} fast_loads={} fast_stores={}",
-                    s.blocks, s.compiled, s.chained, s.self_linked, s.translated, s.invalidated, s.retired, s.interpreted, s.fast_loads, s.fast_stores);
+                eprintln!("retired={} interpreted={}", s.retired, s.interpreted);
             }
         }
         total_ms += ms;

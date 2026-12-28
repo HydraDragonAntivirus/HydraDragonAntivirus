@@ -173,7 +173,7 @@ fn read_seg(inner: &Inner<'_, impl Sized>, reg: Register) -> u64 {
 }
 
 /// Effective address of a memory operand, applying the FS/GS base.
-fn ea(inner: &Inner<'_, impl Sized>, insn: &Instruction) -> Option<u64> {
+pub(crate) fn ea(inner: &Inner<'_, impl Sized>, insn: &Instruction) -> Option<u64> {
     let base = insn.memory_base();
     let index = insn.memory_index();
     let scale = insn.memory_index_scale();
@@ -201,7 +201,7 @@ fn ea(inner: &Inner<'_, impl Sized>, insn: &Instruction) -> Option<u64> {
     }
 }
 
-fn read_mem(inner: &Inner<'_, impl Sized>, addr: u64, size: usize) -> Option<u64> {
+pub(crate) fn read_mem(inner: &Inner<'_, impl Sized>, addr: u64, size: usize) -> Option<u64> {
     if inner.jit.mem.perms_of(addr) & PROT_READ == 0 {
         return None;
     }
@@ -230,7 +230,7 @@ fn write_mem(inner: &mut Inner<'_, impl Sized>, addr: u64, size: usize, value: u
     Some(())
 }
 
-fn read_op(inner: &Inner<'_, impl Sized>, insn: &Instruction, op: u32) -> Option<u64> {
+pub(crate) fn read_op(inner: &Inner<'_, impl Sized>, insn: &Instruction, op: u32) -> Option<u64> {
     match insn.op_kind(op) {
         OpKind::Register => {
             let reg = insn.op_register(op);
@@ -413,29 +413,6 @@ fn current_flags(inner: &Inner<'_, impl Sized>) -> F {
     }
 }
 
-fn cc_of(m: Mnemonic) -> Option<u8> {
-    use Mnemonic::*;
-    Some(match m {
-        Jo => 0,
-        Jno => 1,
-        Jb => 2,
-        Jae => 3,
-        Je => 4,
-        Jne => 5,
-        Jbe => 6,
-        Ja => 7,
-        Js => 8,
-        Jns => 9,
-        Jp => 10,
-        Jnp => 11,
-        Jl => 12,
-        Jge => 13,
-        Jle => 14,
-        Jg => 15,
-        _ => return Option::None,
-    })
-}
-
 fn setcc_code(m: Mnemonic) -> Option<u8> {
     use Mnemonic::*;
     Some(match m {
@@ -498,13 +475,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
     }
     let m = insn.mnemonic();
     let next = insn.next_ip();
-    if std::env::var_os("EMU_DEBUG_SLOW").is_some() {
-        use iced_x86::Formatter;
-        let mut fmt = iced_x86::IntelFormatter::new();
-        let mut out = String::new();
-        fmt.format(&insn, &mut out);
-        eprintln!("[slow] {:#x}: {out}", pc);
-    }
     let wrote = |i: &Instruction| -> bool {
         (0..i.op_count()).any(|op| i.op_kind(op) == OpKind::Memory)
     };
@@ -568,9 +538,6 @@ pub(crate) fn try_exec(inner: &mut Inner<'_, impl Sized>, pc: u64) -> Option<Slo
                 Mnemonic::Adc | Mnemonic::Sbb => u64::from(flags_cf(inner)),
                 _ => 0,
             };
-            if std::env::var_os("EMU_DEBUG").is_some() {
-                eprintln!("[slow] {:?} a={:#x} b={:#x} carry={} rflags={:#x}", m, a, b, carry, inner.jit.state.rflags);
-            }
             let (res, f) = match m {
                 Mnemonic::Add | Mnemonic::Adc => {
                     let res = a.wrapping_add(b).wrapping_add(carry) & mask;
@@ -1269,4 +1236,45 @@ fn write_acc(inner: &mut Inner<'_, impl Sized>, size: usize, value: u64) {
         _ => Register::RAX,
     };
     write_reg(inner, reg, value);
+}
+
+/// The value a memory-writing instruction is about to store, for the memory
+/// write hook (the JIT reports the store *before* it happens).
+pub(crate) fn write_value(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<(i64, usize)> {
+    let mut buf = [0u8; 16];
+    if !inner.jit.mem.read_bytes(pc, &mut buf) {
+        return None;
+    }
+    let bitness = if inner.is_64 { 64 } else { 32 };
+    let mut dec = Decoder::with_ip(bitness, &buf, pc, DecoderOptions::NONE);
+    let insn = dec.decode();
+    if insn.is_invalid() {
+        return None;
+    }
+    let size = insn.memory_size().size().max(1);
+    let mask = mask_for(size);
+    let src = if insn.op_count() >= 2 {
+        read_op(inner, &insn, 1).unwrap_or(0) & mask
+    } else {
+        0
+    };
+    let value = match insn.mnemonic() {
+        Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd => src,
+        Mnemonic::Add => {
+            let dst = read_op(inner, &insn, 0).unwrap_or(0);
+            dst.wrapping_add(src) & mask
+        }
+        Mnemonic::Sub => {
+            let dst = read_op(inner, &insn, 0).unwrap_or(0);
+            dst.wrapping_sub(src) & mask
+        }
+        Mnemonic::And => read_op(inner, &insn, 0).unwrap_or(0) & src & mask,
+        Mnemonic::Or => (read_op(inner, &insn, 0).unwrap_or(0) | src) & mask,
+        Mnemonic::Xor => (read_op(inner, &insn, 0).unwrap_or(0) ^ src) & mask,
+        Mnemonic::Inc => read_op(inner, &insn, 0).unwrap_or(0).wrapping_add(1) & mask,
+        Mnemonic::Dec => read_op(inner, &insn, 0).unwrap_or(0).wrapping_sub(1) & mask,
+        Mnemonic::Push => read_op(inner, &insn, 0).unwrap_or(0) & mask,
+        _ => src,
+    };
+    Some((value as i64, size))
 }

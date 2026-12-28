@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use rsemu_uc::{Arch, Mode, Prot, RegisterX86, RsEmu};
+use hydradragonemu::emu::{Arch, Mode, Prot, RegisterX86, RsEmu};
 
 const CODE: u64 = 0x1000;
 const STACK: u64 = 0x10000;
