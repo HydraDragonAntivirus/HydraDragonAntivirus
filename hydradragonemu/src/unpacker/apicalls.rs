@@ -480,10 +480,37 @@ pub fn normalize_api_name(raw: &str) -> String {
     s.to_ascii_lowercase()
 }
 
+/// [`normalize_api_name`], borrowing the input where it is already normal.
+///
+/// The API hook normalises on every call — seven times per call across the
+/// dispatch — and each used to allocate a fresh `String` for a name that was
+/// already lower case.
+pub fn normalize_api_name_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+    let mut s = raw;
+    if let Some(pos) = s.rfind('!') {
+        s = &s[pos + 1..];
+    } else if let Some(pos) = s.rfind('.') {
+        s = &s[pos + 1..];
+    }
+    let s = s.trim_start_matches("__imp_").trim_start_matches('_');
+    let s = if let Some(at) = s.find('@') { &s[..at] } else { s };
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(s)
+    }
+}
+
 /// Look up API stub metadata by function name.
+///
+/// Through a hash index rather than a scan of the table: the API hook runs on
+/// every call, and an emulated `isspace` loop calls it millions of times.
 pub fn get_api_spec(api_name: &str) -> Option<&'static ApiStubSpec> {
-    let normalized = normalize_api_name(api_name);
-    API_STUB_TABLE.iter().find(|spec| spec.name == normalized)
+    use std::sync::OnceLock;
+    static INDEX: OnceLock<HashMap<&'static str, &'static ApiStubSpec>> = OnceLock::new();
+    let index = INDEX.get_or_init(|| API_STUB_TABLE.iter().map(|s| (s.name, s)).collect());
+    let normalized = normalize_api_name_cow(api_name);
+    index.get(normalized.as_ref()).copied()
 }
 
 /// Stub metadata for an API imported by ordinal, which only means something with
@@ -699,7 +726,7 @@ pub fn resolve_api_name(
 /// Determines if an API uses the __cdecl calling convention (where caller cleans stack on x86)
 /// rather than __stdcall (where callee cleans stack).
 pub fn is_cdecl_api(api_name: &str, dll_name: Option<&str>) -> bool {
-    let norm = normalize_api_name(api_name);
+    let norm = normalize_api_name_cow(api_name);
     if norm == "wsprintfa"
         || norm == "wsprintfw"
         || norm == "sprintf"
@@ -898,7 +925,7 @@ pub fn estimate_x86_stdcall_arg_count(uc: &RsEmu<'_, ()>, ret_addr: u64) -> Opti
 
 /// Heuristically guess a sensible default return value for unknown APIs based on naming conventions.
 pub fn guess_default_return(api_name: &str) -> u64 {
-    let norm = normalize_api_name(api_name);
+    let norm = normalize_api_name_cow(api_name);
     // Native API (not ws2_32's ntohs / ntohl).
     if norm.starts_with("nt") && !norm.starts_with("ntoh") || norm.starts_with("zw") {
         0 // STATUS_SUCCESS
@@ -1581,13 +1608,13 @@ pub fn handle_api_call(
     api_state: &mut ApiState,
     dllname_to_functionlist: &mut HashMap<String, Vec<(String, u64)>>,
 ) -> u64 {
-    let mut norm = normalize_api_name(api_name);
+    let mut norm = normalize_api_name_cow(api_name);
     // ZwX and NtX are the same function.
-    if let Some(rest) = norm.strip_prefix("zw") {
-        norm = format!("nt{rest}");
+    if let Some(rest) = norm.strip_prefix("zw").map(str::to_string) {
+        norm = std::borrow::Cow::Owned(format!("nt{rest}"));
     }
 
-    match norm.as_str() {
+    match &*norm {
         // --- Native API (also reached through `syscall`): NTSTATUS results ---
         "ntallocatevirtualmemory" | "ntallocatevirtualmemoryex" => {
             // (process, *base, zero_bits, *size, type, protect)
@@ -2258,7 +2285,7 @@ pub fn handle_api_call(
                 return 0;
             }
             let old = u32::from_le_bytes(cur);
-            let (new, ret) = match norm.as_str() {
+            let (new, ret) = match &*norm {
                 "interlockedincrement" => (old.wrapping_add(1), old.wrapping_add(1)),
                 "interlockeddecrement" => (old.wrapping_sub(1), old.wrapping_sub(1)),
                 "interlockedexchange" => (arg(1), old),

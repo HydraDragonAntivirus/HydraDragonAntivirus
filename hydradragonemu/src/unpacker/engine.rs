@@ -385,6 +385,20 @@ struct HookState {
     /// Syscall number -> `Nt` function, from the `Zw` exports of the ntdll the emulator
     /// loaded sorted by address (their order is the number order).
     syscall_names: HashMap<u32, String>,
+    /// `stub address -> (api name, dll)`, the reverse of
+    /// `dllname_to_functionlist`.
+    ///
+    /// `resolve_api_and_dll` walks every imported function to find an address,
+    /// and the API hook runs on every call: an emulated `isspace` loop called
+    /// it two million times and spent most of the run in that scan.
+    api_index: HashMap<u64, (String, Option<String>)>,
+    /// How many imports `api_index` was built from; the list grows when a
+    /// `GetProcAddress` resolves one at run time, and then it is rebuilt.
+    api_index_len: usize,
+    /// `return address -> push count` for an API no stub spec names, memoised:
+    /// the estimate disassembles the call site's pushes, and a CRT loop calls
+    /// the same site millions of times.
+    arg_count_cache: HashMap<u64, Option<usize>>,
     breakpoints: Vec<u64>,
     mem_breakpoints: Vec<(u64, u64)>,
     /// Bytes written / executed per section, by index into `sample_sections` (the
@@ -1786,6 +1800,9 @@ impl UnpackerEngine {
             uc: None,
             hook_ids: Vec::new(),
             hook_state: Rc::new(RefCell::new(HookState {
+                api_index: HashMap::new(),
+                api_index_len: 0,
+                arg_count_cache: HashMap::new(),
                 syscall_names: HashMap::new(),
                 breakpoints: Vec::new(),
                 mem_breakpoints: Vec::new(),
@@ -2496,12 +2513,28 @@ impl UnpackerEngine {
                     let st = &mut *guard;
                     if addr >= st.hook_addr && addr < st.hook_addr + 0x100000 {
                         // API call via a patched IAT entry.
-                        let (api_name_opt, dll_name_opt) = apicalls::resolve_api_and_dll(
-                            addr,
-                            &st.dllname_to_functionlist,
-                        );
+                        let total: usize =
+                            st.dllname_to_functionlist.values().map(Vec::len).sum();
+                        if st.api_index_len != total {
+                            st.api_index.clear();
+                            for (dll, functions) in &st.dllname_to_functionlist {
+                                for (name, hook_addr) in functions {
+                                    st.api_index
+                                        .entry(*hook_addr)
+                                        .or_insert_with(|| (name.clone(), Some(dll.clone())));
+                                }
+                            }
+                            st.api_index_len = total;
+                        }
+                        let (api_name_opt, dll_name_opt) = match st.api_index.get(&addr) {
+                            Some((name, dll)) => (Some(name.clone()), dll.clone()),
+                            None => apicalls::resolve_api_and_dll(
+                                addr,
+                                &st.dllname_to_functionlist,
+                            ),
+                        };
                         let api_name = api_name_opt.unwrap_or_else(|| format!("UnknownHook_{:#x}", addr));
-                        let norm = apicalls::normalize_api_name(&api_name);
+                        let norm = apicalls::normalize_api_name_cow(&api_name);
 
                         match st.apicall_counter.get_mut(&api_name) {
                             Some(c) => *c += 1,
@@ -2569,7 +2602,15 @@ impl UnpackerEngine {
                                             Some(s) => (s.arg_count, true),
                                             None => {
                                                 // Unknown API: attempt call-site disassembly to count pushed arguments
-                                                if let Some(count) = apicalls::estimate_x86_stdcall_arg_count(uc, ret) {
+                                                let estimate = match st.arg_count_cache.get(&ret) {
+                                                    Some(&c) => c,
+                                                    None => {
+                                                        let c = apicalls::estimate_x86_stdcall_arg_count(uc, ret);
+                                                        st.arg_count_cache.insert(ret, c);
+                                                        c
+                                                    }
+                                                };
+                                                if let Some(count) = estimate {
                                                     (count, true)
                                                 } else if apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref()) {
                                                     // The caller cleans the stack: only the return address is popped.

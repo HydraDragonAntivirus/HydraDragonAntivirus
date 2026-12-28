@@ -44,6 +44,11 @@ fn main() {
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let insn = eng.insn_count();
+        if std::env::var_os("BENCH_APIS").is_some() {
+            let mut v: Vec<_> = eng.apicall_counter.iter().collect();
+            v.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+            for (k, n) in v.into_iter().take(8) { eprintln!("api {n} {k}"); }
+        }
         let stats = eng.emu_mut().and_then(|uc| uc.jit_stats());
         if std::env::var_os("BENCH_STATS").is_some() {
             if let Some(s) = stats {
