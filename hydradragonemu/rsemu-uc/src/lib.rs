@@ -375,6 +375,15 @@ impl<'a, D: 'a> RsEmu<'a, D> {
         self.inner_ref().core.take_wx_hit()
     }
 
+    /// Return `(base, size)` for all currently mapped RAM regions.
+    pub fn region_ranges(&self) -> Vec<(u64, usize)> {
+        self.inner_ref()
+            .regions
+            .iter()
+            .map(|(&base, entry)| (base, entry.size as usize))
+            .collect()
+    }
+
     /// Return guest 4 KiB page numbers written since the last call (and clear
     /// each mapped region's dirty bitmap). Used for W^X / unpack detection on
     /// the JIT path where `MEM_WRITE` hooks do not fire.

@@ -3690,8 +3690,9 @@ impl UnpackerEngine {
         if self.use_jit
             && let Some(api_stub) = self.api_stub.clone()
         {
-            let (x64, api_lo, armed_bps) = {
+            let (x64, api_lo, armed_bps, has_user_bps) = {
                 let hs = self.hook_state.borrow();
+                let has_user_bps = !hs.breakpoints.is_empty();
                 let mut bps = vec![SEH_RETURN_ADDR, SEH64_RETURN_ADDR, ENTRY_RETURN_ADDR];
                 for &b in &hs.breakpoints {
                     bps.push(b);
@@ -3703,7 +3704,7 @@ impl UnpackerEngine {
                 }
                 bps.sort_unstable();
                 bps.dedup();
-                (hs.is_64, hs.hook_addr, bps)
+                (hs.is_64, hs.hook_addr, bps, has_user_bps)
             };
             let pc_reg = if x64 {
                 RegisterX86::RIP as i32
@@ -3723,6 +3724,13 @@ impl UnpackerEngine {
             uc.clear_wx_pages();
             uc.set_wx_stop(true);
             let _ = uc.reg_write(pc_reg, run_from);
+            let mut fast_insns: u64 = 0;
+            let mut fast_session: Option<super::fast_jit::FastJitSession> = None;
+            let mut use_fast_jit = super::fast_jit::enabled() && !has_user_bps;
+            let mut fast_wx_stop = true;
+            let mut fast_needs_sync = true;
+            let mut pending_rsemu_dirty: Vec<u64> = Vec::new();
+            let mut fast_misses: u32 = 0;
             loop {
                 {
                     let hs = self.hook_state.borrow();
@@ -3737,10 +3745,118 @@ impl UnpackerEngine {
                         break;
                     }
                 }
+                if use_fast_jit {
+                    let rem = if count > 0 {
+                        (count as u64).saturating_sub(self.hook_state.borrow().insn_count)
+                    } else {
+                        2_000_000
+                    };
+                    if fast_session.is_none() {
+                        fast_session = super::fast_jit::FastJitSession::new(
+                            uc,
+                            x64,
+                            api_lo,
+                            fast_wx_stop,
+                        );
+                        fast_needs_sync = true;
+                    }
+                    if let Some(sess) = fast_session.as_mut() {
+                        if fast_needs_sync {
+                            sess.sync_from_uc(uc, &pending_rsemu_dirty);
+                            pending_rsemu_dirty.clear();
+                            fast_needs_sync = false;
+                        }
+                        if let Some(br) = sess.run_burst(rem.min(2_000_000)) {
+                            fast_insns = fast_insns.wrapping_add(br.insns);
+                            let mut stop_for_wx = false;
+                            let mut disable_wx = false;
+                            {
+                                let mut hs = self.hook_state.borrow_mut();
+                                for page in br.written_pages {
+                                    hs.written_pages.insert(page);
+                                }
+                                if let Some(hit_pc) = br.wx_hit {
+                                    let page = hit_pc >> 12;
+                                    if hs.wx_hit.is_none() {
+                                        hs.wx_hit = Some(hit_pc.max(page << 12));
+                                    }
+                                    let in_image = hit_pc >= hs.image_base
+                                        && hit_pc < hs.image_base.saturating_add(hs.image_size);
+                                    if !in_image && hs.wx_alloc_hit.is_none() {
+                                        hs.wx_alloc_hit = Some(hit_pc.max(page << 12));
+                                    }
+                                    if hs.stops.write_execute {
+                                        hs.stop_hit = Some(StopHit::WriteExecute(hit_pc));
+                                        stop_for_wx = true;
+                                    } else if hs.unpacker.write_execute_control {
+                                        log::warn!("Write-execute at {:#x}", hit_pc);
+                                        stop_for_wx = true;
+                                    } else {
+                                        disable_wx = true;
+                                    }
+                                }
+                                let rsemu_insns = uc
+                                    .jit_stats()
+                                    .map_or(0, |st| st.retired.wrapping_add(st.interpreted));
+                                hs.insn_count = fast_insns.wrapping_add(rsemu_insns);
+                            }
+                            if stop_for_wx {
+                                sess.sync_to_uc(uc);
+                                break;
+                            }
+                            if disable_wx {
+                                fast_wx_stop = false;
+                                sess.set_wx_stop(false);
+                                uc.set_wx_stop(false);
+                            }
+                            if matches!(
+                                br.exit,
+                                hydradragonjit::ExitReason::Budget
+                                    | hydradragonjit::ExitReason::WxHit
+                            ) {
+                                fast_misses = 0;
+                                continue;
+                            }
+                            let pc_now = sess.rip();
+                            if pc_now == ENTRY_RETURN_ADDR {
+                                sess.sync_to_uc(uc);
+                                break;
+                            }
+                            if pc_now >= api_lo && pc_now < api_lo + 0x100000 {
+                                sess.sync_to_uc(uc);
+                                fast_needs_sync = true;
+                                if api_stub(uc, pc_now) {
+                                    pending_rsemu_dirty = uc.take_dirty_pages();
+                                    continue;
+                                }
+                                break;
+                            }
+                            // Sync back to rsemu to execute unsupported/unmapped/fault step.
+                            sess.sync_to_uc(uc);
+                            fast_needs_sync = true;
+                            if br.insns < 32 {
+                                fast_misses += 1;
+                                if fast_misses >= 16 {
+                                    use_fast_jit = false;
+                                }
+                            } else {
+                                fast_misses = 0;
+                            }
+                        } else {
+                            use_fast_jit = false;
+                        }
+                    } else {
+                        use_fast_jit = false;
+                    }
+                }
                 let (used, exit) = uc.run_to_exit_ticks_exit(2_000_000);
                 let wx_hit = uc.take_wx_hit();
                 let pc = uc.reg_read(pc_reg).unwrap_or(0);
                 let dirty_pages = uc.take_dirty_pages();
+                if use_fast_jit {
+                    pending_rsemu_dirty.extend_from_slice(&dirty_pages);
+                    fast_needs_sync = true;
+                }
                 let mut stop_for_wx = false;
                 let mut disable_wx = false;
                 {
@@ -3775,7 +3891,8 @@ impl UnpackerEngine {
                         }
                     }
                     if let Some(st) = uc.jit_stats() {
-                        hs.insn_count = st.retired.wrapping_add(st.interpreted);
+                        hs.insn_count = fast_insns
+                            .wrapping_add(st.retired.wrapping_add(st.interpreted));
                     }
                 }
                 if stop_for_wx {

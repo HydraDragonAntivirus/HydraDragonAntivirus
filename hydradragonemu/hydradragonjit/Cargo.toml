@@ -1,0 +1,17 @@
+[package]
+name = "hydradragonjit"
+version = "0.1.0"
+edition = "2024"
+description = "Fast minimal user-mode x86/x86-64 JIT for PE unpacking and analysis"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+iced-x86 = { version = "1.22" }
+
+[lib]
+name = "hydradragonjit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bench_pe"
+path = "src/bin/bench_pe.rs"

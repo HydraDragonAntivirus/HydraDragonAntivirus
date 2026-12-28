@@ -1,0 +1,209 @@
+//! Flat guest memory space with separate read/write inline software TLBs
+//! and sticky per-page W^X tracking.
+//!
+//! Each TLB entry is 16 bytes:
+//! - `guest_page`: 4 KiB-aligned guest address (`u64::MAX` = empty).
+//! - `host_delta`: `host_ptr.wrapping_sub(guest_page)` so `guest_addr + host_delta`
+//!   yields the direct host pointer in a single `add` instruction.
+//!
+//! Separating `read_tlb` and `write_tlb` makes W^X tracking virtually free:
+//! - A page is inserted into `write_tlb` only on its **first** write (via the
+//!   slow path), which simultaneously sets its sticky W^X bit.
+//! - Every subsequent write to that data page hits `write_tlb` in ~2 cycles
+//!   with zero W^X bookkeeping instructions.
+
+use std::collections::BTreeSet;
+
+pub const PAGE_SIZE: usize = 0x1000;
+pub const PAGE_MASK: u64 = (PAGE_SIZE as u64) - 1;
+pub const TLB_ENTRIES: usize = 4096;
+pub const TLB_MASK: usize = TLB_ENTRIES - 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TlbEntry {
+    pub guest_page: u64,
+    pub host_delta: u64,
+}
+
+impl TlbEntry {
+    pub const EMPTY: Self = Self {
+        guest_page: u64::MAX,
+        host_delta: 0,
+    };
+}
+
+pub struct Region {
+    pub base: u64,
+    pub data: Vec<u8>,
+}
+
+pub struct MemSpace {
+    regions: Vec<Region>,
+    pub read_tlb: Box<[TlbEntry; TLB_ENTRIES]>,
+    pub write_tlb: Box<[TlbEntry; TLB_ENTRIES]>,
+    /// 4096-bit bloom filter over written pages `(page >> 12) & 4095`.
+    wx_filter: [u64; 64],
+    /// Exact set of written 4 KiB-aligned guest pages.
+    written_pages: BTreeSet<u64>,
+    pub wx_enabled: bool,
+}
+
+impl Default for MemSpace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemSpace {
+    pub fn new() -> Self {
+        Self {
+            regions: Vec::new(),
+            read_tlb: Box::new([TlbEntry::EMPTY; TLB_ENTRIES]),
+            write_tlb: Box::new([TlbEntry::EMPTY; TLB_ENTRIES]),
+            wx_filter: [0; 64],
+            written_pages: BTreeSet::new(),
+            wx_enabled: true,
+        }
+    }
+
+    pub fn map(&mut self, base: u64, size: usize) -> Result<(), &'static str> {
+        let aligned_base = base & !PAGE_MASK;
+        let aligned_end = (base + size as u64 + PAGE_MASK) & !PAGE_MASK;
+        let alloc_size = (aligned_end - aligned_base) as usize;
+        if alloc_size == 0 {
+            return Err("zero-size mapping");
+        }
+        for r in &self.regions {
+            let r_end = r.base + r.data.len() as u64;
+            if aligned_base < r_end && aligned_end > r.base {
+                return Err("overlapping mapping");
+            }
+        }
+        self.regions.push(Region {
+            base: aligned_base,
+            data: vec![0u8; alloc_size],
+        });
+        Ok(())
+    }
+
+    pub fn write_bytes(&mut self, addr: u64, src: &[u8]) -> bool {
+        let mut remaining = src;
+        let mut cur = addr;
+        while !remaining.is_empty() {
+            let Some(r) = self
+                .regions
+                .iter_mut()
+                .find(|r| cur >= r.base && cur < r.base + r.data.len() as u64)
+            else {
+                return false;
+            };
+            let off = (cur - r.base) as usize;
+            let n = remaining.len().min(r.data.len() - off);
+            r.data[off..off + n].copy_from_slice(&remaining[..n]);
+            cur += n as u64;
+            remaining = &remaining[n..];
+        }
+        true
+    }
+
+    pub fn read_bytes(&self, addr: u64, dst: &mut [u8]) -> bool {
+        let mut remaining = dst;
+        let mut cur = addr;
+        while !remaining.is_empty() {
+            let Some(r) = self
+                .regions
+                .iter()
+                .find(|r| cur >= r.base && cur < r.base + r.data.len() as u64)
+            else {
+                return false;
+            };
+            let off = (cur - r.base) as usize;
+            let n = remaining.len().min(r.data.len() - off);
+            remaining[..n].copy_from_slice(&r.data[off..off + n]);
+            cur += n as u64;
+            remaining = &mut remaining[n..];
+        }
+        true
+    }
+
+    /// Return a direct pointer slice starting at `addr` (within its mapped region).
+    #[inline]
+    pub fn slice_from(&self, addr: u64) -> Option<&[u8]> {
+        let r = self
+            .regions
+            .iter()
+            .find(|r| addr >= r.base && addr < r.base + r.data.len() as u64)?;
+        Some(&r.data[(addr - r.base) as usize..])
+    }
+
+    /// Translate a guest page into a host pointer for `read_tlb` or `write_tlb`.
+    #[inline]
+    fn host_page_mut(&mut self, page: u64) -> Option<*mut u8> {
+        let r = self
+            .regions
+            .iter_mut()
+            .find(|r| page >= r.base && page + PAGE_SIZE as u64 <= r.base + r.data.len() as u64)?;
+        let off = (page - r.base) as usize;
+        Some(unsafe { r.data.as_mut_ptr().add(off) })
+    }
+
+    #[inline]
+    pub fn fill_read_tlb(&mut self, addr: u64) -> Option<*mut u8> {
+        let page = addr & !PAGE_MASK;
+        let host_page = self.host_page_mut(page)?;
+        let slot = ((page >> 12) as usize) & TLB_MASK;
+        self.read_tlb[slot] = TlbEntry {
+            guest_page: page,
+            host_delta: (host_page as u64).wrapping_sub(page),
+        };
+        Some(unsafe { host_page.add((addr & PAGE_MASK) as usize) })
+    }
+
+    #[inline]
+    pub fn fill_write_tlb(&mut self, addr: u64) -> Option<*mut u8> {
+        let page = addr & !PAGE_MASK;
+        let host_page = self.host_page_mut(page)?;
+        let slot = ((page >> 12) as usize) & TLB_MASK;
+        self.write_tlb[slot] = TlbEntry {
+            guest_page: page,
+            host_delta: (host_page as u64).wrapping_sub(page),
+        };
+        if self.wx_enabled {
+            self.mark_written(page);
+        }
+        Some(unsafe { host_page.add((addr & PAGE_MASK) as usize) })
+    }
+
+    #[inline]
+    pub fn mark_written(&mut self, page: u64) {
+        let page = page & !PAGE_MASK;
+        let bit = ((page >> 12) as usize) & 4095;
+        self.wx_filter[bit >> 6] |= 1u64 << (bit & 63);
+        self.written_pages.insert(page);
+    }
+
+    #[inline]
+    pub fn is_written(&self, addr: u64) -> bool {
+        if !self.wx_enabled || self.written_pages.is_empty() {
+            return false;
+        }
+        let page = addr & !PAGE_MASK;
+        let bit = ((page >> 12) as usize) & 4095;
+        if self.wx_filter[bit >> 6] & (1u64 << (bit & 63)) == 0 {
+            return false;
+        }
+        self.written_pages.contains(&page)
+    }
+
+    pub fn clear_written(&mut self) {
+        self.wx_filter = [0; 64];
+        self.written_pages.clear();
+        self.write_tlb.fill(TlbEntry::EMPTY);
+    }
+
+    #[inline]
+    pub fn written_pages(&self) -> &BTreeSet<u64> {
+        &self.written_pages
+    }
+}

@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # CPU emulation: pure-Rust rsemu (rsemu-cpu-x86 / rsemu-cpu-arm + AddressSpace) via rsemu-uc.
 rsemu-uc = { path = "rsemu-uc" }
+# Fast user-mode x86/x86-64 JIT used as an optional hybrid burst accelerator.
+hydradragonjit = { path = "hydradragonjit" }
 
 # Bitfield flags for VFS object flags (FsFlags)
 bitflags = "2.13.0"
