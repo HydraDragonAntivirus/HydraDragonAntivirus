@@ -11,10 +11,6 @@
 //
 // Nothing in this crate touches the existing hydradragonav scanner.
 
-/// The RsEmu bindings this crate is built with (register ids for callers that drive
-/// `UnpackerEngine::emu_mut`).
-pub use rsemu_uc;
-
 pub mod disinfect;
 pub mod emulator;
 pub mod error;

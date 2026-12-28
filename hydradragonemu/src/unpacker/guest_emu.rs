@@ -3,8 +3,6 @@
 //! `hydradragonjit::JitEngine` can replace it incrementally.
 
 use hydradragonjit::JitEngine;
-use rsemu_uc::uc_const::Prot;
-use rsemu_uc::{RegisterX86, RsEmu};
 
 /// Register identifiers shared across `GuestEmu` backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,44 +37,6 @@ pub enum GuestReg {
     Edi,
     Eip,
     Eflags,
-}
-
-impl GuestReg {
-    #[inline]
-    fn to_rsemu(self) -> i32 {
-        match self {
-            GuestReg::Rax => RegisterX86::RAX as i32,
-            GuestReg::Rcx => RegisterX86::RCX as i32,
-            GuestReg::Rdx => RegisterX86::RDX as i32,
-            GuestReg::Rbx => RegisterX86::RBX as i32,
-            GuestReg::Rsp => RegisterX86::RSP as i32,
-            GuestReg::Rbp => RegisterX86::RBP as i32,
-            GuestReg::Rsi => RegisterX86::RSI as i32,
-            GuestReg::Rdi => RegisterX86::RDI as i32,
-            GuestReg::R8 => RegisterX86::R8 as i32,
-            GuestReg::R9 => RegisterX86::R9 as i32,
-            GuestReg::R10 => RegisterX86::R10 as i32,
-            GuestReg::R11 => RegisterX86::R11 as i32,
-            GuestReg::R12 => RegisterX86::R12 as i32,
-            GuestReg::R13 => RegisterX86::R13 as i32,
-            GuestReg::R14 => RegisterX86::R14 as i32,
-            GuestReg::R15 => RegisterX86::R15 as i32,
-            GuestReg::Rip => RegisterX86::RIP as i32,
-            GuestReg::Rflags => RegisterX86::RFLAGS as i32,
-            GuestReg::FsBase => RegisterX86::FS_BASE as i32,
-            GuestReg::GsBase => RegisterX86::GS_BASE as i32,
-            GuestReg::Eax => RegisterX86::EAX as i32,
-            GuestReg::Ecx => RegisterX86::ECX as i32,
-            GuestReg::Edx => RegisterX86::EDX as i32,
-            GuestReg::Ebx => RegisterX86::EBX as i32,
-            GuestReg::Esp => RegisterX86::ESP as i32,
-            GuestReg::Ebp => RegisterX86::EBP as i32,
-            GuestReg::Esi => RegisterX86::ESI as i32,
-            GuestReg::Edi => RegisterX86::EDI as i32,
-            GuestReg::Eip => RegisterX86::EIP as i32,
-            GuestReg::Eflags => RegisterX86::EFLAGS as i32,
-        }
-    }
 }
 
 /// Minimal trait required by API stubs, SEH/VEH handlers, and memory helpers.
@@ -209,59 +169,6 @@ impl GuestEmu for JitEngine {
             Ok(())
         } else {
             Err(())
-        }
-    }
-}
-
-impl<D> GuestEmu for RsEmu<'_, D> {
-    #[inline]
-    fn reg_read(&self, reg: GuestReg) -> Result<u64, ()> {
-        RsEmu::reg_read(self, reg.to_rsemu()).map_err(|_| ())
-    }
-
-    #[inline]
-    fn reg_write(&mut self, reg: GuestReg, value: u64) -> Result<(), ()> {
-        RsEmu::reg_write(self, reg.to_rsemu(), value).map_err(|_| ())
-    }
-
-    #[inline]
-    fn mem_read(&self, addr: u64, buf: &mut [u8]) -> Result<(), ()> {
-        RsEmu::mem_read(self, addr, buf).map_err(|_| ())
-    }
-
-    #[inline]
-    fn mem_write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), ()> {
-        RsEmu::mem_write(self, addr, bytes).map_err(|_| ())
-    }
-
-    #[inline]
-    fn mem_map(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        RsEmu::mem_map(self, addr, size, Prot::ALL).map_err(|_| ())
-    }
-
-    #[inline]
-    fn mem_unmap(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        RsEmu::mem_unmap(self, addr, size).map_err(|_| ())
-    }
-
-    #[inline]
-    fn mem_protect(&mut self, addr: u64, size: u64) -> Result<(), ()> {
-        RsEmu::mem_protect(self, addr, size, Prot::ALL).map_err(|_| ())
-    }
-
-    #[inline]
-    fn instruction_pointer(&self, is_64: bool) -> Result<u64, ()> {
-        match self.get_arch() {
-            rsemu_uc::uc_const::Arch::X86 => {
-                GuestEmu::reg_read(self, if is_64 { GuestReg::Rip } else { GuestReg::Eip })
-            }
-            rsemu_uc::uc_const::Arch::ARM => {
-                RsEmu::reg_read(self, rsemu_uc::RegisterARM::PC).map_err(|_| ())
-            }
-            rsemu_uc::uc_const::Arch::ARM64 => {
-                RsEmu::reg_read(self, rsemu_uc::RegisterARM64::PC).map_err(|_| ())
-            }
-            _ => Err(()),
         }
     }
 }
