@@ -17,6 +17,59 @@ pub use state::{CpuState, ExitReason};
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn adc_imm_and_bswap_work() {
+        // stc; mov eax, 1; adc eax, 0xffff; mov ebx, eax;
+        // mov rdx, 0x1122334455667788; bswap rdx; hlt
+        let mut eng = JitEngine::new(false).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        let code: [u8; 21] = [
+            0xf9, // stc
+            0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0x15, 0xff, 0xff, 0x00, 0x00, // adc eax, 0xffff
+            0x89, 0xc3, // mov ebx, eax
+            0xba, 0x44, 0x33, 0x22, 0x11, // mov edx, 0x11223344
+            0x0f, 0xca, // bswap edx
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        let exit = eng.run(100);
+        assert_eq!(exit, ExitReason::Halted);
+        // 1 + 0xffff + CF(1) = 0x10001
+        assert_eq!(eng.state.regs[3] & 0xffff_ffff, 0x0001_0001);
+        // bswap of 0x11223344
+        assert_eq!(eng.state.regs[2] & 0xffff_ffff, 0x4433_2211);
+    }
+
+    #[test]
+    fn setcc_cmov_and_shrd_work() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // mov rax, 5; mov rdx, 5; cmp rax, rdx; sete cl; movzx ecx, cl;
+        // mov r8, 0x100; shrd r8, rcx, 1; hlt
+        let code: [u8; 36] = [
+            0x48, 0xc7, 0xc0, 0x05, 0x00, 0x00, 0x00, // mov rax, 5
+            0x48, 0xc7, 0xc2, 0x05, 0x00, 0x00, 0x00, // mov rdx, 5
+            0x48, 0x39, 0xd0, // cmp rax, rdx
+            0x0f, 0x94, 0xc1, // sete cl
+            0x0f, 0xb6, 0xc9, // movzx ecx, cl
+            0x49, 0xc7, 0xc0, 0x00, 0x01, 0x00, 0x00, // mov r8, 0x100
+            0x49, 0x0f, 0xac, 0xc8, 0x01, // shrd r8, rcx, 1
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        let exit = eng.run(200);
+        assert_eq!(exit, ExitReason::Halted);
+        assert_eq!(eng.state.regs[1] & 0xff, 1); // cl
+        // (0x100 >> 1) | (1 << 63)
+        assert_eq!(eng.state.regs[8], 0x8000_0000_0000_0080);
+    }
+
     #[test]
     fn tight_alu_loop_speed_and_correctness() {
         let mut eng = JitEngine::new(false).unwrap();

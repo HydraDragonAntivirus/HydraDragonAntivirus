@@ -3,7 +3,6 @@ pub mod codecs;
 pub mod engine;
 pub mod error;
 pub mod expr;
-pub mod fast_jit;
 pub mod guest_emu;
 pub mod imagedump;
 pub mod kernel_structs;
