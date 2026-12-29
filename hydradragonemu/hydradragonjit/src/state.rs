@@ -83,6 +83,10 @@ pub struct CpuState {
     pub mxcsr: u32,
     /// The upper 128 bits of YMM0..YMM15 (the low half is `xmm`).
     pub ymm_hi: [[u64; 2]; 16],
+    /// Bits 511:256 of ZMM0..ZMM15.
+    pub zmm_hi: [[u64; 4]; 16],
+    /// Opmask registers k0..k7.
+    pub k: [u64; 8],
 }
 
 impl CpuState {
@@ -111,6 +115,8 @@ impl CpuState {
             x87_sw: 0,
             mxcsr: 0x1f80,
             ymm_hi: [[0; 2]; 16],
+            zmm_hi: [[0; 4]; 16],
+            k: [0; 8],
         }
     }
 
@@ -157,6 +163,10 @@ pub const OFF_X87_SW: i32 = OFF_X87_CW + 4;
 pub const OFF_MXCSR: i32 = OFF_X87_SW + 4;
 /// Upper halves of the YMM registers, aligned to 8 bytes.
 pub const OFF_YMM_HI: i32 = (OFF_MXCSR + 4 + 7) & !7;
+/// Bits 511:256 of the ZMM registers.
+pub const OFF_ZMM_HI: i32 = OFF_YMM_HI + 16 * 16;
+/// Opmask registers k0..k7.
+pub const OFF_K: i32 = OFF_ZMM_HI + 16 * 32;
 
 // The generated code addresses `CpuState` by these constants; a layout change
 // must fail the build, not corrupt a register.
@@ -169,3 +179,5 @@ const _: () = assert!(std::mem::offset_of!(CpuState, x87_top) as i32 == OFF_X87_
 const _: () = assert!(std::mem::offset_of!(CpuState, x87_cw) as i32 == OFF_X87_CW);
 const _: () = assert!(std::mem::offset_of!(CpuState, x87_sw) as i32 == OFF_X87_SW);
 const _: () = assert!(std::mem::offset_of!(CpuState, ymm_hi) as i32 == OFF_YMM_HI);
+const _: () = assert!(std::mem::offset_of!(CpuState, zmm_hi) as i32 == OFF_ZMM_HI);
+const _: () = assert!(std::mem::offset_of!(CpuState, k) as i32 == OFF_K);

@@ -1616,6 +1616,82 @@ mod tests {
     }
 
     #[test]
+    fn avx512_evex_masked_add_and_mask_registers_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.vpxord(zmm1, zmm1, zmm1).unwrap();
+        a.mov(eax, 5i32).unwrap(); // lanes 0 and 2
+        a.kmovw(k1, eax).unwrap();
+        a.vpaddd(zmm1.k1(), zmm0, zmm0).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm1).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src, &data).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let got_dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let mut want = vec![0u32; 16];
+        want[0] = 2;
+        want[2] = 6;
+        assert_eq!(got_dw, want);
+    }
+
+    #[test]
+    fn avx512_compare_to_mask_and_masked_broadcast_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        // compare the dwords with 2 -> mask of the lanes that are greater
+        a.mov(eax, 2i32).unwrap();
+        a.vpbroadcastd(zmm1, eax).unwrap();
+        a.vpcmpd(k1, zmm0, zmm1, 6i32).unwrap(); // 6 = greater (signed)
+        a.mov(rbx, dst).unwrap();
+        a.kmovw(eax, k1).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        for v in [1i32, 5, 0, 9, 2, 7, 3, 100, 1, 1, 1, 1, 1, 1, 1, 1] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src, &data).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let mask = u32::from_le_bytes(uc.mem_read_as_vec(dst, 4).unwrap().try_into().unwrap());
+        // lanes 1,3,5,6,7 are > 2
+        let want: u32 = (1 << 1) | (1 << 3) | (1 << 5) | (1 << 6) | (1 << 7);
+        assert_eq!(mask, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
