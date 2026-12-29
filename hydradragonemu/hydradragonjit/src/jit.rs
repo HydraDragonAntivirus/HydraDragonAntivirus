@@ -9,7 +9,7 @@ use crate::mem::{MemSpace, PAGE_MASK, PAGE_SIZE};
 use crate::mem::PROT_EXEC;
 use crate::state::{
     CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE, OFF_INSN_COUNT,
-    OFF_K, OFF_YMM_HI, OFF_ZMM_HI,
+    OFF_K, OFF_SCRATCH, OFF_YMM_HI, OFF_ZMM_HI,
     OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_X87, OFF_X87_CW,
     OFF_X87_SW, OFF_X87_TOP, OFF_XMM, REG_RSP,
 };
@@ -8045,6 +8045,164 @@ impl JitEngine {
                         self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RDX);
                     }
                     lane += per_store;
+                }
+                EmitResult::Continue
+            }
+
+            // EVEX two-table permutes: VPERMT2{D,Q} and VPERMI2{D,Q}
+            Mnemonic::Vpermt2d
+            | Mnemonic::Vpermt2q
+            | Mnemonic::Vpermi2d
+            | Mnemonic::Vpermi2q
+                if insn.op_count() == 3
+                    && insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register =>
+            {
+                let elem: i32 = match m {
+                    Mnemonic::Vpermt2d | Mnemonic::Vpermi2d => 4,
+                    _ => 8,
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / elem;
+                let kmask = evex_mask(insn);
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let permt2 = matches!(m, Mnemonic::Vpermt2d | Mnemonic::Vpermt2q);
+                let half = lanes * elem;
+                // Build the 2N-element table in the scratch area:
+                //   permt2 -> [ old dst | op2 ]
+                //   permi2 -> [ op1 | old dst ]
+                for e in 0..lanes {
+                    let off = e * elem;
+                    let (lo, hi) = if permt2 {
+                        (
+                            zmm_byte_off(d, off),
+                            if src_mem {
+                                None
+                            } else {
+                                Some(zmm_byte_off(s2, off))
+                            },
+                        )
+                    } else {
+                        (zmm_byte_off(s1, off), Some(zmm_byte_off(d, off)))
+                    };
+                    if elem == 4 {
+                        self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, lo);
+                        self.code
+                            .store_r32(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                    } else {
+                        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, lo);
+                        self.code
+                            .store_r64(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                    }
+                    if let Some(hi_off) = hi {
+                        if elem == 4 {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, hi_off);
+                            self.code.store_r32(
+                                CodeBuf::R12,
+                                OFF_SCRATCH + half + off,
+                                CodeBuf::RAX,
+                            );
+                        } else {
+                            self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, hi_off);
+                            self.code.store_r64(
+                                CodeBuf::R12,
+                                OFF_SCRATCH + half + off,
+                                CodeBuf::RAX,
+                            );
+                        }
+                    }
+                }
+                if permt2 && src_mem {
+                    for e in 0..lanes {
+                        let off = e * elem;
+                        if elem == 4 {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::R11, off);
+                            self.code.store_r32(
+                                CodeBuf::R12,
+                                OFF_SCRATCH + half + off,
+                                CodeBuf::RAX,
+                            );
+                        } else {
+                            self.code.load_r64(CodeBuf::RAX, CodeBuf::R11, off);
+                            self.code.store_r64(
+                                CodeBuf::R12,
+                                OFF_SCRATCH + half + off,
+                                CodeBuf::RAX,
+                            );
+                        }
+                    }
+                }
+                // Look up each lane's index in the combined table.
+                for e in 0..lanes {
+                    let off = e * elem;
+                    let skip = if kmask != 0 {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        Some(self.code.jcc_rel32_slot(0x3))
+                    } else {
+                        None
+                    };
+                    if elem == 4 {
+                        self.code
+                            .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                        self.code.alu_r32_imm32(7, CodeBuf::RAX, 2 * lanes);
+                    } else {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                        self.code.alu_r64_imm32(7, CodeBuf::RAX, 2 * lanes);
+                    }
+                    let out_of_range = self.code.jcc_rel32_slot(0x3); // jae
+                    self.code.shl_r64_imm8(CodeBuf::RAX, if elem == 4 { 2 } else { 3 });
+                    self.code.alu_r64_imm32(0, CodeBuf::RAX, OFF_SCRATCH);
+                    self.code.alu_r64_r64(0x01, CodeBuf::RAX, CodeBuf::R12);
+                    if elem == 4 {
+                        self.code.load_r32(CodeBuf::RCX, CodeBuf::RAX, 0);
+                        self.code
+                            .store_r32(CodeBuf::R12, zmm_byte_off(d, off), CodeBuf::RCX);
+                    } else {
+                        self.code.load_r64(CodeBuf::RCX, CodeBuf::RAX, 0);
+                        self.code
+                            .store_r64(CodeBuf::R12, zmm_byte_off(d, off), CodeBuf::RCX);
+                    }
+                    let done = self.code.jmp_rel32_slot();
+                    let oob_pos = self.code.len();
+                    self.code.patch_rel32(out_of_range, oob_pos);
+                    if elem == 4 {
+                        self.code
+                            .store_m32_imm32(CodeBuf::R12, zmm_byte_off(d, off), 0);
+                    } else {
+                        self.code
+                            .store_m64_imm32(CodeBuf::R12, zmm_byte_off(d, off), 0);
+                    }
+                    let done_pos = self.code.len();
+                    self.code.patch_rel32(done, done_pos);
+                    if let Some(slot) = skip {
+                        let after = self.code.len();
+                        self.code.patch_rel32(slot, after);
+                    }
                 }
                 EmitResult::Continue
             }

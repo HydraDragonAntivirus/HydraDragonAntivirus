@@ -87,6 +87,9 @@ pub struct CpuState {
     pub zmm_hi: [[u64; 4]; 16],
     /// Opmask registers k0..k7.
     pub k: [u64; 8],
+    /// 512-bit scratch area for instructions that must keep a copy of the
+    /// destination (two-table permutes).
+    pub scratch: [u64; 16],
 }
 
 impl CpuState {
@@ -117,6 +120,7 @@ impl CpuState {
             ymm_hi: [[0; 2]; 16],
             zmm_hi: [[0; 4]; 16],
             k: [0; 8],
+            scratch: [0; 16],
         }
     }
 
@@ -167,6 +171,8 @@ pub const OFF_YMM_HI: i32 = (OFF_MXCSR + 4 + 7) & !7;
 pub const OFF_ZMM_HI: i32 = OFF_YMM_HI + 16 * 16;
 /// Opmask registers k0..k7.
 pub const OFF_K: i32 = OFF_ZMM_HI + 16 * 32;
+/// Scratch area used by the two-table permutes.
+pub const OFF_SCRATCH: i32 = OFF_K + 8 * 8;
 
 // The generated code addresses `CpuState` by these constants; a layout change
 // must fail the build, not corrupt a register.
@@ -181,3 +187,4 @@ const _: () = assert!(std::mem::offset_of!(CpuState, x87_sw) as i32 == OFF_X87_S
 const _: () = assert!(std::mem::offset_of!(CpuState, ymm_hi) as i32 == OFF_YMM_HI);
 const _: () = assert!(std::mem::offset_of!(CpuState, zmm_hi) as i32 == OFF_ZMM_HI);
 const _: () = assert!(std::mem::offset_of!(CpuState, k) as i32 == OFF_K);
+const _: () = assert!(std::mem::offset_of!(CpuState, scratch) as i32 == OFF_SCRATCH);

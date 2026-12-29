@@ -1997,6 +1997,67 @@ mod tests {
     }
 
     #[test]
+    fn avx512_permt2d_selects_from_both_tables() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let ta = 0x40_3000u64;
+        let tb = 0x40_3100u64;
+        let idx = 0x40_3200u64;
+        let dst = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, ta).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, tb).unwrap();
+        a.vmovdqu32(zmm2, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, idx).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vpermt2d(zmm0, zmm1, zmm2).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x6000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut a_raw: Vec<u8> = Vec::new();
+        for v in 0u32..16 {
+            a_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(ta, &a_raw).unwrap();
+        let mut b_raw: Vec<u8> = Vec::new();
+        for v in 100u32..116 {
+            b_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(tb, &b_raw).unwrap();
+        let indices: Vec<u32> = vec![16, 0, 17, 1, 18, 2, 19, 3, 20, 4, 21, 5, 22, 6, 23, 7];
+        let mut i_raw: Vec<u8> = Vec::new();
+        for v in &indices {
+            i_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(idx, &i_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let want: Vec<u32> = indices
+            .iter()
+            .map(|i| {
+                if *i < 16 {
+                    *i
+                } else {
+                    100 + (*i - 16)
+                }
+            })
+            .collect();
+        assert_eq!(dw, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
