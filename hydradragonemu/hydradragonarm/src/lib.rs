@@ -1500,6 +1500,50 @@ impl Arm64 {
                 }
                 self.pc = next_pc;
             }
+            Mnemonic::Ld1 | Mnemonic::St1 if matches!(ops.get(0), Some(Operand::List(_))) => {
+                let mut regs: Vec<Reg> = Vec::new();
+                for op in &ops {
+                    if let Operand::List(l) = op {
+                        regs.extend_from_slice(l.regs());
+                    }
+                }
+                let (addr0, wb) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let mut addr = addr0;
+                let n = regs.len() as u64;
+                for r in regs {
+                    let size = Self::vector_size(r) as u64;
+                    let idx = Self::vector_index(r);
+                    if m == Mnemonic::Ld1 {
+                        let lo = self.mem.read(addr, size.min(8) as usize).ok_or(Stop::Memory(addr))?;
+                        if size == 16 {
+                            let hi = self
+                                .mem
+                                .read(addr + 8, 8)
+                                .ok_or(Stop::Memory(addr + 8))?;
+                            self.v[idx][0] = lo;
+                            self.v[idx][1] = hi;
+                        } else {
+                            self.fp_write(r, lo);
+                        }
+                    } else {
+                        let lo = self.v[idx][0];
+                        self.mem.write(addr, size.min(8) as usize, lo).ok_or(Stop::Memory(addr))?;
+                        if size == 16 {
+                            let hi = self.v[idx][1];
+                            self.mem
+                                .write(addr + 8, 8, hi)
+                                .ok_or(Stop::Memory(addr + 8))?;
+                        }
+                    }
+                    addr += size;
+                }
+                if wb.is_some() {
+                    // post-index: base += n * element size
+                    self.apply_wb(wb);
+                }
+                let _ = n;
+                self.pc = next_pc;
+            }
             Mnemonic::Ld1 | Mnemonic::St1 => {
                 // single-structure form: one register, optional post-index
                 let src = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
@@ -1815,6 +1859,12 @@ impl Arm64 {
                 let overflow = ((!(a ^ b) & (a ^ res)) >> 63) != 0;
                 self.set_nz(res, carry, overflow);
                 self.pc = next_pc;
+            }
+            Mnemonic::Eret => {
+                // return from an exception: PC = ELR, DAIF restored (not modelled)
+                let elr = self.sysregs.get(&0xde02).copied().unwrap_or(self.x[30]);
+                self.pc = elr;
+                return Ok(());
             }
             Mnemonic::Prfm => {
                 // prefetch hints are no-ops here
@@ -2614,6 +2664,20 @@ impl Arm32 {
                     self.r[15] = t;
                 }
             }
+            M::Movw => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let v = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                self.r[d] = (self.r[d] & 0xffff_0000) | (v & 0xffff);
+            }
+            M::Movt => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let v = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                self.r[d] = (self.r[d] & 0x0000_ffff) | ((v & 0xffff) << 16);
+            }
             M::Mul => {
                 let Some(d) = reg_of(0) else {
                     return Err(Stop::Unsupported32(word));
@@ -3298,6 +3362,36 @@ mod tests {
         assert_eq!(cpu.r[2], 42, "6 * 7");
         let _ = cpu.step(); // pop {r4, pc}
         assert_eq!(cpu.r[13], 0x1800, "push/pop round trip");
+    }
+
+    #[test]
+    fn arm64_ld1_list_and_arm32_movw_movt_work() {
+        // ARM64: ld1 {v0.16b, v1.16b}, [x1] ; st1 {v0.16b, v1.16b}, [x2] ; ret
+        let code = [0x4c40_a020u32, 0x4c00_a040, 0xd65f_03c0];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        mem.map(0x2000, 0x1000, Perm::RW);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        for i in 0..32u64 {
+            mem.write(0x2000 + i, 1, i).unwrap();
+        }
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[1] = 0x2000;
+        cpu.x[2] = 0x2400;
+        assert_eq!(cpu.run(10), Stop::Ret);
+        assert_eq!(cpu.mem.read(0x2400, 8), Some(0x0706_0504_0302_0100));
+
+        // AArch32: movw r0, #0x1234 ; movt r0, #0xabcd
+        let code32 = [0xe301_0234u32, 0xe34a_0bcd];
+        let mut mem32 = Memory::new(0x1000, 0x1000);
+        for (i, w) in code32.iter().enumerate() {
+            mem32.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu32 = Arm32::new(0x1000, mem32);
+        let _ = cpu32.step();
+        let _ = cpu32.step();
+        assert_eq!(cpu32.r[0], 0xabcd_1234);
     }
 
     #[test]
