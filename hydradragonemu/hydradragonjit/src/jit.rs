@@ -7156,6 +7156,255 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX-512 scatter: per-lane stores suppressed by the opmask
+            Mnemonic::Vpscatterdd
+            | Mnemonic::Vpscatterdq
+            | Mnemonic::Vpscatterqd
+            | Mnemonic::Vpscatterqq
+            | Mnemonic::Vscatterdps
+            | Mnemonic::Vscatterdpd
+            | Mnemonic::Vscatterqps
+            | Mnemonic::Vscatterqpd
+                if insn.op0_kind() == OpKind::Memory && insn.op1_kind() == OpKind::Register =>
+            {
+                let kmask = evex_mask(insn) as i32;
+                if kmask == 0 {
+                    return EmitResult::Unsupported;
+                }
+                let (elem, idx_bytes): (i32, i32) = match m {
+                    Mnemonic::Vpscatterdd | Mnemonic::Vscatterdps => (4, 4),
+                    Mnemonic::Vpscatterdq | Mnemonic::Vscatterdpd => (8, 4),
+                    Mnemonic::Vpscatterqd | Mnemonic::Vscatterqps => (4, 8),
+                    _ => (8, 8),
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(idx_x) = map_xmm(insn.memory_index()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op1_register()) / elem;
+                let scale = insn.memory_index_scale();
+                let disp = insn.memory_displacement64();
+                let base_reg = insn.memory_base();
+                for e in 0..lanes {
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + kmask * 8);
+                    self.code.u8(0x48);
+                    self.code.u8(0x0f);
+                    self.code.u8(0xba);
+                    self.code.u8(0xe0);
+                    self.code.u8(e as u8); // bt rax, lane
+                    let skip = self.code.jcc_rel32_slot(0x3); // jnc
+                    let idx_off = zmm_byte_off(idx_x, e * idx_bytes);
+                    if idx_bytes == 4 {
+                        self.code.load_r32(CodeBuf::RCX, CodeBuf::R12, idx_off);
+                    } else {
+                        self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, idx_off);
+                    }
+                    if scale > 1 {
+                        self.code.shl_r64_imm8(CodeBuf::RCX, scale.trailing_zeros() as u8);
+                    }
+                    if base_reg != Register::None {
+                        if !self.emit_load_reg(CodeBuf::RDX, base_reg) {
+                            return EmitResult::Unsupported;
+                        }
+                        self.code.alu_r64_r64(0x01, CodeBuf::RCX, CodeBuf::RDX);
+                    }
+                    if disp != 0 {
+                        self.code.alu_r64_imm32(0, CodeBuf::RCX, disp as i32);
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                    let v_off = zmm_byte_off(s1, e * elem);
+                    if elem == 4 {
+                        self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, v_off);
+                        self.code.store_r32(ptr, 0, CodeBuf::RAX);
+                    } else {
+                        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, v_off);
+                        self.code.store_r64(ptr, 0, CodeBuf::RAX);
+                    }
+                    // the stored lane clears its mask bit
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + kmask * 8);
+                    self.code.mov_r64_imm64(CodeBuf::R10, !(1u64 << e));
+                    self.code.alu_r64_r64(0x21, CodeBuf::RAX, CodeBuf::R10);
+                    self.code.store_r64(CodeBuf::R12, OFF_K + kmask * 8, CodeBuf::RAX);
+                    let after = self.code.len();
+                    self.code.patch_rel32(skip, after);
+                }
+                EmitResult::Continue
+            }
+
+            // EVEX float arithmetic (per-lane scalar host ops so masking works)
+            _ if avx_float_op(m).is_some()
+                && insn.encoding() == EncodingKind::EVEX
+                && insn.op_count() == 3
+                && insn.op0_kind() == OpKind::Register =>
+            {
+                let (prefix, opcodes, form) = avx_float_op(m).unwrap();
+                if form == AvxForm::Compare {
+                    return EmitResult::Unsupported;
+                }
+                // packed -> the matching scalar host op: ps -> ss, pd -> sd
+                let (elem, scalar_prefix): (i32, u8) = match prefix {
+                    0x00 => (4, 0xf3),
+                    0x66 => (8, 0xf2),
+                    0xf3 => (4, 0xf3),
+                    _ => (8, 0xf2),
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / elem;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let mut s2_ptr: Option<u8> = None;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    s2_ptr = Some(ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // the bitwise float ops have no scalar form: do them on GPRs
+                let bitwise: Option<u8> = match opcodes {
+                    [0x0f, 0x54] => Some(0x21), // and
+                    [0x0f, 0x55] => Some(0x33), // andn
+                    [0x0f, 0x56] => Some(0x09), // or
+                    [0x0f, 0x57] => Some(0x31), // xor
+                    _ => None,
+                };
+                if let Some(alu) = bitwise {
+                    for e in 0..lanes {
+                        let off = e * elem;
+                        let skip = if kmask != 0 {
+                            self.code
+                                .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                            self.code.u8(0x48);
+                            self.code.u8(0x0f);
+                            self.code.u8(0xba);
+                            self.code.u8(0xe0);
+                            self.code.u8(e as u8);
+                            Some(self.code.jcc_rel32_slot(0x3))
+                        } else {
+                            None
+                        };
+                        let a_off = zmm_byte_off(s1, off);
+                        if elem == 8 {
+                            self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, a_off);
+                        } else {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, a_off);
+                        }
+                        if src_mem {
+                            let Some(p) = s2_ptr else {
+                                return EmitResult::Unsupported;
+                            };
+                            if elem == 8 {
+                                self.code.load_r64(CodeBuf::RCX, p, off);
+                            } else {
+                                self.code.load_r32(CodeBuf::RCX, p, off);
+                            }
+                        } else {
+                            let b_off = zmm_byte_off(s2, off);
+                            if elem == 8 {
+                                self.code.load_r64(CodeBuf::RCX, CodeBuf::R12, b_off);
+                            } else {
+                                self.code.load_r32(CodeBuf::RCX, CodeBuf::R12, b_off);
+                            }
+                        }
+                        if alu == 0x33 {
+                            // andn: dst = ~s1 & s2
+                            self.code.alu_r64_r64(0xf7, CodeBuf::RAX, CodeBuf::RAX);
+                        }
+                        self.code.alu_r64_r64(alu, CodeBuf::RAX, CodeBuf::RCX);
+                        let d_off = zmm_byte_off(d, off);
+                        if elem == 8 {
+                            self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RAX);
+                        } else {
+                            self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RAX);
+                        }
+                        if let Some(slot) = skip {
+                            let over = self.code.jmp_rel32_slot();
+                            let skip_pos = self.code.len();
+                            self.code.patch_rel32(slot, skip_pos);
+                            if zeroing {
+                                if elem == 8 {
+                                    self.code.store_m64_imm32(CodeBuf::R12, d_off, 0);
+                                } else {
+                                    self.code.store_m32_imm32(CodeBuf::R12, d_off, 0);
+                                }
+                            }
+                            let over_pos = self.code.len();
+                            self.code.patch_rel32(over, over_pos);
+                        }
+                    }
+                    return EmitResult::Continue;
+                }
+                for e in 0..lanes {
+                    let off = e * elem;
+                    let skip = if kmask != 0 {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        Some(self.code.jcc_rel32_slot(0x3))
+                    } else {
+                        None
+                    };
+                    let s1_off = zmm_byte_off(s1, off);
+                    self.code
+                        .sse_mem_op(Some(scalar_prefix), &[0x0f, 0x10], 0, CodeBuf::R12, s1_off);
+                    if form == AvxForm::Unary {
+                        self.code
+                            .sse_mem_op(Some(scalar_prefix), opcodes, 0, CodeBuf::R12, s1_off);
+                    } else if src_mem {
+                        self.code
+                            .sse_mem_op(Some(scalar_prefix), opcodes, 0, CodeBuf::R11, off);
+                    } else {
+                        let s2_off = zmm_byte_off(s2, off);
+                        self.code
+                            .sse_mem_op(Some(scalar_prefix), opcodes, 0, CodeBuf::R12, s2_off);
+                    }
+                    self.code.sse_mem_op(
+                        Some(scalar_prefix),
+                        &[0x0f, 0x11],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(d, off),
+                    );
+                    if let Some(slot) = skip {
+                        let over = self.code.jmp_rel32_slot();
+                        let skip_pos = self.code.len();
+                        self.code.patch_rel32(slot, skip_pos);
+                        if zeroing {
+                            let d_off = zmm_byte_off(d, off);
+                            if elem == 8 {
+                                self.code.store_m64_imm32(CodeBuf::R12, d_off, 0);
+                            } else {
+                                self.code.store_m32_imm32(CodeBuf::R12, d_off, 0);
+                            }
+                        }
+                        let over_pos = self.code.len();
+                        self.code.patch_rel32(over, over_pos);
+                    }
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

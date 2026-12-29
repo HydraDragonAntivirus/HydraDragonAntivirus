@@ -1692,6 +1692,107 @@ mod tests {
     }
 
     #[test]
+    fn avx512_scatter_stores_only_masked_lanes() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let vals = 0x40_3000u64;
+        let idx = 0x40_3100u64;
+        let data = 0x40_3200u64;
+        let mask_out = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, vals).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, idx).unwrap();
+        a.vmovdqu32(zmm2, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, data).unwrap();
+        a.mov(ecx, 5i32).unwrap();
+        a.kmovw(k1, ecx).unwrap();
+        let head = a.assemble(base).unwrap();
+        // vpscatterdd [rax + zmm2*4]{k1}, zmm1
+        let scatter: [u8; 7] = [0x62, 0xf2, 0x7d, 0x49, 0xa0, 0x0c, 0x90];
+        let mut b = CodeAssembler::new(64).unwrap();
+        b.kmovw(eax, k1).unwrap();
+        b.mov(rbx, mask_out).unwrap();
+        b.mov(dword_ptr(rbx), eax).unwrap();
+        b.hlt().unwrap();
+        let tail = b
+            .assemble(base + head.len() as u64 + scatter.len() as u64)
+            .unwrap();
+        let mut code = head;
+        code.extend_from_slice(&scatter);
+        code.extend_from_slice(&tail);
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x6000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut vals_raw: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            vals_raw.extend_from_slice(&(v * 10).to_le_bytes());
+        }
+        uc.mem_write(vals, &vals_raw).unwrap();
+        let mut idx_raw: Vec<u8> = Vec::new();
+        for v in [1u32, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0] {
+            idx_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(idx, &idx_raw).unwrap();
+        uc.mem_write(data, &vec![0u8; 64]).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(data, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(dw[1], 10);
+        assert_eq!(dw[3], 30);
+        assert_eq!(dw[2], 0);
+        let m = u32::from_le_bytes(uc.mem_read_as_vec(mask_out, 4).unwrap().try_into().unwrap());
+        assert_eq!(m, 0, "the stored lanes clear their mask bits");
+    }
+
+    #[test]
+    fn avx512_masked_float_add_works() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu64(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(ecx, 0b1010i32).unwrap(); // lanes 1 and 3
+        a.kmovw(k1, ecx).unwrap();
+        a.vxorpd(zmm1, zmm1, zmm1).unwrap();
+        a.vaddpd(zmm1.k1().z(), zmm0, zmm0).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu64(zmmword_ptr(rbx), zmm1).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut raw: Vec<u8> = Vec::new();
+        for i in 0..8 {
+            raw.extend_from_slice(&((i + 1) as f64).to_le_bytes());
+        }
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        for lane in 0..8 {
+            let v = f64::from_le_bytes(got[lane * 8..lane * 8 + 8].try_into().unwrap());
+            let want = if lane == 1 || lane == 3 {
+                2.0 * (lane as f64 + 1.0)
+            } else {
+                0.0
+            };
+            assert_eq!(v, want, "lane {lane}");
+        }
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
