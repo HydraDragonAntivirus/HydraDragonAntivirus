@@ -81,6 +81,14 @@ impl Arm64 {
         }
     }
 
+    /// Reads an FP register operand at operand index `idx`.
+    fn fp_operand(&self, ops: &[Operand], idx: usize) -> Option<u64> {
+        match ops.get(idx)? {
+            Operand::Reg(r) => self.fp_read(r.reg),
+            _ => None,
+        }
+    }
+
     /// Raw bits of a scalar FP operand (D or S) at operand index `idx`.
     fn fp_bits(&self, ops: &[Operand], idx: usize) -> u64 {
         match ops.get(idx) {
@@ -505,8 +513,8 @@ impl Arm64 {
             }
             Mnemonic::Fadd | Mnemonic::Fsub | Mnemonic::Fmul | Mnemonic::Fdiv => {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
-                let a = self.fp_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
-                let b = self.fp_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?);
+                let a = self.fp_operand(&ops, 1);
+                let b = self.fp_operand(&ops, 2);
                 let (Some(a), Some(b)) = (a, b) else {
                     return Err(Stop::Unsupported(m));
                 };
@@ -655,7 +663,7 @@ impl Arm64 {
             }
             Mnemonic::Fneg | Mnemonic::Fabs | Mnemonic::Fsqrt => {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
-                let src = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let src = self.fp_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
                 let res = if Self::fp_is_single(dst) {
                     let x = f32::from_bits(src as u32);
                     let r = match m {
@@ -878,6 +886,109 @@ impl Arm64 {
             }
             Mnemonic::Brk | Mnemonic::Hlt | Mnemonic::Svc => {
                 return Err(Stop::Unsupported(m));
+            }
+
+            Mnemonic::Ands | Mnemonic::Bics | Mnemonic::Tst => {
+                let (a, b) = if m == Mnemonic::Tst {
+                    (
+                        self.operand_value(&ops, 0).ok_or(Stop::Unsupported(m))?,
+                        self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?,
+                    )
+                } else {
+                    (
+                        self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?,
+                        self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?,
+                    )
+                };
+                let res = if m == Mnemonic::Bics { a & !b } else { a & b };
+                // the logic ops only set N and Z (C and V are cleared)
+                let n = (res >> 63) as u32 & 1;
+                let z = u32::from(res == 0);
+                self.nzcv = (n << 3) | (z << 2);
+                if m != Mnemonic::Tst {
+                    let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                    self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                }
+                self.pc = next_pc;
+            }
+            Mnemonic::Adcs | Mnemonic::Sbcs => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let carry_in = if (self.nzcv >> 1) & 1 == 1 { 1u64 } else { 0 };
+                let (res, carry, overflow) = if m == Mnemonic::Adcs {
+                    let r = a.wrapping_add(b).wrapping_add(carry_in);
+                    let c = if carry_in == 1 { r <= a } else { r < a };
+                    (r, c, (!(a ^ b) & (a ^ r)) >> 63 != 0)
+                } else {
+                    let r = a.wrapping_sub(b).wrapping_sub(carry_in);
+                    let c = if carry_in == 1 { a > b } else { a >= b };
+                    (r, c, ((a ^ b) & (a ^ r)) >> 63 != 0)
+                };
+                self.set_nz(res, carry, overflow);
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Ldrsb | Mnemonic::Ldrsh => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, wb) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = if m == Mnemonic::Ldrsb { 1 } else { 2 };
+                let raw = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                let value = if size == 1 {
+                    raw as u8 as i8 as i64 as u64
+                } else {
+                    raw as u16 as i16 as i64 as u64
+                };
+                self.write_reg(dst, value).ok_or(Stop::Unsupported(m))?;
+                self.apply_wb(wb);
+                self.pc = next_pc;
+            }
+            Mnemonic::Fmin | Mnemonic::Fmax => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.fp_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.fp_operand(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let res = if Self::fp_is_single(dst) {
+                    let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+                    let r = if m == Mnemonic::Fmin { x.min(y) } else { x.max(y) };
+                    r.to_bits() as u64
+                } else {
+                    let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+                    let r = if m == Mnemonic::Fmin { x.min(y) } else { x.max(y) };
+                    r.to_bits()
+                };
+                self.fp_write(dst, res);
+                self.pc = next_pc;
+            }
+            Mnemonic::Fmadd | Mnemonic::Fmsub | Mnemonic::Fnmadd | Mnemonic::Fnmsub => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.fp_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.fp_operand(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let c = self.fp_operand(&ops, 3).ok_or(Stop::Unsupported(m))?;
+                let res = if Self::fp_is_single(dst) {
+                    let (x, y, z) = (
+                        f32::from_bits(a as u32),
+                        f32::from_bits(b as u32),
+                        f32::from_bits(c as u32),
+                    );
+                    let r = match m {
+                        Mnemonic::Fmadd => x * y + z,
+                        Mnemonic::Fmsub => x * y - z,
+                        Mnemonic::Fnmadd => -(x * y) - z,
+                        _ => -(x * y) + z,
+                    };
+                    r.to_bits() as u64
+                } else {
+                    let (x, y, z) = (f64::from_bits(a), f64::from_bits(b), f64::from_bits(c));
+                    let r = match m {
+                        Mnemonic::Fmadd => x * y + z,
+                        Mnemonic::Fmsub => x * y - z,
+                        Mnemonic::Fnmadd => -(x * y) - z,
+                        _ => -(x * y) + z,
+                    };
+                    r.to_bits()
+                };
+                self.fp_write(dst, res);
+                self.pc = next_pc;
             }
 
             Mnemonic::B => {
@@ -1115,6 +1226,34 @@ mod tests {
         assert_eq!(cpu.x[4], 0, "umulh of 5*3 is 0");
         assert_eq!(cpu.x[6], 0x8800_0000_0000_0000, "extr x5:x1 by 8 = x5 << 56");
         assert_eq!(cpu.x[8], 0x8800_0000_0000_0000);
+    }
+
+    #[test]
+    fn test_bit_and_sign_extending_loads_work() {
+        // ands x0,x1,x2 ; tst x1,x2 ; ldrsb x3,[x4] ; fmadd d0,d1,d2,d3 ; ret
+        let code = [
+            0xea02_0020u32, // ands x0, x1, x2
+            0xea02_003f,    // tst x1, x2
+            0x3980_0083,    // ldrsb x3, [x4]
+            0x1f42_0c20,    // fmadd d0, d1, d2, d3
+            0xd65f_03c0,    // ret
+        ];
+        let mut mem = Memory::new(0x1000, 0x2000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        mem.write(0x1800, 1, 0x80).unwrap();
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[1] = 0xf0;
+        cpu.x[2] = 0x3c;
+        cpu.x[4] = 0x1800;
+        cpu.v[1][0] = 2.0f64.to_bits();
+        cpu.v[2][0] = 3.0f64.to_bits();
+        cpu.v[3][0] = 1.0f64.to_bits();
+        assert_eq!(cpu.run(20), Stop::Ret);
+        assert_eq!(cpu.x[0], 0x30);
+        assert_eq!(cpu.x[3], 0xffff_ffff_ffff_ff80, "ldrsb sign-extends 0x80");
+        assert_eq!(f64::from_bits(cpu.v[0][0]), 7.0, "2*3+1");
     }
 
     #[test]
