@@ -8746,6 +8746,250 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // EVEX variable shifts: VPSLLVD/Q, VPSRLVD/Q, VPSRAVD/Q
+            Mnemonic::Vpsllvd
+            | Mnemonic::Vpsllvq
+            | Mnemonic::Vpsrlvd
+            | Mnemonic::Vpsrlvq
+            | Mnemonic::Vpsravd
+            | Mnemonic::Vpsravq
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3 =>
+            {
+                let elem: i32 = match m {
+                    Mnemonic::Vpsllvq | Mnemonic::Vpsrlvq | Mnemonic::Vpsravq => 8,
+                    _ => 4,
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / elem;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                for e in 0..lanes {
+                    let off = e * elem;
+                    let skip = if kmask != 0 {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        Some(self.code.jcc_rel32_slot(0x3))
+                    } else {
+                        None
+                    };
+                    // shift count comes from op2 (cl)
+                    if src_mem {
+                        if elem == 4 {
+                            self.code.load_r32(CodeBuf::RCX, CodeBuf::R11, off);
+                        } else {
+                            self.code.load_r64(CodeBuf::RCX, CodeBuf::R11, off);
+                        }
+                    } else if elem == 4 {
+                        self.code
+                            .load_r32(CodeBuf::RCX, CodeBuf::R12, zmm_byte_off(s2, off));
+                    } else {
+                        self.code
+                            .load_r64(CodeBuf::RCX, CodeBuf::R12, zmm_byte_off(s2, off));
+                    }
+                    if elem == 4 {
+                        self.code
+                            .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                    } else {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                    }
+                    // variable shift: D3 /4 (shl), /5 (shr), /7 (sar) with CL
+                    let ext: u8 = match m {
+                        Mnemonic::Vpsllvd | Mnemonic::Vpsllvq => 4,
+                        Mnemonic::Vpsrlvd | Mnemonic::Vpsrlvq => 5,
+                        _ => 7,
+                    };
+                    if elem == 8 {
+                        self.code.u8(0x48);
+                    }
+                    self.code.u8(0xd3);
+                    self.code.u8(0xc0 | (ext << 3) | (CodeBuf::RAX & 7));
+                    let d_off = zmm_byte_off(d, off);
+                    if elem == 4 {
+                        self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    } else {
+                        self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    }
+                    if let Some(slot) = skip {
+                        let over = self.code.jmp_rel32_slot();
+                        let skip_pos = self.code.len();
+                        self.code.patch_rel32(slot, skip_pos);
+                        if zeroing {
+                            if elem == 4 {
+                                self.code.store_m32_imm32(CodeBuf::R12, d_off, 0);
+                            } else {
+                                self.code.store_m64_imm32(CodeBuf::R12, d_off, 0);
+                            }
+                        }
+                        let over_pos = self.code.len();
+                        self.code.patch_rel32(over, over_pos);
+                    }
+                }
+                EmitResult::Continue
+            }
+
+            // EVEX VPERMD / VPERMPS / VPERMQ / VPERMPD
+            Mnemonic::Vpermd
+            | Mnemonic::Vpermps
+            | Mnemonic::Vpermq
+            | Mnemonic::Vpermpd
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3 =>
+            {
+                let elem: i32 = match m {
+                    Mnemonic::Vpermd | Mnemonic::Vpermps => 4,
+                    _ => 8,
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / elem;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // The table lives in scattered 16-byte chunks, so copy it to the
+                // contiguous scratch area before indexing into it.
+                for e in 0..lanes {
+                    let off = e * elem;
+                    if src_mem {
+                        if elem == 4 {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::R11, off);
+                            self.code
+                                .store_r32(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                        } else {
+                            self.code.load_r64(CodeBuf::RAX, CodeBuf::R11, off);
+                            self.code
+                                .store_r64(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                        }
+                    } else if elem == 4 {
+                        self.code
+                            .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s2, off));
+                        self.code
+                            .store_r32(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                    } else {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s2, off));
+                        self.code
+                            .store_r64(CodeBuf::R12, OFF_SCRATCH + off, CodeBuf::RAX);
+                    }
+                }
+                let imm_sel = matches!(m, Mnemonic::Vpermq | Mnemonic::Vpermpd);
+                for e in 0..lanes {
+                    let off = e * elem;
+                    let skip = if kmask != 0 {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        Some(self.code.jcc_rel32_slot(0x3))
+                    } else {
+                        None
+                    };
+                    if imm_sel {
+                        let imm = insn.immediate(insn.op_count() - 1) as u32;
+                        let src_lane = ((imm >> (2 * (e as u32 % 4))) & 3) as i32;
+                        if elem == 4 {
+                            self.code.load_r32(
+                                CodeBuf::RAX,
+                                CodeBuf::R12,
+                                OFF_SCRATCH + src_lane * elem,
+                            );
+                        } else {
+                            self.code.load_r64(
+                                CodeBuf::RAX,
+                                CodeBuf::R12,
+                                OFF_SCRATCH + src_lane * elem,
+                            );
+                        }
+                    } else {
+                        if elem == 4 {
+                            self.code
+                                .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                            self.code.alu_r32_imm32(4, CodeBuf::RAX, lanes - 1);
+                        } else {
+                            self.code
+                                .load_r64(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                            self.code.alu_r64_imm32(4, CodeBuf::RAX, lanes - 1);
+                        }
+                        self.code.shl_r64_imm8(CodeBuf::RAX, if elem == 4 { 2 } else { 3 });
+                        self.code.alu_r64_imm32(0, CodeBuf::RAX, OFF_SCRATCH);
+                        self.code.alu_r64_r64(0x01, CodeBuf::RAX, CodeBuf::R12);
+                        if elem == 4 {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::RAX, 0);
+                        } else {
+                            self.code.load_r64(CodeBuf::RAX, CodeBuf::RAX, 0);
+                        }
+                    }
+                    let d_off = zmm_byte_off(d, off);
+                    if elem == 4 {
+                        self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    } else {
+                        self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    }
+                    if let Some(slot) = skip {
+                        let over = self.code.jmp_rel32_slot();
+                        let skip_pos = self.code.len();
+                        self.code.patch_rel32(slot, skip_pos);
+                        if zeroing {
+                            if elem == 4 {
+                                self.code.store_m32_imm32(CodeBuf::R12, d_off, 0);
+                            } else {
+                                self.code.store_m64_imm32(CodeBuf::R12, d_off, 0);
+                            }
+                        }
+                        let over_pos = self.code.len();
+                        self.code.patch_rel32(over, over_pos);
+                    }
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

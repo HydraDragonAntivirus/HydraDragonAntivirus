@@ -1799,6 +1799,7 @@ mod tests {
         let src = 0x40_3000u64;
         let mask_src = 0x40_3100u64;
         let dst = 0x40_3200u64;
+        let dst2 = 0x40_3300u64;
         let mut a = CodeAssembler::new(64).unwrap();
         a.mov(rax, src).unwrap();
         a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
@@ -2125,6 +2126,64 @@ mod tests {
             .collect();
         let want_pop: Vec<u32> = vals.iter().map(|v| v.count_ones()).collect();
         assert_eq!(pdw, want_pop);
+    }
+
+    #[test]
+    fn avx512_masked_permd_and_varshift_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let data = 0x40_3000u64;
+        let idx = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let dst2 = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, data).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, idx).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.mov(ecx, 0b1111i32).unwrap(); // lanes 0..3
+        a.kmovw(k1, ecx).unwrap();
+        a.vpermd(zmm2.k1().z(), zmm1, zmm0).unwrap();
+        a.vpsllvd(zmm3, zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        a.mov(rbx, dst2).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm3).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data_raw: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            data_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(data, &data_raw).unwrap();
+        let mut idx_raw: Vec<u8> = Vec::new();
+        for v in 0u32..16 {
+            idx_raw.extend_from_slice(&((15 - v) % 16).to_le_bytes());
+        }
+        uc.mem_write(idx, &idx_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        assert_eq!(&dw[..4], &[16, 15, 14, 13]);
+        assert!(dw[4..].iter().all(|v| *v == 0));
+        let got2 = uc.mem_read_as_vec(dst2, 64).unwrap();
+        let sw: Vec<u32> = got2
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        for i in 0..16usize {
+            let count = (15 - i as u32) % 16;
+            assert_eq!(sw[i], (i as u32 + 1).wrapping_shl(count), "lane {i}");
+        }
     }
 
     #[test]
