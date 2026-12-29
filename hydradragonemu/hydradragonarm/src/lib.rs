@@ -2135,6 +2135,8 @@ pub struct Arm32 {
     pub nzcv: u32,
     pub mem: Memory,
     pub exclusive: Option<u32>,
+    /// T32 (Thumb) instruction set state.
+    pub thumb: bool,
 }
 
 impl Arm32 {
@@ -2146,6 +2148,7 @@ impl Arm32 {
             nzcv: 0,
             mem,
             exclusive: None,
+            thumb: false,
         }
     }
 
@@ -2180,8 +2183,11 @@ impl Arm32 {
         self.nzcv = (n << 3) | (z << 2) | (u32::from(carry) << 1) | u32::from(overflow);
     }
 
-    /// Executes one A32 instruction.
+    /// Executes one instruction (A32 or T32 depending on the state flag).
     pub fn step(&mut self) -> Result<(), Stop> {
+        if self.thumb {
+            return self.step_thumb();
+        }
         let pc = self.r[15];
         let word = self.mem.fetch(pc as u64).ok_or(Stop::Memory(pc as u64))?;
         let insn = exarmo_aarch32::a32::decode_word(word).map_err(|_| Stop::BadDecode(word))?;
@@ -2320,6 +2326,7 @@ impl Arm32 {
                     let mut target = None;
                     for op in &ops {
                         if let exarmo_aarch32::Operand::Label { offset, .. } = op {
+                            // the A32 decoder already folds the PC's +8 into the offset
                             target = Some(cur.wrapping_add(*offset as i32 as u32));
                         }
                     }
@@ -2332,6 +2339,181 @@ impl Arm32 {
             }
             M::Nop => {}
             _ => return Err(Stop::Unsupported32(word)),
+        }
+        Ok(())
+    }
+
+    /// Executes one T32 (Thumb) instruction.
+    pub fn step_thumb(&mut self) -> Result<(), Stop> {
+        let pc = self.r[15];
+        let hw = self
+            .mem
+            .read(pc as u64, 2)
+            .ok_or(Stop::Memory(pc as u64))? as u16;
+        let len = exarmo_aarch32::t32::length(hw) as u32;
+        let mut bytes = [0u8; 4];
+        for i in 0..len {
+            bytes[i as usize] = self
+                .mem
+                .read(pc as u64 + i as u64, 1)
+                .ok_or(Stop::Memory(pc as u64))? as u8;
+        }
+        let insn = exarmo_aarch32::t32::decode_bytes(&bytes[..len as usize], exarmo_aarch32::ItState::Outside)
+            .map_err(|_| Stop::BadDecode(hw as u32))?;
+        let next = pc.wrapping_add(len);
+        self.r[15] = next;
+        let all_ops: Vec<exarmo_aarch32::Operand> = insn.operands().iter().cloned().collect();
+        // T32 branches carry their condition as an operand
+        for op in &all_ops {
+            if let exarmo_aarch32::Operand::Cond(c) = op {
+                use exarmo_aarch32::Cond as C;
+                let code = match c {
+                    C::Eq => 0,
+                    C::Ne => 1,
+                    C::Cs => 2,
+                    C::Cc => 3,
+                    C::Mi => 4,
+                    C::Pl => 5,
+                    C::Vs => 6,
+                    C::Vc => 7,
+                    C::Hi => 8,
+                    C::Ls => 9,
+                    C::Ge => 0xa,
+                    C::Lt => 0xb,
+                    C::Gt => 0xc,
+                    C::Le => 0xd,
+                    _ => 0xe,
+                };
+                if !self.flag(code) {
+                    return Ok(());
+                }
+            }
+        }
+        let ops: Vec<exarmo_aarch32::Operand> = all_ops
+            .into_iter()
+            .filter(|o| !matches!(o, exarmo_aarch32::Operand::Cond(_)))
+            .collect();
+        let m = insn.mnemonic();
+        use exarmo_aarch32::Mnemonic as M;
+        let reg_of = |i: usize| -> Option<usize> {
+            match ops.get(i) {
+                Some(exarmo_aarch32::Operand::Reg(r)) => match r.reg {
+                    exarmo_aarch32::Reg::Core(x) => Some(x.num() as usize & 15),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let val = |cpu: &Arm32, i: usize| -> Option<u32> {
+            match ops.get(i)? {
+                exarmo_aarch32::Operand::Reg(r) => match r.reg {
+                    exarmo_aarch32::Reg::Core(x) => Some(cpu.r[x.num() as usize & 15]),
+                    _ => None,
+                },
+                exarmo_aarch32::Operand::Imm { value, .. } => Some(*value as u32),
+                _ => None,
+            }
+        };
+        match m {
+            M::Mov | M::Movs | M::Movw => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(hw as u32));
+                };
+                let v = val(self, 1).ok_or(Stop::Unsupported32(hw as u32))?;
+                self.r[d] = v;
+                if d == 15 {
+                    self.r[15] = v & !1;
+                }
+            }
+            M::Add | M::Adds | M::Sub | M::Subs => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(hw as u32));
+                };
+                let a = val(self, 1).ok_or(Stop::Unsupported32(hw as u32))?;
+                let (b, carry_in) = if ops.len() >= 3 {
+                    (val(self, 2).ok_or(Stop::Unsupported32(hw as u32))?, false)
+                } else {
+                    // two-operand form: add r0, #imm
+                    (val(self, 1).ok_or(Stop::Unsupported32(hw as u32))?, true)
+                };
+                let (x, y) = if carry_in { (self.r[d], a) } else { (a, b) };
+                let (res, carry, ovf) = if matches!(m, M::Add | M::Adds) {
+                    let r = x.wrapping_add(y);
+                    (r, r < x, ((!(x ^ y) & (x ^ r)) >> 31) != 0)
+                } else {
+                    let r = x.wrapping_sub(y);
+                    (r, x >= y, (((x ^ y) & (x ^ r)) >> 31) != 0)
+                };
+                if matches!(m, M::Adds | M::Subs) {
+                    self.set_nzcv(res, carry, ovf);
+                }
+                self.r[d] = res;
+                if d == 15 {
+                    self.r[15] = res & !1;
+                }
+            }
+            M::Cmp => {
+                let a = val(self, 0).ok_or(Stop::Unsupported32(hw as u32))?;
+                let b = val(self, 1).ok_or(Stop::Unsupported32(hw as u32))?;
+                let r = a.wrapping_sub(b);
+                self.set_nzcv(r, a >= b, (((a ^ b) & (a ^ r)) >> 31) != 0);
+            }
+            M::Ldr | M::Str | M::Ldrb | M::Strb => {
+                let Some(rt) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(hw as u32));
+                };
+                let mut addr = 0u32;
+                for op in &ops {
+                    if let exarmo_aarch32::Operand::Mem(mem) = op {
+                        addr = match mem.base {
+                            exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
+                            _ => 0,
+                        };
+                        if let exarmo_aarch32::Offset::Imm { value, .. } = mem.offset {
+                            addr = addr.wrapping_add(value as i32 as u32);
+                        }
+                    }
+                }
+                let size = if matches!(m, M::Ldrb | M::Strb) { 1 } else { 4 };
+                if matches!(m, M::Ldr | M::Ldrb) {
+                    let v = self
+                        .mem
+                        .read(addr as u64, size)
+                        .ok_or(Stop::Memory(addr as u64))?;
+                    self.r[rt] = v as u32;
+                } else {
+                    let v = self.r[rt] as u64;
+                    self.mem
+                        .write(addr as u64, size, v)
+                        .ok_or(Stop::Memory(addr as u64))?;
+                }
+            }
+            M::B | M::Bl | M::Bx | M::Blx => {
+                if matches!(m, M::Bx | M::Blx) {
+                    let t = val(self, 0).ok_or(Stop::Unsupported32(hw as u32))?;
+                    if m == M::Blx {
+                        self.r[14] = next | 1;
+                    }
+                    self.r[15] = t & !1;
+                } else {
+                    let mut target = None;
+                    for op in &ops {
+                        if let exarmo_aarch32::Operand::Label { offset, pc: read } = op {
+                            target = Some(
+                                pc.wrapping_add(read.ahead as u32)
+                                    .wrapping_add(*offset as i32 as u32),
+                            );
+                        }
+                    }
+                    let t = target.ok_or(Stop::Unsupported32(hw as u32))?;
+                    if m == M::Bl {
+                        self.r[14] = next | 1;
+                    }
+                    self.r[15] = t & !1;
+                }
+            }
+            M::Nop => {}
+            _ => return Err(Stop::Unsupported32(hw as u32)),
         }
         Ok(())
     }
@@ -2703,6 +2885,30 @@ mod tests {
         let stop = cpu.run(200);
         let _ = stop;
         assert_eq!(cpu.r[0], 15, "1+2+3+4+5");
+    }
+
+    #[test]
+    fn thumb_loop_works() {
+        // movs r0, #0 ; movs r1, #3 ; loop: adds r0, r0, r1 ; subs r1, #1 ;
+        // bne loop ; bx lr
+        let halves: [u16; 6] = [
+            0x2000, // movs r0, #0
+            0x2103, // movs r1, #3
+            0x1840, // adds r0, r0, r1
+            0x3901, // subs r1, #1
+            0xd1fc, // bne -8 (back to adds)
+            0x4770, // bx lr
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        for (i, h) in halves.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 2, 2, *h as u64).unwrap();
+        }
+        let mut cpu = Arm32::new(0x1000, mem);
+        cpu.thumb = true;
+        cpu.r[14] = 0x1800;
+        let _ = cpu.run(100);
+        assert_eq!(cpu.r[0], 6, "1+2+3");
+        assert!(cpu.r[15] >= 0x1800, "bx lr left the loop");
     }
 
     #[test]
