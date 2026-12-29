@@ -12,7 +12,7 @@ use hydradragonsig::models::{
     FileTypeInfo, Hashes, ParentInfo, ScanReport, ScanResultCode, ScanStatistics, StringHit as HydraStringHit,
     Verdict,
 };
-use hydradragonsig::rules::{aggregate_verdict, RuleEvalOptions, RuleSet};
+use hydradragonsig::rules::{aggregate_verdict, RuleCondition, RuleEvalOptions, RuleSet};
 
 /// One string-rule finding, mapped from hydradragonsig's `Finding`.
 #[derive(Debug, Clone)]
@@ -21,6 +21,26 @@ pub struct Hit {
     pub title: String,
     pub score: u32,
     pub evidence: Vec<String>,
+}
+
+/// The API names the loaded rules want to see in the emulation trace, for the
+/// free `run_emulation` function which has no rule set of its own.
+static EMULATED_API_NAMES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> =
+    std::sync::OnceLock::new();
+
+fn publish_emulated_api_names(names: &[String]) {
+    let cell = EMULATED_API_NAMES.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let Ok(mut guard) = cell.lock() else { return };
+    guard.clear();
+    guard.extend(names.iter().cloned());
+}
+
+/// The API names the loaded rules look for in the emulation trace.
+pub fn emulated_api_names() -> Vec<String> {
+    EMULATED_API_NAMES
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +69,31 @@ impl PeStringRules {
 
     /// Load a hydradragonsig `Rule` YAML document. Returns the rule count,
     /// or -1 when the document holds no usable rules.
+    /// API names the loaded rules look for in the emulation trace. The
+    /// emulator keeps those hooked instead of answering them with a native
+    /// stub, so a rule that names a trivial API (`Sleep`, `GetTickCount`, ...)
+    /// still sees its calls.
+    pub fn emulated_api_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let Some(rs) = self.ruleset.as_ref() else {
+            return out;
+        };
+        for rule in rs.rules() {
+            for cond in &rule.conditions {
+                match cond {
+                    RuleCondition::EmulatedApiAny { names } => {
+                        out.extend(names.iter().cloned());
+                    }
+                    RuleCondition::EmulatedArgRegex { api, .. } => out.push(api.clone()),
+                    _ => {}
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn load_yaml(&mut self, yaml: &str) -> i32 {
         self.emulated = Default::default();
         self.wants_ml = Default::default();
@@ -62,13 +107,15 @@ impl PeStringRules {
                 if n == 0 {
                     return -1;
                 }
-                if let Some(cur) = self.ruleset.as_mut() {
+                let loaded = if let Some(cur) = self.ruleset.as_mut() {
                     cur.extend(rs);
                     cur.rules().len() as i32
                 } else {
                     self.ruleset = Some(rs);
                     n as i32
-                }
+                };
+                publish_emulated_api_names(&self.emulated_api_names());
+                loaded
             }
             Err(_) => -1,
         }

@@ -2,7 +2,6 @@
 //! (per-hook, the interpreted path the engine uses by default) and
 //! `run_to_exit_ticks_exit` (block-chained fast path, no hooks).
 
-use std::cell::UnsafeCell;
 use std::rc::Rc;
 use std::time::Instant;
 
