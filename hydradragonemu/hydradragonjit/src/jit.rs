@@ -525,6 +525,16 @@ impl JitEngine {
         self.code.u8(0xc1);
     }
 
+    /// Zeroes `bytes` of the 512-bit register slot of `x` (dword-wise).
+    fn emit_zero_vec(&mut self, x: u8, bytes: i32) {
+        let mut off = 0;
+        while off < bytes {
+            self.code
+                .store_m32_imm32(CodeBuf::R12, zmm_byte_off(x, off), 0);
+            off += 4;
+        }
+    }
+
     /// Loads the full 256-bit guest register `x` into host `ymm{reg}`.
     fn emit_load_ymm(&mut self, reg: u8, x: u8) {
         self.code
@@ -10031,6 +10041,104 @@ impl JitEngine {
                         let over_pos = self.code.len();
                         self.code.patch_rel32(over, over_pos);
                     }
+                }
+                EmitResult::Continue
+            }
+
+            // AVX512-VBMI2: VPCOMPRESSB/W and VPEXPANDB/W
+            Mnemonic::Vpcompressb
+            | Mnemonic::Vpcompressw
+            | Mnemonic::Vpexpandb
+            | Mnemonic::Vpexpandw
+                if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Register =>
+            {
+                let elem: i32 = match m {
+                    Mnemonic::Vpcompressb | Mnemonic::Vpexpandb => 1,
+                    _ => 2,
+                };
+                let (Some(d), Some(s1)) = (
+                    map_xmm(insn.op0_register()),
+                    map_xmm(insn.op1_register()),
+                ) else {
+                    return EmitResult::Unsupported;
+                };
+                if d == s1 {
+                    return EmitResult::Unsupported;
+                }
+                let lanes = reg_bits(insn.op0_register()) / 8 / elem;
+                let kmask = evex_mask(insn) as i32;
+                if kmask == 0 {
+                    return EmitResult::Unsupported;
+                }
+                let compress = matches!(m, Mnemonic::Vpcompressb | Mnemonic::Vpcompressw);
+                self.emit_zero_vec(d, lanes * elem);
+                self.code.alu_r32_r32(0x31, CodeBuf::R8, CodeBuf::R8); // packed index
+                for e in 0..lanes {
+                    let skip = {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + kmask * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        self.code.jcc_rel32_slot(0x3) // jnc: lane not selected
+                    };
+                    if compress {
+                        // value from source lane e
+                        if elem == 1 {
+                            self.code.movzx_r32_mem(
+                                CodeBuf::RAX,
+                                CodeBuf::R12,
+                                zmm_byte_off(s1, e),
+                                true,
+                            );
+                        } else {
+                            self.code.movzx_r32_mem(
+                                CodeBuf::RAX,
+                                CodeBuf::R12,
+                                zmm_byte_off(s1, e * 2),
+                                false,
+                            );
+                        }
+                        // address of destination slot r8
+                        self.code.mov_r64_r64(CodeBuf::RCX, CodeBuf::R8);
+                        if elem == 2 {
+                            self.code.shl_r64_imm8(CodeBuf::RCX, 1);
+                        }
+                        self.code.alu_r64_imm32(0, CodeBuf::RCX, zmm_byte_off(d, 0));
+                        self.code.alu_r64_r64(0x01, CodeBuf::RCX, CodeBuf::R12);
+                    } else {
+                        // value from the packed source slot r8
+                        self.code.mov_r64_r64(CodeBuf::RCX, CodeBuf::R8);
+                        if elem == 2 {
+                            self.code.shl_r64_imm8(CodeBuf::RCX, 1);
+                        }
+                        self.code.alu_r64_imm32(0, CodeBuf::RCX, zmm_byte_off(s1, 0));
+                        self.code.alu_r64_r64(0x01, CodeBuf::RCX, CodeBuf::R12);
+                        if elem == 1 {
+                            self.code.movzx_r32_mem(CodeBuf::RAX, CodeBuf::RCX, 0, true);
+                        } else {
+                            self.code.movzx_r32_mem(CodeBuf::RAX, CodeBuf::RCX, 0, false);
+                        }
+                        // address of destination lane e
+                        self.code.alu_r64_imm32(0, CodeBuf::RCX, 0);
+                        self.code.mov_r64_r64(CodeBuf::RCX, CodeBuf::R12);
+                        self.code
+                            .alu_r64_imm32(0, CodeBuf::RCX, zmm_byte_off(d, e * elem));
+                    }
+                    // store AL (byte) or AX (word) at [RCX]
+                    if elem == 1 {
+                        self.code.u8(0x88);
+                        self.code.u8(0x01);
+                    } else {
+                        self.code.u8(0x66);
+                        self.code.u8(0x89);
+                        self.code.u8(0x01);
+                    }
+                    self.code.alu_r32_imm32(0, CodeBuf::R8, 1);
+                    let after = self.code.len();
+                    self.code.patch_rel32(skip, after);
                 }
                 EmitResult::Continue
             }
