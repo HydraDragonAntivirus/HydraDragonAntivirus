@@ -146,6 +146,11 @@ pub const OFF_EXIT: i32 = OFF_WX_HIT + 8;
 pub const OFF_BLOCK_BYTES: i32 = OFF_EXIT + 16;
 pub const OFF_MEMHOOK_SKIP: i32 = OFF_BLOCK_BYTES + 8;
 pub const OFF_XMM: i32 = OFF_MEMHOOK_SKIP + 8;
+/// The x87 register stack follows the XMM file (16 × 16 bytes).
+pub const OFF_X87: i32 = OFF_XMM + 16 * 16;
+pub const OFF_X87_TOP: i32 = OFF_X87 + 8 * 8;
+pub const OFF_X87_CW: i32 = OFF_X87_TOP + 4;
+pub const OFF_X87_SW: i32 = OFF_X87_CW + 4;
 
 // The generated code addresses `CpuState` by these constants; a layout change
 // must fail the build, not corrupt a register.
@@ -153,3 +158,7 @@ const _: () = assert!(std::mem::offset_of!(CpuState, exit) as i32 == OFF_EXIT);
 const _: () = assert!(std::mem::offset_of!(CpuState, block_bytes) as i32 == OFF_BLOCK_BYTES);
 const _: () = assert!(std::mem::offset_of!(CpuState, memhook_skip_addr) as i32 == OFF_MEMHOOK_SKIP);
 const _: () = assert!(std::mem::offset_of!(CpuState, xmm) as i32 == OFF_XMM);
+const _: () = assert!(std::mem::offset_of!(CpuState, x87) as i32 == OFF_X87);
+const _: () = assert!(std::mem::offset_of!(CpuState, x87_top) as i32 == OFF_X87_TOP);
+const _: () = assert!(std::mem::offset_of!(CpuState, x87_cw) as i32 == OFF_X87_CW);
+const _: () = assert!(std::mem::offset_of!(CpuState, x87_sw) as i32 == OFF_X87_SW);

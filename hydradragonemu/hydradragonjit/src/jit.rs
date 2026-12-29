@@ -8,9 +8,9 @@ use crate::emit::CodeBuf;
 use crate::mem::{MemSpace, PAGE_MASK, PAGE_SIZE};
 use crate::mem::PROT_EXEC;
 use crate::state::{
-    CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE,
-    OFF_INSN_COUNT, OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_XMM,
-    REG_RSP,
+    CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE, OFF_INSN_COUNT,
+    OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_X87, OFF_X87_CW,
+    OFF_X87_SW, OFF_X87_TOP, OFF_XMM, REG_RSP,
 };
 
 const CODE_BUF_SIZE: usize = 32 * 1024 * 1024; // 32 MiB RWX cache
@@ -636,6 +636,41 @@ impl JitEngine {
         self.code.u8(0x0f);
         self.code.u8(0x40 | cc);
         self.code.u8(0xc0 | ((dst & 7) << 3) | (src & 7));
+    }
+
+
+    /// Address of `ST(i)` into `dst`, using `idx_tmp` as scratch. The stack is
+    /// `x87[8]` in `CpuState` with `ST(0)` at `x87_top`.
+    fn emit_x87_slot(&mut self, i: u32, dst: u8, idx_tmp: u8) {
+        self.code.load_r32(idx_tmp, CodeBuf::R12, OFF_X87_TOP);
+        if i != 0 {
+            self.code.alu_r32_imm32(0, idx_tmp, i as i32); // add
+        }
+        self.code.alu_r32_imm8(4, idx_tmp, 7); // and 7
+        self.code.lea_r64_idx8(dst, CodeBuf::R12, idx_tmp, OFF_X87);
+    }
+
+    /// Pushes an `f64` constant: `top = (top - 1) & 7; x87[top] = bits`.
+    fn emit_x87_push_const(&mut self, v: f64) {
+        self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_TOP);
+        self.code.alu_r32_imm8(5, CodeBuf::RAX, 1); // sub eax, 1
+        self.code.alu_r32_imm8(4, CodeBuf::RAX, 7); // and eax, 7
+        self.code.store_r32(CodeBuf::R12, OFF_X87_TOP, CodeBuf::RAX);
+        self.code.lea_r64_idx8(CodeBuf::RDX, CodeBuf::R12, CodeBuf::RAX, OFF_X87);
+        self.code.mov_r64_imm64(CodeBuf::RCX, v.to_bits());
+        self.code.store_r64(CodeBuf::RDX, 0, CodeBuf::RCX);
+    }
+
+    /// `top = (top +/- 1) & 7`.
+    fn emit_x87_adjust_top(&mut self, down: bool) {
+        self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_TOP);
+        if down {
+            self.code.alu_r32_imm8(5, CodeBuf::RAX, 1); // sub
+        } else {
+            self.code.alu_r32_imm8(0, CodeBuf::RAX, 1); // add
+        }
+        self.code.alu_r32_imm8(4, CodeBuf::RAX, 7); // and 7
+        self.code.store_r32(CodeBuf::R12, OFF_X87_TOP, CodeBuf::RAX);
     }
 
     fn emit_count_add(&mut self, n: i32) {
@@ -4285,6 +4320,439 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // x87: loads. The stack lives in `CpuState` (f64 bit patterns), so
+            // the host x87 stack is never touched.
+            Mnemonic::Fld if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                match insn.memory_size().size() {
+                    8 => self.code.load_r64(CodeBuf::R8, ptr, 0),
+                    4 => {
+                        self.code.load_r32(CodeBuf::R8, ptr, 0);
+                        self.code.movq_xmm_r64(0, CodeBuf::R8);
+                        self.code.sse_gp_op(Some(0xf3), &[0x0f, 0x5a], false, 0, 0); // cvtss2sd xmm0, xmm0
+                        self.code.movq_r64_xmm(CodeBuf::R8, 0);
+                    }
+                    _ => return EmitResult::Unsupported,
+                }
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_TOP);
+                self.code.alu_r32_imm8(5, CodeBuf::RAX, 1);
+                self.code.alu_r32_imm8(4, CodeBuf::RAX, 7);
+                self.code.store_r32(CodeBuf::R12, OFF_X87_TOP, CodeBuf::RAX);
+                self.code.lea_r64_idx8(CodeBuf::RDX, CodeBuf::R12, CodeBuf::RAX, OFF_X87);
+                self.code.store_r64(CodeBuf::RDX, 0, CodeBuf::R8);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fild if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                match insn.memory_size().size() {
+                    2 => {
+                        self.code.load_u16_zext(CodeBuf::R8, ptr, 0);
+                        // sign-extend to 64 bits
+                        self.code.shl_r64_imm8(CodeBuf::R8, 48);
+                        self.code.sar_r64_imm8(CodeBuf::R8, 48);
+                    }
+                    4 => self.code.load_r32(CodeBuf::R8, ptr, 0),
+                    _ => self.code.load_r64(CodeBuf::R8, ptr, 0),
+                }
+                self.code.sse_gp_op(Some(0xf2), &[0x0f, 0x2a], true, 0, CodeBuf::R8); // cvtsi2sd xmm0, r8
+                self.code.movq_r64_xmm(CodeBuf::R8, 0);
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_TOP);
+                self.code.alu_r32_imm8(5, CodeBuf::RAX, 1);
+                self.code.alu_r32_imm8(4, CodeBuf::RAX, 7);
+                self.code.store_r32(CodeBuf::R12, OFF_X87_TOP, CodeBuf::RAX);
+                self.code.lea_r64_idx8(CodeBuf::RDX, CodeBuf::R12, CodeBuf::RAX, OFF_X87);
+                self.code.store_r64(CodeBuf::RDX, 0, CodeBuf::R8);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldz => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(0.0);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fld1 => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(1.0);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldpi => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(std::f64::consts::PI);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldl2t => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(std::f64::consts::LOG2_10);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldl2e => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(std::f64::consts::LOG2_E);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldln2 => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(std::f64::consts::LN_2);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldlg2 => {
+                self.emit_save_flags();
+                self.emit_x87_push_const(std::f64::consts::LOG10_2);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: stores (FST / FSTP m32|m64, FISTP m16|m32|m64)
+            Mnemonic::Fst | Mnemonic::Fstp if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                match insn.memory_size().size() {
+                    8 => {
+                        self.code.load_r64(CodeBuf::R8, CodeBuf::RDX, 0);
+                        self.code.store_r64(ptr, 0, CodeBuf::R8);
+                    }
+                    4 => {
+                        self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                        self.code.sse_gp_op(Some(0xf2), &[0x0f, 0x5a], false, 0, 0); // cvtsd2ss
+                        self.code.sse_mem_op(None, &[0x0f, 0x7e], 0, ptr, 0); // movd [ptr], xmm0
+                    }
+                    _ => return EmitResult::Unsupported,
+                }
+                if m == Mnemonic::Fstp {
+                    self.emit_x87_adjust_top(false);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fist | Mnemonic::Fistp | Mnemonic::Fisttp
+                if insn.op0_kind() == OpKind::Memory =>
+            {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                // round to an integer (the FISTTP form truncates)
+                let conv: &[u8] = if m == Mnemonic::Fisttp {
+                    &[0x0f, 0x2c]
+                } else {
+                    &[0x0f, 0x2d]
+                };
+                self.code.sse_gp_op(Some(0xf2), conv, true, 0, CodeBuf::R8); // cvttsd2si / cvtsd2si r8, xmm0
+                match insn.memory_size().size() {
+                    2 => self.code.store_u16(ptr, 0, CodeBuf::R8),
+                    4 => self.code.store_r32(ptr, 0, CodeBuf::R8),
+                    _ => self.code.store_r64(ptr, 0, CodeBuf::R8),
+                }
+                if m != Mnemonic::Fist {
+                    self.emit_x87_adjust_top(false);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: arithmetic with ST(0)
+            Mnemonic::Fadd
+            | Mnemonic::Fsub
+            | Mnemonic::Fsubr
+            | Mnemonic::Fmul
+            | Mnemonic::Fdiv
+            | Mnemonic::Fdivr => {
+                let op: &'static [u8] = match m {
+                    Mnemonic::Fadd => &[0x0f, 0x58],
+                    Mnemonic::Fsub | Mnemonic::Fsubr => &[0x0f, 0x5c],
+                    Mnemonic::Fmul => &[0x0f, 0x59],
+                    _ => &[0x0f, 0x5e],
+                };
+                let swapped = matches!(m, Mnemonic::Fsubr | Mnemonic::Fdivr);
+                self.emit_save_flags();
+                // operator into xmm1
+                if insn.op0_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    if insn.memory_size().size() == 4 {
+                        self.code.movq_xmm_mem(1, ptr, 0);
+                        self.code.sse_gp_op(Some(0xf3), &[0x0f, 0x5a], false, 1, 1);
+                    } else {
+                        self.code.movq_xmm_mem(1, ptr, 0);
+                    }
+                } else {
+                    let Some(i) = st_index_of(insn.op0_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    self.emit_x87_slot(i, CodeBuf::R11, CodeBuf::RAX);
+                    self.code.movq_xmm_mem(1, CodeBuf::R11, 0);
+                }
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                if swapped {
+                    self.code.sse_gp_op(Some(0xf2), op, false, 1, 0); // xmm1 op= xmm0
+                    self.code.movq_mem_xmm(CodeBuf::RDX, 0, 1);
+                } else {
+                    self.code.sse_gp_op(Some(0xf2), op, false, 0, 1);
+                    self.code.movq_mem_xmm(CodeBuf::RDX, 0, 0);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: FADDP / FSUBP / FMULP / FDIVP (pop after the op)
+            Mnemonic::Faddp
+            | Mnemonic::Fsubp
+            | Mnemonic::Fsubrp
+            | Mnemonic::Fmulp
+            | Mnemonic::Fdivp
+            | Mnemonic::Fdivrp => {
+                let op: &'static [u8] = match m {
+                    Mnemonic::Faddp => &[0x0f, 0x58],
+                    Mnemonic::Fsubp | Mnemonic::Fsubrp => &[0x0f, 0x5c],
+                    Mnemonic::Fmulp => &[0x0f, 0x59],
+                    _ => &[0x0f, 0x5e],
+                };
+                self.emit_save_flags();
+                let i = if insn.op_count() >= 1 {
+                    st_index_of(insn.op0_register()).unwrap_or(1)
+                } else {
+                    1
+                };
+                self.emit_x87_slot(i, CodeBuf::R11, CodeBuf::RAX);
+                self.code.movq_xmm_mem(1, CodeBuf::R11, 0); // xmm1 = ST(i)
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0); // xmm0 = ST(0)
+                self.code.sse_gp_op(Some(0xf2), op, false, 1, 0); // xmm1 = xmm1 op xmm0
+                self.code.movq_mem_xmm(CodeBuf::R11, 0, 1);
+                self.emit_x87_adjust_top(false); // pop
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: FCHS / FABS / FSQRT on ST(0)
+            Mnemonic::Fchs | Mnemonic::Fabs => {
+                self.emit_save_flags();
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.load_r64(CodeBuf::R8, CodeBuf::RDX, 0);
+                let mask: u64 = if m == Mnemonic::Fchs {
+                    0x8000_0000_0000_0000
+                } else {
+                    0x7fff_ffff_ffff_ffff
+                };
+                self.code.mov_r64_imm64(CodeBuf::RCX, mask);
+                if m == Mnemonic::Fchs {
+                    self.code.alu_r64_r64(0x31, CodeBuf::R8, CodeBuf::RCX); // xor
+                } else {
+                    self.code.alu_r64_r64(0x21, CodeBuf::R8, CodeBuf::RCX); // and
+                }
+                self.code.store_r64(CodeBuf::RDX, 0, CodeBuf::R8);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fsqrt => {
+                self.emit_save_flags();
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                self.code.sse_gp_op(Some(0xf2), &[0x0f, 0x51], false, 0, 0); // sqrtsd xmm0, xmm0
+                self.code.movq_mem_xmm(CodeBuf::RDX, 0, 0);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: FXCH ST(i)
+            Mnemonic::Fxch => {
+                self.emit_save_flags();
+                let i = if insn.op_count() >= 1 {
+                    st_index_of(insn.op0_register()).unwrap_or(1)
+                } else {
+                    1
+                };
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.emit_x87_slot(i, CodeBuf::R11, CodeBuf::RAX);
+                self.code.load_r64(CodeBuf::R8, CodeBuf::RDX, 0);
+                self.code.load_r64(CodeBuf::RCX, CodeBuf::R11, 0);
+                self.code.store_r64(CodeBuf::RDX, 0, CodeBuf::RCX);
+                self.code.store_r64(CodeBuf::R11, 0, CodeBuf::R8);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: FCOMI / FUCOMI (set EFLAGS; the optional I suffix pops) and
+            // the plain FCOM/FCOMP/FUCOM/FUCOMP that only touch the status word.
+            Mnemonic::Fcomi | Mnemonic::Fcomip | Mnemonic::Fucomi | Mnemonic::Fucomip => {
+                self.emit_save_flags();
+                let i = if insn.op_count() >= 1 {
+                    st_index_of(insn.op0_register()).unwrap_or(1)
+                } else {
+                    1
+                };
+                self.emit_x87_slot(i, CodeBuf::R11, CodeBuf::RAX);
+                self.code.movq_xmm_mem(1, CodeBuf::R11, 0);
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                self.code.sse_gp_op(Some(0x66), &[0x0f, 0x2e], false, 0, 1); // ucomisd xmm0, xmm1
+                if matches!(m, Mnemonic::Fcomip | Mnemonic::Fucomip) {
+                    self.emit_x87_adjust_top(false);
+                }
+                self.emit_save_flags();
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: FCOM / FCOMP / FUCOM / FUCOMP — only the status word's
+            // C0/C2/C3 change, the integer flags stay.
+            Mnemonic::Fcom | Mnemonic::Fcomp | Mnemonic::Fucom | Mnemonic::Fucomp => {
+                let i = if insn.op0_kind() == OpKind::Register && insn.op_count() >= 1 {
+                    st_index_of(insn.op0_register()).unwrap_or(1)
+                } else {
+                    1
+                };
+                self.emit_save_flags();
+                if insn.op0_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.movq_xmm_mem(1, ptr, 0);
+                } else {
+                    self.emit_x87_slot(i, CodeBuf::R11, CodeBuf::RAX);
+                    self.code.movq_xmm_mem(1, CodeBuf::R11, 0);
+                }
+                self.emit_x87_slot(0, CodeBuf::RDX, CodeBuf::RAX);
+                self.code.movq_xmm_mem(0, CodeBuf::RDX, 0);
+                self.code.sse_gp_op(Some(0x66), &[0x0f, 0x2e], false, 0, 1); // ucomisd
+                // C3 = ZF, C2 = PF, C0 = CF of the comparison, into `x87_sw`.
+                // The status-word masking below clobbers flags, so they are kept
+                // in R10 until the three `setcc` have read them.
+                self.code.save_flags(CodeBuf::R10);
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_SW);
+                self.code.mov_r64_imm64(CodeBuf::RCX, !((1 << 14) | (1 << 10) | (1 << 8)));
+                self.code.alu_r32_r32(0x21, CodeBuf::RAX, CodeBuf::RCX);
+                self.code.load_flags(CodeBuf::R10);
+                self.code.u8(0x0f);
+                self.code.u8(0x94);
+                self.code.u8(0xc2); // setz dl   (C3)
+                self.code.u8(0x40);
+                self.code.u8(0x0f);
+                self.code.u8(0x9a);
+                self.code.u8(0xc6); // setp sil  (C2)
+                self.code.u8(0x40);
+                self.code.u8(0x0f);
+                self.code.u8(0x92);
+                self.code.u8(0xc7); // setb dil  (C0)
+                self.code.u8(0x0f);
+                self.code.u8(0xb6);
+                self.code.u8(0xd2); // movzx edx, dl
+                self.code.u8(0x40);
+                self.code.u8(0x0f);
+                self.code.u8(0xb6);
+                self.code.u8(0xf6); // movzx esi, sil
+                self.code.u8(0x40);
+                self.code.u8(0x0f);
+                self.code.u8(0xb6);
+                self.code.u8(0xff); // movzx edi, dil
+                self.code.shl_r64_imm8(CodeBuf::RDX, 14);
+                self.code.shl_r64_imm8(CodeBuf::RSI, 10);
+                self.code.shl_r64_imm8(CodeBuf::RDI, 8);
+                self.code.alu_r32_r32(0x09, CodeBuf::RAX, CodeBuf::RDX);
+                self.code.alu_r32_r32(0x09, CodeBuf::RAX, CodeBuf::RSI);
+                self.code.alu_r32_r32(0x09, CodeBuf::RAX, CodeBuf::RDI);
+                self.code.store_r32(CodeBuf::R12, OFF_X87_SW, CodeBuf::RAX);
+                if matches!(m, Mnemonic::Fcomp | Mnemonic::Fucomp) {
+                    self.emit_x87_adjust_top(false);
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
+            // x87: control / status word
+            Mnemonic::Fnstcw if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_CW);
+                self.code.store_u16(ptr, 0, CodeBuf::RAX);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fldcw if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                self.code.load_u16_zext(CodeBuf::RAX, ptr, 0);
+                self.code.store_r32(CodeBuf::R12, OFF_X87_CW, CodeBuf::RAX);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fnstsw if insn.op0_kind() == OpKind::Memory => {
+                self.emit_save_flags();
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_SW);
+                self.code.store_u16(ptr, 0, CodeBuf::RAX);
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+            Mnemonic::Fnstsw if insn.op0_kind() == OpKind::Register => {
+                // FNSTSW AX
+                self.code.load_r32(CodeBuf::RAX, CodeBuf::R12, OFF_X87_SW);
+                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
+                EmitResult::Continue
+            }
+            Mnemonic::Fninit | Mnemonic::Finit => {
+                self.code.store_m32_imm32(CodeBuf::R12, OFF_X87_CW, 0x037f);
+                self.code.store_m32_imm32(CodeBuf::R12, OFF_X87_SW, 0);
+                self.code.store_m32_imm32(CodeBuf::R12, OFF_X87_TOP, 0);
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -4404,6 +4872,22 @@ fn is_string_dest(k: OpKind) -> bool {
 /// The implicit `(E)SI` source of a string instruction.
 fn is_string_src(k: OpKind) -> bool {
     matches!(k, OpKind::MemorySegRSI | OpKind::MemorySegESI)
+}
+
+/// `ST(i)`'s slot index for an iced operand register.
+fn st_index_of(reg: Register) -> Option<u32> {
+    use Register::*;
+    Some(match reg {
+        ST0 => 0,
+        ST1 => 1,
+        ST2 => 2,
+        ST3 => 3,
+        ST4 => 4,
+        ST5 => 5,
+        ST6 => 6,
+        ST7 => 7,
+        _ => return Option::None,
+    })
 }
 
 fn is_special_reg(reg: Register) -> bool {
@@ -4559,7 +5043,7 @@ impl CodeBuf {
     }
 
     #[inline]
-    fn emit_disp_raw(&mut self, reg: u8, base: u8, disp: i32) {
+    pub(crate) fn emit_disp_raw(&mut self, reg: u8, base: u8, disp: i32) {
         let rm = base & 7;
         let reg = reg & 7;
         if disp == 0 && rm != 5 {

@@ -240,6 +240,77 @@ impl CodeBuf {
         self.u8(imm);
     }
 
+
+    /// `lea dst, [base + idx*8 + disp32]` (SIB form, never touches flags).
+    #[inline]
+    pub fn lea_r64_idx8(&mut self, dst: u8, base: u8, idx: u8, disp: i32) {
+        let rex = 0x48
+            | (if dst >= 8 { 4 } else { 0 })
+            | (if idx >= 8 { 2 } else { 0 })
+            | (if base >= 8 { 1 } else { 0 });
+        self.u8(rex);
+        self.u8(0x8d);
+        self.u8(0x80 | ((dst & 7) << 3) | 0x04); // mod=10, rm=SIB
+        self.u8((3 << 6) | ((idx & 7) << 3) | (base & 7)); // scale 8
+        self.i32(disp);
+    }
+
+    /// `movq xmm, r64` (66 REX.W 0F 6E /r).
+    #[inline]
+    pub fn movq_xmm_r64(&mut self, xmm: u8, gp: u8) {
+        self.u8(0x66);
+        let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gp >= 8 { 1 } else { 0 });
+        self.u8(rex);
+        self.u8(0x0f);
+        self.u8(0x6e);
+        self.u8(0xc0 | ((xmm & 7) << 3) | (gp & 7));
+    }
+
+    /// `movq r64, xmm` (66 REX.W 0F 7E /r).
+    #[inline]
+    pub fn movq_r64_xmm(&mut self, gp: u8, xmm: u8) {
+        self.u8(0x66);
+        let rex = 0x48 | (if xmm >= 8 { 4 } else { 0 }) | (if gp >= 8 { 1 } else { 0 });
+        self.u8(rex);
+        self.u8(0x0f);
+        self.u8(0x7e);
+        self.u8(0xc0 | ((xmm & 7) << 3) | (gp & 7));
+    }
+
+    /// `movq xmm, [base + disp]` (F3 0F 7E /r).
+    #[inline]
+    pub fn movq_xmm_mem(&mut self, xmm: u8, base: u8, disp: i32) {
+        self.u8(0xf3);
+        let rex = 0x40 | (if xmm >= 8 { 4 } else { 0 }) | (if base >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        self.u8(0x0f);
+        self.u8(0x7e);
+        self.emit_disp_raw(xmm, base, disp);
+    }
+
+    /// `movq [base + disp], xmm` (66 0F D6 /r).
+    #[inline]
+    pub fn movq_mem_xmm(&mut self, base: u8, disp: i32, xmm: u8) {
+        self.u8(0x66);
+        let rex = 0x40 | (if xmm >= 8 { 4 } else { 0 }) | (if base >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        self.u8(0x0f);
+        self.u8(0xd6);
+        self.emit_disp_raw(xmm, base, disp);
+    }
+
+    /// `and r32, imm8` / `add r32, imm8` style op on a 32-bit register.
+    #[inline]
+    pub fn alu_r32_imm8(&mut self, ext: u8, dst: u8, imm: i8) {
+        self.u8(0x83);
+        self.u8(0xc0 | ((ext & 7) << 3) | (dst & 7));
+        self.u8(imm as u8);
+    }
+
     /// `cmp r64, r64` (opcode 0x39: `cmp rm64, r64`).
     #[inline]
     pub fn cmp_r64_r64(&mut self, a: u8, b: u8) {
