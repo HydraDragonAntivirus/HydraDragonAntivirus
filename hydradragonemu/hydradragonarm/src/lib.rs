@@ -165,9 +165,11 @@ pub struct Arm64 {
     pub sysregs: std::collections::HashMap<u64, u64>,
     /// Address held by the exclusive monitor (single-threaded emulation).
     pub exclusive: Option<u64>,
-    /// Decoded-instruction cache keyed by PC: decoding is the interpreter's
-    /// dominant cost, so each instruction is decoded once.
-    decoded: std::collections::HashMap<u64, CachedInsn>,
+    /// Direct-mapped decode cache: index `(pc >> 2) & (SIZE-1)` holds the PC it
+    /// was built for plus the decoded instruction. Decoding is the
+    /// interpreter's dominant cost, so each instruction is decoded once and the
+    /// lookup is a single array index instead of a hash.
+    decoded: Vec<Option<(u64, CachedInsn)>>,
     /// Decode cache on/off (off for the A/B measurement).
     cache_enabled: bool,
 }
@@ -176,8 +178,11 @@ pub struct Arm64 {
 #[derive(Clone)]
 struct CachedInsn {
     mnemonic: Mnemonic,
-    ops: Vec<Operand>,
+    ops: std::rc::Rc<[Operand]>,
 }
+
+/// Size of the direct-mapped decode cache (power of two, entries by PC/4).
+const DECODE_CACHE_SIZE: usize = 4096;
 
 /// Why the interpreter stopped.
 #[derive(Debug, PartialEq, Eq)]
@@ -204,7 +209,7 @@ impl Arm64 {
             mem,
             sysregs: std::collections::HashMap::new(),
             exclusive: None,
-            decoded: std::collections::HashMap::new(),
+            decoded: vec![None; DECODE_CACHE_SIZE],
             cache_enabled: std::env::var_os("ARM64_NO_DECODE_CACHE").is_none(),
         }
     }
@@ -464,8 +469,12 @@ impl Arm64 {
     /// Executes one instruction. Returns the next PC behaviour through `stop`.
     pub fn step(&mut self) -> Result<(), Stop> {
         let pc_now = self.pc;
-        let (m, ops) = match if self.cache_enabled {
-            self.decoded.get(&pc_now)
+        let slot = ((pc_now >> 2) as usize) & (DECODE_CACHE_SIZE - 1);
+        let (m, ops): (Mnemonic, std::rc::Rc<[Operand]>) = match if self.cache_enabled {
+            match &self.decoded[slot] {
+                Some((pc, c)) if *pc == pc_now => Some(c),
+                _ => None,
+            }
         } else {
             None
         } {
@@ -475,10 +484,10 @@ impl Arm64 {
                 let insn = decode_word(word).map_err(|_| Stop::BadDecode(word))?;
                 let cached = CachedInsn {
                     mnemonic: insn.mnemonic(),
-                    ops: insn.operands().iter().cloned().collect(),
+                    ops: insn.operands().iter().cloned().collect::<Vec<_>>().into(),
                 };
                 let out = (cached.mnemonic, cached.ops.clone());
-                self.decoded.insert(pc_now, cached);
+                self.decoded[slot] = Some((pc_now, cached));
                 out
             }
         };
@@ -802,7 +811,7 @@ impl Arm64 {
                 let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
                 let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
                 let mut cond = Cond::Al;
-                for op in &ops {
+                for op in ops.iter() {
                     if let Operand::Cond(c) = op {
                         cond = *c;
                     }
@@ -1073,7 +1082,7 @@ impl Arm64 {
             Mnemonic::Csetm => {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
                 let mut cond = Cond::Al;
-                for op in &ops {
+                for op in ops.iter() {
                     if let Operand::Cond(c) = op {
                         cond = *c;
                     }
@@ -1217,7 +1226,7 @@ impl Arm64 {
             }
             Mnemonic::Svc => {
                 let mut num = 0u32;
-                for op in &ops {
+                for op in ops.iter() {
                     if let Operand::Imm { value, .. } = op {
                         num = *value as u32;
                     }
@@ -1393,7 +1402,7 @@ impl Arm64 {
                 let (dst, sys) = if is_mrs {
                     let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
                     let mut sys = 0u64;
-                    for op in &ops {
+                    for op in ops.iter() {
                         if let Operand::SysReg(r) = op {
                             sys = r.encoding() as u64;
                         }
@@ -1401,7 +1410,7 @@ impl Arm64 {
                     (dst, sys)
                 } else {
                     let mut sys = 0u64;
-                    for op in &ops {
+                    for op in ops.iter() {
                         if let Operand::SysReg(r) = op {
                             sys = r.encoding() as u64;
                         }
@@ -1502,7 +1511,7 @@ impl Arm64 {
             }
             Mnemonic::Ld1 | Mnemonic::St1 if matches!(ops.get(0), Some(Operand::List(_))) => {
                 let mut regs: Vec<Reg> = Vec::new();
-                for op in &ops {
+                for op in ops.iter() {
                     if let Operand::List(l) = op {
                         regs.extend_from_slice(l.regs());
                     }
@@ -2738,7 +2747,7 @@ impl Arm32 {
                     _ => return Err(Stop::Unsupported32(word)),
                 };
                 let mut addr = 0u32;
-                for op in &ops {
+                for op in ops.iter() {
                     if let exarmo_aarch32::Operand::Mem(mem) = op {
                         addr = match mem.base {
                             exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
@@ -2772,7 +2781,7 @@ impl Arm32 {
                     self.r[15] = t & !1;
                 } else {
                     let mut target = None;
-                    for op in &ops {
+                    for op in ops.iter() {
                         if let exarmo_aarch32::Operand::Label { offset, .. } = op {
                             // the A32 decoder already folds the PC's +8 into the offset
                             target = Some(cur.wrapping_add(*offset as i32 as u32));
@@ -2790,7 +2799,7 @@ impl Arm32 {
                     return Err(Stop::Unsupported32(word));
                 };
                 let mut addr = 0u32;
-                for op in &ops {
+                for op in ops.iter() {
                     if let exarmo_aarch32::Operand::Mem(mem) = op {
                         addr = match mem.base {
                             exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
@@ -2867,7 +2876,7 @@ impl Arm32 {
             M::Push | M::Pop => {
                 // the operand is a register list
                 let mut regs: Vec<usize> = Vec::new();
-                for op in &ops {
+                for op in ops.iter() {
                     if let exarmo_aarch32::Operand::List(l) = op {
                         for r in l.regs() {
                             if let exarmo_aarch32::Reg::Core(g) = r {
@@ -3055,7 +3064,7 @@ impl Arm32 {
                     return Err(Stop::Unsupported32(hw as u32));
                 };
                 let mut addr = 0u32;
-                for op in &ops {
+                for op in ops.iter() {
                     if let exarmo_aarch32::Operand::Mem(mem) = op {
                         addr = match mem.base {
                             exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
@@ -3089,7 +3098,7 @@ impl Arm32 {
                     self.r[15] = t & !1;
                 } else {
                     let mut target = None;
-                    for op in &ops {
+                    for op in ops.iter() {
                         if let exarmo_aarch32::Operand::Label { offset, pc: read } = op {
                             target = Some(
                                 pc.wrapping_add(read.ahead as u32)
