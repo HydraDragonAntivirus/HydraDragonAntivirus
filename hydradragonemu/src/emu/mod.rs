@@ -2416,6 +2416,62 @@ mod tests {
     }
 
     #[test]
+    fn avx512_variable_double_shifts_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let c_src = 0x40_3200u64;
+        let dst = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, c_src).unwrap();
+        a.vmovdqu32(zmm3, zmmword_ptr(rax)).unwrap();
+        a.vpshldvd(zmm3, zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm3).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut a_raw: Vec<u8> = Vec::new();
+        let mut b_raw: Vec<u8> = Vec::new();
+        let mut c_raw: Vec<u8> = Vec::new();
+        for i in 0..16u32 {
+            a_raw.extend_from_slice(&(0x1111_1111u32.wrapping_mul(i + 1)).to_le_bytes());
+            b_raw.extend_from_slice(&(0xf000_0000u32.wrapping_add(i)).to_le_bytes());
+            c_raw.extend_from_slice(&(i % 32).to_le_bytes());
+        }
+        uc.mem_write(a_src, &a_raw).unwrap();
+        uc.mem_write(b_src, &b_raw).unwrap();
+        uc.mem_write(c_src, &c_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        for i in 0..16usize {
+            let a_v = u32::from_le_bytes(a_raw[i * 4..i * 4 + 4].try_into().unwrap());
+            let b_v = u32::from_le_bytes(b_raw[i * 4..i * 4 + 4].try_into().unwrap());
+            let count = (i as u32) % 32;
+            let want = if count == 0 {
+                a_v
+            } else {
+                (a_v << count) | (b_v >> (32 - count))
+            };
+            assert_eq!(dw[i], want, "lane {i}");
+        }
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
