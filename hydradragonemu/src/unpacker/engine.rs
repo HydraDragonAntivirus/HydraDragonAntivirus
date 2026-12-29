@@ -433,6 +433,9 @@ struct HookState {
     /// pointed at host data in the real process). Bounded by `faults`.
     map_on_fault: bool,
     faults: u32,
+    /// API stubs answered by a native `mov eax, imm; ret` instead of a hook
+    /// round trip (the trivial ones: Sleep, GetLastError, ...).
+    fast_apis: std::collections::HashSet<u64>,
     /// Pending x86 access violation captured by GuestCpu's invalid-memory hook.
     seh_fault: Option<SehFault>,
     /// Active frame while an x86 SEH handler runs.
@@ -1738,6 +1741,16 @@ pub struct UnpackerEngine {
     api_stub: Option<Rc<dyn for<'a> Fn(&mut GuestCpu<'a, ()>, u64) -> bool>>,
 }
 
+/// APIs answered by a native stub: no state, no output, just a value that the
+/// emulated program uses as timing or error state.
+fn native_api_return(norm: &str) -> Option<u64> {
+    Some(match norm {
+        "sleep" | "sleepex" | "gettickcount" | "gettickcount64" | "switchtothread" => 0,
+        "getlasterror" | "setlasterror" => 0,
+        _ => return None,
+    })
+}
+
 fn run_api_stub<E: GuestEmu>(
     uc: &mut E,
     hook_state: &Rc<RefCell<HookState>>,
@@ -2305,6 +2318,7 @@ impl UnpackerEngine {
                 map_on_fault: false,
                 faults: 0,
                 seh_fault: None,
+            fast_apis: std::collections::HashSet::new(),
                 seh_active: None,
                 seh_count: 0,
                 veh_handlers: Vec::new(),
@@ -3380,6 +3394,46 @@ impl UnpackerEngine {
             self.hook_ids.push(invalid_instruction_hook);
         }
 
+        {
+            // Trivial APIs (timing, error state) are answered by native code
+            // written into their stub: the guest's call returns without
+            // stopping the JIT for a hook round trip.
+            let targets: Vec<(u64, String)> = {
+                let hs = self.hook_state.borrow();
+                let mut v = Vec::new();
+                for list in hs.dllname_to_functionlist.values() {
+                    for (name, addr) in list {
+                        v.push((*addr, name.clone()));
+                    }
+                }
+                v
+            };
+            let mut fast = std::collections::HashSet::new();
+            for (addr, name) in targets {
+                let norm = apicalls::normalize_api_name_cow(&name).to_string();
+                let Some(ret) = native_api_return(&norm) else {
+                    continue;
+                };
+                let arg_bytes: u32 = apicalls::get_api_spec(&norm)
+                    .map(|s| s.arg_count as u32 * 4)
+                    .unwrap_or(0);
+                let mut stub = vec![0xb8u8, 0, 0, 0, 0];
+                stub[1..5].copy_from_slice(&(ret as u32).to_le_bytes());
+                if is_64 {
+                    stub.push(0xc3); // ret
+                } else if arg_bytes > 0 {
+                    stub.push(0xc2); // ret imm16 (stdcall pops its arguments)
+                    stub.extend_from_slice(&(arg_bytes as u16).to_le_bytes());
+                } else {
+                    stub.push(0xc3);
+                }
+                if uc.mem_write(addr, &stub).is_ok() {
+                    fast.insert(addr);
+                }
+            }
+            self.hook_state.borrow_mut().fast_apis = fast;
+        }
+
         self.uc = Some(uc);
         Ok(())
     }
@@ -3763,7 +3817,9 @@ impl UnpackerEngine {
                 }
                 for list in hs.dllname_to_functionlist.values() {
                     for &(_, addr) in list {
-                        bps.push(addr);
+                        if !hs.fast_apis.contains(&addr) {
+                            bps.push(addr);
+                        }
                     }
                 }
                 bps.sort_unstable();
