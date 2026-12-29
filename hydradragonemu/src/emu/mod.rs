@@ -2058,6 +2058,76 @@ mod tests {
     }
 
     #[test]
+    fn avx512_blend_mask_moves_and_popcnt_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src_a = 0x40_3000u64;
+        let src_b = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let dst_m = 0x40_3300u64;
+        let dst_p = 0x40_3400u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src_a).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, src_b).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.mov(ecx, 0b1010i32).unwrap(); // lanes 1 and 3
+        a.kmovw(k1, ecx).unwrap();
+        // masked blend: lane 1,3 come from zmm1, others from zmm0
+        a.vpblendmd(zmm2.k1(), zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        // vector -> mask: bits where the element is non-zero
+        a.vpmovd2m(k2, zmm0).unwrap();
+        a.mov(rbx, dst_m).unwrap();
+        a.kmovw(eax, k2).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        // popcount of the first eight dwords
+        a.vpopcntd(zmm3, zmm0).unwrap();
+        a.mov(rbx, dst_p).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm3).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let vals: Vec<u32> = (1u32..17).collect();
+        let mut a_raw: Vec<u8> = Vec::new();
+        for v in &vals {
+            a_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src_a, &a_raw).unwrap();
+        let mut b_raw: Vec<u8> = Vec::new();
+        for v in 0u32..16 {
+            b_raw.extend_from_slice(&(100 + v).to_le_bytes());
+        }
+        uc.mem_write(src_b, &b_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let want: Vec<u32> = (0..16)
+            .map(|i| if i == 1 || i == 3 { 100 + i as u32 } else { i as u32 + 1 })
+            .collect();
+        assert_eq!(dw, want);
+        let m = u32::from_le_bytes(uc.mem_read_as_vec(dst_m, 4).unwrap().try_into().unwrap());
+        assert_eq!(m, 0xffff, "every element is non-zero");
+        let pop = uc.mem_read_as_vec(dst_p, 64).unwrap();
+        let pdw: Vec<u32> = pop
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let want_pop: Vec<u32> = vals.iter().map(|v| v.count_ones()).collect();
+        assert_eq!(pdw, want_pop);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
