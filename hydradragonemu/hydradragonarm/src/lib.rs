@@ -2582,6 +2582,8 @@ pub struct Arm32 {
     pub exclusive: Option<u32>,
     /// T32 (Thumb) instruction set state.
     pub thumb: bool,
+    /// Architectural ITSTATE (0 = outside an IT block).
+    pub itstate: u8,
 }
 
 impl Arm32 {
@@ -2594,6 +2596,7 @@ impl Arm32 {
             mem,
             exclusive: None,
             thumb: false,
+            itstate: 0,
         }
     }
 
@@ -2913,10 +2916,44 @@ impl Arm32 {
                 .read(pc as u64 + i as u64, 1)
                 .ok_or(Stop::Memory(pc as u64))? as u8;
         }
+        // Inside an IT block the condition comes from ITSTATE, not from the
+        // instruction; a failing condition skips it (the block still advances).
+        // Inside an IT block the condition for this instruction is ITSTATE<7:4>
+        // *after* the shift that pops the next mask bit into place.
+        let it_cond = if self.itstate != 0 {
+            let low = (self.itstate << 1) & 0x1f;
+            self.itstate = (self.itstate & 0xe0) | low;
+            let c = (self.itstate >> 4) as u32 & 0xf;
+            if low == 0 {
+                self.itstate = 0;
+            }
+            Some(c)
+        } else {
+            None
+        };
+        let it_last = |_cpu: &mut Arm32| {};
+        // `it` itself: BF firstcond mask
+        if hw & 0xff00 == 0xbf00 && (hw & 0x000f) != 0 {
+            let next = pc.wrapping_add(2);
+            self.r[15] = next;
+            self.itstate = (hw & 0xff) as u8;
+            return Ok(());
+        }
+        if let Some(c) = it_cond {
+            if !self.flag(c) {
+                let next = pc.wrapping_add(len);
+                self.r[15] = next;
+                it_last(self);
+                return Ok(());
+            }
+        }
         let insn = exarmo_aarch32::t32::decode_bytes(&bytes[..len as usize], exarmo_aarch32::ItState::Outside)
             .map_err(|_| Stop::BadDecode(hw as u32))?;
         let next = pc.wrapping_add(len);
         self.r[15] = next;
+        if it_cond.is_some() {
+            it_last(self);
+        }
         let all_ops: Vec<exarmo_aarch32::Operand> = insn.operands().iter().cloned().collect();
         // T32 branches carry their condition as an operand
         for op in &all_ops {
@@ -3559,6 +3596,30 @@ mod tests {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(words, vec![2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn thumb_it_block_works() {
+        // movs r0, #0 ; cmp r0, #0 ; ite eq ; movs r1, #1 ; movs r2, #2 ; bx lr
+        let halves: [u16; 6] = [
+            0x2000, // movs r0, #0
+            0x2800, // cmp r0, #0
+            0xbf04, // ite eq  (firstcond=eq, mask=0100 -> "then"/"else")
+            0x2101, // movs r1, #1  (executes: EQ)
+            0x2202, // movs r2, #2  (skipped: NE)
+            0x4770, // bx lr
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        for (i, h) in halves.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 2, 2, *h as u64).unwrap();
+        }
+        let mut cpu = Arm32::new(0x1000, mem);
+        cpu.thumb = true;
+        cpu.r[14] = 0x1800;
+        let _ = cpu.run(20);
+        assert_eq!(cpu.r[1], 1, "the 'then' instruction ran");
+        assert_eq!(cpu.r[2], 0, "the 'else' instruction was skipped");
+        assert_eq!(cpu.itstate, 0, "the IT block ended");
     }
 
     #[test]
