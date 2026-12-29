@@ -2074,6 +2074,124 @@ impl Arm64 {
                 self.v[di][1] = ohi;
                 self.pc = next_pc;
             }
+            Mnemonic::Saddl | Mnemonic::Uaddl | Mnemonic::Ssubl | Mnemonic::Usubl => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (alo, ahi) = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
+                let (blo, bhi) = self.vector_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?);
+                let in_elem = elem / 2; // widening: source lanes are half as wide
+                let mask_in: u64 = if in_elem >= 8 {
+                    u64::MAX
+                } else {
+                    (1u64 << (in_elem * 8)) - 1
+                };
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                for i in 0..lanes {
+                    let get = |lo: u64, hi: u64| -> u64 {
+                        let sh = (i * in_elem * 8) % 64;
+                        let w = if i * in_elem * 8 < 64 { lo } else { hi };
+                        (w >> sh) & mask_in
+                    };
+                    let (a, b) = (get(alo, ahi), get(blo, bhi));
+                    let signed = matches!(m, Mnemonic::Saddl | Mnemonic::Ssubl);
+                    let (sa, sb) = if signed {
+                        if in_elem == 1 {
+                            (a as u8 as i8 as i64, b as u8 as i8 as i64)
+                        } else if in_elem == 2 {
+                            (a as u16 as i16 as i64, b as u16 as i16 as i64)
+                        } else {
+                            (a as u32 as i32 as i64, b as u32 as i32 as i64)
+                        }
+                    } else {
+                        (a as i64, b as i64)
+                    };
+                    let r = if matches!(m, Mnemonic::Saddl | Mnemonic::Uaddl) {
+                        sa.wrapping_add(sb)
+                    } else {
+                        sa.wrapping_sub(sb)
+                    } as u64;
+                    let sh = (i * elem * 8) % 64;
+                    let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                    *slot |= (r & if elem >= 8 { u64::MAX } else { (1u64 << (elem * 8)) - 1 }) << sh;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
+            Mnemonic::Scvtf | Mnemonic::Ucvtf | Mnemonic::Fcvtzs | Mnemonic::Fcvtzu
+                if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) =>
+            {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (slo, shi) = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
+                let int_elem = elem / 2; // conversions change the element width
+                let mask_int: u64 = if int_elem >= 8 {
+                    u64::MAX
+                } else {
+                    (1u64 << (int_elem * 8)) - 1
+                };
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                for i in 0..lanes {
+                    let sh_int = (i * int_elem * 8) % 64;
+                    let w_int = if i * int_elem * 8 < 64 { slo } else { shi };
+                    let iv = (w_int >> sh_int) & mask_int;
+                    let sh_f = (i * elem * 8) % 64;
+                    let w_f = if i * elem * 8 < 64 { slo } else { shi };
+                    let fv = (w_f >> sh_f) & if elem == 4 { 0xffff_ffff } else { u64::MAX };
+                    let r: u64 = match m {
+                        Mnemonic::Scvtf => {
+                            let x = if int_elem == 4 {
+                                iv as u32 as i32 as f64
+                            } else if int_elem == 8 {
+                                iv as i64 as f64
+                            } else {
+                                iv as u16 as i16 as f64
+                            };
+                            if elem == 4 { (x as f32).to_bits() as u64 } else { x.to_bits() }
+                        }
+                        Mnemonic::Ucvtf => {
+                            let x = iv as f64;
+                            if elem == 4 { (x as f32).to_bits() as u64 } else { x.to_bits() }
+                        }
+                        Mnemonic::Fcvtzs => {
+                            let x = if elem == 4 {
+                                f32::from_bits(fv as u32) as f64
+                            } else {
+                                f64::from_bits(fv)
+                            };
+                            let v = x as i64;
+                            (v as u64) & mask_int
+                        }
+                        _ => {
+                            let x = if elem == 4 {
+                                f32::from_bits(fv as u32) as f64
+                            } else {
+                                f64::from_bits(fv)
+                            };
+                            (x as u64) & mask_int
+                        }
+                    };
+                    let sh_out = if matches!(m, Mnemonic::Fcvtzs | Mnemonic::Fcvtzu) {
+                        (i * int_elem * 8) % 64
+                    } else {
+                        (i * elem * 8) % 64
+                    };
+                    let slot = if sh_out < 64 && ((i * int_elem * 8) < 64 || !matches!(m, Mnemonic::Fcvtzs | Mnemonic::Fcvtzu)) {
+                        &mut olo
+                    } else {
+                        &mut ohi
+                    };
+                    *slot |= r << sh_out;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -2662,6 +2780,38 @@ impl Arm32 {
                         self.r[14] = next;
                     }
                     self.r[15] = t;
+                }
+            }
+            M::Ldrd | M::Strd => {
+                let (Some(r1), Some(r2)) = (reg_of(0), reg_of(1)) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let mut addr = 0u32;
+                for op in &ops {
+                    if let exarmo_aarch32::Operand::Mem(mem) = op {
+                        addr = match mem.base {
+                            exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
+                            _ => 0,
+                        };
+                        if let exarmo_aarch32::Offset::Imm { value, .. } = mem.offset {
+                            addr = addr.wrapping_add(value as i32 as u32);
+                        }
+                    }
+                }
+                if m == M::Ldrd {
+                    let a = self.mem.read(addr as u64, 4).ok_or(Stop::Memory(addr as u64))?;
+                    let b = self
+                        .mem
+                        .read(addr as u64 + 4, 4)
+                        .ok_or(Stop::Memory(addr as u64 + 4))?;
+                    self.r[r1] = a as u32;
+                    self.r[r2] = b as u32;
+                } else {
+                    let (a, b) = (self.r[r1] as u64, self.r[r2] as u64);
+                    self.mem.write(addr as u64, 4, a).ok_or(Stop::Memory(addr as u64))?;
+                    self.mem
+                        .write(addr as u64 + 4, 4, b)
+                        .ok_or(Stop::Memory(addr as u64 + 4))?;
                 }
             }
             M::Movw => {
@@ -3392,6 +3542,23 @@ mod tests {
         let _ = cpu32.step();
         let _ = cpu32.step();
         assert_eq!(cpu32.r[0], 0xabcd_1234);
+    }
+
+    #[test]
+    fn neon_widening_add_works() {
+        // saddl v0.8h, v1.8b, v2.8b ; ret
+        let code = [0x0e22_0020u32, 0xd65f_03c0];
+        let mut cpu = Arm64::new(0x1000, mem_with(&code));
+        cpu.v[1][0] = u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8]);
+        cpu.v[2][0] = u64::from_le_bytes([1, 1, 1, 1, 1, 1, 1, 1]);
+        assert_eq!(cpu.run(5), Stop::Ret);
+        let mut out = cpu.v[0][0].to_le_bytes().to_vec();
+        out.extend_from_slice(&cpu.v[0][1].to_le_bytes());
+        let words: Vec<u16> = out
+            .chunks(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(words, vec![2, 3, 4, 5, 6, 7, 8, 9]);
     }
 
     #[test]
