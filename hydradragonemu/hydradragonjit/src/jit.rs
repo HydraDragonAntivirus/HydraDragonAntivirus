@@ -10426,6 +10426,145 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // SHA-NI (legacy SSE encodings, run on the host SHA unit)
+            Mnemonic::Sha1nexte
+            | Mnemonic::Sha1msg1
+            | Mnemonic::Sha1msg2
+            | Mnemonic::Sha1rnds4
+            | Mnemonic::Sha256rnds2
+            | Mnemonic::Sha256msg1
+            | Mnemonic::Sha256msg2
+                if insn.op0_kind() == OpKind::Register => {
+                    if !std::is_x86_feature_detected!("sha") {
+                        return EmitResult::Unsupported;
+                    }
+                    let (lead, opcode, imm): (&'static [u8], u8, bool) = match m {
+                        Mnemonic::Sha1nexte => (&[0x0f, 0x38], 0xc8, false),
+                        Mnemonic::Sha1msg1 => (&[0x0f, 0x38], 0xc9, false),
+                        Mnemonic::Sha1msg2 => (&[0x0f, 0x38], 0xca, false),
+                        Mnemonic::Sha1rnds4 => (&[0x0f, 0x3a], 0xcc, true),
+                        Mnemonic::Sha256rnds2 => (&[0x0f, 0x38], 0xcb, false),
+                        Mnemonic::Sha256msg1 => (&[0x0f, 0x38], 0xcc, false),
+                        _ => (&[0x0f, 0x38], 0xcd, false),
+                    };
+                    let Some(d) = map_xmm(insn.op0_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    let src_mem = insn.op1_kind() == OpKind::Memory;
+                    let s1 = if src_mem {
+                        if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                            return EmitResult::Unsupported;
+                        }
+                        let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                        self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                        0
+                    } else {
+                        match map_xmm(insn.op1_register()) {
+                            Some(x) => x,
+                            None => return EmitResult::Unsupported,
+                        }
+                    };
+                    // stage the operands in host xmm4 (dest) and xmm5 (src)
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 4, CodeBuf::R12, zmm_byte_off(d, 0));
+                    if src_mem {
+                        self.code
+                            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 5, CodeBuf::R11, 0);
+                    } else {
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x6f],
+                            5,
+                            CodeBuf::R12,
+                            zmm_byte_off(s1, 0),
+                        );
+                    }
+                    if m == Mnemonic::Sha256rnds2 {
+                        // the second source is the implicit XMM0
+                        self.code
+                            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, zmm_byte_off(0, 0));
+                    }
+                    for b in lead {
+                        self.code.u8(*b);
+                    }
+                    self.code.u8(opcode);
+                    self.code.u8(0xc0 | (4 << 3) | 5); // modrm: xmm4, xmm5
+                    if imm {
+                        let v = insn.immediate(insn.op_count() - 1) as u8;
+                        self.code.u8(v);
+                    }
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x7f], 4, CodeBuf::R12, zmm_byte_off(d, 0));
+                    EmitResult::Continue
+                }
+
+            // SM3 / SM4 / SHA512 (VEX / EVEX encodings)
+            _ if crypto_vex_op(m).is_some() && insn.op0_kind() == OpKind::Register => {
+                let (map, pp, l, opcode, operands_have_vvvv, imm) = crypto_vex_op(m).unwrap();
+                if !crypto_feature_present(m) {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                // stage: xmm4 = dest, xmm5 = first source/vvvv, xmm6 = second source/rm
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 4, CodeBuf::R12, zmm_byte_off(d, 0));
+                let src_idx = if operands_have_vvvv { 1 } else { 1 };
+                // first source register (vvvv) exists only when the instruction
+                // reads a second vector operand
+                if operands_have_vvvv {
+                    let Some(s1) = map_xmm(insn.op1_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        5,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, 0),
+                    );
+                }
+                // r/m operand: for the 3-operand forms it is op2, otherwise op1
+                let rm_idx = if operands_have_vvvv { 2 } else { 1 };
+                let rm_mem = insn.op_kind(rm_idx) == OpKind::Memory;
+                let src_reg = if rm_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op_register(rm_idx)) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                if rm_mem {
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 6, CodeBuf::R11, 0);
+                } else {
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        6,
+                        CodeBuf::R12,
+                        zmm_byte_off(src_reg, 0),
+                    );
+                }
+                self.code
+                    .vex3_reg(map, pp, false, l, opcode, 4, if operands_have_vvvv { 5 } else { 0 }, 6);
+                if imm {
+                    let v = insn.immediate(insn.op_count() - 1) as u8;
+                    self.code.u8(v);
+                }
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x7f], 4, CodeBuf::R12, zmm_byte_off(d, 0));
+                let _ = src_idx;
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -10928,6 +11067,33 @@ fn fp16_op(m: Mnemonic) -> Option<(u8, bool)> {
         Vsqrtph => (0x51, true),
         _ => return Option::None,
     })
+}
+
+/// (map, pp, 256-bit form, opcode, has vvvv source, has imm8)
+fn crypto_vex_op(m: Mnemonic) -> Option<(u8, u8, bool, u8, bool, bool)> {
+    use Mnemonic::*;
+    Some(match m {
+        Vsm3msg1 => (2, 0, false, 0xda, true, false),
+        Vsm3msg2 => (2, 1, false, 0xda, true, false),
+        Vsm3rnds2 => (3, 1, false, 0xde, true, true),
+        Vsm4key4 => (2, 2, false, 0xda, true, false),
+        Vsm4rnds4 => (2, 3, false, 0xda, true, false),
+        Vsha512msg1 => (2, 3, true, 0xcc, false, false),
+        Vsha512msg2 => (2, 3, true, 0xcd, false, false),
+        Vsha512rnds2 => (2, 3, true, 0xcb, true, false),
+        _ => return Option::None,
+    })
+}
+
+/// Host support for the SM3 / SM4 / SHA512 instruction groups.
+fn crypto_feature_present(m: Mnemonic) -> bool {
+    match m {
+        Mnemonic::Vsm3msg1 | Mnemonic::Vsm3msg2 | Mnemonic::Vsm3rnds2 => {
+            std::is_x86_feature_detected!("sm3")
+        }
+        Mnemonic::Vsm4key4 | Mnemonic::Vsm4rnds4 => std::is_x86_feature_detected!("sm4"),
+        _ => std::is_x86_feature_detected!("sha512"),
+    }
 }
 
 fn is_special_reg(reg: Register) -> bool {

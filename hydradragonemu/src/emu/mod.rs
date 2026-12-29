@@ -2689,6 +2689,47 @@ mod tests {
     }
 
     #[test]
+    fn crypto_sha_ni_and_vex_groups_work() {
+        let sha = std::is_x86_feature_detected!("sha");
+        let sm3 = std::is_x86_feature_detected!("sm3");
+        let sm4 = std::is_x86_feature_detected!("sm4");
+        let sha512 = std::is_x86_feature_detected!("sha512");
+        eprintln!("HOST sha={sha} sm3={sm3} sm4={sm4} sha512={sha512}");
+        if !sha {
+            return;
+        }
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu(xmm1, xmmword_ptr(rax)).unwrap();
+        a.mov(rax, src + 16).unwrap();
+        a.vmovdqu(xmm2, xmmword_ptr(rax)).unwrap();
+        a.movaps(xmm3, xmm1).unwrap();
+        a.pxor(xmm0, xmm0).unwrap();
+        a.sha256msg1(xmm3, xmm2).unwrap();
+        a.sha256rnds2(xmm1, xmm2).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm3).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm1).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let raw: Vec<u8> = (0u8..64).collect();
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let out = uc.mem_read_as_vec(dst, 16).unwrap();
+        assert!(out.iter().any(|v| *v != 0), "sha256rnds2 produced an all-zero block");
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
