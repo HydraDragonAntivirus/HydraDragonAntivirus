@@ -9762,6 +9762,169 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX512-BF16: VDPBF16PS (dot product of bf16 pairs into an f32 lane)
+            Mnemonic::Vdpbf16ps
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3 =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / 4;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                for e in 0..lanes {
+                    let off = e * 4;
+                    let skip = if kmask != 0 {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        self.code.u8(0x48);
+                        self.code.u8(0x0f);
+                        self.code.u8(0xba);
+                        self.code.u8(0xe0);
+                        self.code.u8(e as u8);
+                        Some(self.code.jcc_rel32_slot(0x3))
+                    } else {
+                        None
+                    };
+                    // xmm0 accumulates the two products
+                    self.code.xorps_xmm(0, 0);
+                    for k in 0..2 {
+                        self.code
+                            .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off));
+                        if k == 1 {
+                            self.code.shr_r64_imm8(CodeBuf::RAX, 16);
+                        }
+                        self.code.shl_r64_imm8(CodeBuf::RAX, 16);
+                        self.code
+                            .sse_gp_op(Some(0x66), &[0x0f, 0x6e], false, 2, CodeBuf::RAX);
+                        if src_mem {
+                            self.code.load_r32(CodeBuf::RCX, CodeBuf::R11, off);
+                        } else {
+                            self.code
+                                .load_r32(CodeBuf::RCX, CodeBuf::R12, zmm_byte_off(s2, off));
+                        }
+                        if k == 1 {
+                            self.code.shr_r64_imm8(CodeBuf::RCX, 16);
+                        }
+                        self.code.shl_r64_imm8(CodeBuf::RCX, 16);
+                        self.code
+                            .sse_gp_op(Some(0x66), &[0x0f, 0x6e], false, 3, CodeBuf::RCX);
+                        self.code.u8(0x0f);
+                        self.code.u8(0x59);
+                        self.code.u8(0xd3); // mulps xmm2, xmm3
+                        self.code.u8(0x0f);
+                        self.code.u8(0x58);
+                        self.code.u8(0xc2); // addps xmm0, xmm2
+                    }
+                    // add the destination f32 lane
+                    self.code
+                        .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(d, off));
+                    self.code
+                        .sse_gp_op(Some(0x66), &[0x0f, 0x6e], false, 1, CodeBuf::RAX);
+                    self.code.u8(0x0f);
+                    self.code.u8(0x58);
+                    self.code.u8(0xc1); // addps xmm0, xmm1
+                    self.code
+                        .sse_xmm_to_gp(Some(0x66), &[0x0f, 0x7e], false, CodeBuf::RAX, 0);
+                    let d_off = zmm_byte_off(d, off);
+                    self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    if let Some(slot) = skip {
+                        let over = self.code.jmp_rel32_slot();
+                        let skip_pos = self.code.len();
+                        self.code.patch_rel32(slot, skip_pos);
+                        if zeroing {
+                            self.code.store_m32_imm32(CodeBuf::R12, d_off, 0);
+                        }
+                        let over_pos = self.code.len();
+                        self.code.patch_rel32(over, over_pos);
+                    }
+                }
+                EmitResult::Continue
+            }
+
+            // AVX512-BF16: VCVTNEPS2BF16 (f32 -> bf16, round to nearest even)
+            Mnemonic::Vcvtneps2bf16
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / 2;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                let s1 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // two bf16 results per dword
+                let mut lane = 0i32;
+                while lane < lanes {
+                    let per_store = 2.min(lanes - lane);
+                    for k in 0..per_store {
+                        let cur = lane + k;
+                        let src_off = cur * 4;
+                        if src_mem {
+                            self.code.load_r32(CodeBuf::RAX, CodeBuf::R11, src_off);
+                        } else {
+                            self.code.load_r32(
+                                CodeBuf::RAX,
+                                CodeBuf::R12,
+                                zmm_byte_off(s1, src_off),
+                            );
+                        }
+                        // round to nearest even: (x + 0x7fff + ((x >> 16) & 1)) >> 16
+                        self.code.mov_r64_r64(CodeBuf::RCX, CodeBuf::RAX);
+                        self.code.shr_r64_imm8(CodeBuf::RCX, 16);
+                        self.code.alu_r32_imm32(4, CodeBuf::RCX, 1);
+                        self.code.alu_r64_imm32(0, CodeBuf::RAX, 0x7fff);
+                        self.code.alu_r64_r64(0x01, CodeBuf::RAX, CodeBuf::RCX);
+                        self.code.shr_r64_imm8(CodeBuf::RAX, 16);
+                        self.code.alu_r32_imm32(4, CodeBuf::RAX, 0xffff);
+                        if k == 1 {
+                            self.code.shl_r64_imm8(CodeBuf::RAX, 16);
+                            self.code.alu_r64_r64(0x09, CodeBuf::RDX, CodeBuf::RAX);
+                        } else {
+                            self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RAX);
+                        }
+                    }
+                    let d_off = zmm_byte_off(d, lane * 2);
+                    self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RDX);
+                    lane += per_store;
+                }
+                let _ = (kmask, zeroing);
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

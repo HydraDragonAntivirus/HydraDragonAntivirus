@@ -2369,6 +2369,53 @@ mod tests {
     }
 
     #[test]
+    fn avx512_bf16_dp_and_convert_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let dst_conv = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vpxord(zmm2, zmm2, zmm2).unwrap();
+        a.vdpbf16ps(zmm2, zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        a.vcvtneps2bf16(ymm3, zmm0).unwrap();
+        a.mov(rbx, dst_conv).unwrap();
+        a.vmovdqu(ymmword_ptr(rbx), ymm3).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        // bf16 pairs: 1.0 = 0x3f80, 2.0 = 0x4000
+        let mut a_raw: Vec<u8> = Vec::new();
+        let mut b_raw: Vec<u8> = Vec::new();
+        for _ in 0..16 {
+            a_raw.extend_from_slice(&[0x80, 0x3f, 0x00, 0x40]); // {1.0, 2.0}
+            b_raw.extend_from_slice(&[0x80, 0x3f, 0x00, 0x40]);
+        }
+        uc.mem_write(a_src, &a_raw).unwrap();
+        uc.mem_write(b_src, &b_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        for i in 0..16 {
+            let v = f32::from_le_bytes(got[i * 4..i * 4 + 4].try_into().unwrap());
+            assert_eq!(v, 1.0 * 1.0 + 2.0 * 2.0, "lane {i}");
+        }
+        let conv = uc.mem_read_as_vec(dst_conv, 32).unwrap();
+        assert!(conv.iter().any(|v| *v != 0));
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
