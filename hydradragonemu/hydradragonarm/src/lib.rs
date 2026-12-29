@@ -1851,6 +1851,97 @@ pub fn load_elf64(image: &[u8]) -> Result<(u64, Memory), ElfError> {
     Ok((entry, mem))
 }
 
+/// Why a PE image could not be loaded.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PeError {
+    NotMz,
+    NotPe,
+    NotArm64,
+    NotPe32Plus,
+    Truncated,
+}
+
+/// A minimal PE32+ loader for Windows ARM64 images (machine 0xAA64).
+///
+/// Maps the whole image at its preferred base, copies the headers and every
+/// section with permissions taken from the section characteristics and returns
+/// the entry point.
+pub fn load_pe64_arm64(image: &[u8]) -> Result<(u64, Memory), PeError> {
+    if image.len() < 0x40 || &image[0..2] != b"MZ" {
+        return Err(PeError::NotMz);
+    }
+    let pe_off = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+    if pe_off + 0x18 > image.len() || &image[pe_off..pe_off + 4] != b"PE\0\0" {
+        return Err(PeError::NotPe);
+    }
+    let coff = pe_off + 4;
+    let machine = u16::from_le_bytes([image[coff], image[coff + 1]]);
+    if machine != 0xAA64 {
+        return Err(PeError::NotArm64);
+    }
+    let nsec = u16::from_le_bytes([image[coff + 2], image[coff + 3]]) as usize;
+    let opt_size = u16::from_le_bytes([image[coff + 16], image[coff + 17]]) as usize;
+    let opt = coff + 20;
+    if opt + 0x70 > image.len() {
+        return Err(PeError::Truncated);
+    }
+    let magic = u16::from_le_bytes([image[opt], image[opt + 1]]);
+    if magic != 0x20b {
+        return Err(PeError::NotPe32Plus);
+    }
+    let rd32 = |off: usize| -> u32 {
+        u32::from_le_bytes(image[off..off + 4].try_into().unwrap())
+    };
+    let rd64 = |off: usize| -> u64 {
+        u64::from_le_bytes(image[off..off + 8].try_into().unwrap())
+    };
+    let entry_rva = rd32(opt + 16);
+    let image_base = rd64(opt + 24);
+    let size_of_image = rd32(opt + 56) as usize;
+    let headers_size = rd32(opt + 60) as usize;
+
+    let mut mem = Memory {
+        pages: std::collections::HashMap::new(),
+    };
+    mem.map(image_base, size_of_image.max(0x1000), Perm::RWX);
+    // headers
+    let n = headers_size.min(image.len());
+    for (i, b) in image[..n].iter().enumerate() {
+        mem.write(image_base + i as u64, 1, *b as u64);
+    }
+    // sections
+    let sec_off = opt + opt_size;
+    for i in 0..nsec {
+        let s = sec_off + i * 40;
+        if s + 40 > image.len() {
+            return Err(PeError::Truncated);
+        }
+        let vsize = rd32(s + 8) as usize;
+        let vaddr = rd32(s + 12) as usize;
+        let raw_size = rd32(s + 16) as usize;
+        let raw_ptr = rd32(s + 20) as usize;
+        let chars = rd32(s + 36);
+        let mut perm = Perm {
+            read: chars & 0x4000_0000 != 0,
+            write: chars & 0x8000_0000 != 0,
+            exec: chars & 0x2000_0000 != 0,
+        };
+        if !perm.read {
+            perm.read = true;
+        }
+        let span = vsize.max(raw_size).max(1);
+        let dst = image_base + vaddr as u64;
+        mem.map(dst, span, Perm::RWX);
+        if raw_size > 0 && raw_ptr + raw_size <= image.len() {
+            for (j, b) in image[raw_ptr..raw_ptr + raw_size].iter().enumerate() {
+                mem.write(dst + j as u64, 1, *b as u64);
+            }
+        }
+        mem.protect(dst, span, perm);
+    }
+    Ok((image_base + entry_rva as u64, mem))
+}
+
 /// Why an ELF image could not be loaded.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ElfError {
@@ -2235,6 +2326,42 @@ mod tests {
         let mut cpu = Arm64::new(entry, mem);
         assert_eq!(cpu.run(5), Stop::Ret);
         assert!(matches!(load_elf64(b"nope"), Err(ElfError::NotElf)));
+    }
+
+    #[test]
+    fn pe64_arm64_loader_maps_sections() {
+        // minimal PE32+ for ARM64 with one .text section containing `ret`
+        let mut image = vec![0u8; 0x200];
+        image[0..2].copy_from_slice(b"MZ");
+        image[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        image[0x40..0x44].copy_from_slice(b"PE\0\0");
+        let coff = 0x44;
+        image[coff..coff + 2].copy_from_slice(&0xAA64u16.to_le_bytes());
+        image[coff + 2..coff + 4].copy_from_slice(&1u16.to_le_bytes()); // sections
+        image[coff + 16..coff + 18].copy_from_slice(&0x70u16.to_le_bytes()); // opt size
+        let opt = coff + 20;
+        image[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes()); // PE32+
+        image[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // entry rva
+        image[opt + 24..opt + 32].copy_from_slice(&0x1_4000_0000u64.to_le_bytes()); // image base
+        image[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes()); // size of image
+        image[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // headers
+        let sec = opt + 0x70;
+        image[sec..sec + 5].copy_from_slice(b".text");
+        image[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes()); // vsize
+        image[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // vaddr
+        image[sec + 16..sec + 20].copy_from_slice(&4u32.to_le_bytes()); // raw size
+        image[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes()); // raw ptr
+        image[sec + 36..sec + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes()); // R+X+code
+        // raw data past the section table
+        let mut img = image.clone();
+        img.resize(0x210, 0);
+        img[0x200..0x204].copy_from_slice(&0xd65f_03c0u32.to_le_bytes());
+        let (entry, mem) = load_pe64_arm64(&img).unwrap();
+        assert_eq!(entry, 0x1_4000_1000);
+        assert!(mem.perm_of(0x1_4000_1000).unwrap().exec);
+        let mut cpu = Arm64::new(entry, mem);
+        assert_eq!(cpu.run(5), Stop::Ret);
+        assert!(matches!(load_pe64_arm64(b"MZ"), Err(PeError::NotMz)));
     }
 
     #[test]
