@@ -262,6 +262,7 @@ impl Arm64 {
             let r = match m {
                 Mnemonic::Add => x.wrapping_add(y),
                 Mnemonic::Sub => x.wrapping_sub(y),
+                Mnemonic::Mul => x.wrapping_mul(y),
                 _ => x,
             } & mask;
             let sh = (i * elem) % 64;
@@ -290,6 +291,19 @@ impl Arm64 {
     /// Reads a scalar FP/SIMD register: S (32-bit), D (64-bit) or Q (128-bit).
     fn fp_read(&self, reg: Reg) -> Option<u64> {
         Some(match reg {
+            Reg::Scalar(sc) => match sc {
+                exarmo_aarch64::DynScalarSimd::B(r) => {
+                    self.v[r.num() as usize & 31][0] & 0xff
+                }
+                exarmo_aarch64::DynScalarSimd::H(r) => {
+                    self.v[r.num() as usize & 31][0] & 0xffff
+                }
+                exarmo_aarch64::DynScalarSimd::S(r) => {
+                    self.v[r.num() as usize & 31][0] & 0xffff_ffff
+                }
+                exarmo_aarch64::DynScalarSimd::D(r) => self.v[r.num() as usize & 31][0],
+                exarmo_aarch64::DynScalarSimd::Q(r) => self.v[r.num() as usize & 31][0],
+            },
             Reg::S(r) => self.v[r.num() as usize & 31][0] & 0xffff_ffff,
             Reg::D(r) => self.v[r.num() as usize & 31][0],
             Reg::Q(r) => self.v[r.num() as usize & 31][0],
@@ -307,6 +321,30 @@ impl Arm64 {
 
     fn fp_write(&mut self, reg: Reg, value: u64) {
         match reg {
+            Reg::Scalar(sc) => {
+                match sc {
+                    exarmo_aarch64::DynScalarSimd::B(r) => {
+                        let i = r.num() as usize & 31;
+                        self.v[i][0] = (self.v[i][0] & !0xff) | (value & 0xff);
+                    }
+                    exarmo_aarch64::DynScalarSimd::H(r) => {
+                        let i = r.num() as usize & 31;
+                        self.v[i][0] = (self.v[i][0] & !0xffff) | (value & 0xffff);
+                    }
+                    exarmo_aarch64::DynScalarSimd::S(r) => {
+                        let i = r.num() as usize & 31;
+                        self.v[i][0] = (self.v[i][0] & !0xffff_ffff) | (value & 0xffff_ffff);
+                    }
+                    exarmo_aarch64::DynScalarSimd::D(r) => {
+                        let i = r.num() as usize & 31;
+                        self.v[i][0] = value;
+                    }
+                    exarmo_aarch64::DynScalarSimd::Q(r) => {
+                        let i = r.num() as usize & 31;
+                        self.v[i][0] = value;
+                    }
+                }
+            }
             Reg::S(r) => {
                 let i = r.num() as usize & 31;
                 self.v[i][0] = (self.v[i][0] & !0xffff_ffff) | (value & 0xffff_ffff);
@@ -683,6 +721,14 @@ impl Arm64 {
             }
             Mnemonic::Mul | Mnemonic::Madd | Mnemonic::Msub => {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                if Self::is_vector(dst) && m == Mnemonic::Mul {
+                    let (lo, hi) = self.vector_lanes_op(&ops, Mnemonic::Mul)?;
+                    let di = Self::vector_index(dst);
+                    self.v[di][0] = lo;
+                    self.v[di][1] = hi;
+                    self.pc = next_pc;
+                    return Ok(());
+                }
                 let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
                 let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
                 let prod = a.wrapping_mul(b);
@@ -1428,6 +1474,104 @@ impl Arm64 {
                 self.pc = next_pc;
             }
 
+            Mnemonic::Cnt => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let (lo, hi) = self.vector_read(src);
+                let mut out = [0u8; 16];
+                for i in 0..16 {
+                    let byte = if i < 8 {
+                        ((lo >> (i * 8)) & 0xff) as u8
+                    } else {
+                        ((hi >> ((i - 8) * 8)) & 0xff) as u8
+                    };
+                    out[i] = byte.count_ones() as u8;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = u64::from_le_bytes(out[..8].try_into().unwrap());
+                self.v[di][1] = u64::from_le_bytes(out[8..].try_into().unwrap());
+                self.pc = next_pc;
+            }
+            Mnemonic::Addv => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 1);
+                let (lo, hi) = self.vector_read(src);
+                let bits = elem * 8;
+                let mask: u64 = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let mut sum = 0u64;
+                for i in 0..lanes {
+                    let sh = (i * elem * 8) % 64;
+                    let word = if i * elem * 8 < 64 { lo } else { hi };
+                    sum = sum.wrapping_add((word >> sh) & mask);
+                }
+                self.fp_write(dst, sum & mask);
+                self.pc = next_pc;
+            }
+            Mnemonic::Shl | Mnemonic::Ushr | Mnemonic::Sshr
+                if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) =>
+            {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let amount = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))? as u32;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (lo, hi) = self.vector_read(src);
+                let bits = elem * 8;
+                let mask: u64 = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                for i in 0..lanes {
+                    let sh = (i * elem * 8) % 64;
+                    let word = if i * elem * 8 < 64 { lo } else { hi };
+                    let x = (word >> sh) & mask;
+                    let r = match m {
+                        Mnemonic::Shl => (x << amount) & mask,
+                        Mnemonic::Ushr => x >> amount,
+                        _ => {
+                            let sign = 1u64 << (bits - 1);
+                            if x & sign != 0 {
+                                ((x | !mask) >> amount) & mask
+                            } else {
+                                x >> amount
+                            }
+                        }
+                    };
+                    let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                    *slot |= r << sh;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
+            Mnemonic::Ldadd | Mnemonic::Ldadda | Mnemonic::Ldaddl | Mnemonic::Ldaddal
+            | Mnemonic::Ldclr | Mnemonic::Ldclra | Mnemonic::Ldset
+            | Mnemonic::Swp | Mnemonic::Swpa | Mnemonic::Cas | Mnemonic::Casa => {
+                // single-threaded: read, compute, write back
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let size = if Self::reg_is_32(dst) { 4 } else { 8 };
+                let old = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                let operand = self.read_reg(src).unwrap_or(0);
+                let new = match m {
+                    Mnemonic::Ldclr | Mnemonic::Ldclra => old & !operand,
+                    Mnemonic::Ldset => old | operand,
+                    Mnemonic::Swp | Mnemonic::Swpa => operand,
+                    Mnemonic::Cas | Mnemonic::Casa => {
+                        if old == operand {
+                            self.read_reg(dst).unwrap_or(0)
+                        } else {
+                            old
+                        }
+                    }
+                    _ => old.wrapping_add(operand),
+                };
+                self.mem.write(addr, size, new).ok_or(Stop::Memory(addr))?;
+                self.write_reg(dst, old).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -1889,6 +2033,41 @@ mod tests {
             }
         }
         assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn neons_cnt_addv_shl_and_atomics_work() {
+        // movz x2,#0x1800 ; movz w1,#5 ; ldadd w0,w1,[x2] ; cnt v0.16b,v1.16b ;
+        // addv b2, v1.16b ; shl v3.4s, v4.4s, #1 ; ret
+        let code = [
+            0xd284_0002u32, // movz x2, #0x2000
+            0xd280_00a1,    // movz w1, #5
+            0xb820_0041,    // ldadd w0, w1, [x2]
+            0x4e20_5820,    // cnt v0.16b, v1.16b
+            0x4e31_b822,    // addv b2, v1.16b
+            0x4f21_5483,    // shl v3.4s, v4.4s, #1
+            0xd65f_03c0,    // ret
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        mem.map(0x2000, 0x1000, Perm::RW);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        mem.write(0x2000, 4, 10).unwrap();
+        let mut cpu = Arm64::new(0x1000, mem);
+        // v1 = 16 bytes 0x0f
+        cpu.v[1][0] = 0x0f0f_0f0f_0f0f_0f0f;
+        cpu.v[1][1] = 0x0f0f_0f0f_0f0f_0f0f;
+        // v4 = [1, 2, 3, 4] dwords
+        cpu.v[4][0] = 0x0000_0004_0000_0003;
+        cpu.v[4][1] = 0x0000_0002_0000_0001;
+        assert_eq!(cpu.run(30), Stop::Ret);
+        assert_eq!(cpu.x[0] & 0xffff_ffff, 10, "ldadd returns the old value");
+        assert_eq!(cpu.mem.read(0x2000, 4), Some(15), "and stores old + 5");
+        assert_eq!(cpu.v[0][0], 0x0404_0404_0404_0404, "cnt: popcount of 0x0f");
+        assert_eq!(cpu.v[2][0] & 0xff, 240, "addv b sums the 16 bytes of 0x0f");
+        assert_eq!(cpu.v[3][0], 0x0000_0008_0000_0006, "shl doubles lanes 0 and 1");
+        assert_eq!(cpu.v[3][1], 0x0000_0004_0000_0002, "and lanes 2 and 3");
     }
 
     #[test]
