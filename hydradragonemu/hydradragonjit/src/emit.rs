@@ -225,6 +225,104 @@ impl CodeBuf {
         self.u8(imm);
     }
 
+    /// `pshufd xmm0, xmm0, imm8`.
+    #[inline]
+    pub fn pshufd_xmm0_imm(&mut self, imm: u8) {
+        self.bytes(&[0x66, 0x0f, 0x70, 0xc0, imm]);
+    }
+
+    /// `xorps dst, src`.
+    #[inline]
+    pub fn xorps_xmm(&mut self, dst: u8, src: u8) {
+        if dst >= 8 || src >= 8 {
+            self.u8(0x40 | if dst >= 8 { 4 } else { 0 } | if src >= 8 { 1 } else { 0 });
+        }
+        self.u8(0x0f);
+        self.u8(0x57);
+        self.u8(0xc0 | ((dst & 7) << 3) | (src & 7));
+    }
+
+    /// `movzx r32, byte|word [base + disp]`.
+    #[inline]
+    pub fn movzx_r32_mem(&mut self, dst: u8, base: u8, disp: i32, byte: bool) {
+        let rex = 0x40 | (if base >= 8 { 1 } else { 0 }) | (if dst >= 8 { 4 } else { 0 });
+        self.u8(rex);
+        self.u8(0x0f);
+        self.u8(if byte { 0xb6 } else { 0xb7 });
+        self.u8(0x80 | ((dst & 7) << 3) | 0x04);
+        self.u8(0x20 | (base & 7));
+        self.i32(disp);
+    }
+
+    /// `imul r32, r32, imm32` (0x69 /r id).
+    #[inline]
+    pub fn imul_r32_r32_imm32(&mut self, dst: u8, src: u8, imm: i32) {
+        if dst >= 8 || src >= 8 {
+            self.u8(0x40 | if dst >= 8 { 4 } else { 0 } | if src >= 8 { 1 } else { 0 });
+        }
+        self.u8(0x69);
+        self.u8(0xc0 | ((dst & 7) << 3) | (src & 7));
+        self.i32(imm);
+    }
+
+    /// Register-register form of a 3-byte VEX instruction.
+    /// `map`: 1 = 0F, 2 = 0F38, 3 = 0F3A; `pp`: 0 none, 1 = 66, 2 = F3, 3 = F2.
+    #[inline]
+    pub fn vex3_reg(
+        &mut self,
+        map: u8,
+        pp: u8,
+        w: bool,
+        l: bool,
+        opcode: u8,
+        reg: u8,
+        vvvv: u8,
+        rm: u8,
+    ) {
+        self.u8(0xc4);
+        let r = u8::from(reg < 8);
+        let b = u8::from(rm < 8);
+        self.u8((r << 7) | (1 << 6) | (b << 5) | (map & 0x1f));
+        self.u8(
+            (if w { 0x80 } else { 0 })
+                | (((!vvvv) & 0x0f) << 3)
+                | (if l { 4 } else { 0 })
+                | (pp & 3),
+        );
+        self.u8(opcode);
+        self.u8(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    /// Memory form of a 3-byte VEX instruction with a `[base + disp32]` operand.
+    #[inline]
+    pub fn vex3_mem(
+        &mut self,
+        map: u8,
+        pp: u8,
+        w: bool,
+        l: bool,
+        opcode: u8,
+        reg: u8,
+        vvvv: u8,
+        base: u8,
+        disp: i32,
+    ) {
+        self.u8(0xc4);
+        let r = u8::from(reg < 8);
+        let b = u8::from(base < 8);
+        self.u8((r << 7) | (1 << 6) | (b << 5) | (map & 0x1f));
+        self.u8(
+            (if w { 0x80 } else { 0 })
+                | (((!vvvv) & 0x0f) << 3)
+                | (if l { 4 } else { 0 })
+                | (pp & 3),
+        );
+        self.u8(opcode);
+        self.u8(0x80 | ((reg & 7) << 3) | 0x04);
+        self.u8(0x20 | (base & 7));
+        self.i32(disp);
+    }
+
     /// `pslldq`/`psrldq` style shift-by-immediate (the XMM is the r/m operand).
     #[inline]
     pub fn sse_xmm_imm(&mut self, op: &[u8], ext: u8, xmm: u8, imm: u8) {

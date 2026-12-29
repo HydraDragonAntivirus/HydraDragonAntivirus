@@ -494,6 +494,33 @@ impl JitEngine {
         }
     }
 
+    /// Loads the full 256-bit guest register `x` into host `ymm{reg}`.
+    fn emit_load_ymm(&mut self, reg: u8, x: u8) {
+        self.code
+            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], reg, CodeBuf::R12, xmm_off(x, 0));
+        self.code
+            .vex3_mem(3, 1, false, true, 0x18, reg, reg, CodeBuf::R12, xmm_off(x, 1));
+        self.code.u8(0x01); // vinsertf128 ymm{reg}, ymm{reg}, [hi], 1
+    }
+
+    /// Loads 256 bits from a guest pointer (already TLB-checked) into `ymm{reg}`.
+    fn emit_load_ymm_ptr(&mut self, reg: u8, ptr: u8) {
+        self.code
+            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], reg, ptr, 0);
+        self.code
+            .vex3_mem(3, 1, false, true, 0x18, reg, reg, ptr, 16);
+        self.code.u8(0x01);
+    }
+
+    /// Stores host `ymm{reg}` back into guest register `x`.
+    fn emit_store_ymm(&mut self, reg: u8, x: u8) {
+        self.code
+            .sse_mem_op(Some(0xf3), &[0x0f, 0x7f], reg, CodeBuf::R12, xmm_off(x, 0));
+        self.code
+            .vex3_mem(3, 1, false, true, 0x19, reg, 0, CodeBuf::R12, xmm_off(x, 1));
+        self.code.u8(0x01); // vextractf128 [hi], ymm{reg}, 1
+    }
+
     fn compile_block(&mut self, start_pc: u64) -> Option<CompiledBlock> {
         let max_bytes = (PAGE_SIZE - (start_pc & PAGE_MASK) as usize).min(self.insn_cap * 15);
         let mut fetch_buf = [0u8; MAX_BLOCK_INSNS * 15];
@@ -5192,6 +5219,468 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX broadcasts
+            Mnemonic::Vbroadcastss
+            | Mnemonic::Vbroadcastsd
+            | Mnemonic::Vbroadcastf128
+            | Mnemonic::Vpbroadcastb
+            | Mnemonic::Vpbroadcastw
+            | Mnemonic::Vpbroadcastd
+            | Mnemonic::Vpbroadcastq
+                if insn.op0_kind() == OpKind::Register =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let dst_ymm = is_ymm(insn.op0_register());
+                let (base, disp) = if insn.op1_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    (CodeBuf::R11, 0)
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => (CodeBuf::R12, xmm_off(x, 0)),
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let halves = if dst_ymm { 2 } else { 1 };
+                match m {
+                    Mnemonic::Vbroadcastf128 => {
+                        if !dst_ymm {
+                            return EmitResult::Unsupported;
+                        }
+                        for h in 0..halves {
+                            self.code.load_r64(CodeBuf::RAX, base, disp);
+                            self.code.store_r64(CodeBuf::R12, xmm_off(d, h), CodeBuf::RAX);
+                            self.code.load_r64(CodeBuf::RAX, base, disp + 8);
+                            self.code.store_r64(CodeBuf::R12, xmm_off(d, h) + 8, CodeBuf::RAX);
+                        }
+                    }
+                    Mnemonic::Vbroadcastsd | Mnemonic::Vpbroadcastq => {
+                        self.code.load_r64(CodeBuf::RAX, base, disp);
+                        self.code.movq_xmm_r64(0, CodeBuf::RAX);
+                        self.code.pshufd_xmm0_imm(0x44);
+                        for h in 0..halves {
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x7f],
+                                0,
+                                CodeBuf::R12,
+                                xmm_off(d, h),
+                            );
+                        }
+                    }
+                    Mnemonic::Vpbroadcastb | Mnemonic::Vpbroadcastw => {
+                        let byte = m == Mnemonic::Vpbroadcastb;
+                        self.code.movzx_r32_mem(CodeBuf::RAX, base, disp, byte);
+                        let mul = if byte { 0x0101_0101 } else { 0x0001_0001 };
+                        self.code
+                            .imul_r32_r32_imm32(CodeBuf::RAX, CodeBuf::RAX, mul);
+                        self.code
+                            .sse_gp_op(Some(0x66), &[0x0f, 0x6e], false, 0, CodeBuf::RAX);
+                        self.code.pshufd_xmm0_imm(0);
+                        for h in 0..halves {
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x7f],
+                                0,
+                                CodeBuf::R12,
+                                xmm_off(d, h),
+                            );
+                        }
+                    }
+                    _ => {
+                        // vbroadcastss / vpbroadcastd
+                        self.code.load_r32(CodeBuf::RAX, base, disp);
+                        self.code
+                            .sse_gp_op(Some(0x66), &[0x0f, 0x6e], false, 0, CodeBuf::RAX);
+                        self.code.pshufd_xmm0_imm(0);
+                        for h in 0..halves {
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x7f],
+                                0,
+                                CodeBuf::R12,
+                                xmm_off(d, h),
+                            );
+                        }
+                    }
+                }
+                EmitResult::Continue
+            }
+
+            // AVX insert / extract of a 128-bit lane
+            Mnemonic::Vinsertf128 | Mnemonic::Vinserti128
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 4 =>
+            {
+                let (Some(d), Some(s1)) = (
+                    map_xmm(insn.op0_register()),
+                    map_xmm(insn.op1_register()),
+                ) else {
+                    return EmitResult::Unsupported;
+                };
+                let lane = (insn.immediate(insn.op_count() - 1) & 1) as i32;
+                let mut src2_mem = None;
+                let s2 = if insn.op2_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    src2_mem = Some(CodeBuf::R11);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // dst = src1 for both lanes, then overwrite the selected lane
+                let other = 1 - lane;
+                self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, other));
+                self.code.store_r64(CodeBuf::R12, xmm_off(d, other), CodeBuf::RAX);
+                self.code
+                    .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, other) + 8);
+                self.code
+                    .store_r64(CodeBuf::R12, xmm_off(d, other) + 8, CodeBuf::RAX);
+                if let Some(base) = src2_mem {
+                    self.code.load_r64(CodeBuf::RAX, base, 0);
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, lane), CodeBuf::RAX);
+                    self.code.load_r64(CodeBuf::RAX, base, 8);
+                    self.code
+                        .store_r64(CodeBuf::R12, xmm_off(d, lane) + 8, CodeBuf::RAX);
+                } else {
+                    self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s2, 0));
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, lane), CodeBuf::RAX);
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s2, 0) + 8);
+                    self.code
+                        .store_r64(CodeBuf::R12, xmm_off(d, lane) + 8, CodeBuf::RAX);
+                }
+                EmitResult::Continue
+            }
+
+            Mnemonic::Vextractf128 | Mnemonic::Vextracti128
+                if insn.op_count() == 3 && insn.op1_kind() == OpKind::Register =>
+            {
+                let Some(s) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lane = (insn.immediate(insn.op_count() - 1) & 1) as i32;
+                if insn.op0_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                    self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s, lane));
+                    self.code.store_r64(ptr, 0, CodeBuf::RAX);
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s, lane) + 8);
+                    self.code.store_r64(ptr, 8, CodeBuf::RAX);
+                } else {
+                    let Some(d) = map_xmm(insn.op0_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s, lane));
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s, lane) + 8);
+                    self.code
+                        .store_r64(CodeBuf::R12, xmm_off(d, 0) + 8, CodeBuf::RAX);
+                    // a 128-bit VEX destination zeroes the upper lane
+                    self.code.store_m64_imm32(CodeBuf::R12, xmm_off(d, 1), 0);
+                    self.code
+                        .store_m64_imm32(CodeBuf::R12, xmm_off(d, 1) + 8, 0);
+                }
+                EmitResult::Continue
+            }
+
+            // AVX permute 128-bit lanes (VPERM2F128 / VPERM2I128)
+            Mnemonic::Vperm2f128 | Mnemonic::Vperm2i128
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 4 =>
+            {
+                let (Some(d), Some(s1)) = (
+                    map_xmm(insn.op0_register()),
+                    map_xmm(insn.op1_register()),
+                ) else {
+                    return EmitResult::Unsupported;
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                let src2_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src2_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // (selector, zero flag) for the low and high destination lanes
+                let picks = [(imm & 3, imm & 8 != 0), ((imm >> 4) & 3, imm & 0x80 != 0)];
+                for (lane, &(sel, zero)) in picks.iter().enumerate() {
+                    let dst_off = xmm_off(d, lane as i32);
+                    if zero {
+                        self.code.store_m64_imm32(CodeBuf::R12, dst_off, 0);
+                        self.code.store_m64_imm32(CodeBuf::R12, dst_off + 8, 0);
+                        continue;
+                    }
+                    // 0/1 select a lane of src1, 2/3 a lane of src2
+                    let (base, src_off) = match sel {
+                        0 | 1 => (CodeBuf::R12, xmm_off(s1, (sel & 1) as i32)),
+                        2 | 3 => {
+                            if src2_mem {
+                                (CodeBuf::R11, (sel & 1) as i32 * 16)
+                            } else {
+                                (CodeBuf::R12, xmm_off(s2, (sel & 1) as i32))
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
+                    self.code.load_r64(CodeBuf::RAX, base, src_off);
+                    self.code
+                        .store_r64(CodeBuf::R12, dst_off + (lane as i32) * 0, CodeBuf::RAX);
+                    self.code.load_r64(CodeBuf::RAX, base, src_off + 8);
+                    self.code
+                        .store_r64(CodeBuf::R12, dst_off + 8, CodeBuf::RAX);
+                }
+                EmitResult::Continue
+            }
+
+            // FMA3 (host FMA; the operands keep their architectural order)
+            _ if fma_op(m).is_some() => {
+                if !std::is_x86_feature_detected!("fma") {
+                    return EmitResult::Unsupported;
+                }
+                let (opcode, w, scalar) = fma_op(m).unwrap();
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let halves = if scalar {
+                    1
+                } else if is_ymm(insn.op0_register()) {
+                    2
+                } else {
+                    1
+                };
+                for h in 0..halves {
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(d, h),
+                    );
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        1,
+                        CodeBuf::R12,
+                        xmm_off(s1, h),
+                    );
+                    if src_mem {
+                        self.code
+                            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 2, CodeBuf::R11, h * 16);
+                    } else {
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x6f],
+                            2,
+                            CodeBuf::R12,
+                            xmm_off(s2, h),
+                        );
+                    }
+                    self.code.vex3_reg(2, 1, w, false, opcode, 0, 1, 2);
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(d, h),
+                    );
+                }
+                EmitResult::Continue
+            }
+
+            // VPERMD / VPERMPS (AVX2, host registers) and VPERMQ / VPERMPD
+            Mnemonic::Vpermd | Mnemonic::Vpermps
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 3 =>
+            {
+                if !std::is_x86_feature_detected!("avx2") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let opcode = if m == Mnemonic::Vpermd { 0x36 } else { 0x16 };
+                // ymm0 = indices, ymm1 = data
+                self.emit_load_ymm(0, s1);
+                if src_mem {
+                    self.emit_load_ymm_ptr(1, CodeBuf::R11);
+                } else {
+                    self.emit_load_ymm(1, s2);
+                }
+                self.code.vex3_reg(2, 1, false, true, opcode, 2, 0, 1);
+                self.emit_store_ymm(2, d);
+                EmitResult::Continue
+            }
+
+            Mnemonic::Vpermq | Mnemonic::Vpermpd
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 3 =>
+            {
+                if !std::is_x86_feature_detected!("avx2") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    self.emit_load_ymm_ptr(0, CodeBuf::R11);
+                } else {
+                    let Some(s) = map_xmm(insn.op1_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    self.emit_load_ymm(0, s);
+                }
+                let opcode = if m == Mnemonic::Vpermq { 0x00 } else { 0x01 };
+                self.code.vex3_reg(3, 1, true, true, opcode, 1, 1, 0);
+                self.code.u8(imm);
+                self.emit_store_ymm(1, d);
+                EmitResult::Continue
+            }
+
+            // VSHUFPS/VSHUFPD/VCMPS* with an imm8 (per 128-bit lane)
+            Mnemonic::Vshufps
+            | Mnemonic::Vshufpd
+            | Mnemonic::Vcmpps
+            | Mnemonic::Vcmppd
+            | Mnemonic::Vcmpss
+            | Mnemonic::Vcmpsd
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 4 =>
+            {
+                let (prefix, op) = match m {
+                    Mnemonic::Vshufps => (0x00u8, &[0x0f, 0xc6][..]),
+                    Mnemonic::Vshufpd => (0x66, &[0x0f, 0xc6][..]),
+                    Mnemonic::Vcmpps => (0x00, &[0x0f, 0xc2][..]),
+                    Mnemonic::Vcmppd => (0x66, &[0x0f, 0xc2][..]),
+                    Mnemonic::Vcmpss => (0xf3, &[0x0f, 0xc2][..]),
+                    _ => (0xf2, &[0x0f, 0xc2][..]),
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                let scalar = matches!(m, Mnemonic::Vcmpss | Mnemonic::Vcmpsd);
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let halves = if scalar {
+                    1
+                } else if is_ymm(insn.op0_register()) {
+                    2
+                } else {
+                    1
+                };
+                for h in 0..halves {
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(s1, h),
+                    );
+                    if src_mem {
+                        self.code.sse_mem_op_with_imm(
+                            Some(prefix),
+                            op,
+                            0,
+                            CodeBuf::R11,
+                            h * 16,
+                            imm,
+                        );
+                    } else {
+                        self.code.sse_mem_op_with_imm(
+                            Some(prefix),
+                            op,
+                            0,
+                            CodeBuf::R12,
+                            xmm_off(s2, h),
+                            imm,
+                        );
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(d, h),
+                    );
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -5448,6 +5937,63 @@ fn avx_int_op(m: Mnemonic) -> Option<(u8, &'static [u8])> {
         Vpsrlq => (0x66, &[0x0f, 0xd3]),
         Vpsraw => (0x66, &[0x0f, 0xe1]),
         Vpsrad => (0x66, &[0x0f, 0xe2]),
+        _ => return Option::None,
+    })
+}
+
+/// Opcode, W bit and scalar flag of the FMA3 forms we emulate.
+/// Every form runs on the host's own FMA unit, so the rounding matches.
+fn fma_op(m: Mnemonic) -> Option<(u8, bool, bool)> {
+    use Mnemonic::*;
+    Some(match m {
+        Vfmadd132ps => (0x98, false, false),
+        Vfmadd132pd => (0x98, true, false),
+        Vfmadd132ss => (0x99, false, true),
+        Vfmadd132sd => (0x99, true, true),
+        Vfmadd213ps => (0xa8, false, false),
+        Vfmadd213pd => (0xa8, true, false),
+        Vfmadd213ss => (0xa9, false, true),
+        Vfmadd213sd => (0xa9, true, true),
+        Vfmadd231ps => (0xb8, false, false),
+        Vfmadd231pd => (0xb8, true, false),
+        Vfmadd231ss => (0xb9, false, true),
+        Vfmadd231sd => (0xb9, true, true),
+        Vfmsub132ps => (0x9a, false, false),
+        Vfmsub132pd => (0x9a, true, false),
+        Vfmsub132ss => (0x9b, false, true),
+        Vfmsub132sd => (0x9b, true, true),
+        Vfmsub213ps => (0xaa, false, false),
+        Vfmsub213pd => (0xaa, true, false),
+        Vfmsub213ss => (0xab, false, true),
+        Vfmsub213sd => (0xab, true, true),
+        Vfmsub231ps => (0xba, false, false),
+        Vfmsub231pd => (0xba, true, false),
+        Vfmsub231ss => (0xbb, false, true),
+        Vfmsub231sd => (0xbb, true, true),
+        Vfnmadd132ps => (0x9c, false, false),
+        Vfnmadd132pd => (0x9c, true, false),
+        Vfnmadd132ss => (0x9d, false, true),
+        Vfnmadd132sd => (0x9d, true, true),
+        Vfnmadd213ps => (0xac, false, false),
+        Vfnmadd213pd => (0xac, true, false),
+        Vfnmadd213ss => (0xad, false, true),
+        Vfnmadd213sd => (0xad, true, true),
+        Vfnmadd231ps => (0xbc, false, false),
+        Vfnmadd231pd => (0xbc, true, false),
+        Vfnmadd231ss => (0xbd, false, true),
+        Vfnmadd231sd => (0xbd, true, true),
+        Vfnmsub132ps => (0x9e, false, false),
+        Vfnmsub132pd => (0x9e, true, false),
+        Vfnmsub132ss => (0x9f, false, true),
+        Vfnmsub132sd => (0x9f, true, true),
+        Vfnmsub213ps => (0xae, false, false),
+        Vfnmsub213pd => (0xae, true, false),
+        Vfnmsub213ss => (0xaf, false, true),
+        Vfnmsub213sd => (0xaf, true, true),
+        Vfnmsub231ps => (0xbe, false, false),
+        Vfnmsub231pd => (0xbe, true, false),
+        Vfnmsub231ss => (0xbf, false, true),
+        Vfnmsub231sd => (0xbf, true, true),
         _ => return Option::None,
     })
 }
