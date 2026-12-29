@@ -136,6 +136,9 @@ pub struct Inner<'a, D: 'a> {
     /// Instruction length per hooked address (decoding with iced on every
     /// code-hook fire was one of the most expensive parts of the hook path).
     hook_len: HashMap<u64, u32>,
+    /// Decoded shape of the store at a hooked address, for the memory-write
+    /// hook's value argument.
+    store_shape: HashMap<u64, Option<store_value::StoreShape>>,
 }
 
 pub struct GuestCpu<'a, D: 'a> {
@@ -218,6 +221,7 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                 gdtr_limit: 0,
                 fault_exit: false,
                 hook_len: HashMap::new(),
+                store_shape: HashMap::new(),
             })),
         })
     }

@@ -3001,7 +3001,7 @@ impl UnpackerEngine {
                     let end = addr + (size as u64).max(1);
                     st.blocks_seen = st.blocks_seen.wrapping_add(1);
                     st.total_blocks = st.total_blocks.wrapping_add(1);
-                    if std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some() {
+                    if debug_exit_enabled() {
                         if st.rip_ring.len() >= 64 {
                             st.rip_ring.pop_front();
                         }
@@ -3228,7 +3228,7 @@ impl UnpackerEngine {
                         eip,
                         esp
                     );
-                    if std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some()
+                    if debug_exit_enabled()
                         && matches!(mem_type, MemType::FETCH_UNMAPPED | MemType::FETCH_PROT)
                     {
                         eprintln!("[fetch-fault] ip={eip:#x} target={addr:#x} rsp={esp:#x}");
@@ -4848,6 +4848,13 @@ pub fn read_pe_headers_from_disk(
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
+
+/// `HYDRADRAGON_DEBUG_EXIT` is read once: the block hook runs for every block
+/// and an environment lookup there is a lock and a scan per block.
+fn debug_exit_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some())
+}
 
 pub fn page_align(value: u64) -> u64 {
     (value + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)

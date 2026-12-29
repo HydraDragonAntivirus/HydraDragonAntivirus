@@ -194,6 +194,152 @@ fn mask_for(size: usize) -> u64 {
     }
 }
 
+
+/// How the value of a store at a given address is computed: the operand shape
+/// is decoded once and cached, since a store hook fires hundreds of thousands
+/// of times for the same instruction.
+#[derive(Clone, Copy)]
+enum Arith {
+    Set,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Inc,
+    Dec,
+    Push,
+}
+
+/// Where the source value comes from.
+#[derive(Clone, Copy)]
+enum Source {
+    /// An immediate operand.
+    Imm(u64),
+    /// A guest GPR: slot 0..15, byte width, high-byte flag.
+    Reg(usize, u8, bool),
+    /// Anything else: fall back to decoding the instruction.
+    Unknown,
+}
+
+/// A cached store: operand width, arithmetic kind and the source operand.
+#[derive(Clone, Copy)]
+pub(crate) struct StoreShape {
+    size: usize,
+    arith: Arith,
+    source: Source,
+}
+
+fn gpr_slot(reg: Register) -> Option<(usize, u8, bool)> {
+    gpr(reg)
+}
+
+/// Decodes the instruction at `pc` into a reusable shape.
+pub(crate) fn compile_shape(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<StoreShape> {
+    let mut buf = [0u8; 16];
+    if !inner.jit.mem.read_bytes(pc, &mut buf) {
+        return None;
+    }
+    let bitness = if inner.is_64 { 64 } else { 32 };
+    let mut dec = Decoder::with_ip(bitness, &buf, pc, DecoderOptions::NONE);
+    let insn = dec.decode();
+    if insn.is_invalid() {
+        return None;
+    }
+    let size = insn.memory_size().size().max(1);
+    if size > 8 {
+        return None;
+    }
+    let arith = match insn.mnemonic() {
+        Mnemonic::Add => Arith::Add,
+        Mnemonic::Sub => Arith::Sub,
+        Mnemonic::And => Arith::And,
+        Mnemonic::Or => Arith::Or,
+        Mnemonic::Xor => Arith::Xor,
+        Mnemonic::Inc => Arith::Inc,
+        Mnemonic::Dec => Arith::Dec,
+        Mnemonic::Push => Arith::Push,
+        _ => Arith::Set,
+    };
+    let source = if insn.op_count() >= 2 && insn.op1_kind() == OpKind::Register {
+        match gpr_slot(insn.op1_register()) {
+            Some((slot, width, high)) => Source::Reg(slot, width, high),
+            None => Source::Unknown,
+        }
+    } else if insn.op_count() >= 2 && matches!(
+        insn.op1_kind(),
+        OpKind::Immediate8
+            | OpKind::Immediate8to16
+            | OpKind::Immediate8to32
+            | OpKind::Immediate8to64
+            | OpKind::Immediate16
+            | OpKind::Immediate32
+            | OpKind::Immediate32to64
+            | OpKind::Immediate64
+    ) {
+        Source::Imm(insn.immediate(1))
+    } else {
+        Source::Unknown
+    };
+    Some(StoreShape { size, arith, source })
+}
+
+fn read_source(inner: &Inner<'_, impl Sized>, source: Source) -> Option<u64> {
+    match source {
+        Source::Imm(v) => Some(v),
+        Source::Reg(slot, width, high) => {
+            let full = inner.jit.state.regs[slot];
+            Some(match width {
+                8 => full,
+                4 => full & 0xffff_ffff,
+                2 => full & 0xffff,
+                _ => {
+                    if high {
+                        (full >> 8) & 0xff
+                    } else {
+                        full & 0xff
+                    }
+                }
+            })
+        }
+        Source::Unknown => None,
+    }
+}
+
+/// Computes the value a cached store writes.
+pub(crate) fn shape_value(
+    inner: &Inner<'_, impl Sized>,
+    pc: u64,
+    shape: &StoreShape,
+) -> Option<(i64, usize)> {
+    let mask = mask_for(shape.size);
+    let src = read_source(inner, shape.source)? & mask;
+    fn dst_of(inner: &Inner<'_, impl Sized>, pc: u64, mask: u64) -> u64 {
+        // the destination is the memory operand; read it through the cache-less
+        // decoder only for the read-modify-write forms
+        let mut buf = [0u8; 16];
+        if !inner.jit.mem.read_bytes(pc, &mut buf) {
+            return 0;
+        }
+        let bitness = if inner.is_64 { 64 } else { 32 };
+        let mut dec = Decoder::with_ip(bitness, &buf, pc, DecoderOptions::NONE);
+        let insn = dec.decode();
+        read_op(inner, &insn, 0).unwrap_or(0) & mask
+    }
+    let value = match shape.arith {
+        Arith::Set => src,
+        Arith::Add => dst_of(inner, pc, mask).wrapping_add(src) & mask,
+        Arith::Sub => dst_of(inner, pc, mask).wrapping_sub(src) & mask,
+        Arith::And => dst_of(inner, pc, mask) & src & mask,
+        Arith::Or => (dst_of(inner, pc, mask) | src) & mask,
+        Arith::Xor => (dst_of(inner, pc, mask) ^ src) & mask,
+        Arith::Inc => dst_of(inner, pc, mask).wrapping_add(1) & mask,
+        Arith::Dec => dst_of(inner, pc, mask).wrapping_sub(1) & mask,
+        Arith::Push => src,
+    };
+    Some((value as i64, shape.size))
+}
+
 /// The value a memory-writing instruction is about to store, for the memory
 /// write hook (the JIT reports the store *before* it happens).
 pub(crate) fn write_value(inner: &Inner<'_, impl Sized>, pc: u64) -> Option<(i64, usize)> {

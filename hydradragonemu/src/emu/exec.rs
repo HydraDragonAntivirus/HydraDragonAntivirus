@@ -312,11 +312,25 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                     inner.jit.set_hook_skip(hook_pc);
                 }
                 ExitReason::MemWriteHook => {
-                    let inner = unsafe { &*rc.get() };
+                    let inner = unsafe { &mut *rc.get() };
                     let addr = inner.jit.state.fault_addr;
                     let pc = inner.jit.state.rip;
-                    let (value, size) = super::store_value::write_value(inner, pc)
-                        .unwrap_or((0, insn_mem_size(inner, pc)));
+                    let (value, size) = match inner.store_shape.get(&pc).copied() {
+                        Some(Some(shape)) => super::store_value::shape_value(inner, pc, &shape)
+                            .unwrap_or((0, insn_mem_size(inner, pc))),
+                        Some(None) => super::store_value::write_value(inner, pc)
+                            .unwrap_or((0, insn_mem_size(inner, pc))),
+                        None => {
+                            let shape = super::store_value::compile_shape(inner, pc);
+                            inner.store_shape.insert(pc, shape);
+                            match shape {
+                                Some(shape) => super::store_value::shape_value(inner, pc, &shape)
+                                    .unwrap_or((0, insn_mem_size(inner, pc))),
+                                None => super::store_value::write_value(inner, pc)
+                                    .unwrap_or((0, insn_mem_size(inner, pc))),
+                            }
+                        }
+                    };
                     // The callbacks' return value is not a stop request here:
                     // the engine's own write hooks answer `true` and the memory
                     // breakpoints are checked for stopping from the block hook.
