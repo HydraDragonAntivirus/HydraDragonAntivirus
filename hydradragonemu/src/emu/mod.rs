@@ -1296,6 +1296,63 @@ mod tests {
     }
 
     #[test]
+    fn vex_128_instruction_zeroes_the_upper_ymm_half() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_2000u64;
+        let dst = 0x40_2100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu(ymm0, ymmword_ptr(rax)).unwrap();
+        a.vpxor(xmm0, xmm0, xmm0).unwrap(); // VEX.128: clears the whole YMM register
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu(ymmword_ptr(rbx), ymm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let data: Vec<u8> = (1u8..=32).collect();
+        uc.mem_write(src, &data).unwrap();
+        uc.mem_write(dst, &vec![0xaa; 32]).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        assert_eq!(uc.mem_read_as_vec(dst, 32).unwrap(), vec![0u8; 32]);
+    }
+
+    #[test]
+    fn avx_scalar_conversions_round_trip() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_2000u64;
+        let dst_i = 0x40_2100u64;
+        let dst_d = 0x40_2200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovsd(xmm0, qword_ptr(rax)).unwrap();
+        a.vcvttsd2si(eax, xmm0).unwrap();
+        a.mov(rbx, dst_i).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        a.vcvtsi2sd(xmm1, xmm0, eax).unwrap();
+        a.mov(rbx, dst_d).unwrap();
+        a.vmovsd(qword_ptr(rbx), xmm1).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        uc.mem_write(src, &(-2.75f64).to_le_bytes()).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let i = u32::from_le_bytes(uc.mem_read_as_vec(dst_i, 4).unwrap().try_into().unwrap());
+        assert_eq!(i as i32, -2, "vcvttsd2si truncates toward zero");
+        let d = f64::from_le_bytes(uc.mem_read_as_vec(dst_d, 8).unwrap().try_into().unwrap());
+        assert_eq!(d, -2.0);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;

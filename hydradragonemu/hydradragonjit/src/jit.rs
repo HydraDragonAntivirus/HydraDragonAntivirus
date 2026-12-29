@@ -494,6 +494,13 @@ impl JitEngine {
         }
     }
 
+    /// VEX.128 destinations zero bits 255:128 of the register.
+    fn emit_zero_ymm_hi(&mut self, x: u8) {
+        self.code.store_m64_imm32(CodeBuf::R12, xmm_off(x, 1), 0);
+        self.code
+            .store_m64_imm32(CodeBuf::R12, xmm_off(x, 1) + 8, 0);
+    }
+
     /// Loads the full 256-bit guest register `x` into host `ymm{reg}`.
     fn emit_load_ymm(&mut self, reg: u8, x: u8) {
         self.code
@@ -4871,6 +4878,9 @@ impl JitEngine {
                         self.code.store_r64(CodeBuf::R12, off + 8, CodeBuf::RAX);
                     }
                 }
+                if bytes == 16 && !is_store {
+                    self.emit_zero_ymm_hi(x);
+                }
                 EmitResult::Continue
             }
 
@@ -4901,6 +4911,9 @@ impl JitEngine {
                     self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RAX);
                     self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, s_off + 8);
                     self.code.store_r64(CodeBuf::R12, d_off + 8, CodeBuf::RAX);
+                }
+                if halves == 1 {
+                    self.emit_zero_ymm_hi(d);
                 }
                 EmitResult::Continue
             }
@@ -5014,6 +5027,9 @@ impl JitEngine {
                         xmm_off(d, h),
                     );
                 }
+                if !use_256 {
+                    self.emit_zero_ymm_hi(d);
+                }
                 EmitResult::Continue
             }
 
@@ -5099,6 +5115,9 @@ impl JitEngine {
                             xmm_off(d, h),
                         );
                     }
+                }
+                if form != AvxForm::Compare && halves == 1 {
+                    self.emit_zero_ymm_hi(d);
                 }
                 EmitResult::Continue
             }
@@ -5201,6 +5220,9 @@ impl JitEngine {
                         xmm_off(d, h),
                     );
                 }
+                if halves == 1 {
+                    self.emit_zero_ymm_hi(d);
+                }
                 EmitResult::Continue
             }
 
@@ -5291,6 +5313,9 @@ impl JitEngine {
                                 xmm_off(d, h),
                             );
                         }
+                        if !dst_ymm {
+                            self.emit_zero_ymm_hi(d);
+                        }
                     }
                     _ => {
                         // vbroadcastss / vpbroadcastd
@@ -5306,6 +5331,9 @@ impl JitEngine {
                                 CodeBuf::R12,
                                 xmm_off(d, h),
                             );
+                        }
+                        if !dst_ymm {
+                            self.emit_zero_ymm_hi(d);
                         }
                     }
                 }
@@ -5523,6 +5551,9 @@ impl JitEngine {
                         xmm_off(d, h),
                     );
                 }
+                if halves == 1 {
+                    self.emit_zero_ymm_hi(d);
+                }
                 EmitResult::Continue
             }
 
@@ -5677,6 +5708,217 @@ impl JitEngine {
                         CodeBuf::R12,
                         xmm_off(d, h),
                     );
+                }
+                if halves == 1 {
+                    self.emit_zero_ymm_hi(d);
+                }
+                EmitResult::Continue
+            }
+
+            // AVX scalar moves: vmovsd / vmovss
+            Mnemonic::Vmovsd | Mnemonic::Vmovss
+                if insn.op0_kind() != OpKind::Immediate8 =>
+            {
+                let size: i32 = if m == Mnemonic::Vmovsd { 8 } else { 4 };
+                if insn.op0_kind() == OpKind::Memory {
+                    // store
+                    let Some(x) = map_xmm(insn.op1_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(x, 0));
+                    if size == 8 {
+                        self.code.store_r64(ptr, 0, CodeBuf::RAX);
+                    } else {
+                        self.code.store_r32(ptr, 0, CodeBuf::RAX);
+                    }
+                    return EmitResult::Continue;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if insn.op1_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    if size == 8 {
+                        self.code.load_r64(CodeBuf::RAX, ptr, 0);
+                    } else {
+                        self.code.load_r32(CodeBuf::RAX, ptr, 0);
+                    }
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                    self.code
+                        .store_m64_imm32(CodeBuf::R12, xmm_off(d, 0) + 8, 0);
+                    self.emit_zero_ymm_hi(d);
+                    return EmitResult::Continue;
+                }
+                let Some(s2) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                // 3-operand form keeps bits 127:size from the first source
+                if insn.op_count() >= 3 {
+                    let Some(s1) = map_xmm(insn.op2_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, 0));
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, 0) + 8);
+                    self.code
+                        .store_r64(CodeBuf::R12, xmm_off(d, 0) + 8, CodeBuf::RAX);
+                    // then overwrite the low element with the second source
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s2, 0));
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                } else {
+                    self.code
+                        .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s2, 0));
+                    self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                    self.code
+                        .store_m64_imm32(CodeBuf::R12, xmm_off(d, 0) + 8, 0);
+                }
+                self.emit_zero_ymm_hi(d);
+                EmitResult::Continue
+            }
+
+            // AVX conversions between integers and scalars
+            Mnemonic::Vcvtsi2sd | Mnemonic::Vcvtsi2ss
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 3 =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let prefix = if m == Mnemonic::Vcvtsi2sd { 0xf2 } else { 0xf3 };
+                let src64 = if insn.op2_kind() == OpKind::Memory {
+                    insn.memory_size().size() == 8
+                } else {
+                    matches!(map_gpr(insn.op2_register()), Some((_, 8, _)))
+                };
+                if insn.op2_kind() == OpKind::Memory {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    if src64 {
+                        self.code.load_r64(CodeBuf::RDX, ptr, 0);
+                    } else {
+                        self.code.load_r32(CodeBuf::RDX, ptr, 0);
+                    }
+                } else if !self.emit_load_reg(CodeBuf::RDX, insn.op2_register()) {
+                    return EmitResult::Unsupported;
+                }
+                self.code
+                    .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, 0));
+                self.code.store_r64(CodeBuf::R12, xmm_off(d, 0), CodeBuf::RAX);
+                self.code
+                    .load_r64(CodeBuf::RAX, CodeBuf::R12, xmm_off(s1, 0) + 8);
+                self.code
+                    .store_r64(CodeBuf::R12, xmm_off(d, 0) + 8, CodeBuf::RAX);
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, xmm_off(d, 0));
+                self.code
+                    .sse_gp_op(Some(prefix), &[0x0f, 0x2a], src64, 0, CodeBuf::RDX);
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x7f], 0, CodeBuf::R12, xmm_off(d, 0));
+                self.emit_zero_ymm_hi(d);
+                EmitResult::Continue
+            }
+
+            // VCVTSD2SS / VCVTSS2SD (merge into the first source)
+            Mnemonic::Vcvtsd2ss | Mnemonic::Vcvtss2sd
+                if insn.op0_kind() == OpKind::Register && insn.op_count() == 3 =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let prefix = if m == Mnemonic::Vcvtsd2ss { 0xf2 } else { 0xf3 };
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, xmm_off(s1, 0));
+                if src_mem {
+                    self.code
+                        .sse_mem_op(Some(prefix), &[0x0f, 0x5a], 0, CodeBuf::R11, 0);
+                } else {
+                    self.code
+                        .sse_mem_op(Some(prefix), &[0x0f, 0x5a], 0, CodeBuf::R12, xmm_off(s2, 0));
+                }
+                self.code
+                    .sse_mem_op(Some(0xf3), &[0x0f, 0x7f], 0, CodeBuf::R12, xmm_off(d, 0));
+                self.emit_zero_ymm_hi(d);
+                EmitResult::Continue
+            }
+
+            // VCVT(T)SD2SI / VCVT(T)SS2SI (scalar to GPR)
+            Mnemonic::Vcvttsd2si
+            | Mnemonic::Vcvttss2si
+            | Mnemonic::Vcvtsd2si
+            | Mnemonic::Vcvtss2si
+                if insn.op0_kind() == OpKind::Register =>
+            {
+                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if width != 4 && width != 8 {
+                    return EmitResult::Unsupported;
+                }
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                let s = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let prefix = match m {
+                    Mnemonic::Vcvttsd2si | Mnemonic::Vcvtsd2si => 0xf2,
+                    _ => 0xf3,
+                };
+                let opcode: &'static [u8] = match m {
+                    Mnemonic::Vcvttsd2si | Mnemonic::Vcvttss2si => &[0x0f, 0x2c],
+                    _ => &[0x0f, 0x2d],
+                };
+                if src_mem {
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R11, 0);
+                } else {
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, xmm_off(s, 0));
+                }
+                self.code
+                    .sse_xmm_to_gp(Some(prefix), opcode, width == 8, CodeBuf::RAX, 0);
+                if !self.emit_store_reg(insn.op0_register(), CodeBuf::RAX) {
+                    return EmitResult::Unsupported;
                 }
                 EmitResult::Continue
             }

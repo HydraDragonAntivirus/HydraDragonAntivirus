@@ -225,6 +225,25 @@ impl CodeBuf {
         self.u8(imm);
     }
 
+    /// An SSE instruction whose destination is a GPR: `prefix op modrm(gp, xmm)`.
+    #[inline]
+    pub fn sse_xmm_to_gp(&mut self, prefix: Option<u8>, op: &[u8], rex_w: bool, gp: u8, xmm: u8) {
+        if let Some(p) = prefix {
+            self.u8(p);
+        }
+        let rex = 0x40
+            | (if rex_w { 8 } else { 0 })
+            | (if gp >= 8 { 4 } else { 0 })
+            | (if xmm >= 8 { 1 } else { 0 });
+        if rex != 0x40 {
+            self.u8(rex);
+        }
+        for b in op {
+            self.u8(*b);
+        }
+        self.u8(0xc0 | ((gp & 7) << 3) | (xmm & 7));
+    }
+
     /// `pshufd xmm0, xmm0, imm8`.
     #[inline]
     pub fn pshufd_xmm0_imm(&mut self, imm: u8) {
