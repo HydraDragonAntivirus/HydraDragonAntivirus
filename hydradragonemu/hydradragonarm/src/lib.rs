@@ -165,6 +165,18 @@ pub struct Arm64 {
     pub sysregs: std::collections::HashMap<u64, u64>,
     /// Address held by the exclusive monitor (single-threaded emulation).
     pub exclusive: Option<u64>,
+    /// Decoded-instruction cache keyed by PC: decoding is the interpreter's
+    /// dominant cost, so each instruction is decoded once.
+    decoded: std::collections::HashMap<u64, CachedInsn>,
+    /// Decode cache on/off (off for the A/B measurement).
+    cache_enabled: bool,
+}
+
+/// A decoded instruction kept between runs.
+#[derive(Clone)]
+struct CachedInsn {
+    mnemonic: Mnemonic,
+    ops: Vec<Operand>,
 }
 
 /// Why the interpreter stopped.
@@ -192,6 +204,8 @@ impl Arm64 {
             mem,
             sysregs: std::collections::HashMap::new(),
             exclusive: None,
+            decoded: std::collections::HashMap::new(),
+            cache_enabled: std::env::var_os("ARM64_NO_DECODE_CACHE").is_none(),
         }
     }
 
@@ -449,11 +463,26 @@ impl Arm64 {
 
     /// Executes one instruction. Returns the next PC behaviour through `stop`.
     pub fn step(&mut self) -> Result<(), Stop> {
-        let word = self.mem.fetch(self.pc).ok_or(Stop::Memory(self.pc))?;
-        let insn = decode_word(word).map_err(|_| Stop::BadDecode(word))?;
-        let ops: Vec<Operand> = insn.operands().iter().cloned().collect();
-        let next_pc = self.pc.wrapping_add(4);
-        let m = insn.mnemonic();
+        let pc_now = self.pc;
+        let (m, ops) = match if self.cache_enabled {
+            self.decoded.get(&pc_now)
+        } else {
+            None
+        } {
+            Some(c) => (c.mnemonic, c.ops.clone()),
+            None => {
+                let word = self.mem.fetch(pc_now).ok_or(Stop::Memory(pc_now))?;
+                let insn = decode_word(word).map_err(|_| Stop::BadDecode(word))?;
+                let cached = CachedInsn {
+                    mnemonic: insn.mnemonic(),
+                    ops: insn.operands().iter().cloned().collect(),
+                };
+                let out = (cached.mnemonic, cached.ops.clone());
+                self.decoded.insert(pc_now, cached);
+                out
+            }
+        };
+        let next_pc = pc_now.wrapping_add(4);
         match m {
             Mnemonic::Nop => {
                 self.pc = next_pc;
@@ -1747,6 +1776,110 @@ impl Arm64 {
                 return Err(Stop::Unsupported(m));
             }
 
+            Mnemonic::Orn | Mnemonic::Bic => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let res = if m == Mnemonic::Orn { a | !b } else { a & !b };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Cmn => {
+                let a = self.operand_value(&ops, 0).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let res = a.wrapping_add(b);
+                let carry = res < a;
+                let overflow = ((!(a ^ b) & (a ^ res)) >> 63) != 0;
+                self.set_nz(res, carry, overflow);
+                self.pc = next_pc;
+            }
+            Mnemonic::Prfm => {
+                // prefetch hints are no-ops here
+                self.pc = next_pc;
+            }
+            Mnemonic::Ubfm | Mnemonic::Sbfm | Mnemonic::Bfm => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let immr = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))? as u32;
+                let imms = self.operand_value(&ops, 3).ok_or(Stop::Unsupported(m))? as u32;
+                let bits: u32 = if Self::reg_is_32(dst) { 32 } else { 64 };
+                let width = imms + 1 - immr;
+                let field: u64 = if width >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                };
+                let rotated = if immr == 0 {
+                    src
+                } else {
+                    let v = src;
+                    if bits == 32 {
+                        (((v as u32) >> immr) | ((v as u32) << (32 - immr))) as u64
+                    } else {
+                        (v >> immr) | (v << (64 - immr))
+                    }
+                };
+                let res = match m {
+                    Mnemonic::Ubfm => rotated & field,
+                    Mnemonic::Sbfm => {
+                        let raw = rotated & field;
+                        let sign = 1u64 << (width - 1);
+                        if raw & sign != 0 {
+                            raw | !field
+                        } else {
+                            raw
+                        }
+                    }
+                    _ => {
+                        let old = self.read_reg(dst).unwrap_or(0);
+                        (old & !field) | (rotated & field)
+                    }
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Fcvt => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let bits = self.fp_bits(&ops, 1);
+                let res = if Self::fp_is_single(dst) {
+                    (f64::from_bits(bits) as f32).to_bits() as u64
+                } else {
+                    f64::from_bits(bits)
+                        .to_bits()
+                };
+                let res = if Self::fp_is_single(dst) {
+                    res
+                } else {
+                    // dst is D: widen from the S source
+                    (f32::from_bits(bits as u32) as f64).to_bits()
+                };
+                let _ = src;
+                self.fp_write(dst, res);
+                self.pc = next_pc;
+            }
+            Mnemonic::Frinta | Mnemonic::Frintm | Mnemonic::Frintp | Mnemonic::Frintz
+            | Mnemonic::Frintn | Mnemonic::Frinti => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let bits = self.fp_bits(&ops, 1);
+                let single = Self::fp_is_single(dst);
+                let x = if single {
+                    f32::from_bits(bits as u32) as f64
+                } else {
+                    f64::from_bits(bits)
+                };
+                let r = match m {
+                    Mnemonic::Frinta => x.round(),
+                    Mnemonic::Frintm => x.floor(),
+                    Mnemonic::Frintp => x.ceil(),
+                    Mnemonic::Frintz => x.trunc(),
+                    _ => x.round_ties_even(),
+                };
+                let res = if single { (r as f32).to_bits() as u64 } else { r.to_bits() };
+                self.fp_write(dst, res);
+                self.pc = next_pc;
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -2909,6 +3042,27 @@ mod tests {
         let _ = cpu.run(100);
         assert_eq!(cpu.r[0], 6, "1+2+3");
         assert!(cpu.r[15] >= 0x1800, "bx lr left the loop");
+    }
+
+    #[test]
+    fn arm64_throughput() {
+        // loop: subs x0, x0, #1 ; b.ne loop  (2 instructions per iteration)
+        let code = [0xf100_0400u32, 0x54ff_ffe1, 0xd65f_03c0];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[0] = 400_000;
+        let t0 = std::time::Instant::now();
+        let n = cpu.run(2_000_000);
+        let dt = t0.elapsed();
+        eprintln!(
+            "ARM64 throughput: {:?} in {:?} = {:.1} M insn/s",
+            n,
+            dt,
+            (800_000.0) / dt.as_secs_f64() / 1e6
+        );
     }
 
     #[test]
