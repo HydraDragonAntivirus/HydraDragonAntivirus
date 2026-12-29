@@ -1353,6 +1353,161 @@ mod tests {
     }
 
     #[test]
+    fn avx_shuffle_blend_mask_and_convert_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src_a = 0x40_2000u64;
+        let src_b = 0x40_2100u64;
+        let dst_shuf = 0x40_2200u64;
+        let dst_mask = 0x40_2300u64;
+        let dst_blend = 0x40_2400u64;
+        let dst_conv = 0x40_2500u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src_a).unwrap();
+        a.vmovdqu(xmm0, xmmword_ptr(rax)).unwrap();
+        a.mov(rax, src_b).unwrap();
+        a.vmovdqu(xmm1, xmmword_ptr(rax)).unwrap();
+        // vpshufhw reverses the upper four words of xmm0
+        a.vpshufhw(xmm4, xmm0, 0x1b).unwrap();
+        a.mov(rbx, dst_shuf).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm4).unwrap();
+        // vpmovmskb: one bit per byte (the sign bit)
+        a.vpmovmskb(eax, xmm0).unwrap();
+        a.mov(rbx, dst_mask).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        // vpblendw with imm 0xaa takes the odd words from xmm1
+        a.vpblendw(xmm5, xmm0, xmm1, 0xaa).unwrap();
+        a.mov(rbx, dst_blend).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm5).unwrap();
+        // vcvtdq2ps converts four dwords to four floats
+        a.vcvtdq2ps(xmm6, xmm0).unwrap();
+        a.mov(rbx, dst_conv).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm6).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let raw: Vec<u8> = vec![
+            0x80, 0x7f, 0xff, 0x00, 0x01, 0x80, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
+            0x0a, 0x0b,
+        ];
+        uc.mem_write(src_a, &raw).unwrap();
+        let raw_b: Vec<u8> = (0x10u8..0x20).collect();
+        uc.mem_write(src_b, &raw_b).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+
+        // vpshufhw: low 4 words copied, upper 4 words reversed
+        let mut want_shuf = raw.clone();
+        for i in 0..4 {
+            let s = 8 + (3 - i) * 2;
+            want_shuf[8 + i * 2] = raw[s];
+            want_shuf[8 + i * 2 + 1] = raw[s + 1];
+        }
+        assert_eq!(uc.mem_read_as_vec(dst_shuf, 16).unwrap(), want_shuf);
+
+        // vpmovmskb: bit i is the sign bit of byte i
+        let mut mask = 0u32;
+        for (i, b) in raw.iter().enumerate() {
+            if b & 0x80 != 0 {
+                mask |= 1 << i;
+            }
+        }
+        let got_mask =
+            u32::from_le_bytes(uc.mem_read_as_vec(dst_mask, 4).unwrap().try_into().unwrap());
+        assert_eq!(got_mask, mask);
+
+        // vpblendw 0xaa: odd words from the second source
+        let mut want_blend = raw.clone();
+        for i in 0..8 {
+            if i % 2 == 1 {
+                want_blend[i * 2] = raw_b[i * 2];
+                want_blend[i * 2 + 1] = raw_b[i * 2 + 1];
+            }
+        }
+        assert_eq!(uc.mem_read_as_vec(dst_blend, 16).unwrap(), want_blend);
+
+        // vcvtdq2ps: the same dwords as floats
+        let got_conv = uc.mem_read_as_vec(dst_conv, 16).unwrap();
+        for i in 0..4 {
+            let v = f32::from_le_bytes(got_conv[i * 4..i * 4 + 4].try_into().unwrap());
+            let mut d = [0u8; 4];
+            d.copy_from_slice(&raw[i * 4..i * 4 + 4]);
+            let want = i32::from_le_bytes(d) as f32;
+            assert_eq!(v, want, "lane {i}");
+        }
+    }
+
+    #[test]
+    fn vptest_sets_zf_and_cf_from_the_operands() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_2000u64;
+        let dst = 0x40_2100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu(xmm0, xmmword_ptr(rax)).unwrap();
+        a.vmovdqu(xmm1, xmmword_ptr(rax)).unwrap();
+        // equal operands: (src & src) != 0 -> ZF = 0; (src & ~src) == 0 -> CF = 1
+        a.vptest(xmm0, xmm1).unwrap();
+        a.setz(al).unwrap();
+        a.setc(cl).unwrap();
+        a.movzx(eax, al).unwrap();
+        a.movzx(ecx, cl).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        a.add(rbx, 4).unwrap();
+        a.mov(dword_ptr(rbx), ecx).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut raw = vec![0u8; 16];
+        raw[0] = 0x42;
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let out = uc.mem_read_as_vec(dst, 8).unwrap();
+        let zf = u32::from_le_bytes(out[0..4].try_into().unwrap());
+        let cf = u32::from_le_bytes(out[4..8].try_into().unwrap());
+        assert_eq!((zf, cf), (0, 1));
+    }
+
+    #[test]
+    fn avx_widening_moves_extend_lanes() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_2000u64;
+        let dst = 0x40_2100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vpmovzxbw(ymm0, xmmword_ptr(rax)).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu(ymmword_ptr(rbx), ymm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let raw: Vec<u8> = (0u8..16).map(|i| 0xf0u8.wrapping_add(i)).collect();
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 32).unwrap();
+        let mut want: Vec<u8> = Vec::new();
+        for b in &raw {
+            want.extend_from_slice(&(*b as u16).to_le_bytes());
+        }
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
