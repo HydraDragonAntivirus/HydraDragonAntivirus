@@ -10143,6 +10143,90 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // F16C / AVX512-FP16 conversions: VCVTPH2PS and VCVTPS2PH
+            Mnemonic::Vcvtph2ps if insn.op0_kind() == OpKind::Register => {
+                if !std::is_x86_feature_detected!("f16c") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let dst_bytes = reg_bits(insn.op0_register()) / 8;
+                let chunks = dst_bytes / 16; // 4 floats (4 halves = 8 source bytes) per chunk
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                let s1 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                for c in 0..chunks {
+                    let src_off = c * 8;
+                    self.code.vex3_mem(
+                        2,
+                        1,
+                        false,
+                        false,
+                        0x13,
+                        0,
+                        0,
+                        if src_mem { CodeBuf::R11 } else { CodeBuf::R12 },
+                        if src_mem { src_off } else { zmm_byte_off(s1, src_off) },
+                    );
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(d, c * 16),
+                    );
+                }
+                EmitResult::Continue
+            }
+
+            Mnemonic::Vcvtps2ph if insn.op0_kind() == OpKind::Register => {
+                if !std::is_x86_feature_detected!("f16c") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                let src_bytes = reg_bits(insn.op1_register()) / 8;
+                let chunks = src_bytes / 16;
+                for c in 0..chunks {
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        1,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, c * 16),
+                    );
+                    // the destination is the r/m operand, the source the reg one
+                    self.code.vex3_reg(3, 1, false, false, 0x1d, 1, 0, 0);
+                    self.code.u8(imm);
+                    // 4 halves = 8 bytes out of xmm0
+                    self.code
+                        .sse_xmm_to_gp(Some(0x66), &[0x0f, 0x7e], true, CodeBuf::RAX, 0);
+                    self.code.store_r64(
+                        CodeBuf::R12,
+                        zmm_byte_off(d, c * 8),
+                        CodeBuf::RAX,
+                    );
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

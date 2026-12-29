@@ -2510,6 +2510,79 @@ mod tests {
     }
 
     #[test]
+    fn f16c_half_conversions_round_trip() {
+        if !std::is_x86_feature_detected!("f16c") {
+            return;
+        }
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst_f = 0x40_3100u64;
+        let dst_h = 0x40_3200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vcvtph2ps(zmm0, ymmword_ptr(rax)).unwrap();
+        a.mov(rbx, dst_f).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm0).unwrap();
+        a.vcvtps2ph(ymm1, zmm0, 0i32).unwrap();
+        a.mov(rbx, dst_h).unwrap();
+        a.vmovdqu(ymmword_ptr(rbx), ymm1).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        // 16 halves: 1.0, 2.0, ... (0x3c00 + i * 0x400 not exact; use per-index literals)
+        let halves: [u16; 16] = [
+            0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x4800, 0xbc00, 0xc000, 0xc200,
+            0xc400, 0xc500, 0xc600, 0xc700, 0xc800,
+        ];
+        let mut raw: Vec<u8> = Vec::new();
+        for h in halves {
+            raw.extend_from_slice(&h.to_le_bytes());
+        }
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst_f, 64).unwrap();
+        for i in 0..16 {
+            let v = f32::from_le_bytes(got[i * 4..i * 4 + 4].try_into().unwrap());
+            let want = half_to_f32(halves[i]);
+            assert_eq!(v, want, "lane {i}");
+        }
+        let back = uc.mem_read_as_vec(dst_h, 32).unwrap();
+        assert_eq!(back, raw[..32].to_vec());
+    }
+
+    #[allow(dead_code)]
+    fn half_to_f32(h: u16) -> f32 {
+        let sign = ((h >> 15) as u32) << 31;
+        let exp = ((h >> 10) & 0x1f) as u32;
+        let mant = (h & 0x3ff) as u32;
+        let bits = if exp == 0 {
+            if mant == 0 {
+                sign
+            } else {
+                // subnormal
+                let mut e = 127 - 15 + 1;
+                let mut m = mant;
+                while m & 0x400 == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                sign | ((e as u32) << 23) | ((m & 0x3ff) << 13)
+            }
+        } else if exp == 0x1f {
+            sign | 0x7f80_0000 | (mant << 13)
+        } else {
+            sign | ((exp + 127 - 15) << 23) | (mant << 13)
+        };
+        f32::from_bits(bits)
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
