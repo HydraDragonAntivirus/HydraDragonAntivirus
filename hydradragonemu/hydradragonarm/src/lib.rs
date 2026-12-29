@@ -332,6 +332,14 @@ impl Arm64 {
             }
             Mnemonic::Add | Mnemonic::Adds | Mnemonic::Sub | Mnemonic::Subs => {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                if Self::is_vector(dst) {
+                    let (lo, hi) = self.vector_lanes_op(&ops, if m == Mnemonic::Sub { Mnemonic::Sub } else { Mnemonic::Add })?;
+                    let di = Self::vector_index(dst);
+                    self.v[di][0] = lo;
+                    self.v[di][1] = hi;
+                    self.pc = next_pc;
+                    return Ok(());
+                }
                 let (a, b) = if m == Mnemonic::Cmp {
                     (0, 0)
                 } else {
@@ -1162,31 +1170,6 @@ impl Arm64 {
                 self.v[idx][1] = hi;
                 self.pc = next_pc;
             }
-            Mnemonic::Mov | Mnemonic::Orr | Mnemonic::And | Mnemonic::Eor | Mnemonic::Bic
-            | Mnemonic::Orn if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) => {
-                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
-                let di = Self::vector_index(dst);
-                let a = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
-                let b = if ops.len() > 2 {
-                    self.vector_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?)
-                } else {
-                    a
-                };
-                let (lo, hi) = match m {
-                    Mnemonic::Mov | Mnemonic::Orr | Mnemonic::Orn => (a.0 | b.0, a.1 | b.1),
-                    Mnemonic::And => (a.0 & b.0, a.1 & b.1),
-                    Mnemonic::Bic => (a.0 & !b.0, a.1 & !b.1),
-                    _ => (a.0 ^ b.0, a.1 ^ b.1),
-                };
-                let (lo, hi) = if m == Mnemonic::Orn || m == Mnemonic::Mov {
-                    (lo, hi)
-                } else {
-                    (lo, hi)
-                };
-                self.v[di][0] = lo;
-                self.v[di][1] = hi;
-                self.pc = next_pc;
-            }
             Mnemonic::Mrs | Mnemonic::Msr => {
                 let is_mrs = m == Mnemonic::Mrs;
                 let (dst, sys) = if is_mrs {
@@ -1220,15 +1203,6 @@ impl Arm64 {
                 }
                 self.pc = next_pc;
             }
-            Mnemonic::Add if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) => {
-                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
-                let (lo, hi) = self.vector_lanes_op(&ops, m)?;
-                let di = Self::vector_index(dst);
-                self.v[di][0] = lo;
-                self.v[di][1] = hi;
-                self.pc = next_pc;
-            }
-
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
