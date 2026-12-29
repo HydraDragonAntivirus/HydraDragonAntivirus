@@ -1838,6 +1838,48 @@ mod tests {
     }
 
     #[test]
+    fn avx512_compress_and_convert_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(ecx, 0b10110i32).unwrap(); // lanes 1, 2 and 4
+        a.kmovw(k1, ecx).unwrap();
+        a.vpcompressd(zmm1.k1().z(), zmm0).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm1).unwrap();
+        // convert the first four dwords to floats
+        a.vcvtps2dq(zmm2, zmm0).unwrap();
+        a.mov(rbx, dst + 64).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x6000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src, &data).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        // lanes 1, 2, 4 pack to the front, the rest is zeroed
+        assert_eq!(&dw[..3], &[2, 3, 5]);
+        assert!(dw[3..].iter().all(|v| *v == 0));
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
