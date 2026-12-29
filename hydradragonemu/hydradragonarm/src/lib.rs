@@ -776,6 +776,110 @@ impl Arm64 {
                 self.pc = next_pc;
             }
 
+            Mnemonic::Adc | Mnemonic::Sbc => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let carry_in = if (self.nzcv >> 1) & 1 == 1 { 1u64 } else { 0 };
+                let (res, carry, overflow) = if m == Mnemonic::Adc {
+                    let r = a.wrapping_add(b).wrapping_add(carry_in);
+                    let c = if carry_in == 1 {
+                        r <= a
+                    } else {
+                        r < a
+                    };
+                    let v = (!(a ^ b) & (a ^ r)) >> 63 != 0;
+                    (r, c, v)
+                } else {
+                    let r = a.wrapping_sub(b).wrapping_sub(carry_in);
+                    let c = if carry_in == 1 {
+                        a > b
+                    } else {
+                        a >= b
+                    };
+                    let v = ((a ^ b) & (a ^ r)) >> 63 != 0;
+                    (r, c, v)
+                };
+                self.set_nz(res, carry, overflow);
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Smull | Mnemonic::Umull | Mnemonic::Smaddl | Mnemonic::Umaddl => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))? as u32;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))? as u32;
+                let prod = if matches!(m, Mnemonic::Smull | Mnemonic::Smaddl) {
+                    (a as i32 as i64).wrapping_mul(b as i32 as i64) as u64
+                } else {
+                    (a as u64).wrapping_mul(b as u64)
+                };
+                let res = if matches!(m, Mnemonic::Smaddl | Mnemonic::Umaddl) {
+                    let acc = self.operand_value(&ops, 3).ok_or(Stop::Unsupported(m))?;
+                    acc.wrapping_add(prod)
+                } else {
+                    prod
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Smulh | Mnemonic::Umulh => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let res = if m == Mnemonic::Smulh {
+                    (((a as i64 as i128).wrapping_mul(b as i64 as i128)) >> 64) as u64
+                } else {
+                    (((a as u128).wrapping_mul(b as u128)) >> 64) as u64
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Extr => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let lsb = self.operand_value(&ops, 3).ok_or(Stop::Unsupported(m))? as u32;
+                let bits: u32 = if Self::reg_is_32(dst) { 32 } else { 64 };
+                let lsb = lsb % bits;
+                let res = if lsb == 0 {
+                    b
+                } else if bits == 32 {
+                    (((a as u32) << (32 - lsb)) | ((b as u32) >> lsb)) as u64
+                } else {
+                    (a << (64 - lsb)) | (b >> lsb)
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Ldur | Mnemonic::Stur | Mnemonic::Ldurb | Mnemonic::Sturb => {
+                let reg = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = match m {
+                    Mnemonic::Ldurb | Mnemonic::Sturb => 1,
+                    _ => {
+                        if Self::reg_is_32(reg) {
+                            4
+                        } else {
+                            8
+                        }
+                    }
+                };
+                if matches!(m, Mnemonic::Ldur | Mnemonic::Ldurb) {
+                    let v = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                    self.write_reg(reg, v).ok_or(Stop::Unsupported(m))?;
+                } else {
+                    let v = self.read_reg(reg).unwrap_or(0);
+                    self.mem.write(addr, size, v).ok_or(Stop::Memory(addr))?;
+                }
+                self.pc = next_pc;
+            }
+            Mnemonic::Dmb | Mnemonic::Dsb | Mnemonic::Isb | Mnemonic::Bti => {
+                self.pc = next_pc;
+            }
+            Mnemonic::Brk | Mnemonic::Hlt | Mnemonic::Svc => {
+                return Err(Stop::Unsupported(m));
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -982,6 +1086,35 @@ mod tests {
         assert_eq!(cpu.x[0], 0x70, "(x1 >> 4) & 0xff");
         assert_eq!(cpu.x[2], 0x0807_0605_0403_0201);
         assert_eq!(f64::from_bits(cpu.v[0][0]), 7.0);
+    }
+
+    #[test]
+    fn carry_ops_high_multiply_and_extr_work() {
+        // movz x1,#5; movz x2,#3; subs x3,x1,x2; adc x0,x1,x2;
+        // umulh x4,x1,x5; extr x6,x5,x1,#8; stur x6,[x7,#8]; ldur x8,[x7,#8]; ret
+        let code = [
+            0xd280_00a1u32, // movz x1, #5
+            0xd280_0062,    // movz x2, #3
+            0xeb02_0023,    // subs x3, x1, x2
+            0x9a02_0020,    // adc x0, x1, x2
+            0x9bc2_7c24,    // umulh x4, x1, x2
+            0x93c1_20a6,    // extr x6, x5, x1, #8
+            0xf80080e6,     // stur x6, [x7, #8]
+            0xf84080e8,     // ldur x8, [x7, #8]
+            0xd65f_03c0,    // ret
+        ];
+        let mut mem = Memory::new(0x1000, 0x2000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[5] = 0x1122_3344_5566_7788;
+        cpu.x[7] = 0x1800;
+        assert_eq!(cpu.run(40), Stop::Ret);
+        assert_eq!(cpu.x[0], 9, "5 + 3 + carry");
+        assert_eq!(cpu.x[4], 0, "umulh of 5*3 is 0");
+        assert_eq!(cpu.x[6], 0x8800_0000_0000_0000, "extr x5:x1 by 8 = x5 << 56");
+        assert_eq!(cpu.x[8], 0x8800_0000_0000_0000);
     }
 
     #[test]
