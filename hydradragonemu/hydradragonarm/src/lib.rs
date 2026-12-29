@@ -7,41 +7,147 @@
 
 use exarmo_aarch64::{decode_word, Cond, Mnemonic, ModifierKind, Operand, Offset, Reg};
 
-/// A flat, bounds-checked memory image for the interpreter.
+/// Page permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Perm {
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+}
+
+impl Perm {
+    pub const NONE: Perm = Perm { read: false, write: false, exec: false };
+    pub const R: Perm = Perm { read: true, write: false, exec: false };
+    pub const RW: Perm = Perm { read: true, write: true, exec: false };
+    pub const RX: Perm = Perm { read: true, write: false, exec: true };
+    pub const RWX: Perm = Perm { read: true, write: true, exec: true };
+}
+
+const PAGE_SHIFT: u32 = 12;
+const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
+
+struct Page {
+    data: Vec<u8>,
+    perm: Perm,
+}
+
+/// Page-based memory image with permissions (the ARM MMU's job is left to the
+/// embedder: the pages here are the flat "physical" view).
 pub struct Memory {
-    pub base: u64,
-    pub data: Vec<u8>,
+    pages: std::collections::HashMap<u64, Page>,
 }
 
 impl Memory {
     pub fn new(base: u64, size: usize) -> Self {
-        Self {
-            base,
-            data: vec![0; size],
+        let mut m = Self {
+            pages: std::collections::HashMap::new(),
+        };
+        m.map(base, size, Perm::RWX);
+        m
+    }
+
+    /// Maps `size` bytes at `base` (page aligned) with `perm`.
+    pub fn map(&mut self, base: u64, size: usize, perm: Perm) {
+        let start = base & !(PAGE_SIZE as u64 - 1);
+        let end = (base + size as u64 + PAGE_SIZE as u64 - 1) & !(PAGE_SIZE as u64 - 1);
+        let mut a = start;
+        while a < end {
+            self.pages.entry(a).or_insert_with(|| Page {
+                data: vec![0; PAGE_SIZE],
+                perm,
+            });
+            if let Some(page) = self.pages.get_mut(&a) {
+                page.perm = perm;
+            }
+            a += PAGE_SIZE as u64;
         }
     }
 
-    pub fn read(&self, addr: u64, n: usize) -> Option<u64> {
-        let off = addr.checked_sub(self.base)? as usize;
-        if off + n > self.data.len() {
+    /// Changes the permissions of the mapped pages in the range.
+    pub fn protect(&mut self, base: u64, size: usize, perm: Perm) -> bool {
+        let start = base & !(PAGE_SIZE as u64 - 1);
+        let end = (base + size as u64 + PAGE_SIZE as u64 - 1) & !(PAGE_SIZE as u64 - 1);
+        let mut a = start;
+        while a < end {
+            match self.pages.get_mut(&a) {
+                Some(page) => page.perm = perm,
+                None => return false,
+            }
+            a += PAGE_SIZE as u64;
+        }
+        true
+    }
+
+    pub fn is_mapped(&self, addr: u64) -> bool {
+        self.pages.contains_key(&(addr & !(PAGE_SIZE as u64 - 1)))
+    }
+
+    pub fn perm_of(&self, addr: u64) -> Option<Perm> {
+        self.pages
+            .get(&(addr & !(PAGE_SIZE as u64 - 1)))
+            .map(|p| p.perm)
+    }
+
+    fn read_byte(&self, addr: u64) -> Option<u8> {
+        let page = self.pages.get(&(addr & !(PAGE_SIZE as u64 - 1)))?;
+        if !page.perm.read {
             return None;
         }
+        Some(page.data[(addr & (PAGE_SIZE as u64 - 1)) as usize])
+    }
+
+    fn write_byte(&mut self, addr: u64, v: u8) -> Option<()> {
+        let page = self.pages.get_mut(&(addr & !(PAGE_SIZE as u64 - 1)))?;
+        if !page.perm.write {
+            return None;
+        }
+        page.data[(addr & (PAGE_SIZE as u64 - 1)) as usize] = v;
+        Some(())
+    }
+
+    /// Reads `n` bytes (little endian).
+    pub fn read(&self, addr: u64, n: usize) -> Option<u64> {
         let mut v = 0u64;
         for i in 0..n {
-            v |= (self.data[off + i] as u64) << (8 * i);
+            v |= (self.read_byte(addr.wrapping_add(i as u64))? as u64) << (8 * i);
         }
         Some(v)
     }
 
+    /// Writes `n` bytes (little endian).
     pub fn write(&mut self, addr: u64, n: usize, value: u64) -> Option<()> {
-        let off = addr.checked_sub(self.base)? as usize;
-        if off + n > self.data.len() {
-            return None;
-        }
         for i in 0..n {
-            self.data[off + i] = (value >> (8 * i)) as u8;
+            self.write_byte(addr.wrapping_add(i as u64), (value >> (8 * i)) as u8)?;
         }
         Some(())
+    }
+
+    /// Fetches an instruction word: the page must be executable.
+    pub fn fetch(&self, addr: u64) -> Option<u32> {
+        let page = self.pages.get(&(addr & !(PAGE_SIZE as u64 - 1)))?;
+        if !page.perm.exec {
+            return None;
+        }
+        if (addr & (PAGE_SIZE as u64 - 1)) as usize + 4 > PAGE_SIZE {
+            // an instruction straddling a page boundary: read byte-wise
+            let mut v = 0u32;
+            for i in 0..4u64 {
+                let a = addr + i;
+                let pg = self.pages.get(&(a & !(PAGE_SIZE as u64 - 1)))?;
+                if !pg.perm.exec || !pg.perm.read {
+                    return None;
+                }
+                v |= (pg.data[(a & (PAGE_SIZE as u64 - 1)) as usize] as u32) << (8 * i);
+            }
+            return Some(v);
+        }
+        let off = (addr & (PAGE_SIZE as u64 - 1)) as usize;
+        Some(u32::from_le_bytes([
+            page.data[off],
+            page.data[off + 1],
+            page.data[off + 2],
+            page.data[off + 3],
+        ]))
     }
 }
 
@@ -68,6 +174,8 @@ pub enum Stop {
     Unsupported(Mnemonic),
     BadDecode(u32),
     Memory(u64),
+    /// `svc #imm` executed: the immediate is the syscall number on Linux.
+    Svc(u32),
     StepLimit,
 }
 
@@ -301,10 +409,7 @@ impl Arm64 {
 
     /// Executes one instruction. Returns the next PC behaviour through `stop`.
     pub fn step(&mut self) -> Result<(), Stop> {
-        let word = self
-            .mem
-            .read(self.pc, 4)
-            .ok_or(Stop::Memory(self.pc))? as u32;
+        let word = self.mem.fetch(self.pc).ok_or(Stop::Memory(self.pc))?;
         let insn = decode_word(word).map_err(|_| Stop::BadDecode(word))?;
         let ops: Vec<Operand> = insn.operands().iter().cloned().collect();
         let next_pc = self.pc.wrapping_add(4);
@@ -1030,8 +1135,18 @@ impl Arm64 {
             Mnemonic::Dmb | Mnemonic::Dsb | Mnemonic::Isb | Mnemonic::Bti => {
                 self.pc = next_pc;
             }
-            Mnemonic::Brk | Mnemonic::Hlt | Mnemonic::Svc => {
+            Mnemonic::Brk | Mnemonic::Hlt => {
                 return Err(Stop::Unsupported(m));
+            }
+            Mnemonic::Svc => {
+                let mut num = 0u32;
+                for op in &ops {
+                    if let Operand::Imm { value, .. } = op {
+                        num = *value as u32;
+                    }
+                }
+                self.pc = next_pc;
+                return Err(Stop::Svc(num));
             }
 
             Mnemonic::Ands | Mnemonic::Bics | Mnemonic::Tst => {
@@ -1433,6 +1548,86 @@ impl Arm64 {
     }
 }
 
+/// What a handled syscall did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyscallOutcome {
+    /// The syscall was not modelled; the caller decides.
+    Unhandled(u32),
+    /// `exit` (93) / `exit_group` (94).
+    Exit(u64),
+    /// `write` (64) copied `len` bytes to the sink.
+    Written(u64),
+    /// Handled without an interesting result.
+    Handled,
+}
+
+impl Arm64 {
+    /// Very small Linux AArch64 syscall set: `exit`/`exit_group`, `write`,
+    /// `read` (from `input`), `getpid`, `brk`. Returns how it went; the caller
+    /// can keep going or stop.
+    pub fn handle_syscall(
+        &mut self,
+        num: u32,
+        output: &mut Vec<u8>,
+        input: &[u8],
+    ) -> SyscallOutcome {
+        // Linux AArch64 keeps the syscall number in x8; the SVC immediate is
+        // unused, so fall back to it when x8 holds nothing.
+        let num = if self.x[8] != 0 { self.x[8] as u32 } else { num };
+        let arg = |cpu: &Arm64, i: usize| -> u64 {
+            if i < 8 {
+                cpu.x[i]
+            } else {
+                0
+            }
+        };
+        match num {
+            63 => {
+                // read(fd, buf, len)
+                let buf = arg(self, 1);
+                let len = arg(self, 2) as usize;
+                let n = len.min(input.len());
+                for (i, b) in input.iter().take(n).enumerate() {
+                    let _ = self.mem.write(buf + i as u64, 1, *b as u64);
+                }
+                self.x[0] = n as u64;
+                SyscallOutcome::Written(n as u64)
+            }
+            64 => {
+                // write(fd, buf, len)
+                let buf = arg(self, 1);
+                let len = arg(self, 2) as usize;
+                let mut n = 0usize;
+                while n < len {
+                    match self.mem.read(buf + n as u64, 1) {
+                        Some(b) => {
+                            output.push(b as u8);
+                            n += 1;
+                        }
+                        None => break,
+                    }
+                }
+                self.x[0] = n as u64;
+                SyscallOutcome::Written(n as u64)
+            }
+            93 | 94 => SyscallOutcome::Exit(arg(self, 0)),
+            172 => {
+                // getpid
+                self.x[0] = 1;
+                SyscallOutcome::Handled
+            }
+            214 => {
+                // brk(addr)
+                if arg(self, 0) != 0 {
+                    self.x[0] = arg(self, 0);
+                }
+                SyscallOutcome::Handled
+            }
+            other => SyscallOutcome::Unhandled(other),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1630,6 +1825,70 @@ mod tests {
         assert_eq!(cpu.mem.read(0x1800, 8), Some(1), "stxr stored the new value");
         assert_eq!(cpu.x[5], 0x1800);
         assert_eq!(cpu.x[6], 1);
+    }
+
+    #[test]
+    fn page_permissions_are_enforced() {
+        // str x0, [x1] into a read-only page must fault
+        let code = [0xf900_0020u32, 0xd65f_03c0];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        mem.map(0x2000, 0x1000, Perm::RW);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[1] = 0x2000;
+        cpu.x[0] = 7;
+        // take write permission away from the data page
+        assert!(cpu.mem.protect(0x2000, 0x1000, Perm::R));
+        assert_eq!(cpu.run(10), Stop::Memory(0x2000));
+        // the instruction page is executable, the data page is read-only
+        assert_eq!(cpu.mem.perm_of(0x1000).unwrap().exec, true);
+        assert_eq!(cpu.mem.perm_of(0x2000).unwrap().write, false);
+        assert!(!cpu.mem.is_mapped(0x9000));
+    }
+
+    #[test]
+    fn linux_write_and_exit_syscalls_work() {
+        // movz x8,#64 ; movz x0,#1 ; movz x1,#0x2000 ; movz x2,#5 ; svc #0
+        // movz x8,#93 ; movz x0,#0 ; svc #0
+        let code = [
+            0xd280_0808u32, // movz x8, #64
+            0xd280_0020,    // movz x0, #1
+            0xd284_0001,    // movz x1, #0x2000
+            0xd280_00a2,    // movz x2, #5
+            0xd400_0001,    // svc #0
+            0xd280_0ba8,    // movz x8, #93
+            0xd280_0000,    // movz x0, #0
+            0xd400_0001,    // svc #0
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        mem.map(0x2000, 0x1000, Perm::RW);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        for (i, b) in b"hello".iter().enumerate() {
+            mem.write(0x2000 + i as u64, 1, *b as u64).unwrap();
+        }
+        let mut cpu = Arm64::new(0x1000, mem);
+        let mut out: Vec<u8> = Vec::new();
+        let mut steps = 0;
+        loop {
+            match cpu.run(20) {
+                Stop::Svc(n) => {
+                    match cpu.handle_syscall(n, &mut out, &[]) {
+                        SyscallOutcome::Exit(_) => break,
+                        _ => {}
+                    }
+                }
+                other => panic!("stopped: {:?}", other),
+            }
+            steps += 1;
+            if steps > 4 {
+                break;
+            }
+        }
+        assert_eq!(out, b"hello");
     }
 
     #[test]
