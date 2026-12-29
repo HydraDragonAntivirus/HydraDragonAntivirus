@@ -10227,6 +10227,105 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX512-FP16 arithmetic (unmasked): widen to f32 with the host F16C
+            // unit, do the operation, narrow back.
+            _ if fp16_op(m).is_some()
+                && insn.encoding() == EncodingKind::EVEX
+                && evex_mask(insn) == 0
+                && insn.op0_kind() == OpKind::Register =>
+            {
+                if !std::is_x86_feature_detected!("f16c") {
+                    return EmitResult::Unsupported;
+                }
+                let (opcode, unary) = fp16_op(m).unwrap();
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let groups = reg_bits(insn.op0_register()) / 8 / 8; // 4 halves per group
+                let src_mem = !unary && insn.op2_kind() == OpKind::Memory;
+                let (s1, s2) = if unary {
+                    let Some(s1) = map_xmm(insn.op1_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    (s1, s1)
+                } else {
+                    let Some(s1) = map_xmm(insn.op1_register()) else {
+                        return EmitResult::Unsupported;
+                    };
+                    let s2 = if src_mem {
+                        if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                            return EmitResult::Unsupported;
+                        }
+                        let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                        self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                        0
+                    } else {
+                        match map_xmm(insn.op2_register()) {
+                            Some(x) => x,
+                            None => return EmitResult::Unsupported,
+                        }
+                    };
+                    (s1, s2)
+                };
+                for g in 0..groups {
+                    let off = g * 8;
+                    // xmm0 = 4 floats from the first source's halves
+                    self.code.vex3_mem(
+                        2,
+                        1,
+                        false,
+                        false,
+                        0x13,
+                        0,
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, off),
+                    );
+                    if unary {
+                        self.code.u8(0x0f);
+                        self.code.u8(opcode);
+                        self.code.u8(0xc0); // op xmm0, xmm0
+                    } else {
+                        if src_mem {
+                            self.code.vex3_mem(
+                                2,
+                                1,
+                                false,
+                                false,
+                                0x13,
+                                1,
+                                0,
+                                CodeBuf::R11,
+                                off,
+                            );
+                        } else {
+                            self.code.vex3_mem(
+                                2,
+                                1,
+                                false,
+                                false,
+                                0x13,
+                                1,
+                                0,
+                                CodeBuf::R12,
+                                zmm_byte_off(s2, off),
+                            );
+                        }
+                        self.code.u8(0x0f);
+                        self.code.u8(opcode);
+                        self.code.u8(0xc1); // op xmm0, xmm1
+                    }
+                    // back to halves (round to nearest) and store 8 bytes
+                    self.code.vex3_reg(3, 1, false, false, 0x1d, 0, 0, 0);
+                    self.code.u8(0);
+                    self.code
+                        .sse_xmm_to_gp(Some(0x66), &[0x0f, 0x7e], true, CodeBuf::RAX, 0);
+                    self.code
+                        .store_r64(CodeBuf::R12, zmm_byte_off(d, off), CodeBuf::RAX);
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -10712,6 +10811,21 @@ fn vpblendm_op(m: Mnemonic) -> Option<i32> {
         Vpblendmq => 8,
         Vpblendmb => 1,
         Vpblendmw => 2,
+        _ => return Option::None,
+    })
+}
+
+/// SSE opcode and unary flag of the FP16 arithmetic instructions.
+fn fp16_op(m: Mnemonic) -> Option<(u8, bool)> {
+    use Mnemonic::*;
+    Some(match m {
+        Vaddph => (0x58, false),
+        Vsubph => (0x5c, false),
+        Vmulph => (0x59, false),
+        Vdivph => (0x5e, false),
+        Vmaxph => (0x5f, false),
+        Vminph => (0x5d, false),
+        Vsqrtph => (0x51, true),
         _ => return Option::None,
     })
 }

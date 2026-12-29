@@ -2583,6 +2583,66 @@ mod tests {
     }
 
     #[test]
+    fn avx512_fp16_arithmetic_works() {
+        if !std::is_x86_feature_detected!("f16c") {
+            return;
+        }
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vaddph(zmm2, zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        // halves: 1.0 + 0.5 = 1.5 etc.
+        let a_h: [u16; 32] = [
+            0x3c00, 0x3c00, 0x4000, 0x4200, 0x4400, 0x4500, 0x4600, 0x4700, 0x3c00, 0x3c00, 0x3c00,
+            0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00,
+            0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00, 0x3c00,
+        ];
+        let b_h: [u16; 32] = {
+            let mut v = [0u16; 32];
+            for i in 0..32 {
+                v[i] = 0x3800; // 0.5
+            }
+            v[28] = 0x3400; // 0.25
+            v
+        };
+        for (addr, hs) in [(a_src, &a_h), (b_src, &b_h)] {
+            let mut raw: Vec<u8> = Vec::new();
+            for h in hs.iter() {
+                raw.extend_from_slice(&h.to_le_bytes());
+            }
+            uc.mem_write(addr, &raw).unwrap();
+        }
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let mut gh = [0u16; 32];
+        for i in 0..32 {
+            gh[i] = u16::from_le_bytes([got[i * 2], got[i * 2 + 1]]);
+        }
+        // 1.0 + 0.5 = 1.5 (0x3e00); 2.0 + 0.5 = 2.5 (0x4100); 3.0 + 0.5 = 3.5
+        assert_eq!(gh[0], 0x3e00);
+        assert_eq!(gh[1], 0x3e00);
+        assert_eq!(gh[2], 0x4100);
+        assert_eq!(gh[28], 0x3d00); // 1.0 + 0.25 = 1.25
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
