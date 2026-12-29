@@ -1793,6 +1793,51 @@ mod tests {
     }
 
     #[test]
+    fn avx512_ternlog_and_shift_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let mask_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, mask_src).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vpxord(zmm2, zmm2, zmm2).unwrap();
+        // a ^ b ^ 0 -> xor of the two sources
+        a.vpternlogd(zmm0, zmm1, zmm2, 0x96i32).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src, &data).unwrap();
+        let mut mask_raw: Vec<u8> = Vec::new();
+        for _ in 0..16 {
+            mask_raw.extend_from_slice(&0xff00_ff00u32.to_le_bytes());
+        }
+        uc.mem_write(mask_src, &mask_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let got_dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        let want: Vec<u32> = (1u32..17).map(|v| v ^ 0xff00_ff00).collect();
+        assert_eq!(got_dw, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;

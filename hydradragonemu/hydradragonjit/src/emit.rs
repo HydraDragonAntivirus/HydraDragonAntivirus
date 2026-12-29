@@ -619,6 +619,14 @@ impl CodeBuf {
         self.u8(0xc0 | ((src & 7) << 3) | (dst & 7));
     }
 
+    /// `not r64` (F7 /2).
+    #[inline]
+    pub fn not_r64(&mut self, reg: u8) {
+        self.rex(true, 0, 0, reg);
+        self.u8(0xf7);
+        self.u8(0xd0 | (reg & 7));
+    }
+
     /// `alu r64, imm32` (ext: add=0, or=1, and=4, sub=5, xor=6, cmp=7)
     #[inline]
     pub fn alu_r64_imm32(&mut self, ext: u8, dst: u8, imm: i32) {
