@@ -1333,6 +1333,29 @@ impl Arm64 {
                 let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
                 let idx = Self::vector_index(dst);
                 let (lanes, elem) = Self::arrangement(&ops, 0);
+                // `dup vD, vS.<T>[index]` reads one lane of a vector register
+                if let Some(Operand::Reg(r)) = ops.get(1) {
+                    if Self::is_vector(r.reg) {
+                        let (slo, shi) = self.vector_read(r.reg);
+                        let index = r.index.unwrap_or(0) as usize;
+                        let sh = (index * elem * 8) % 64;
+                        let w = if index * elem * 8 < 64 { slo } else { shi };
+                        let mask: u64 =
+                            if elem >= 8 { u64::MAX } else { (1u64 << (elem * 8)) - 1 };
+                        let v = (w >> sh) & mask;
+                        let mut lo = 0u64;
+                        let mut hi = 0u64;
+                        for i in 0..lanes {
+                            let pos = (i * elem * 8) % 64;
+                            let slot = if i * elem * 8 < 64 { &mut lo } else { &mut hi };
+                            *slot |= v << pos;
+                        }
+                        self.v[idx][0] = lo;
+                        self.v[idx][1] = hi;
+                        self.pc = next_pc;
+                        return Ok(());
+                    }
+                }
                 let src = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
                 let mask: u64 = if elem >= 8 { u64::MAX } else { (1u64 << (elem * 8)) - 1 };
                 let v = src & mask;
@@ -1880,6 +1903,127 @@ impl Arm64 {
                 self.pc = next_pc;
             }
 
+            Mnemonic::Fadd | Mnemonic::Fsub | Mnemonic::Fmul | Mnemonic::Fdiv
+            | Mnemonic::Fmax | Mnemonic::Fmin | Mnemonic::Fsqrt | Mnemonic::Fneg
+            | Mnemonic::Fabs
+                if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) =>
+            {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (alo, ahi) = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
+                let (blo, bhi) = if ops.len() > 2 {
+                    self.vector_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?)
+                } else {
+                    (alo, ahi)
+                };
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                for i in 0..lanes {
+                    let sh = (i * elem * 8) % 64;
+                    let get = |lo: u64, hi: u64| -> u64 {
+                        let w = if i * elem * 8 < 64 { lo } else { hi };
+                        let mask: u64 = if elem == 4 { 0xffff_ffff } else { u64::MAX };
+                        (w >> sh) & mask
+                    };
+                    let (a, b) = (get(alo, ahi), get(blo, bhi));
+                    let r = if elem == 4 {
+                        let (x, y) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+                        let v = match m {
+                            Mnemonic::Fadd => x + y,
+                            Mnemonic::Fsub => x - y,
+                            Mnemonic::Fmul => x * y,
+                            Mnemonic::Fdiv => x / y,
+                            Mnemonic::Fmax => x.max(y),
+                            Mnemonic::Fmin => x.min(y),
+                            Mnemonic::Fsqrt => x.sqrt(),
+                            Mnemonic::Fneg => -x,
+                            _ => x.abs(),
+                        };
+                        v.to_bits() as u64
+                    } else {
+                        let (x, y) = (f32::from_bits(a as u32) as f64, f32::from_bits(b as u32) as f64);
+                        let (x, y) = if elem == 8 {
+                            (f64::from_bits(a), f64::from_bits(b))
+                        } else {
+                            (x, y)
+                        };
+                        let v = match m {
+                            Mnemonic::Fadd => x + y,
+                            Mnemonic::Fsub => x - y,
+                            Mnemonic::Fmul => x * y,
+                            Mnemonic::Fdiv => x / y,
+                            Mnemonic::Fmax => x.max(y),
+                            Mnemonic::Fmin => x.min(y),
+                            Mnemonic::Fsqrt => x.sqrt(),
+                            Mnemonic::Fneg => -x,
+                            _ => x.abs(),
+                        };
+                        v.to_bits()
+                    };
+                    let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                    *slot |= r << sh;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
+            Mnemonic::Cmeq | Mnemonic::Cmgt | Mnemonic::Cmge | Mnemonic::Cmlt | Mnemonic::Cmle
+            | Mnemonic::Cmhi | Mnemonic::Cmhs
+                if Self::is_vector(Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?) =>
+            {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (alo, ahi) = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
+                let (blo, bhi) = self.vector_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?);
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                let mask: u64 = if elem >= 8 { u64::MAX } else { (1u64 << (elem * 8)) - 1 };
+                for i in 0..lanes {
+                    let sh = (i * elem * 8) % 64;
+                    let get = |lo: u64, hi: u64| -> u64 {
+                        let w = if i * elem * 8 < 64 { lo } else { hi };
+                        (w >> sh) & mask
+                    };
+                    let (a, b) = (get(alo, ahi), get(blo, bhi));
+                    let cond = match m {
+                        Mnemonic::Cmeq => a == b,
+                        Mnemonic::Cmhi | Mnemonic::Cmhs => {
+                            if elem == 4 {
+                                if m == Mnemonic::Cmhi {
+                                    (a as u32) > (b as u32)
+                                } else {
+                                    (a as u32) >= (b as u32)
+                                }
+                            } else if m == Mnemonic::Cmhi {
+                                a > b
+                            } else {
+                                a >= b
+                            }
+                        }
+                        _ => {
+                            let (sa, sb) = if elem == 4 {
+                                (a as u32 as i32 as i64, b as u32 as i32 as i64)
+                            } else {
+                                (a as i64, b as i64)
+                            };
+                            match m {
+                                Mnemonic::Cmgt => sa > sb,
+                                Mnemonic::Cmge => sa >= sb,
+                                Mnemonic::Cmlt => sa < sb,
+                                _ => sa <= sb,
+                            }
+                        }
+                    };
+                    let r = if cond { mask } else { 0 };
+                    let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                    *slot |= r << sh;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -2468,6 +2612,70 @@ impl Arm32 {
                         self.r[14] = next;
                     }
                     self.r[15] = t;
+                }
+            }
+            M::Mul => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let a = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                let b = val(self, 2).ok_or(Stop::Unsupported32(word))?;
+                self.r[d] = a.wrapping_mul(b);
+            }
+            M::Orr | M::And | M::Eor | M::Bic => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let a = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                let b = val(self, 2).ok_or(Stop::Unsupported32(word))?;
+                self.r[d] = match m {
+                    M::Orr => a | b,
+                    M::And => a & b,
+                    M::Eor => a ^ b,
+                    _ => a & !b,
+                };
+            }
+            M::Lsl | M::Lsr | M::Asr => {
+                let Some(d) = reg_of(0) else {
+                    return Err(Stop::Unsupported32(word));
+                };
+                let a = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                let amount = val(self, 2).ok_or(Stop::Unsupported32(word))? & 31;
+                self.r[d] = match m {
+                    M::Lsl => a << amount,
+                    M::Lsr => a >> amount,
+                    _ => ((a as i32) >> amount) as u32,
+                };
+            }
+            M::Push | M::Pop => {
+                // the operand is a register list
+                let mut regs: Vec<usize> = Vec::new();
+                for op in &ops {
+                    if let exarmo_aarch32::Operand::List(l) = op {
+                        for r in l.regs() {
+                            if let exarmo_aarch32::Reg::Core(g) = r {
+                                regs.push(g.num() as usize & 15);
+                            }
+                        }
+                    }
+                }
+                if m == M::Push {
+                    for r in regs.iter().rev() {
+                        self.r[13] = self.r[13].wrapping_sub(4);
+                        let addr = self.r[13] as u64;
+                        let v = self.r[*r] as u64;
+                        self.mem.write(addr, 4, v).ok_or(Stop::Memory(addr))?;
+                    }
+                } else {
+                    for r in regs.iter() {
+                        let addr = self.r[13] as u64;
+                        let v = self.mem.read(addr, 4).ok_or(Stop::Memory(addr))?;
+                        self.r[*r] = v as u32;
+                        self.r[13] = self.r[13].wrapping_add(4);
+                        if *r == 15 {
+                            break;
+                        }
+                    }
                 }
             }
             M::Nop => {}
@@ -3063,6 +3271,33 @@ mod tests {
             dt,
             (800_000.0) / dt.as_secs_f64() / 1e6
         );
+    }
+
+    #[test]
+    fn aarch32_stack_and_mul_work() {
+        // push {r4, lr} ; mov r0, #6 ; mov r1, #7 ; mul r2, r0, r1 ;
+        // pop {r4, pc}
+        let code = [
+            0xe92d_4010u32, // push {r4, lr}
+            0xe3a0_0006,    // mov r0, #6
+            0xe3a0_1007,    // mov r1, #7
+            0xe002_0091,    // mul r2, r0, r1
+            0xe8bd_8010,    // pop {r4, pc}
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu = Arm32::new(0x1000, mem);
+        cpu.r[13] = 0x1800;
+        cpu.r[14] = 0x1100;
+        let _ = cpu.step(); // push
+        let _ = cpu.step();
+        let _ = cpu.step();
+        let _ = cpu.step();
+        assert_eq!(cpu.r[2], 42, "6 * 7");
+        let _ = cpu.step(); // pop {r4, pc}
+        assert_eq!(cpu.r[13], 0x1800, "push/pop round trip");
     }
 
     #[test]
