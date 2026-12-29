@@ -9565,6 +9565,203 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX512-GFNI: VGF2P8AFFINEQB / VGF2P8AFFINEINVQB / VGF2P8MULB
+            Mnemonic::Vgf2p8affineqb
+            | Mnemonic::Vgf2p8affineinvqb
+            | Mnemonic::Vgf2p8mulb
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register =>
+            {
+                if !std::is_x86_feature_detected!("gfni") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let chunks = reg_bits(insn.op0_register()) / 128;
+                let kmask = evex_mask(insn);
+                let zeroing = insn.zeroing_masking();
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let affine = m != Mnemonic::Vgf2p8mulb;
+                let (map, w, opcode) = match m {
+                    Mnemonic::Vgf2p8affineqb => (3u8, true, 0xceu8),
+                    Mnemonic::Vgf2p8affineinvqb => (3, true, 0xcf),
+                    _ => (2, false, 0xcf),
+                };
+                for c in 0..chunks {
+                    let off = c * 16;
+                    // masked variants are handled per 128-bit chunk: skip the whole
+                    // chunk when none of its lanes are selected
+                    let chunk_mask: u64 = if kmask != 0 {
+                        let bits_per = 16 / 8 * 8; // 16 bytes per chunk
+                        let lo = (c as u64) * (bits_per / 8) as u64;
+                        let _ = lo;
+                        0
+                    } else {
+                        0
+                    };
+                    let _ = chunk_mask;
+                    if kmask != 0 {
+                        // whole-chunk guard: if no lane of this chunk is active, skip
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_K + (kmask as i32) * 8);
+                        let shift = (c as u64) * 16;
+                        if shift > 0 {
+                            self.code.shr_r64_imm8(CodeBuf::RAX, shift as u8);
+                        }
+                        self.code.alu_r32_imm32(4, CodeBuf::RAX, 0xffff);
+                        let no_lane = self.code.jcc_rel32_slot(0x4); // jz -> skip chunk
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x6f],
+                            1,
+                            CodeBuf::R12,
+                            zmm_byte_off(s1, off),
+                        );
+                        if src_mem {
+                            self.code
+                                .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 2, CodeBuf::R11, off);
+                        } else {
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x6f],
+                                2,
+                                CodeBuf::R12,
+                                zmm_byte_off(s2, off),
+                            );
+                        }
+                        self.code.vex3_reg(map, 1, w, false, opcode, 0, 1, 2);
+                        if affine {
+                            let imm = insn.immediate(insn.op_count() - 1) as u8;
+                            self.code.u8(imm);
+                        }
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x7f],
+                            0,
+                            CodeBuf::R12,
+                            zmm_byte_off(d, off),
+                        );
+                        let skip_pos = self.code.len();
+                        self.code.patch_rel32(no_lane, skip_pos);
+                        if zeroing {
+                            self.code.xorps_xmm(0, 0);
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x7f],
+                                0,
+                                CodeBuf::R12,
+                                zmm_byte_off(d, off),
+                            );
+                        }
+                        continue;
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        1,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, off),
+                    );
+                    if src_mem {
+                        self.code
+                            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 2, CodeBuf::R11, off);
+                    } else {
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x6f],
+                            2,
+                            CodeBuf::R12,
+                            zmm_byte_off(s2, off),
+                        );
+                    }
+                    self.code.vex3_reg(map, 1, w, false, opcode, 0, 1, 2);
+                    if affine {
+                        let imm = insn.immediate(insn.op_count() - 1) as u8;
+                        self.code.u8(imm);
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(d, off),
+                    );
+                }
+                EmitResult::Continue
+            }
+
+            // AVX512-VPCLMULQDQ: VPCLMULQDQ (host PCLMULQDQ per 128-bit chunk)
+            Mnemonic::Vpclmulqdq if insn.encoding() == EncodingKind::EVEX => {
+                if !std::is_x86_feature_detected!("pclmulqdq") {
+                    return EmitResult::Unsupported;
+                }
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let chunks = reg_bits(insn.op0_register()) / 128;
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                for c in 0..chunks {
+                    let off = c * 16;
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, off),
+                    );
+                    self.code.sse_mem_op(
+                        Some(0x66),
+                        &[0x0f, 0x3a, 0x44],
+                        0,
+                        if src_mem { CodeBuf::R11 } else { CodeBuf::R12 },
+                        if src_mem { off } else { zmm_byte_off(s2, off) },
+                    );
+                    self.code.u8(imm);
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(d, off),
+                    );
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

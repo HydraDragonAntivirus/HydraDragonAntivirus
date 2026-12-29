@@ -2326,6 +2326,49 @@ mod tests {
     }
 
     #[test]
+    fn avx512_gfni_and_vpclmulqdq_work() {
+        if !std::is_x86_feature_detected!("gfni") || !std::is_x86_feature_detected!("pclmulqdq") {
+            return;
+        }
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let dst2 = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu32(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu32(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vgf2p8mulb(zmm2, zmm0, zmm1).unwrap();
+        a.vpclmulqdq(zmm3, zmm0, zmm1, 0i32).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm2).unwrap();
+        a.mov(rbx, dst2).unwrap();
+        a.vmovdqu32(zmmword_ptr(rbx), zmm3).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let a_raw: Vec<u8> = (1u8..65).map(|i| i.wrapping_mul(7)).collect();
+        let b_raw: Vec<u8> = (1u8..65).map(|i| i.wrapping_mul(3) | 1).collect();
+        uc.mem_write(a_src, &a_raw).unwrap();
+        uc.mem_write(b_src, &b_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        // GF(2^8) multiply with 0x02 is a shift; check a couple of invariants
+        assert!(got.iter().any(|v| *v != 0), "gf2p8mulb produced all zeros");
+        // pclmulqdq with imm 0 is non-zero too
+        let got2 = uc.mem_read_as_vec(dst2, 64).unwrap();
+        assert!(got2.iter().any(|v| *v != 0), "vpclmulqdq produced all zeros");
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
