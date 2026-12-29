@@ -436,6 +436,9 @@ struct HookState {
     /// API stubs answered by a native `mov eax, imm; ret` instead of a hook
     /// round trip (the trivial ones: Sleep, GetLastError, ...).
     fast_apis: std::collections::HashSet<u64>,
+    /// Normalised API names whose calls must stay visible in the behaviour
+    /// trace because a rule names them; those are never fast-pathed.
+    traced_api_names: std::collections::HashSet<String>,
     /// Pending x86 access violation captured by GuestCpu's invalid-memory hook.
     seh_fault: Option<SehFault>,
     /// Active frame while an x86 SEH handler runs.
@@ -2319,6 +2322,7 @@ impl UnpackerEngine {
                 faults: 0,
                 seh_fault: None,
             fast_apis: std::collections::HashSet::new(),
+            traced_api_names: std::collections::HashSet::new(),
                 seh_active: None,
                 seh_count: 0,
                 veh_handlers: Vec::new(),
@@ -2358,6 +2362,21 @@ impl UnpackerEngine {
                 trace_bytes: 0,
             })),
             api_stub: None,
+        }
+    }
+
+    /// Keep the hook (and so the behaviour-trace record) for these APIs.
+    ///
+    /// A handful of trivial APIs — `Sleep`, `GetLastError`, `GetTickCount` and
+    /// friends — are answered by native code inside their stub so the guest's
+    /// call does not stop the JIT. Their calls therefore do not appear in
+    /// `behavior_trace`: any API a rule names (`emulated_api_any`) must be
+    /// listed here, and this must be called before `init_uc`.
+    pub fn require_api_trace(&mut self, names: &[&str]) {
+        let mut hs = self.hook_state.borrow_mut();
+        for name in names {
+            hs.traced_api_names
+                .insert(apicalls::normalize_api_name_cow(name).to_string());
         }
     }
 
@@ -3394,51 +3413,63 @@ impl UnpackerEngine {
             self.hook_ids.push(invalid_instruction_hook);
         }
 
-        {
-            // Trivial APIs (timing, error state) are answered by native code
-            // written into their stub: the guest's call returns without
-            // stopping the JIT for a hook round trip.
-            let targets: Vec<(u64, String)> = {
-                let hs = self.hook_state.borrow();
-                let mut v = Vec::new();
-                for list in hs.dllname_to_functionlist.values() {
-                    for (name, addr) in list {
-                        v.push((*addr, name.clone()));
-                    }
-                }
-                v
-            };
-            let mut fast = std::collections::HashSet::new();
-            for (addr, name) in targets {
-                let norm = apicalls::normalize_api_name_cow(&name).to_string();
-                let Some(ret) = native_api_return(&norm) else {
-                    continue;
-                };
-                let arg_bytes: u32 = apicalls::get_api_spec(&norm)
-                    .map(|s| s.arg_count as u32 * 4)
-                    .unwrap_or(0);
-                let mut stub = vec![0xb8u8, 0, 0, 0, 0];
-                stub[1..5].copy_from_slice(&(ret as u32).to_le_bytes());
-                if is_64 {
-                    stub.push(0xc3); // ret
-                } else if arg_bytes > 0 {
-                    stub.push(0xc2); // ret imm16 (stdcall pops its arguments)
-                    stub.extend_from_slice(&(arg_bytes as u16).to_le_bytes());
-                } else {
-                    stub.push(0xc3);
-                }
-                if uc.mem_write(addr, &stub).is_ok() {
-                    fast.insert(addr);
-                }
-            }
-            self.hook_state.borrow_mut().fast_apis = fast;
-        }
+        self.install_fast_api_stubs(&mut uc, is_64);
 
         self.uc = Some(uc);
         Ok(())
     }
 
     /// The GuestCpu instance after `init_uc`, for callers that read emulated memory.
+    /// Trivial APIs (timing, error state) are answered by native code written
+    /// into their stub, so the guest's call returns without stopping the JIT
+    /// for a hook round trip. APIs a rule names (`require_api_trace`) keep
+    /// their hook so their calls stay in the behaviour trace.
+    fn install_fast_api_stubs(&mut self, uc: &mut GuestCpu<'static, ()>, is_64: bool) {
+        let targets: Vec<(u64, String)> = {
+            let hs = self.hook_state.borrow();
+            let mut v = Vec::new();
+            for list in hs.dllname_to_functionlist.values() {
+                for (name, addr) in list {
+                    v.push((*addr, name.clone()));
+                }
+            }
+            v
+        };
+        let mut fast = std::collections::HashSet::new();
+        let disabled = std::env::var_os("HYDRADRAGON_NO_FAST_APIS").is_some();
+        let traced = self.hook_state.borrow().traced_api_names.clone();
+        for (addr, name) in targets {
+            if disabled {
+                break;
+            }
+            let norm = apicalls::normalize_api_name_cow(&name).to_string();
+            let Some(ret) = native_api_return(&norm) else {
+                continue;
+            };
+            // A rule that names this API needs to see its calls.
+            if traced.contains(&norm) {
+                continue;
+            }
+            let arg_bytes: u32 = apicalls::get_api_spec(&norm)
+                .map(|s| s.arg_count as u32 * 4)
+                .unwrap_or(0);
+            let mut stub = vec![0xb8u8, 0, 0, 0, 0];
+            stub[1..5].copy_from_slice(&(ret as u32).to_le_bytes());
+            if is_64 {
+                stub.push(0xc3); // ret
+            } else if arg_bytes > 0 {
+                stub.push(0xc2); // ret imm16 (stdcall pops its arguments)
+                stub.extend_from_slice(&(arg_bytes as u16).to_le_bytes());
+            } else {
+                stub.push(0xc3);
+            }
+            if uc.mem_write(addr, &stub).is_ok() {
+                fast.insert(addr);
+            }
+        }
+        self.hook_state.borrow_mut().fast_apis = fast;
+    }
+
     pub fn uc(&self) -> Option<&GuestCpu<'static, ()>> {
         self.uc.as_ref()
     }
@@ -5724,6 +5755,42 @@ mod x64_unwind_tests {
         let end = (0x400 + code.len()).min(pe.len());
         pe[0x400..end].copy_from_slice(&code[..end - 0x400]);
         pe
+    }
+
+
+    /// A trivial API is answered by native code, unless a rule named it: those
+    /// calls have to stay visible in the behaviour trace.
+    #[test]
+    fn fast_api_stub_is_skipped_when_a_rule_names_the_api() {
+        let code = [0x90u8; 0x20];
+        let pe = make_tiny_x64_pe(&code, 0x1000);
+        let sample = Sample::from_bytes(&pe).unwrap();
+        let mut eng = UnpackerEngine::new(sample, "mem");
+        eng.init_uc().unwrap();
+        // pretend the loader hooked kernel32!Sleep at a hook address
+        let hook_slot = HOOK_ADDR + 0x400;
+        eng.hook_state
+            .borrow_mut()
+            .dllname_to_functionlist
+            .entry("kernel32.dll".to_string())
+            .or_default()
+            .push(("Sleep".to_string(), hook_slot));
+        let (mut uc, is_64) = {
+            let uc = eng.uc.take().unwrap();
+            (uc, eng.is_64())
+        };
+        eng.install_fast_api_stubs(&mut uc, is_64);
+        let stub = uc.mem_read_as_vec(hook_slot, 6).unwrap();
+        assert_eq!(stub[0], 0xb8, "native stub written: {stub:02x?}");
+        assert!(eng.hook_state.borrow().fast_apis.contains(&hook_slot));
+
+        // with a rule naming the API the hook must stay
+        eng.hook_state.borrow_mut().fast_apis.clear();
+        uc.mem_write(hook_slot, &[0u8; 6]).unwrap();
+        eng.require_api_trace(&["Sleep"]);
+        eng.install_fast_api_stubs(&mut uc, is_64);
+        assert!(!eng.hook_state.borrow().fast_apis.contains(&hook_slot));
+        assert_eq!(uc.mem_read_as_vec(hook_slot, 4).unwrap(), vec![0, 0, 0, 0]);
     }
 
     #[test]
