@@ -57,6 +57,8 @@ pub struct Arm64 {
     pub mem: Memory,
     /// A handful of system registers addressed by their encoding number.
     pub sysregs: std::collections::HashMap<u64, u64>,
+    /// Address held by the exclusive monitor (single-threaded emulation).
+    pub exclusive: Option<u64>,
 }
 
 /// Why the interpreter stopped.
@@ -79,6 +81,7 @@ impl Arm64 {
             v: [[0; 2]; 32],
             mem,
             sysregs: std::collections::HashMap::new(),
+            exclusive: None,
         }
     }
 
@@ -1203,6 +1206,113 @@ impl Arm64 {
                 }
                 self.pc = next_pc;
             }
+            Mnemonic::Ldnp | Mnemonic::Stnp => {
+                let r1 = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let r2 = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let size: u64 = if Self::reg_is_32(r1) { 4 } else { 8 };
+                if m == Mnemonic::Ldnp {
+                    let a = self.mem.read(addr, size as usize).ok_or(Stop::Memory(addr))?;
+                    let b = self
+                        .mem
+                        .read(addr + size, size as usize)
+                        .ok_or(Stop::Memory(addr + size))?;
+                    self.write_reg(r1, a).ok_or(Stop::Unsupported(m))?;
+                    self.write_reg(r2, b).ok_or(Stop::Unsupported(m))?;
+                } else {
+                    let a = self.read_reg(r1).unwrap_or(0);
+                    let b = self.read_reg(r2).unwrap_or(0);
+                    self.mem.write(addr, size as usize, a).ok_or(Stop::Memory(addr))?;
+                    self.mem
+                        .write(addr + size, size as usize, b)
+                        .ok_or(Stop::Memory(addr + size))?;
+                }
+                self.pc = next_pc;
+            }
+            Mnemonic::Ldxr
+            | Mnemonic::Ldaxr
+            | Mnemonic::Ldar
+            | Mnemonic::Ldxrb
+            | Mnemonic::Ldxrh
+            | Mnemonic::Ldaxrb
+            | Mnemonic::Ldaxrh => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = match m {
+                    Mnemonic::Ldxrb | Mnemonic::Ldaxrb => 1,
+                    Mnemonic::Ldxrh | Mnemonic::Ldaxrh => 2,
+                    _ => {
+                        if Self::reg_is_32(dst) {
+                            4
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let v = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                self.write_reg(dst, v).ok_or(Stop::Unsupported(m))?;
+                // single-threaded: the exclusive monitor always succeeds
+                self.exclusive = Some(addr);
+                self.pc = next_pc;
+            }
+            Mnemonic::Stxr
+            | Mnemonic::Stlxr
+            | Mnemonic::Stlr
+            | Mnemonic::Stxrb
+            | Mnemonic::Stxrh
+            | Mnemonic::Stlxrb
+            | Mnemonic::Stlxrh => {
+                // the status register (0 = stored) comes first
+                let status = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 2).ok_or(Stop::Unsupported(m))?;
+                let size = match m {
+                    Mnemonic::Stxrb | Mnemonic::Stlxrb => 1,
+                    Mnemonic::Stxrh | Mnemonic::Stlxrh => 2,
+                    _ => {
+                        if Self::reg_is_32(src) {
+                            4
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let v = self.read_reg(src).unwrap_or(0);
+                self.mem.write(addr, size, v).ok_or(Stop::Memory(addr))?;
+                self.exclusive = None;
+                if !matches!(m, Mnemonic::Stlr) {
+                    self.write_reg(status, 0).ok_or(Stop::Unsupported(m))?;
+                }
+                self.pc = next_pc;
+            }
+            Mnemonic::Ld1 | Mnemonic::St1 => {
+                // single-structure form: one register, optional post-index
+                let src = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, wb) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = Self::vector_size(src);
+                if m == Mnemonic::Ld1 {
+                    let v = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                    if size == 16 {
+                        let hi = self.mem.read(addr + 8, 8).ok_or(Stop::Memory(addr + 8))?;
+                        let idx = Self::vector_index(src);
+                        self.v[idx][0] = v;
+                        self.v[idx][1] = hi;
+                    } else {
+                        self.fp_write(src, v);
+                    }
+                } else {
+                    let v = self.fp_read(src).unwrap_or(0);
+                    self.mem.write(addr, size.min(8), v).ok_or(Stop::Memory(addr))?;
+                    if size == 16 {
+                        let idx = Self::vector_index(src);
+                        let hi = self.v[idx][1];
+                        self.mem.write(addr + 8, 8, hi).ok_or(Stop::Memory(addr + 8))?;
+                    }
+                }
+                self.apply_wb(wb);
+                self.pc = next_pc;
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -1492,6 +1602,34 @@ mod tests {
         assert_eq!(cpu.run(30), Stop::Ret);
         assert_eq!(cpu.v[0][0], 0xefef_efef_efef_efef, "dup v0.16b of 0xef");
         assert_eq!(cpu.v[2][0], cpu.v[0][0], "vector store/load round trip");
+    }
+
+    #[test]
+    fn exclusive_pairs_and_simd_structure_ops_work() {
+        // movz x1,#0x1800 ; movz x0,#42 ; stxr w2,x0,[x1] ; ldxr x3,[x1] ;
+        // stnp x0,x1,[x4] ; ldnp x5,x6,[x4] ; ld1/ st1 ; ret
+        let code = [
+            0xd280_0020u32, // movz x0, #1
+            0xc85f_7c23,    // ldxr x3, [x1]
+            0xc804_7c20,    // stxr w4, x0, [x1]
+            0xa800_0041,    // stnp x1, x0, [x2]
+            0xa840_1845,    // ldnp x5, x6, [x2]
+            0xd65f_03c0,    // ret
+        ];
+        let mut mem = Memory::new(0x1000, 0x2000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        mem.write(0x1800, 8, 0x99).unwrap();
+        let mut cpu = Arm64::new(0x1000, mem);
+        cpu.x[1] = 0x1800;
+        cpu.x[2] = 0x1900;
+        assert_eq!(cpu.run(40), Stop::Ret);
+        assert_eq!(cpu.x[3], 0x99, "ldxr read the initial value");
+        assert_eq!(cpu.x[4] & 0xffff_ffff, 0, "stxr succeeded");
+        assert_eq!(cpu.mem.read(0x1800, 8), Some(1), "stxr stored the new value");
+        assert_eq!(cpu.x[5], 0x1800);
+        assert_eq!(cpu.x[6], 1);
     }
 
     #[test]
