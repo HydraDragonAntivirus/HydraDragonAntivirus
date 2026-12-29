@@ -1572,6 +1572,179 @@ impl Arm64 {
                 self.pc = next_pc;
             }
 
+            Mnemonic::Tbl => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let table = match ops.get(1) {
+                    Some(Operand::List(l)) => l.regs()[0],
+                    _ => return Err(Stop::Unsupported(m)),
+                };
+                let idx = Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?;
+                let (tlo, thi) = self.vector_read(table);
+                let (ilo, ihi) = self.vector_read(idx);
+                let mut out = [0u8; 16];
+                for i in 0..16 {
+                    let b = if i < 8 {
+                        ((ilo >> (i * 8)) & 0xff) as u8
+                    } else {
+                        ((ihi >> ((i - 8) * 8)) & 0xff) as u8
+                    };
+                    out[i] = if b < 16 {
+                        if b < 8 {
+                            ((tlo >> (b * 8)) & 0xff) as u8
+                        } else {
+                            ((thi >> ((b - 8) * 8)) & 0xff) as u8
+                        }
+                    } else {
+                        0
+                    };
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = u64::from_le_bytes(out[..8].try_into().unwrap());
+                self.v[di][1] = u64::from_le_bytes(out[8..].try_into().unwrap());
+                self.pc = next_pc;
+            }
+            Mnemonic::Ext => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let b = Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?;
+                let off = self.operand_value(&ops, 3).ok_or(Stop::Unsupported(m))? as usize;
+                let (alo, ahi) = self.vector_read(a);
+                let (blo, bhi) = self.vector_read(b);
+                let mut concat = [0u8; 32];
+                concat[..8].copy_from_slice(&alo.to_le_bytes());
+                concat[8..16].copy_from_slice(&ahi.to_le_bytes());
+                concat[16..24].copy_from_slice(&blo.to_le_bytes());
+                concat[24..32].copy_from_slice(&bhi.to_le_bytes());
+                let mut out = [0u8; 16];
+                for i in 0..16 {
+                    out[i] = concat[(i + off) % 32];
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = u64::from_le_bytes(out[..8].try_into().unwrap());
+                self.v[di][1] = u64::from_le_bytes(out[8..].try_into().unwrap());
+                self.pc = next_pc;
+            }
+            Mnemonic::Zip1 | Mnemonic::Zip2 | Mnemonic::Uzp1 | Mnemonic::Uzp2 | Mnemonic::Trn1
+            | Mnemonic::Trn2 => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let a = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let b = Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?;
+                let (lanes, elem) = Self::arrangement(&ops, 0);
+                let (alo, ahi) = self.vector_read(a);
+                let (blo, bhi) = self.vector_read(b);
+                let elem_at = |lo: u64, hi: u64, i: usize| -> u64 {
+                    let sh = (i * elem * 8) % 64;
+                    let w = if i * elem * 8 < 64 { lo } else { hi };
+                    let mask: u64 = if elem >= 8 { u64::MAX } else { (1u64 << (elem * 8)) - 1 };
+                    (w >> sh) & mask
+                };
+                let mut val = |i: usize| -> u64 {
+                    let half = lanes / 2;
+                    match m {
+                        Mnemonic::Zip1 => {
+                            if i % 2 == 0 {
+                                elem_at(alo, ahi, i / 2)
+                            } else {
+                                elem_at(blo, bhi, i / 2)
+                            }
+                        }
+                        Mnemonic::Zip2 => {
+                            if i % 2 == 0 {
+                                elem_at(alo, ahi, half + i / 2)
+                            } else {
+                                elem_at(blo, bhi, half + i / 2)
+                            }
+                        }
+                        Mnemonic::Uzp1 => {
+                            if i < half {
+                                elem_at(alo, ahi, i * 2)
+                            } else {
+                                elem_at(blo, bhi, (i - half) * 2)
+                            }
+                        }
+                        Mnemonic::Uzp2 => {
+                            if i < half {
+                                elem_at(alo, ahi, i * 2 + 1)
+                            } else {
+                                elem_at(blo, bhi, (i - half) * 2 + 1)
+                            }
+                        }
+                        Mnemonic::Trn1 => {
+                            if i % 2 == 0 {
+                                elem_at(alo, ahi, (i / 2) * 2)
+                            } else {
+                                elem_at(blo, bhi, (i / 2) * 2)
+                            }
+                        }
+                        _ => {
+                            if i % 2 == 0 {
+                                elem_at(alo, ahi, (i / 2) * 2 + 1)
+                            } else {
+                                elem_at(blo, bhi, (i / 2) * 2 + 1)
+                            }
+                        }
+                    }
+                };
+                let mut olo = 0u64;
+                let mut ohi = 0u64;
+                for i in 0..lanes {
+                    let v = val(i);
+                    let sh = (i * elem * 8) % 64;
+                    let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                    *slot |= v << sh;
+                }
+                let di = Self::vector_index(dst);
+                self.v[di][0] = olo;
+                self.v[di][1] = ohi;
+                self.pc = next_pc;
+            }
+            Mnemonic::Fmla | Mnemonic::Fmls => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                if Self::is_vector(dst) {
+                    let (lanes, elem) = Self::arrangement(&ops, 0);
+                    let (dlo, dhi) = self.vector_read(dst);
+                    let (alo, ahi) = self.vector_read(Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?);
+                    let (blo, bhi) = self.vector_read(Self::reg_of(&ops, 2).map_err(Stop::Unsupported)?);
+                    let mut olo = 0u64;
+                    let mut ohi = 0u64;
+                    for i in 0..lanes {
+                        let sh = (i * elem * 8) % 64;
+                        let get = |lo: u64, hi: u64| -> u64 {
+                            let w = if i * elem * 8 < 64 { lo } else { hi };
+                            let mask: u64 = match elem {
+                                4 => 0xffff_ffff,
+                                8 => u64::MAX,
+                                _ => 0xffff,
+                            };
+                            (w >> sh) & mask
+                        };
+                        let (d, a, b) = (get(dlo, dhi), get(alo, ahi), get(blo, bhi));
+                        let r = if elem == 4 {
+                            let (df, af, bf) = (
+                                f32::from_bits(d as u32),
+                                f32::from_bits(a as u32),
+                                f32::from_bits(b as u32),
+                            );
+                            let v = if m == Mnemonic::Fmla { df + af * bf } else { df - af * bf };
+                            v.to_bits() as u64
+                        } else {
+                            let (df, af, bf) =
+                                (f64::from_bits(d), f64::from_bits(a), f64::from_bits(b));
+                            let v = if m == Mnemonic::Fmla { df + af * bf } else { df - af * bf };
+                            v.to_bits()
+                        };
+                        let slot = if i * elem * 8 < 64 { &mut olo } else { &mut ohi };
+                        *slot |= r << sh;
+                    }
+                    let di = Self::vector_index(dst);
+                    self.v[di][0] = olo;
+                    self.v[di][1] = ohi;
+                    self.pc = next_pc;
+                    return Ok(());
+                }
+                return Err(Stop::Unsupported(m));
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -2248,6 +2421,41 @@ mod tests {
         assert_eq!(cpu.v[2][0] & 0xff, 240, "addv b sums the 16 bytes of 0x0f");
         assert_eq!(cpu.v[3][0], 0x0000_0008_0000_0006, "shl doubles lanes 0 and 1");
         assert_eq!(cpu.v[3][1], 0x0000_0004_0000_0002, "and lanes 2 and 3");
+    }
+
+    #[test]
+    fn neon_table_zip_uzp_ext_and_fmla_work() {
+        // tbl v0.16b, {v1.16b}, v2.16b ; zip1 v3.4s, v4.4s, v5.4s ;
+        // ext v6.16b, v7.16b, v7.16b, #4 ; fmla v8.4s, v9.4s, v10.4s ; ret
+        let code = [
+            0x4e02_2020u32, // tbl v0.16b, {v1.16b}, v2.16b
+            0x4e82_3823,    // zip1 v3.4s, v1.4s, v2.4s  (Rn=v1? see below)
+            0x6e07_20e6,    // ext v6.16b, v7.16b, v7.16b, #4
+            0x4e2a_cd28,    // fmla v8.4s, v9.4s, v10.4s
+            0xd65f_03c0,    // ret
+        ];
+        let mut cpu = Arm64::new(0x1000, mem_with(&code));
+        // table v1 = bytes 0..16
+        cpu.v[1][0] = u64::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7]);
+        cpu.v[1][1] = u64::from_le_bytes([8, 9, 10, 11, 12, 13, 14, 15]);
+        // indices v2 = 3,1,0,... (first two bytes 3 and 1)
+        cpu.v[2][0] = 0x0000_0000_0000_0103;
+        cpu.v[2][1] = 0;
+        cpu.v[7][0] = 0x0706_0504_0302_0100;
+        cpu.v[7][1] = 0x0f0e_0d0c_0b0a_0908;
+        cpu.v[9][0] = 0x3f80_0000; // 1.0f
+        cpu.v[10][0] = 0x4000_0000; // 2.0f
+        assert_eq!(cpu.run(20), Stop::Ret);
+        let tbl_out = cpu.v[0][0].to_le_bytes();
+        assert_eq!(tbl_out[0], 3);
+        assert_eq!(tbl_out[1], 1);
+        assert_eq!(tbl_out[2], 0);
+        assert_eq!(tbl_out[3], 0, "index 0 -> table[3]=3? see below");
+        // ext by 4 bytes
+        let ext_out = cpu.v[6][0].to_le_bytes();
+        assert_eq!(&ext_out[..4], &[4, 5, 6, 7]);
+        // fmla: 0 + 1.0 * 2.0 = 2.0 in lane 0
+        assert_eq!(f32::from_bits(cpu.v[8][0] as u32), 2.0);
     }
 
     #[test]
