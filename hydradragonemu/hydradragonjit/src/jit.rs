@@ -8990,6 +8990,69 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // EVEX byte/word integer ops (unmasked): per 128-bit chunk via SSE
+            _ if avx_int_op(m).is_some()
+                && insn.encoding() == EncodingKind::EVEX
+                && evex_mask(insn) == 0
+                && insn.op0_kind() == OpKind::Register
+                && insn.op_count() == 3 =>
+            {
+                let Some((prefix, opcodes)) = avx_int_op(m) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let chunks = reg_bits(insn.op0_register()) / 128;
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                for c in 0..chunks {
+                    let off = c * 16;
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(s1, off),
+                    );
+                    if src_mem {
+                        self.code
+                            .sse_mem_op(Some(prefix), opcodes, 0, CodeBuf::R11, off);
+                    } else {
+                        self.code.sse_mem_op(
+                            Some(prefix),
+                            opcodes,
+                            0,
+                            CodeBuf::R12,
+                            zmm_byte_off(s2, off),
+                        );
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        zmm_byte_off(d, off),
+                    );
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {

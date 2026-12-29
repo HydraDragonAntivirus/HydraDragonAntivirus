@@ -2187,6 +2187,43 @@ mod tests {
     }
 
     #[test]
+    fn avx512_byte_and_word_ops_work() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu64(zmm0, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu64(zmm1, zmmword_ptr(rax)).unwrap();
+        a.vpaddb(zmm2, zmm0, zmm1).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu64(zmmword_ptr(rbx), zmm2).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let a_raw: Vec<u8> = (0u8..64).collect();
+        let b_raw: Vec<u8> = (0u8..64).map(|i| i.wrapping_mul(3)).collect();
+        uc.mem_write(a_src, &a_raw).unwrap();
+        uc.mem_write(b_src, &b_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let want: Vec<u8> = a_raw
+            .iter()
+            .zip(b_raw.iter())
+            .map(|(x, y)| x.wrapping_add(*y))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
