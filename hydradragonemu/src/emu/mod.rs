@@ -1967,6 +1967,36 @@ mod tests {
     }
 
     #[test]
+    fn avx512_widening_move_extends_512_bit_lanes() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let dst = 0x40_3100u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vpmovzxbw(zmm0, ymmword_ptr(rax)).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.vmovdqu64(zmmword_ptr(rbx), zmm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x6000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let raw: Vec<u8> = (0u8..32).collect();
+        uc.mem_write(src, &raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 64).unwrap();
+        let mut want: Vec<u8> = Vec::new();
+        for b in &raw {
+            want.extend_from_slice(&(*b as u16).to_le_bytes());
+        }
+        assert_eq!(got, want);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;

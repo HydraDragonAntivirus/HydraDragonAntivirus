@@ -6186,7 +6186,10 @@ impl JitEngine {
             }
 
             // VPMOVSX* / VPMOVZX* (two-operand widening moves)
-            _ if pmov_extend_op(m).is_some() && insn.op0_kind() == OpKind::Register => {
+            _ if pmov_extend_op(m).is_some()
+                && insn.encoding() != EncodingKind::EVEX
+                && insn.op0_kind() == OpKind::Register =>
+            {
                 let (opcode, src_bytes) = pmov_extend_op(m).unwrap();
                 let Some(d) = map_xmm(insn.op0_register()) else {
                     return EmitResult::Unsupported;
@@ -7978,6 +7981,74 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // EVEX widening moves (vpmovzx/sx, unmasked)
+            _ if pmov_extend_op(m).is_some()
+                && insn.encoding() == EncodingKind::EVEX
+                && evex_mask(insn) == 0
+                && insn.op0_kind() == OpKind::Register =>
+            {
+                let (elem_in, signed) = pmov_extend_elem(m).unwrap();
+                let elem_out = elem_in * 2;
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let lanes = reg_bits(insn.op0_register()) / 8 / elem_out;
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                let s1 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                // pack 16-bit results two at a time so a dword store is safe
+                let per_store = if elem_out == 2 { 2 } else { 1 };
+                let mut lane = 0i32;
+                while lane < lanes {
+                    for k in 0..per_store.min(lanes - lane) {
+                        let cur = lane + k;
+                        let src_off = cur * elem_in;
+                        let (base, off) = if src_mem {
+                            (CodeBuf::R11, src_off)
+                        } else {
+                            (CodeBuf::R12, zmm_byte_off(s1, src_off))
+                        };
+                        match elem_in {
+                            1 => self.code.movzx_r32_mem(CodeBuf::RAX, base, off, true),
+                            2 => self.code.movzx_r32_mem(CodeBuf::RAX, base, off, false),
+                            _ => self.code.load_r32(CodeBuf::RAX, base, off),
+                        }
+                        if signed {
+                            let shift = 32 - elem_in * 8;
+                            if shift > 0 {
+                                self.code.shl_r64_imm8(CodeBuf::RAX, shift as u8);
+                                self.code.sar_r64_imm8(CodeBuf::RAX, shift as u8);
+                            }
+                        }
+                        if k == 0 {
+                            self.code.mov_r64_r64(CodeBuf::RDX, CodeBuf::RAX);
+                        } else {
+                            self.code.shl_r64_imm8(CodeBuf::RAX, (elem_out * 8) as u8);
+                            self.code.alu_r64_r64(0x09, CodeBuf::RDX, CodeBuf::RAX);
+                        }
+                    }
+                    let d_off = zmm_byte_off(d, lane * elem_out);
+                    if elem_out == 8 {
+                        self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RDX);
+                    } else {
+                        self.code.store_r32(CodeBuf::R12, d_off, CodeBuf::RDX);
+                    }
+                    lane += per_store;
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -8431,6 +8502,26 @@ fn pmov_trunc_op(m: Mnemonic) -> Option<(i32, i32)> {
         Vpmovqw => (8, 2),
         Vpmovqd => (8, 4),
         Vpmovwb => (2, 1),
+        _ => return Option::None,
+    })
+}
+
+/// Element size (bytes) of the source and the signedness of a widening move.
+fn pmov_extend_elem(m: Mnemonic) -> Option<(i32, bool)> {
+    use Mnemonic::*;
+    Some(match m {
+        Vpmovzxbw => (1, false),
+        Vpmovzxbd => (1, false),
+        Vpmovzxbq => (1, false),
+        Vpmovzxwd => (2, false),
+        Vpmovzxwq => (2, false),
+        Vpmovzxdq => (4, false),
+        Vpmovsxbw => (1, true),
+        Vpmovsxbd => (1, true),
+        Vpmovsxbq => (1, true),
+        Vpmovsxwd => (2, true),
+        Vpmovsxwq => (2, true),
+        Vpmovsxdq => (4, true),
         _ => return Option::None,
     })
 }
