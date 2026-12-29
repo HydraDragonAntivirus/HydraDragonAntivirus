@@ -133,6 +133,9 @@ pub struct Inner<'a, D: 'a> {
     gdtr_limit: u32,
     /// Hand faults to the caller as `ExitReason::FAULT` instead of stopping.
     fault_exit: bool,
+    /// Instruction length per hooked address (decoding with iced on every
+    /// code-hook fire was one of the most expensive parts of the hook path).
+    hook_len: HashMap<u64, u32>,
 }
 
 pub struct GuestCpu<'a, D: 'a> {
@@ -214,6 +217,7 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                 gdtr_base: 0,
                 gdtr_limit: 0,
                 fault_exit: false,
+                hook_len: HashMap::new(),
             })),
         })
     }

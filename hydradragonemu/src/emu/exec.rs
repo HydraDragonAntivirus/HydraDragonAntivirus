@@ -309,7 +309,7 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                 ExitReason::CodeHook => {
                     let inner = unsafe { &mut *rc.get() };
                     let hook_pc = inner.jit.state.fault_addr;
-                    let size = insn_len(inner, hook_pc) as u32;
+                    let size = inner.code_hook_size(hook_pc);
                     fire_code_hooks(&rc, hook_pc, size);
                     let inner = unsafe { &mut *rc.get() };
                     inner.jit.set_hook_skip(hook_pc);
@@ -421,6 +421,20 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
             }
         }
         result
+    }
+}
+
+
+impl<'a, D: 'a> Inner<'a, D> {
+    /// Length of the instruction at a hooked address: decoded once, then
+    /// served from a cache (the trace hook fires for every instruction).
+    fn code_hook_size(&mut self, pc: u64) -> u32 {
+        if let Some(len) = self.hook_len.get(&pc) {
+            return *len;
+        }
+        let len = insn_len(self, pc) as u32;
+        self.hook_len.insert(pc, len);
+        len
     }
 }
 
