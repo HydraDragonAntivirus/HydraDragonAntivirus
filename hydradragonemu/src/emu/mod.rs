@@ -961,6 +961,34 @@ mod tests {
     }
 
     #[test]
+    fn string_loop_32bit_copies_bytes() {
+        // 32-bit: mov esi, src; mov edi, dst; mov ecx, 4; lodsb; xor al, 0x5a; stosb; loop -6; hlt
+        let base = 0x40_0000u64;
+        let src = 0x40_2000u64;
+        let dst = 0x40_3000u64;
+        let code: &[u8] = &[
+            0xbe, 0x00, 0x20, 0x40, 0x00, // mov esi, 0x402000
+            0xbf, 0x00, 0x30, 0x40, 0x00, // mov edi, 0x403000
+            0xb9, 0x04, 0x00, 0x00, 0x00, // mov ecx, 4
+            0xac, // lodsb
+            0x34, 0x5a, // xor al, 0x5a
+            0xaa, // stosb
+            0xe2, 0xfa, // loop -6
+            0xf4, // hlt
+        ];
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_32).unwrap();
+        uc.mem_map(base, 0x4000, Prot::ALL).unwrap();
+        uc.mem_write(base, code).unwrap();
+        uc.mem_write(src, &[1, 2, 3, 4]).unwrap();
+        uc.reg_write(RegisterX86::RSP as i32, 0x40_3f00).unwrap();
+        uc.reg_write(RegisterX86::EIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let got = uc.mem_read_as_vec(dst, 4).unwrap();
+        assert_eq!(got, vec![1 ^ 0x5a, 2 ^ 0x5a, 3 ^ 0x5a, 4 ^ 0x5a]);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;

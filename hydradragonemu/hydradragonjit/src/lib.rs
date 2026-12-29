@@ -321,6 +321,39 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn sse_and_string_forms_are_told_apart() {
+        // `movsd`/`cmpsd` mean two different instructions depending on the
+        // operands: the string form must not be taken for the SSE one.
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        let buf = 0x40_2000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        eng.mem.map(buf, 0x2000).unwrap();
+        eng.mem.write_bytes(buf, &0x11223344u32.to_le_bytes());
+        // movsd xmm0, [rax]; mov rbx, xmm0; hlt
+        let code: [u8; 12] = [
+            0xf2, 0x0f, 0x10, 0x00, // movsd xmm0, [rax]
+            0x66, 0x0f, 0x7e, 0xc3, // movd ebx, xmm0
+            0x90, 0x90, 0x90, 0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.regs[0] = buf; // RAX
+        eng.state.regs[6] = buf; // RSI
+        eng.state.regs[7] = buf; // RDI
+        let exit = eng.run(50);
+        assert_eq!(exit, ExitReason::Halted);
+        // the SSE load put the low 4 bytes into the xmm register, and the
+        // string-move side must not have advanced RSI/RDI
+        assert_eq!(eng.state.xmm[0][0] & 0xffff_ffff, 0x1122_3344);
+        assert_eq!(eng.state.regs[6], buf);
+        assert_eq!(eng.state.regs[7], buf);
+    }
+
+
+
     #[test]
     fn tight_alu_loop_speed_and_correctness() {
         let mut eng = JitEngine::new(false).unwrap();

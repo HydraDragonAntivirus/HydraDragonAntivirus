@@ -1843,7 +1843,7 @@ impl JitEngine {
 
             // STOSB / STOSW / STOSD (single or REP, assumes DF=0)
             Mnemonic::Stosb | Mnemonic::Stosw | Mnemonic::Stosd | Mnemonic::Stosq
-                if !insn.has_repne_prefix() =>
+                if !insn.has_repne_prefix() && is_string_dest(insn.op0_kind()) =>
             {
                 let width = match m {
                     Mnemonic::Stosq => 8,
@@ -1920,7 +1920,7 @@ impl JitEngine {
 
             // MOVSB / MOVSD (single or REP, assumes DF=0)
             Mnemonic::Movsb | Mnemonic::Movsd | Mnemonic::Movsq
-                if !insn.has_repne_prefix() =>
+                if !insn.has_repne_prefix() && is_string_dest(insn.op0_kind()) =>
             {
                 let width = match m {
                     Mnemonic::Movsq => 8,
@@ -3849,7 +3849,8 @@ impl JitEngine {
             Mnemonic::Cmpsb
             | Mnemonic::Cmpsw
             | Mnemonic::Cmpsd
-            | Mnemonic::Cmpsq =>
+            | Mnemonic::Cmpsq
+                if is_string_src(insn.op0_kind()) =>
             {
                 let width: u8 = match m {
                     Mnemonic::Cmpsq => 8,
@@ -4392,6 +4393,16 @@ fn sse_op_of(m: Mnemonic) -> Option<(Option<u8>, &'static [u8], bool)> {
         Cvtsi2ss => (Some(0xf3), &[0x0f, 0x2a], true),
         _ => return Option::None,
     })
+}
+
+/// The implicit `ES:(E)DI` destination of a string instruction.
+fn is_string_dest(k: OpKind) -> bool {
+    matches!(k, OpKind::MemoryESRDI | OpKind::MemoryESEDI)
+}
+
+/// The implicit `(E)SI` source of a string instruction.
+fn is_string_src(k: OpKind) -> bool {
+    matches!(k, OpKind::MemorySegRSI | OpKind::MemorySegESI)
 }
 
 fn is_special_reg(reg: Register) -> bool {
