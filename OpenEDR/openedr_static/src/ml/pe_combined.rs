@@ -26,8 +26,9 @@ use super::pe_features::{extract_pe_features, extract_pe_infector, extract_pe_mi
 
 /// Strings shorter than this are not counted (`pe_strings::MIN_LEN`).
 const MIN_STRING: usize = crate::pe_strings::MIN_LEN;
-/// Instructions the emulator may run on one file (deterministic bound): 20M, no extension.
-pub const UNPACK_MAX_INSTRUCTIONS: usize = 20_000_000;
+/// Instructions the emulator may run on one file (deterministic bound): 80M. The
+/// 20 s wall clock below is the real limit; the JIT made instructions ~4x cheaper.
+pub const UNPACK_MAX_INSTRUCTIONS: usize = 80_000_000;
 /// Hard wall-clock stop (microseconds): 20 s, no extension.
 const UNPACK_TIMEOUT_US: u64 = 20_000_000;
 
