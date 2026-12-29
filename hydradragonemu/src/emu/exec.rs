@@ -280,17 +280,6 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                 break;
             }
 
-            // Instruction-shaped hooks that the JIT cannot express: a syscall
-            // stub, or an instruction that raises a guest exception.
-            if let Some(next) = instruction_hook_step(&rc, pc) {
-                let inner = unsafe { &mut *rc.get() };
-                inner.jit.state.rip = next;
-                if inner.stopped {
-                    break;
-                }
-                continue;
-            }
-
             let budget = if count != 0 {
                 let done = unsafe { &*rc.get() }.jit.state.insn_count - start_insns;
                 ((count as u64).saturating_sub(done)).min(2_000_000).max(1)
@@ -373,11 +362,24 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                     inner.jit.set_hook_skip(pc);
                 }
                 ExitReason::Unsupported | ExitReason::Fault => {
-                    // x87 is answered by the facade: the JIT has no floating
-                    // point stack of its own.
+                    // A `syscall` / `int 0x2e` stub, and x87, both reach here:
+                    // the JIT emits neither, so the instruction is looked at
+                    // only when it actually stops the run.
                     if exit == ExitReason::Unsupported {
                         let inner = unsafe { &mut *rc.get() };
                         let pc = inner.jit.state.rip;
+                        let mut b = [0u8; 2];
+                        let is_syscall = inner.jit.mem.read_bytes(pc, &mut b)
+                            && ((b[0] == 0x0f && b[1] == 0x05) || (b[0] == 0xcd && b[1] == 0x2e));
+                        if is_syscall && inner.has_sys_hook(pc) {
+                            fire_sys_hooks(&rc, pc);
+                            let inner = unsafe { &mut *rc.get() };
+                            inner.jit.state.rip = pc + 2;
+                            if inner.stopped {
+                                break;
+                            }
+                            continue;
+                        }
                         if let Some(next) = super::x87::try_exec(inner, pc) {
                             inner.jit.state.rip = next;
                             continue;
@@ -442,55 +444,6 @@ impl<'a, D: 'a> Inner<'a, D> {
 /// `syscall` (the host answers it) and instructions that raise a guest
 /// exception (handed to the interrupt hook). Returns the next pc when the
 /// instruction was consumed.
-fn instruction_hook_step<'a, D>(rc: &Rc<UnsafeCell<Inner<'a, D>>>, pc: u64) -> Option<u64> {
-    let mut buf = [0u8; 4];
-    {
-        let inner = unsafe { &*rc.get() };
-        if !inner.has_sys_hook(pc) && !inner.has_intr_hook() {
-            return None;
-        }
-        if !inner.jit.mem.read_bytes(pc, &mut buf) {
-            return None;
-        }
-    }
-    let is_syscall = (buf[0] == 0x0f && buf[1] == 0x05) || (buf[0] == 0xcd && buf[1] == 0x2e);
-    if is_syscall {
-        let inner = unsafe { &*rc.get() };
-        if inner.has_sys_hook(pc) {
-            fire_sys_hooks(rc, pc);
-            return Some(pc + 2);
-        }
-        return None;
-    }
-    // An instruction that raises an exception the JIT has no vector for.
-    let (vector, len) = {
-        let inner = unsafe { &*rc.get() };
-        if !inner.has_intr_hook() {
-            return None;
-        }
-        let Some(vector) = insn_vector(inner, pc) else {
-            return None;
-        };
-        (vector, insn_len(inner, pc))
-    };
-    match vector {
-        // #DE, #BR: the fault is pushed as the instruction's own address.
-        0 | 5 => {
-            fire_intr_hooks(rc, vector);
-            Some(pc)
-        }
-        // #BP, #OF, #UD and `int n` push the address past the instruction.
-        _ => {
-            {
-                let inner = unsafe { &mut *rc.get() };
-                inner.jit.state.rip = pc + len;
-            }
-            fire_intr_hooks(rc, vector);
-            Some(pc + len)
-        }
-    }
-}
-
 fn insn_len(inner: &Inner<'_, impl Sized>, pc: u64) -> u64 {
     use iced_x86::Instruction;
     let mut buf = [0u8; 16];

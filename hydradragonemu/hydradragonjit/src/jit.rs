@@ -4285,8 +4285,9 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
-            // HLT / INT3 -> clean halt exit
-            Mnemonic::Hlt | Mnemonic::Int3 => {
+            // HLT -> clean halt exit. INT3 is left to the host (it raises the
+            // breakpoint exception through the interrupt hook).
+            Mnemonic::Hlt => {
                 self.emit_count_add((retired + 1) as i32);
                 self.emit_save_flags();
                 self.emit_exit_imm(next_ip, ExitReason::Halted);

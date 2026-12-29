@@ -310,7 +310,16 @@ mod tests {
         }
         // The remaining gaps are the x87 stack and the two instructions the
         // emulator facade answers itself (syscall / int 0x2e hooks).
-        let known = ["fldz", "fstp qword [rax]", "fnstcw [rax]", "fld dword [rax]", "fabs", "int 0x2e", "syscall"];
+        let known = [
+            "fldz",
+            "fstp qword [rax]",
+            "fnstcw [rax]",
+            "fld dword [rax]",
+            "fabs",
+            "int 0x2e",
+            "syscall",
+            "int3",
+        ];
         let unexpected: Vec<&&str> = unsupported
             .iter()
             .filter(|n| !known.contains(n))
