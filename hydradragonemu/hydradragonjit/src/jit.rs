@@ -9,6 +9,7 @@ use crate::mem::{MemSpace, PAGE_MASK, PAGE_SIZE};
 use crate::mem::PROT_EXEC;
 use crate::state::{
     CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE, OFF_INSN_COUNT,
+    OFF_YMM_HI,
     OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_X87, OFF_X87_CW,
     OFF_X87_SW, OFF_X87_TOP, OFF_XMM, REG_RSP,
 };
@@ -97,10 +98,45 @@ fn map_gpr(reg: Register) -> Option<(u8, u8, bool)> {
     })
 }
 
-/// Maps an iced-x86 XMM register to its index `0..15`.
+/// True when the register is the 256-bit (YMM) form.
+fn is_ymm(reg: Register) -> bool {
+    use Register::*;
+    matches!(
+        reg,
+        YMM0 | YMM1 | YMM2 | YMM3 | YMM4 | YMM5 | YMM6 | YMM7 | YMM8 | YMM9 | YMM10 | YMM11
+            | YMM12 | YMM13 | YMM14 | YMM15
+    )
+}
+
+/// Byte offset of the 128-bit `half` (0 = low/XMM, 1 = upper YMM) of register `x`.
+fn xmm_off(x: u8, half: i32) -> i32 {
+    if half == 0 {
+        OFF_XMM + (x as i32) * 16
+    } else {
+        OFF_YMM_HI + (x as i32) * 16
+    }
+}
+
+/// Maps an iced-x86 XMM/YMM register to its index `0..15`.
 fn map_xmm(reg: Register) -> Option<u8> {
     use Register::*;
     Some(match reg {
+        YMM0 => 0,
+        YMM1 => 1,
+        YMM2 => 2,
+        YMM3 => 3,
+        YMM4 => 4,
+        YMM5 => 5,
+        YMM6 => 6,
+        YMM7 => 7,
+        YMM8 => 8,
+        YMM9 => 9,
+        YMM10 => 10,
+        YMM11 => 11,
+        YMM12 => 12,
+        YMM13 => 13,
+        YMM14 => 14,
+        YMM15 => 15,
         XMM0 => 0,
         XMM1 => 1,
         XMM2 => 2,
@@ -3760,7 +3796,7 @@ impl JitEngine {
                 let mut done_slots = Vec::new();
                 for (leaf, a, b, c, d) in [
                     (0x0000_0000u32, 0x16u32, 0x756e_6547u32, 0x6c65_746eu32, 0x4965_6e69u32),
-                    (0x0000_0001, 0x0009_06e9, 0x0010_0800, 0x7ffa_fbbf, 0xbfeb_fbff),
+                    (0x0000_0001, 0x0009_06e9, 0x0010_0800, 0x7ffa_ebbf, 0xbfeb_fbff),
                     (0x8000_0000, 0x8000_0008, 0, 0, 0),
                     (0x8000_0001, 0, 0, 1, 0x2010_0800),
                 ] {
@@ -4253,7 +4289,18 @@ impl JitEngine {
                 }
                 // load the destination, apply the op, store it back
                 self.code.sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, d_off);
-                if src_is_mem {
+                if m == Mnemonic::Pshufd {
+                    // PSHUFD takes an imm8 the shared path cannot append
+                    let imm = insn.immediate(insn.op_count() - 1) as u8;
+                    if src_is_mem {
+                        self.code
+                            .sse_mem_op_with_imm(prefix, op, 0, CodeBuf::R11, 0, imm);
+                    } else {
+                        let s_off = OFF_XMM + (sx.unwrap() as i32) * 16;
+                        self.code
+                            .sse_mem_op_with_imm(prefix, op, 0, CodeBuf::R12, s_off, imm);
+                    }
+                } else if src_is_mem {
                     self.code.sse_mem_op(prefix, op, 0, CodeBuf::R11, 0);
                 } else {
                     let s_off = OFF_XMM + (sx.unwrap() as i32) * 16;
@@ -4753,6 +4800,398 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX moves (VEX): 16 or 32 bytes depending on the operands
+            Mnemonic::Vmovdqu
+            | Mnemonic::Vmovdqa
+            | Mnemonic::Vmovups
+            | Mnemonic::Vmovaps
+            | Mnemonic::Vmovapd
+                if insn.op0_kind() == OpKind::Memory || insn.op1_kind() == OpKind::Memory =>
+            {
+                let is_store = insn.op0_kind() == OpKind::Memory;
+                let reg = if is_store {
+                    insn.op1_register()
+                } else {
+                    insn.op0_register()
+                };
+                let Some(x) = map_xmm(reg) else {
+                    return EmitResult::Unsupported;
+                };
+                let bytes = if is_ymm(reg) {
+                    32usize
+                } else {
+                    insn.memory_size().size().clamp(1, 32)
+                };
+                if bytes != 16 && bytes != 32 {
+                    return EmitResult::Unsupported;
+                }
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, is_store, cur_ip, retired);
+                for h in 0..(bytes / 16) as i32 {
+                    let off = xmm_off(x, h);
+                    let src_disp = h * 16;
+                    if is_store {
+                        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, off);
+                        self.code.store_r64(ptr, src_disp, CodeBuf::RAX);
+                        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, off + 8);
+                        self.code.store_r64(ptr, src_disp + 8, CodeBuf::RAX);
+                    } else {
+                        self.code.load_r64(CodeBuf::RAX, ptr, src_disp);
+                        self.code.store_r64(CodeBuf::R12, off, CodeBuf::RAX);
+                        self.code.load_r64(CodeBuf::RAX, ptr, src_disp + 8);
+                        self.code.store_r64(CodeBuf::R12, off + 8, CodeBuf::RAX);
+                    }
+                }
+                EmitResult::Continue
+            }
+
+            // AVX register-to-register moves
+            Mnemonic::Vmovdqu
+            | Mnemonic::Vmovdqa
+            | Mnemonic::Vmovups
+            | Mnemonic::Vmovaps
+            | Mnemonic::Vmovapd
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op1_kind() == OpKind::Register =>
+            {
+                let (Some(d), Some(src)) = (
+                    map_xmm(insn.op0_register()),
+                    map_xmm(insn.op1_register()),
+                ) else {
+                    return EmitResult::Unsupported;
+                };
+                let halves = if is_ymm(insn.op0_register()) || is_ymm(insn.op1_register()) {
+                    2
+                } else {
+                    1
+                };
+                for h in 0..halves {
+                    let d_off = xmm_off(d, h);
+                    let s_off = xmm_off(src, h);
+                    self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, s_off);
+                    self.code.store_r64(CodeBuf::R12, d_off, CodeBuf::RAX);
+                    self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, s_off + 8);
+                    self.code.store_r64(CodeBuf::R12, d_off + 8, CodeBuf::RAX);
+                }
+                EmitResult::Continue
+            }
+
+            // AVX three-operand integer SIMD (dest = src1 op src2)
+            Mnemonic::Vpxor
+            | Mnemonic::Vpand
+            | Mnemonic::Vpor
+            | Mnemonic::Vpandn
+            | Mnemonic::Vpaddb
+            | Mnemonic::Vpaddw
+            | Mnemonic::Vpaddd
+            | Mnemonic::Vpaddq
+            | Mnemonic::Vpsubb
+            | Mnemonic::Vpsubw
+            | Mnemonic::Vpsubd
+            | Mnemonic::Vpsubq
+            | Mnemonic::Vpcmpeqb
+            | Mnemonic::Vpcmpeqw
+            | Mnemonic::Vpcmpeqd
+            | Mnemonic::Vpcmpeqq
+            | Mnemonic::Vpcmpgtb
+            | Mnemonic::Vpcmpgtw
+            | Mnemonic::Vpcmpgtd
+            | Mnemonic::Vpcmpgtq
+            | Mnemonic::Vpunpcklbw
+            | Mnemonic::Vpunpcklwd
+            | Mnemonic::Vpunpckldq
+            | Mnemonic::Vpunpcklqdq
+            | Mnemonic::Vpunpckhbw
+            | Mnemonic::Vpunpckhwd
+            | Mnemonic::Vpunpckhdq
+            | Mnemonic::Vpunpckhqdq
+            | Mnemonic::Vpshufb
+            | Mnemonic::Vpmulld
+            | Mnemonic::Vpmuludq
+            | Mnemonic::Vpmaddwd
+            | Mnemonic::Vpacksswb
+            | Mnemonic::Vpackuswb
+            | Mnemonic::Vpackssdw
+            | Mnemonic::Vpminsd
+            | Mnemonic::Vpmaxsd
+            | Mnemonic::Vpminub
+            | Mnemonic::Vpmaxub
+            | Mnemonic::Vpavgb
+            | Mnemonic::Vpavgw
+            | Mnemonic::Vpsubusb
+            | Mnemonic::Vpsubusw
+            | Mnemonic::Vpaddusb
+            | Mnemonic::Vpaddusw
+            | Mnemonic::Vpsadbw
+            | Mnemonic::Vpsllw
+            | Mnemonic::Vpslld
+            | Mnemonic::Vpsllq
+            | Mnemonic::Vpsrlw
+            | Mnemonic::Vpsrld
+            | Mnemonic::Vpsrlq
+            | Mnemonic::Vpsraw
+            | Mnemonic::Vpsrad
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3
+                    && !is_imm_kind(insn.op2_kind()) =>
+            {
+                let Some((prefix, opcodes)) = avx_int_op(m) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let use_256 = is_ymm(insn.op0_register()) || is_ymm(insn.op1_register());
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                }
+                let halves = if use_256 { 2 } else { 1 };
+                for h in 0..halves {
+                    let o = h * 16;
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x6f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(s1, h),
+                    );
+                    if src_mem {
+                        self.code.sse_mem_op(Some(prefix), opcodes, 0, CodeBuf::R11, o);
+                    } else {
+                        self.code
+                            .sse_mem_op(Some(prefix), opcodes, 0, CodeBuf::R12, xmm_off(s2, h));
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(d, h),
+                    );
+                }
+                EmitResult::Continue
+            }
+
+            // AVX float / scalar ops (VEX: dest = src1 op src2)
+            _ if avx_float_op(m).is_some() => {
+                let (prefix, opcodes, form) = avx_float_op(m).unwrap();
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let two_op = insn.op_count() == 2;
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let src_mem = !two_op && insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    d
+                } else {
+                    let reg = if two_op {
+                        insn.op1_register()
+                    } else {
+                        insn.op2_register()
+                    };
+                    match map_xmm(reg) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                }
+                let halves = if is_ymm(insn.op0_register()) { 2 } else { 1 };
+                for h in 0..halves {
+                    let s1_off = xmm_off(s1, h);
+                    self.code
+                        .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, s1_off);
+                    match form {
+                        AvxForm::Unary => self.code.sse_mem_op(
+                            Some(prefix),
+                            opcodes,
+                            0,
+                            CodeBuf::R12,
+                            s1_off,
+                        ),
+                        AvxForm::Compare if two_op => {
+                            if insn.op1_kind() == OpKind::Memory {
+                                self.code
+                                    .sse_mem_op(Some(prefix), opcodes, 0, CodeBuf::R11, h * 16);
+                            } else {
+                                self.code.sse_mem_op(
+                                    Some(prefix),
+                                    opcodes,
+                                    0,
+                                    CodeBuf::R12,
+                                    xmm_off(s2, h),
+                                );
+                            }
+                        }
+                        _ => {
+                            if src_mem {
+                                self.code
+                                    .sse_mem_op(Some(prefix), opcodes, 0, CodeBuf::R11, h * 16);
+                            } else {
+                                self.code.sse_mem_op(
+                                    Some(prefix),
+                                    opcodes,
+                                    0,
+                                    CodeBuf::R12,
+                                    xmm_off(s2, h),
+                                );
+                            }
+                        }
+                    }
+                    if form != AvxForm::Compare {
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x7f],
+                            0,
+                            CodeBuf::R12,
+                            xmm_off(d, h),
+                        );
+                    }
+                }
+                EmitResult::Continue
+            }
+
+            // AVX shuffle / shift by immediate (per 128-bit half)
+            Mnemonic::Vpshufd
+            | Mnemonic::Vpslldq
+            | Mnemonic::Vpsrldq
+            | Mnemonic::Vpsllw
+            | Mnemonic::Vpslld
+            | Mnemonic::Vpsllq
+            | Mnemonic::Vpsrlw
+            | Mnemonic::Vpsrld
+            | Mnemonic::Vpsrlq
+            | Mnemonic::Vpsraw
+            | Mnemonic::Vpsrad
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3
+                    && is_imm_kind(insn.op2_kind()) =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let imm = insn.immediate(insn.op_count() - 1) as u8;
+                let is_shuf = m == Mnemonic::Vpshufd;
+                let (opcode, ext) = match m {
+                    Mnemonic::Vpslldq => (0x73u8, 7u8),
+                    Mnemonic::Vpsrldq => (0x73, 3),
+                    Mnemonic::Vpsllw => (0x71, 6),
+                    Mnemonic::Vpslld => (0x72, 6),
+                    Mnemonic::Vpsllq => (0x73, 6),
+                    Mnemonic::Vpsrlw => (0x71, 2),
+                    Mnemonic::Vpsrld => (0x72, 2),
+                    Mnemonic::Vpsrlq => (0x73, 2),
+                    Mnemonic::Vpsraw => (0x71, 4),
+                    Mnemonic::Vpsrad => (0x72, 4),
+                    _ => (0x70, 0),
+                };
+                let src_mem = insn.op1_kind() == OpKind::Memory;
+                let s1 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op1_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let halves = if is_ymm(insn.op0_register()) { 2 } else { 1 };
+                for h in 0..halves {
+                    let o = h * 16;
+                    if src_mem {
+                        if is_shuf {
+                            self.code.sse_mem_op_with_imm(
+                                Some(0x66),
+                                &[0x0f, 0x70],
+                                0,
+                                CodeBuf::R11,
+                                o,
+                                imm,
+                            );
+                            self.code.sse_mem_op(
+                                Some(0xf3),
+                                &[0x0f, 0x7f],
+                                0,
+                                CodeBuf::R12,
+                                xmm_off(d, h),
+                            );
+                            continue;
+                        }
+                        self.code
+                            .sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R11, o);
+                    } else {
+                        self.code.sse_mem_op(
+                            Some(0xf3),
+                            &[0x0f, 0x6f],
+                            0,
+                            CodeBuf::R12,
+                            xmm_off(s1, h),
+                        );
+                    }
+                    if is_shuf {
+                        self.code.u8(0x66);
+                        self.code.u8(0x0f);
+                        self.code.u8(0x70);
+                        self.code.u8(0xc0); // pshufd xmm0, xmm0, imm8
+                        self.code.u8(imm);
+                    } else {
+                        self.code.sse_xmm_imm(&[0x0f, opcode], ext, 0, imm);
+                    }
+                    self.code.sse_mem_op(
+                        Some(0xf3),
+                        &[0x0f, 0x7f],
+                        0,
+                        CodeBuf::R12,
+                        xmm_off(d, h),
+                    );
+                }
+                EmitResult::Continue
+            }
+
+            // VZEROUPPER / VZEROALL
+            Mnemonic::Vzeroupper | Mnemonic::Vzeroall => {
+                let zero_low = m == Mnemonic::Vzeroall;
+                for x in 0..16u8 {
+                    for h in 0..2 {
+                        let off = xmm_off(x, h);
+                        if h == 1 || zero_low {
+                            self.code.store_m64_imm32(CodeBuf::R12, off, 0);
+                            self.code.store_m64_imm32(CodeBuf::R12, off + 8, 0);
+                        }
+                    }
+                }
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
@@ -4886,6 +5325,129 @@ fn st_index_of(reg: Register) -> Option<u32> {
         ST5 => 5,
         ST6 => 6,
         ST7 => 7,
+        _ => return Option::None,
+    })
+}
+
+/// How an AVX float op uses its operands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AvxForm {
+    /// dest = src1 op src2
+    Bin,
+    /// dest = op(src1)
+    Unary,
+    /// flags = compare(op0, op1); destination untouched
+    Compare,
+}
+
+/// SSE encoding of the VEX-encoded float and scalar operations we support.
+fn avx_float_op(m: Mnemonic) -> Option<(u8, &'static [u8], AvxForm)> {
+    use AvxForm::*;
+    use Mnemonic::*;
+    Some(match m {
+        Vaddps => (0x00, &[0x0f, 0x58], Bin),
+        Vaddpd => (0x66, &[0x0f, 0x58], Bin),
+        Vaddss => (0xf3, &[0x0f, 0x58], Bin),
+        Vaddsd => (0xf2, &[0x0f, 0x58], Bin),
+        Vsubps => (0x00, &[0x0f, 0x5c], Bin),
+        Vsubpd => (0x66, &[0x0f, 0x5c], Bin),
+        Vsubss => (0xf3, &[0x0f, 0x5c], Bin),
+        Vsubsd => (0xf2, &[0x0f, 0x5c], Bin),
+        Vmulps => (0x00, &[0x0f, 0x59], Bin),
+        Vmulpd => (0x66, &[0x0f, 0x59], Bin),
+        Vmulss => (0xf3, &[0x0f, 0x59], Bin),
+        Vmulsd => (0xf2, &[0x0f, 0x59], Bin),
+        Vdivps => (0x00, &[0x0f, 0x5e], Bin),
+        Vdivpd => (0x66, &[0x0f, 0x5e], Bin),
+        Vdivss => (0xf3, &[0x0f, 0x5e], Bin),
+        Vdivsd => (0xf2, &[0x0f, 0x5e], Bin),
+        Vminps => (0x00, &[0x0f, 0x5d], Bin),
+        Vminpd => (0x66, &[0x0f, 0x5d], Bin),
+        Vmaxps => (0x00, &[0x0f, 0x5f], Bin),
+        Vmaxpd => (0x66, &[0x0f, 0x5f], Bin),
+        Vandps => (0x00, &[0x0f, 0x54], Bin),
+        Vandpd => (0x66, &[0x0f, 0x54], Bin),
+        Vandnps => (0x00, &[0x0f, 0x55], Bin),
+        Vandnpd => (0x66, &[0x0f, 0x55], Bin),
+        Vorps => (0x00, &[0x0f, 0x56], Bin),
+        Vorpd => (0x66, &[0x0f, 0x56], Bin),
+        Vxorps => (0x00, &[0x0f, 0x57], Bin),
+        Vxorpd => (0x66, &[0x0f, 0x57], Bin),
+        Vunpcklps => (0x00, &[0x0f, 0x14], Bin),
+        Vunpcklpd => (0x66, &[0x0f, 0x14], Bin),
+        Vunpckhps => (0x00, &[0x0f, 0x15], Bin),
+        Vunpckhpd => (0x66, &[0x0f, 0x15], Bin),
+        Vsqrtps => (0x00, &[0x0f, 0x51], Unary),
+        Vsqrtpd => (0x66, &[0x0f, 0x51], Unary),
+        Vsqrtss => (0xf3, &[0x0f, 0x51], Unary),
+        Vsqrtsd => (0xf2, &[0x0f, 0x51], Unary),
+        Vcomiss => (0x00, &[0x0f, 0x2f], Compare),
+        Vcomisd => (0x66, &[0x0f, 0x2f], Compare),
+        Vucomiss => (0x00, &[0x0f, 0x2e], Compare),
+        Vucomisd => (0x66, &[0x0f, 0x2e], Compare),
+        _ => return Option::None,
+    })
+}
+
+/// Mandatory prefix and opcode bytes of the integer SIMD operations the AVX
+/// path shares with SSE (`vpxor` -> `66 0F EF`, ...).
+fn avx_int_op(m: Mnemonic) -> Option<(u8, &'static [u8])> {
+    use Mnemonic::*;
+    Some(match m {
+        Vpxor => (0x66, &[0x0f, 0xef]),
+        Vpand => (0x66, &[0x0f, 0xdb]),
+        Vpor => (0x66, &[0x0f, 0xeb]),
+        Vpandn => (0x66, &[0x0f, 0xdf]),
+        Vpaddb => (0x66, &[0x0f, 0xfc]),
+        Vpaddw => (0x66, &[0x0f, 0xfd]),
+        Vpaddd => (0x66, &[0x0f, 0xfe]),
+        Vpaddq => (0x66, &[0x0f, 0xd4]),
+        Vpsubb => (0x66, &[0x0f, 0xf8]),
+        Vpsubw => (0x66, &[0x0f, 0xf9]),
+        Vpsubd => (0x66, &[0x0f, 0xfa]),
+        Vpsubq => (0x66, &[0x0f, 0xfb]),
+        Vpcmpeqb => (0x66, &[0x0f, 0x74]),
+        Vpcmpeqw => (0x66, &[0x0f, 0x75]),
+        Vpcmpeqd => (0x66, &[0x0f, 0x76]),
+        Vpcmpeqq => (0x66, &[0x0f, 0x38, 0x29]),
+        Vpcmpgtb => (0x66, &[0x0f, 0x64]),
+        Vpcmpgtw => (0x66, &[0x0f, 0x65]),
+        Vpcmpgtd => (0x66, &[0x0f, 0x66]),
+        Vpcmpgtq => (0x66, &[0x0f, 0x38, 0x37]),
+        Vpunpcklbw => (0x66, &[0x0f, 0x60]),
+        Vpunpcklwd => (0x66, &[0x0f, 0x61]),
+        Vpunpckldq => (0x66, &[0x0f, 0x62]),
+        Vpunpcklqdq => (0x66, &[0x0f, 0x6c]),
+        Vpunpckhbw => (0x66, &[0x0f, 0x68]),
+        Vpunpckhwd => (0x66, &[0x0f, 0x69]),
+        Vpunpckhdq => (0x66, &[0x0f, 0x6a]),
+        Vpunpckhqdq => (0x66, &[0x0f, 0x6d]),
+        Vpshufb => (0x66, &[0x0f, 0x38, 0x00]),
+        Vpmulld => (0x66, &[0x0f, 0x38, 0x40]),
+        Vpmuludq => (0x66, &[0x0f, 0xf4]),
+        Vpmaddwd => (0x66, &[0x0f, 0xf5]),
+        Vpacksswb => (0x66, &[0x0f, 0x63]),
+        Vpackuswb => (0x66, &[0x0f, 0x67]),
+        Vpackssdw => (0x66, &[0x0f, 0x6b]),
+        Vpminsd => (0x66, &[0x0f, 0x38, 0x39]),
+        Vpmaxsd => (0x66, &[0x0f, 0x38, 0x3d]),
+        Vpminub => (0x66, &[0x0f, 0xda]),
+        Vpmaxub => (0x66, &[0x0f, 0xde]),
+        Vpavgb => (0x66, &[0x0f, 0xe0]),
+        Vpavgw => (0x66, &[0x0f, 0xe3]),
+        Vpsubusb => (0x66, &[0x0f, 0xd8]),
+        Vpsubusw => (0x66, &[0x0f, 0xd9]),
+        Vpaddusb => (0x66, &[0x0f, 0xdc]),
+        Vpaddusw => (0x66, &[0x0f, 0xdd]),
+        Vpsadbw => (0x66, &[0x0f, 0xf6]),
+        Vpsllw => (0x66, &[0x0f, 0xf1]),
+        Vpslld => (0x66, &[0x0f, 0xf2]),
+        Vpsllq => (0x66, &[0x0f, 0xf3]),
+        Vpsrlw => (0x66, &[0x0f, 0xd1]),
+        Vpsrld => (0x66, &[0x0f, 0xd2]),
+        Vpsrlq => (0x66, &[0x0f, 0xd3]),
+        Vpsraw => (0x66, &[0x0f, 0xe1]),
+        Vpsrad => (0x66, &[0x0f, 0xe2]),
         _ => return Option::None,
     })
 }
