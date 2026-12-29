@@ -1772,6 +1772,95 @@ impl Arm64 {
     }
 }
 
+/// A minimal ELF64 loader for AArch64 images.
+///
+/// Reads the program headers, maps every `PT_LOAD` segment with permissions
+/// derived from its flags and returns the entry point. Enough to run a static
+/// AArch64 binary or a shared object's code.
+pub fn load_elf64(image: &[u8]) -> Result<(u64, Memory), ElfError> {
+    const ELF_MAGIC: &[u8; 4] = b"\x7fELF";
+    if image.len() < 64 || &image[0..4] != ELF_MAGIC {
+        return Err(ElfError::NotElf);
+    }
+    if image[4] != 2 {
+        return Err(ElfError::NotElf64);
+    }
+    if image[5] != 1 {
+        return Err(ElfError::NotLittleEndian);
+    }
+    let machine = u16::from_le_bytes([image[18], image[19]]);
+    if machine != 183 {
+        // EM_AARCH64
+        return Err(ElfError::NotAArch64);
+    }
+    let rd64 = |off: usize| -> u64 {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&image[off..off + 8]);
+        u64::from_le_bytes(b)
+    };
+    let rd32 = |off: usize| -> u32 {
+        let mut b = [0u8; 4];
+        b.copy_from_slice(&image[off..off + 4]);
+        u32::from_le_bytes(b)
+    };
+    let rd16 = |off: usize| -> u16 {
+        u16::from_le_bytes([image[off], image[off + 1]])
+    };
+    let entry = rd64(24);
+    let phoff = rd64(32) as usize;
+    let phentsize = rd16(54) as usize;
+    let phnum = rd16(56) as usize;
+    let mut mem = Memory {
+        pages: std::collections::HashMap::new(),
+    };
+    for i in 0..phnum {
+        let ph = phoff + i * phentsize;
+        if ph + 56 > image.len() {
+            return Err(ElfError::Truncated);
+        }
+        let p_type = rd32(ph);
+        if p_type != 1 {
+            // PT_LOAD
+            continue;
+        }
+        let flags = rd32(ph + 4);
+        let offset = rd64(ph + 8) as usize;
+        let vaddr = rd64(ph + 16);
+        let filesz = rd64(ph + 32) as usize;
+        let memsz = rd64(ph + 40) as usize;
+        let mut perm = Perm {
+            read: flags & 4 != 0,
+            write: flags & 2 != 0,
+            exec: flags & 1 != 0,
+        };
+        if !perm.read {
+            perm.read = true;
+        }
+        // map writable while the image is copied in, then apply the real flags
+        mem.map(vaddr, memsz.max(1), Perm::RWX);
+        if filesz > 0 {
+            if offset + filesz > image.len() {
+                return Err(ElfError::Truncated);
+            }
+            for (j, b) in image[offset..offset + filesz].iter().enumerate() {
+                mem.write(vaddr + j as u64, 1, *b as u64);
+            }
+        }
+        mem.protect(vaddr, memsz.max(1), perm);
+    }
+    Ok((entry, mem))
+}
+
+/// Why an ELF image could not be loaded.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ElfError {
+    NotElf,
+    NotElf64,
+    NotLittleEndian,
+    NotAArch64,
+    Truncated,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2118,6 +2207,34 @@ mod tests {
         assert_eq!(cpu.run(40), Stop::Ret);
         assert_eq!(cpu.x[0], 0, "cbz taken: both movz are skipped");
         assert_eq!(cpu.sp, 0x1800, "the stack writeback round-trips");
+    }
+
+    #[test]
+    fn elf64_loader_maps_segments() {
+        // build a minimal ELF64 with one PT_LOAD at 0x1000 containing `ret`
+        let mut image = vec![0u8; 0x40 + 0x38 + 8];
+        image[0..4].copy_from_slice(b"\x7fELF");
+        image[4] = 2; // 64-bit
+        image[5] = 1; // little endian
+        image[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        image[24..32].copy_from_slice(&0x1000u64.to_le_bytes()); // entry
+        image[32..40].copy_from_slice(&0x40u64.to_le_bytes()); // phoff
+        image[54..56].copy_from_slice(&0x38u16.to_le_bytes()); // phentsize
+        image[56..58].copy_from_slice(&1u16.to_le_bytes()); // phnum
+        let ph = 0x40;
+        image[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        image[ph + 4..ph + 8].copy_from_slice(&5u32.to_le_bytes()); // R+X
+        image[ph + 8..ph + 16].copy_from_slice(&0x78u64.to_le_bytes()); // offset
+        image[ph + 16..ph + 24].copy_from_slice(&0x1000u64.to_le_bytes()); // vaddr
+        image[ph + 32..ph + 40].copy_from_slice(&4u64.to_le_bytes()); // filesz
+        image[ph + 40..ph + 48].copy_from_slice(&4u64.to_le_bytes()); // memsz
+        image[0x78..0x7c].copy_from_slice(&0xd65f_03c0u32.to_le_bytes()); // ret
+        let (entry, mem) = load_elf64(&image).unwrap();
+        assert_eq!(entry, 0x1000);
+        assert_eq!(mem.perm_of(0x1000).unwrap(), Perm::RX);
+        let mut cpu = Arm64::new(entry, mem);
+        assert_eq!(cpu.run(5), Stop::Ret);
+        assert!(matches!(load_elf64(b"nope"), Err(ElfError::NotElf)));
     }
 
     #[test]
