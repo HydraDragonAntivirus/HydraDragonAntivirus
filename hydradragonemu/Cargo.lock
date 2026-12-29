@@ -1328,6 +1328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "exarmo-aarch32"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50e9461718a3990f621c241836d1b9f35264103bac68333fd0fd306e22f31985"
+dependencies = [
+ "exarmo-core",
+]
+
+[[package]]
 name = "exarmo-aarch64"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1716,6 +1725,7 @@ dependencies = [
 name = "hydradragonarm"
 version = "0.1.0"
 dependencies = [
+ "exarmo-aarch32",
  "exarmo-aarch64",
 ]
 

@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 exarmo-aarch64 = "0.4"
+exarmo-aarch32 = "0.4"
 
 [lib]
 path = "src/lib.rs"

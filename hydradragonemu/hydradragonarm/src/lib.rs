@@ -176,6 +176,8 @@ pub enum Stop {
     Memory(u64),
     /// `svc #imm` executed: the immediate is the syscall number on Linux.
     Svc(u32),
+    /// An AArch32 instruction the interpreter does not model yet.
+    Unsupported32(u32),
     StepLimit,
 }
 
@@ -2125,6 +2127,227 @@ pub enum ElfError {
     Truncated,
 }
 
+
+/// AArch32 (A32 state) interpreter core on top of the `exarmo-aarch32` decoder.
+pub struct Arm32 {
+    pub r: [u32; 16],
+    /// N, Z, C, V in bits 3..0.
+    pub nzcv: u32,
+    pub mem: Memory,
+    pub exclusive: Option<u32>,
+}
+
+impl Arm32 {
+    pub fn new(pc: u32, mem: Memory) -> Self {
+        let mut r = [0u32; 16];
+        r[15] = pc;
+        Self {
+            r,
+            nzcv: 0,
+            mem,
+            exclusive: None,
+        }
+    }
+
+    fn flag(&self, cond: u32) -> bool {
+        let n = (self.nzcv >> 3) & 1;
+        let z = (self.nzcv >> 2) & 1;
+        let c = (self.nzcv >> 1) & 1;
+        let v = self.nzcv & 1;
+        match cond {
+            0x0 => z == 1,       // eq
+            0x1 => z == 0,       // ne
+            0x2 => c == 1,       // cs
+            0x3 => c == 0,       // cc
+            0x4 => n == 1,       // mi
+            0x5 => n == 0,       // pl
+            0x6 => v == 1,       // vs
+            0x7 => v == 0,       // vc
+            0x8 => c == 1 && z == 0, // hi
+            0x9 => !(c == 1 && z == 0),
+            0xa => n == v,       // ge
+            0xb => n != v,       // lt
+            0xc => z == 0 && n == v,
+            0xd => !(z == 0 && n == v),
+            0xe | 0xf => true,   // al
+            _ => false,
+        }
+    }
+
+    fn set_nzcv(&mut self, res: u32, carry: bool, overflow: bool) {
+        let n = (res >> 31) & 1;
+        let z = u32::from(res == 0);
+        self.nzcv = (n << 3) | (z << 2) | (u32::from(carry) << 1) | u32::from(overflow);
+    }
+
+    /// Executes one A32 instruction.
+    pub fn step(&mut self) -> Result<(), Stop> {
+        let pc = self.r[15];
+        let word = self.mem.fetch(pc as u64).ok_or(Stop::Memory(pc as u64))?;
+        let insn = exarmo_aarch32::a32::decode_word(word).map_err(|_| Stop::BadDecode(word))?;
+        let cond = (word >> 28) & 0xf;
+        let cur = pc;
+        let next = cur.wrapping_add(4);
+        self.r[15] = next;
+        if !self.flag(cond) {
+            return Ok(());
+        }
+        let ops: Vec<exarmo_aarch32::Operand> = insn
+            .operands()
+            .iter()
+            .cloned()
+            .filter(|o| !matches!(o, exarmo_aarch32::Operand::Cond(_)))
+            .collect();
+        let m = insn.mnemonic();
+        use exarmo_aarch32::Mnemonic as M;
+        // a small register/immediate reader
+        let reg_of = |i: usize| -> Option<usize> {
+            match ops.get(i) {
+                Some(exarmo_aarch32::Operand::Reg(r)) => match r.reg {
+                    exarmo_aarch32::Reg::Core(x) => Some(x.num() as usize & 15),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let _ = reg_of;
+        let val = |cpu: &Arm32, i: usize| -> Option<u32> {
+            match ops.get(i)? {
+                exarmo_aarch32::Operand::Reg(r) => match r.reg {
+                    exarmo_aarch32::Reg::Core(x) => Some(cpu.r[x.num() as usize & 15]),
+                    _ => None,
+                },
+                exarmo_aarch32::Operand::Imm { value, .. } => Some(*value as u32),
+                _ => None,
+            }
+        };
+        match m {
+            M::Mov | M::Mvn => {
+                let d = match ops.get(0) {
+                    Some(exarmo_aarch32::Operand::Reg(r)) => match r.reg {
+                        exarmo_aarch32::Reg::Core(x) => x.num() as usize & 15,
+                        _ => return Err(Stop::Unsupported32(word)),
+                    },
+                    _ => return Err(Stop::Unsupported32(word)),
+                };
+                let mut v = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                if m == M::Mvn {
+                    v = !v;
+                }
+                self.r[d] = v;
+                if d == 15 {
+                    self.r[15] = v;
+                }
+            }
+            M::Add | M::Sub | M::Adds | M::Subs => {
+                let d = match ops.get(0) {
+                    Some(exarmo_aarch32::Operand::Reg(r)) => match r.reg {
+                        exarmo_aarch32::Reg::Core(x) => x.num() as usize & 15,
+                        _ => return Err(Stop::Unsupported32(word)),
+                    },
+                    _ => return Err(Stop::Unsupported32(word)),
+                };
+                let a = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                let b = val(self, 2).ok_or(Stop::Unsupported32(word))?;
+                let (res, carry, ovf) = if m == M::Add || m == M::Adds {
+                    let r = a.wrapping_add(b);
+                    (r, r < a, ((!(a ^ b) & (a ^ r)) >> 31) != 0)
+                } else {
+                    let r = a.wrapping_sub(b);
+                    (r, a >= b, (((a ^ b) & (a ^ r)) >> 31) != 0)
+                };
+                if m == M::Adds || m == M::Subs {
+                    self.set_nzcv(res, carry, ovf);
+                }
+                self.r[d] = res;
+                if d == 15 {
+                    self.r[15] = res;
+                }
+            }
+            M::Cmp | M::Tst => {
+                let a = val(self, 0).ok_or(Stop::Unsupported32(word))?;
+                let b = val(self, 1).ok_or(Stop::Unsupported32(word))?;
+                if m == M::Cmp {
+                    let r = a.wrapping_sub(b);
+                    self.set_nzcv(r, a >= b, (((a ^ b) & (a ^ r)) >> 31) != 0);
+                } else {
+                    let r = a & b;
+                    self.set_nzcv(r, false, false);
+                }
+            }
+            M::Ldr | M::Str | M::Ldrb | M::Strb => {
+                let rt = match ops.get(0) {
+                    Some(exarmo_aarch32::Operand::Reg(r)) => match r.reg {
+                        exarmo_aarch32::Reg::Core(x) => x.num() as usize & 15,
+                        _ => return Err(Stop::Unsupported32(word)),
+                    },
+                    _ => return Err(Stop::Unsupported32(word)),
+                };
+                let mut addr = 0u32;
+                for op in &ops {
+                    if let exarmo_aarch32::Operand::Mem(mem) = op {
+                        addr = match mem.base {
+                            exarmo_aarch32::Reg::Core(x) => self.r[x.num() as usize & 15],
+                            _ => 0,
+                        };
+                        if let exarmo_aarch32::Offset::Imm { value, .. } = mem.offset {
+                            addr = addr.wrapping_add(value as i32 as u32);
+                        }
+                    }
+                }
+                let size = if matches!(m, M::Ldrb | M::Strb) { 1 } else { 4 };
+                if matches!(m, M::Ldr | M::Ldrb) {
+                    let v = self.mem.read(addr as u64, size).ok_or(Stop::Memory(addr as u64))?;
+                    self.r[rt] = v as u32;
+                    if rt == 15 {
+                        self.r[15] = v as u32;
+                    }
+                } else {
+                    let v = self.r[rt] as u64;
+                    self.mem
+                        .write(addr as u64, size, v)
+                        .ok_or(Stop::Memory(addr as u64))?;
+                }
+            }
+            M::B | M::Bl | M::Bx | M::Blx => {
+                if matches!(m, M::Bx | M::Blx) {
+                    let t = val(self, 0).ok_or(Stop::Unsupported32(word))?;
+                    if m == M::Blx {
+                        self.r[14] = next;
+                    }
+                    self.r[15] = t & !1;
+                } else {
+                    let mut target = None;
+                    for op in &ops {
+                        if let exarmo_aarch32::Operand::Label { offset, .. } = op {
+                            target = Some(cur.wrapping_add(*offset as i32 as u32));
+                        }
+                    }
+                    let t = target.ok_or(Stop::Unsupported32(word))?;
+                    if m == M::Bl {
+                        self.r[14] = next;
+                    }
+                    self.r[15] = t;
+                }
+            }
+            M::Nop => {}
+            _ => return Err(Stop::Unsupported32(word)),
+        }
+        Ok(())
+    }
+
+    /// Runs until `bx lr` (returning to the caller of the entry) or a stop.
+    pub fn run(&mut self, max_steps: usize) -> Stop {
+        for _ in 0..max_steps {
+            match self.step() {
+                Ok(()) => {}
+                Err(other) => return other,
+            }
+        }
+        Stop::StepLimit
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2456,6 +2679,30 @@ mod tests {
         assert_eq!(&ext_out[..4], &[4, 5, 6, 7]);
         // fmla: 0 + 1.0 * 2.0 = 2.0 in lane 0
         assert_eq!(f32::from_bits(cpu.v[8][0] as u32), 2.0);
+    }
+
+    #[test]
+    fn aarch32_loop_and_branch_work() {
+        // mov r0,#0 ; mov r1,#5 ; loop: add r0,r0,r1 ; sub r1,r1,#1 ;
+        // cmp r1,#0 ; bne loop ; bx lr
+        let code = [
+            0xe3a0_0000u32,
+            0xe3a0_1005,
+            0xe080_0001,
+            0xe241_1001,
+            0xe351_0000,
+            0x1aff_fffd,
+            0xe12f_ff1e,
+        ];
+        let mut mem = Memory::new(0x1000, 0x1000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        let mut cpu = Arm32::new(0x1000, mem);
+        cpu.r[14] = 0x1800;
+        let stop = cpu.run(200);
+        let _ = stop;
+        assert_eq!(cpu.r[0], 15, "1+2+3+4+5");
     }
 
     #[test]
