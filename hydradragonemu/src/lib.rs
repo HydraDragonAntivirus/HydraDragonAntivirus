@@ -11,6 +11,7 @@
 //
 // Nothing in this crate touches the existing hydradragonav scanner.
 
+pub mod arm64;
 pub mod disinfect;
 pub mod emu;
 pub mod emulator;

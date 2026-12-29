@@ -1,0 +1,395 @@
+//! AArch64 (ARM64) execution on top of the `exarmo-aarch64` decoder.
+//!
+//! First slice: a small interpreter core (general purpose registers, the
+//! ALU subset, loads/stores with an immediate offset and the branch family).
+//! It is a plain interpreter: correctness first, the hot path can be turned
+//! into a JIT later without touching the decoder.
+
+use exarmo_aarch64::{
+    decode_word, Cond, Instruction, Mnemonic, ModifierKind, Operand, Offset, Reg, RegOperand,
+};
+
+/// A flat, bounds-checked memory image for the interpreter.
+pub struct Memory {
+    pub base: u64,
+    pub data: Vec<u8>,
+}
+
+impl Memory {
+    pub fn new(base: u64, size: usize) -> Self {
+        Self {
+            base,
+            data: vec![0; size],
+        }
+    }
+
+    pub fn read(&self, addr: u64, n: usize) -> Option<u64> {
+        let off = addr.checked_sub(self.base)? as usize;
+        if off + n > self.data.len() {
+            return None;
+        }
+        let mut v = 0u64;
+        for i in 0..n {
+            v |= (self.data[off + i] as u64) << (8 * i);
+        }
+        Some(v)
+    }
+
+    pub fn write(&mut self, addr: u64, n: usize, value: u64) -> Option<()> {
+        let off = addr.checked_sub(self.base)? as usize;
+        if off + n > self.data.len() {
+            return None;
+        }
+        for i in 0..n {
+            self.data[off + i] = (value >> (8 * i)) as u8;
+        }
+        Some(())
+    }
+}
+
+/// AArch64 core state.
+pub struct Arm64 {
+    /// X0..X30; index 31 stays zero (XZR).
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    /// N, Z, C, V in bits 3..0.
+    pub nzcv: u32,
+    pub v: [[u64; 2]; 32],
+    pub mem: Memory,
+}
+
+/// Why the interpreter stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
+    Ret,
+    Unsupported(Mnemonic),
+    BadDecode(u32),
+    Memory(u64),
+    StepLimit,
+}
+
+impl Arm64 {
+    pub fn new(pc: u64, mem: Memory) -> Self {
+        Self {
+            x: [0; 31],
+            sp: 0,
+            pc,
+            nzcv: 0,
+            v: [[0; 2]; 32],
+            mem,
+        }
+    }
+
+    pub fn reg_num(reg: Reg) -> Option<(u8, bool, bool)> {
+        // (number, is_64, is_sp_form)
+        Some(match reg {
+            Reg::X(r) => (r.num(), true, false),
+            Reg::XSp(r) => (r.num(), true, true),
+            Reg::W(r) => (r.num(), false, false),
+            Reg::WSp(r) => (r.num(), false, true),
+            _ => return None,
+        })
+    }
+
+    fn read_reg(&self, reg: Reg) -> Option<u64> {
+        let (num, is_64, sp_form) = Self::reg_num(reg)?;
+        let v = if num == 31 {
+            if sp_form {
+                self.sp
+            } else {
+                0
+            }
+        } else {
+            self.x[num as usize]
+        };
+        Some(if is_64 { v } else { v & 0xffff_ffff })
+    }
+
+    fn write_reg(&mut self, reg: Reg, value: u64) -> Option<()> {
+        let (num, is_64, sp_form) = Self::reg_num(reg)?;
+        let store = if is_64 { value } else { value & 0xffff_ffff };
+        if num == 31 {
+            if sp_form {
+                self.sp = store;
+            }
+            // XZR/WZR discards
+        } else {
+            self.x[num as usize] = store;
+        }
+        Some(())
+    }
+
+    fn flag(cond: Cond, nzcv: u32) -> bool {
+        let n = (nzcv >> 3) & 1;
+        let z = (nzcv >> 2) & 1;
+        let c = (nzcv >> 1) & 1;
+        let v = nzcv & 1;
+        match cond {
+            Cond::Eq => z == 1,
+            Cond::Ne => z == 0,
+            Cond::Cs => c == 1,
+            Cond::Cc => c == 0,
+            Cond::Mi => n == 1,
+            Cond::Pl => n == 0,
+            Cond::Vs => v == 1,
+            Cond::Vc => v == 0,
+            Cond::Hi => c == 1 && z == 0,
+            Cond::Ls => !(c == 1 && z == 0),
+            Cond::Ge => n == v,
+            Cond::Lt => n != v,
+            Cond::Gt => z == 0 && n == v,
+            Cond::Le => !(z == 0 && n == v),
+            Cond::Al | Cond::Nv => true,
+            _ => false,
+        }
+    }
+
+    /// Executes one instruction. Returns the next PC behaviour through `stop`.
+    pub fn step(&mut self) -> Result<(), Stop> {
+        let word = self
+            .mem
+            .read(self.pc, 4)
+            .ok_or(Stop::Memory(self.pc))? as u32;
+        let insn = decode_word(word).map_err(|_| Stop::BadDecode(word))?;
+        let ops: Vec<Operand> = insn.operands().iter().cloned().collect();
+        let next_pc = self.pc.wrapping_add(4);
+        let m = insn.mnemonic();
+        match m {
+            Mnemonic::Nop => {
+                self.pc = next_pc;
+            }
+            Mnemonic::Mov => {
+                // mov reg, #imm  |  mov reg, reg  |  mov reg, sp
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let value = match ops.get(1) {
+                    Some(Operand::Imm { value, .. }) => *value as u64,
+                    Some(Operand::Reg(r)) => self.read_reg(r.reg).unwrap_or(0),
+                    _ => return Err(Stop::Unsupported(m)),
+                };
+                self.write_reg(dst, value).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Add | Mnemonic::Adds | Mnemonic::Sub | Mnemonic::Subs => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (a, b) = if m == Mnemonic::Cmp {
+                    (0, 0)
+                } else {
+                    (
+                        self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?,
+                        self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))?,
+                    )
+                };
+                let (res, carry, overflow) = if matches!(m, Mnemonic::Sub | Mnemonic::Subs) {
+                    let r = a.wrapping_sub(b);
+                    let c = a >= b;
+                    let v = ((a ^ b) & (a ^ r)) >> 63 != 0;
+                    (r, c, v)
+                } else {
+                    let r = a.wrapping_add(b);
+                    let c = r < a;
+                    let v = (!(a ^ b) & (a ^ r)) >> 63 != 0;
+                    (r, c, v)
+                };
+                if matches!(m, Mnemonic::Adds | Mnemonic::Subs) {
+                    self.set_nz(res, carry, overflow);
+                }
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Cmp => {
+                let a = self.operand_value(&ops, 0).ok_or(Stop::Unsupported(m))?;
+                let b = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let res = a.wrapping_sub(b);
+                let carry = a >= b;
+                let overflow = ((a ^ b) & (a ^ res)) >> 63 != 0;
+                self.set_nz(res, carry, overflow);
+                self.pc = next_pc;
+            }
+            Mnemonic::Ldr | Mnemonic::Ldrb | Mnemonic::Ldrh | Mnemonic::Ldrsw => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = match m {
+                    Mnemonic::Ldrb => 1,
+                    Mnemonic::Ldrh => 2,
+                    Mnemonic::Ldrsw => 4,
+                    _ => {
+                        if Self::reg_is_32(dst) {
+                            4
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let raw = self.mem.read(addr, size).ok_or(Stop::Memory(addr))?;
+                let value = if m == Mnemonic::Ldrsw {
+                    raw as u32 as i32 as i64 as u64
+                } else {
+                    raw
+                };
+                self.write_reg(dst, value).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Str | Mnemonic::Strb | Mnemonic::Strh => {
+                let src = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (addr, _) = self.mem_operand(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let size = match m {
+                    Mnemonic::Strb => 1,
+                    Mnemonic::Strh => 2,
+                    _ => {
+                        if Self::reg_is_32(src) {
+                            4
+                        } else {
+                            8
+                        }
+                    }
+                };
+                let value = self.read_reg(src).unwrap_or(0);
+                self.mem
+                    .write(addr, size, value)
+                    .ok_or(Stop::Memory(addr))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::B => {
+                // unconditional or conditional branch
+                if let Some(Operand::Cond(c)) = ops.first() {
+                    if !Self::flag(*c, self.nzcv) {
+                        self.pc = next_pc;
+                        return Ok(());
+                    }
+                }
+                let target = self.branch_target(&ops).ok_or(Stop::Unsupported(m))?;
+                self.pc = target;
+            }
+            Mnemonic::Bl => {
+                self.x[30] = next_pc;
+                let target = self.branch_target(&ops).ok_or(Stop::Unsupported(m))?;
+                self.pc = target;
+            }
+            Mnemonic::Ret => {
+                self.pc = next_pc;
+                return Err(Stop::Ret);
+            }
+            Mnemonic::Br => {
+                let r = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                self.pc = self.read_reg(r).ok_or(Stop::Unsupported(m))?;
+            }
+            _ => return Err(Stop::Unsupported(m)),
+        }
+        Ok(())
+    }
+
+    fn set_nz(&mut self, res: u64, carry: bool, overflow: bool) {
+        let n = (res >> 63) as u32 & 1;
+        let z = u32::from(res == 0);
+        self.nzcv = (n << 3) | (z << 2) | (u32::from(carry) << 1) | u32::from(overflow);
+    }
+
+    fn reg_of(ops: &[Operand], idx: usize) -> Result<Reg, Mnemonic> {
+        match ops.get(idx) {
+            Some(Operand::Reg(r)) => Ok(r.reg),
+            _ => Err(Mnemonic::Nop),
+        }
+    }
+
+    fn reg_is_32(reg: Reg) -> bool {
+        matches!(reg, Reg::W(_) | Reg::WSp(_))
+    }
+
+    fn operand_value(&self, ops: &[Operand], idx: usize) -> Option<u64> {
+        match ops.get(idx)? {
+            Operand::Reg(r) => self.read_reg(r.reg),
+            Operand::Imm { value, modifier } => {
+                let mut v = *value as u64;
+                if let Some(md) = modifier {
+                    if md.kind == ModifierKind::Lsl {
+                        v <<= md.amount.unwrap_or(0);
+                    }
+                }
+                Some(v)
+            }
+            _ => None,
+        }
+    }
+
+    /// (absolute address, writeback value) of a memory operand.
+    fn mem_operand(&self, ops: &[Operand], idx: usize) -> Option<(u64, Option<u64>)> {
+        let Operand::Mem(mem) = ops.get(idx)? else {
+            return None;
+        };
+        let base = self.read_reg(mem.base)?;
+        let off = match mem.offset {
+            Offset::Imm { value, .. } => value as u64,
+            Offset::None => 0,
+            _ => return None,
+        };
+        Some((base.wrapping_add(off as i64 as u64), None))
+    }
+
+    fn branch_target(&self, ops: &[Operand]) -> Option<u64> {
+        for op in ops {
+            if let Operand::Label { offset, .. } = op {
+                return Some(self.pc.wrapping_add(*offset as u64));
+            }
+        }
+        None
+    }
+
+    /// Runs until `ret` or a stop condition.
+    pub fn run(&mut self, max_steps: usize) -> Stop {
+        for _ in 0..max_steps {
+            match self.step() {
+                Ok(()) => {}
+                Err(Stop::Ret) => return Stop::Ret,
+                Err(other) => return other,
+            }
+        }
+        Stop::StepLimit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem_with(code: &[u32]) -> Memory {
+        let mut mem = Memory::new(0x1000, 0x2000);
+        for (i, w) in code.iter().enumerate() {
+            mem.write(0x1000 + (i as u64) * 4, 4, *w as u64).unwrap();
+        }
+        mem
+    }
+
+    #[test]
+    fn loop_sums_one_to_ten() {
+        // movz x0, #0; movz x1, #1; loop: add x0,x0,x1; add x1,x1,#1;
+        // cmp x1, #11; b.lt loop; ret
+        let code = [
+            0xd280_0000u32, // movz x0, #0
+            0xd280_0021,    // movz x1, #1
+            0x8b01_0000,    // add x0, x0, x1
+            0x9100_0421,    // add x1, x1, #1
+            0xf100_2c3f,    // cmp x1, #11
+            0x54ff_ffab,    // b.lt loop
+            0xd65f_03c0,    // ret
+        ];
+        let mut cpu = Arm64::new(0x1000, mem_with(&code));
+        assert_eq!(cpu.run(1000), Stop::Ret);
+        assert_eq!(cpu.x[0], 55);
+    }
+
+    #[test]
+    fn loads_and_stores_round_trip() {
+        // movz x1, #0x1000; movz x0, #0x2a; str x0, [x1]; ldr x2, [x1]; ret
+        let code = [
+            0xd280_0540,                    // movz x0, #0x2a
+            0xf900_0020,                    // str x0, [x1]
+            0xf940_0022,                    // ldr x2, [x1]
+            0xd65f_03c0,                    // ret
+        ];
+        let mut cpu = Arm64::new(0x1000, mem_with(&code));
+        cpu.x[1] = 0x1800;
+        assert_eq!(cpu.run(100), Stop::Ret);
+        assert_eq!(cpu.x[2], 0x2a);
+    }
+}

@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # Fast user-mode x86/x86-64 JIT used as an optional hybrid burst accelerator.
 hydradragonjit = { path = "hydradragonjit" }
+# AArch64 decoder + interpreter core (exarmo-aarch64 based).
+hydradragonarm = { path = "hydradragonarm" }
 
 # Bitfield flags for VFS object flags (FsFlags)
 bitflags = "2.13.0"

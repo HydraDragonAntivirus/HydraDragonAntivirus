@@ -1,0 +1,10 @@
+[package]
+name = "hydradragonarm"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+exarmo-aarch64 = "0.4"
+
+[lib]
+path = "src/lib.rs"
