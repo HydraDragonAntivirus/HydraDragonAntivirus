@@ -371,13 +371,13 @@ pub struct TraceStep {
     pub reads_flags: bool,
     pub writes_flags: bool,
     pub mem_writes: Vec<MemWriteEvent>,
-    pub concrete_dst: Option<(String, u64)>,
+    pub concrete_dst: Option<(Rc<str>, u64)>,
     pub next_ip: Option<u64>,
     pub is_indirect_branch: bool,
     pub is_call: bool,
     pub is_ret: bool,
     pub is_api_or_sys: bool,
-    pub pure_alu: Option<(String, PureAluOp, u64)>,
+    pub pure_alu: Option<(Rc<str>, PureAluOp, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -517,7 +517,7 @@ fn read_canon_reg_val<E: GuestEmu>(uc: &E, reg: Register) -> Option<u64> {
     Some(val)
 }
 
-fn detect_pure_alu(ins: &Instruction) -> Option<(String, PureAluOp, u64)> {
+fn detect_pure_alu(ins: &Instruction) -> Option<(Rc<str>, PureAluOp, u64)> {
     if ins.op0_kind() != IcedOpKind::Register {
         return None;
     }
@@ -538,7 +538,7 @@ fn detect_pure_alu(ins: &Instruction) -> Option<(String, PureAluOp, u64)> {
         Mnemonic::Xor if ins.op1_kind().is_immediate() => (PureAluOp::XorImm, ins.immediate(1)),
         _ => return None,
     };
-    Some((dst.to_string(), op.0, op.1))
+    Some((Rc::from(dst), op.0, op.1))
 }
 
 trait OpKindExt {
@@ -794,7 +794,7 @@ pub fn simplify_trace(
         if cfg.fold_constants {
             if let Some((ref dst, op, imm)) = step.pure_alu {
                 if !step.is_api_or_sys && step.mem_writes.is_empty() {
-                    let prev_val = const_regs.get(dst).map(|&(v, _, _)| v);
+                    let prev_val = const_regs.get(&**dst).map(|&(v, _, _)| v);
                     let evaluated = eval_pure_alu(prev_val, op, imm).or_else(|| {
                         step.concrete_dst
                             .as_ref()
@@ -803,7 +803,7 @@ pub fn simplify_trace(
                     });
                     if let Some(val) = evaluated {
                         let entry = const_regs
-                            .entry(dst.clone())
+                            .entry(dst.to_string())
                             .or_insert((val, step.index, step.ip));
                         entry.0 = val;
                         kept_insn_count += 1;
@@ -953,14 +953,14 @@ struct CachedInsn {
     is_call: bool,
     is_ret: bool,
     is_api_or_sys: bool,
-    pure_alu: Option<(String, PureAluOp, u64)>,
-    primary_write_reg: Option<(Register, String)>,
+    pure_alu: Option<(Rc<str>, PureAluOp, u64)>,
+    primary_write_reg: Option<(Register, Rc<str>)>,
 }
 
 struct TraceCapture {
     steps: Vec<TraceStep>,
     insn_cache: HashMap<u64, Rc<CachedInsn>>,
-    pending_dst: Option<(usize, Register, String)>,
+    pending_dst: Option<(usize, Register, Rc<str>)>,
     pending_writes: Vec<MemWriteEvent>,
     max_insns: usize,
     deadline: Instant,
@@ -1123,7 +1123,7 @@ impl UnpackerEngine {
                             let info = c.info_factory.info(&ins);
                             let mut reads_regs = Vec::new();
                             let mut writes_regs = Vec::new();
-                            let mut primary_write_reg: Option<(Register, String)> = None;
+                            let mut primary_write_reg: Option<(Register, Rc<str>)> = None;
 
                             for used in info.used_registers() {
                                 if let Some((canon, full_kill)) = canon_reg(used.register()) {
@@ -1137,7 +1137,8 @@ impl UnpackerEngine {
                                             writes_regs.push((cname.clone(), full_kill));
                                         }
                                         if primary_write_reg.is_none() && cname != "RSP" {
-                                            primary_write_reg = Some((used.register(), cname));
+                                            primary_write_reg =
+                                                Some((used.register(), Rc::from(cname.as_str())));
                                         }
                                     }
                                 }
@@ -1394,7 +1395,7 @@ mod tests {
                     is_call: false,
                     is_ret: false,
                     is_api_or_sys: false,
-                    pure_alu: Some((dst.to_string(), op, imm)),
+                    pure_alu: Some((Rc::from(dst), op, imm)),
                 }
             };
 
