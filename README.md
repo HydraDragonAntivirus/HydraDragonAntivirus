@@ -12,15 +12,6 @@
 
 <p align="center">
   <img
-    width="1024"
-    height="1024"
-    alt="Hydra Dragon Antivirus"
-    src="hydradragon/assets/HydraDragonAntivirus.png"
-  />
-</p>
-
-<p align="center">
-  <img
     width="420"
     alt="HydraDragon Antivirus — retro mark"
     src="hydradragon/assets/image.png"
