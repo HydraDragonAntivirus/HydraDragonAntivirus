@@ -2643,6 +2643,52 @@ mod tests {
     }
 
     #[test]
+    fn avx512_vp2intersect_writes_both_masks() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let a_src = 0x40_3000u64;
+        let b_src = 0x40_3100u64;
+        let dst = 0x40_3200u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, a_src).unwrap();
+        a.vmovdqu32(zmm2, zmmword_ptr(rax)).unwrap();
+        a.mov(rax, b_src).unwrap();
+        a.vmovdqu32(zmm3, zmmword_ptr(rax)).unwrap();
+        a.vp2intersectd(k1, zmm2, zmm3).unwrap();
+        a.kmovw(eax, k1).unwrap();
+        a.kmovw(ecx, k2).unwrap();
+        a.mov(rbx, dst).unwrap();
+        a.mov(dword_ptr(rbx), eax).unwrap();
+        a.add(rbx, 4).unwrap();
+        a.mov(dword_ptr(rbx), ecx).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x7000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut a_raw: Vec<u8> = Vec::new();
+        for v in 1u32..17 {
+            a_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(a_src, &a_raw).unwrap();
+        let b_vals: [u32; 16] = [4, 8, 12, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87];
+        let mut b_raw: Vec<u8> = Vec::new();
+        for v in b_vals {
+            b_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(b_src, &b_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+        let out = uc.mem_read_as_vec(dst, 8).unwrap();
+        let km1 = u32::from_le_bytes(out[0..4].try_into().unwrap());
+        let km2 = u32::from_le_bytes(out[4..8].try_into().unwrap());
+        assert_eq!(km1, 0b111, "elements of the second operand found in the first");
+        assert_eq!(km2, (1 << 3) | (1 << 7) | (1 << 11), "and the reverse");
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;

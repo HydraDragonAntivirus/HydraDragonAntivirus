@@ -10326,6 +10326,106 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // AVX512-VP2INTERSECT: VP2INTERSECTD/Q — the destination pair is
+            // k1 (ModRM.reg) and k2 (the next mask register).
+            Mnemonic::Vp2intersectd | Mnemonic::Vp2intersectq
+                if insn.encoding() == EncodingKind::EVEX
+                    && insn.op0_kind() == OpKind::Register
+                    && insn.op_count() == 3 =>
+            {
+                let k_idx = |r: Register| -> Option<i32> {
+                    use Register::*;
+                    Some(match r {
+                        K0 => 0,
+                        K1 => 1,
+                        K2 => 2,
+                        K3 => 3,
+                        K4 => 4,
+                        K5 => 5,
+                        K6 => 6,
+                        other => return Option::None,
+                    })
+                };
+                let Some(dk) = k_idx(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if dk + 1 > 7 {
+                    return EmitResult::Unsupported;
+                }
+                let elem: i32 = if m == Mnemonic::Vp2intersectd { 4 } else { 8 };
+                let Some(s1) = map_xmm(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let src_mem = insn.op2_kind() == OpKind::Memory;
+                let s2 = if src_mem {
+                    if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                        return EmitResult::Unsupported;
+                    }
+                    let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                    self.code.mov_r64_r64(CodeBuf::R11, ptr);
+                    0
+                } else {
+                    match map_xmm(insn.op2_register()) {
+                        Some(x) => x,
+                        None => return EmitResult::Unsupported,
+                    }
+                };
+                let lanes = reg_bits(insn.op1_register()) / 8 / elem;
+                self.code.alu_r32_r32(0x31, CodeBuf::R8, CodeBuf::R8);
+                self.code.alu_r32_r32(0x31, CodeBuf::R9, CodeBuf::R9);
+                for i in 0..lanes {
+                    let off_i = i * elem;
+                    if elem == 4 {
+                        self.code
+                            .load_r32(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off_i));
+                    } else {
+                        self.code
+                            .load_r64(CodeBuf::RAX, CodeBuf::R12, zmm_byte_off(s1, off_i));
+                    }
+                    for j in 0..lanes {
+                        let off_j = j * elem;
+                        if src_mem {
+                            if elem == 4 {
+                                self.code.load_r32(CodeBuf::RCX, CodeBuf::R11, off_j);
+                            } else {
+                                self.code.load_r64(CodeBuf::RCX, CodeBuf::R11, off_j);
+                            }
+                        } else if elem == 4 {
+                            self.code
+                                .load_r32(CodeBuf::RCX, CodeBuf::R12, zmm_byte_off(s2, off_j));
+                        } else {
+                            self.code
+                                .load_r64(CodeBuf::RCX, CodeBuf::R12, zmm_byte_off(s2, off_j));
+                        }
+                        if elem == 4 {
+                            self.code.alu_r32_r32(0x39, CodeBuf::RAX, CodeBuf::RCX);
+                        } else {
+                            self.code.cmp_r64_r64(CodeBuf::RAX, CodeBuf::RCX);
+                        }
+                        self.code.u8(0x0f);
+                        self.code.u8(0x94);
+                        self.code.u8(0xc2); // sete dl
+                        self.code.u8(0x0f);
+                        self.code.u8(0xb6);
+                        self.code.u8(0xd2); // movzx edx, dl
+                        self.code.mov_r64_r64(CodeBuf::R10, CodeBuf::RDX);
+                        if j > 0 {
+                            self.code.shl_r64_imm8(CodeBuf::RDX, j as u8);
+                        }
+                        self.code.alu_r64_r64(0x09, CodeBuf::R8, CodeBuf::RDX);
+                        if i > 0 {
+                            self.code.shl_r64_imm8(CodeBuf::R10, i as u8);
+                        }
+                        self.code.alu_r64_r64(0x09, CodeBuf::R9, CodeBuf::R10);
+                    }
+                }
+                self.code
+                    .store_r64(CodeBuf::R12, OFF_K + dk * 8, CodeBuf::R8);
+                self.code
+                    .store_r64(CodeBuf::R12, OFF_K + (dk + 1) * 8, CodeBuf::R9);
+                EmitResult::Continue
+            }
+
             // HLT -> clean halt exit. INT3 is left to the host (it raises the
             // breakpoint exception through the interrupt hook).
             Mnemonic::Hlt => {
