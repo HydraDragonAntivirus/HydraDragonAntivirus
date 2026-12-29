@@ -81,6 +81,14 @@ impl Arm64 {
         }
     }
 
+    /// Raw bits of a scalar FP operand (D or S) at operand index `idx`.
+    fn fp_bits(&self, ops: &[Operand], idx: usize) -> u64 {
+        match ops.get(idx) {
+            Some(Operand::Reg(r)) => self.fp_read(r.reg).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// Reads a scalar FP/SIMD register: S (32-bit), D (64-bit) or Q (128-bit).
     fn fp_read(&self, reg: Reg) -> Option<u64> {
         Some(match reg {
@@ -525,6 +533,249 @@ impl Arm64 {
                 self.fp_write(dst, res);
                 self.pc = next_pc;
             }
+            Mnemonic::Ubfx | Mnemonic::Sbfx | Mnemonic::Bfi | Mnemonic::Bfxil => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let lsb = self.operand_value(&ops, 2).ok_or(Stop::Unsupported(m))? as u32;
+                let width = self.operand_value(&ops, 3).ok_or(Stop::Unsupported(m))? as u32;
+                let field_mask: u64 = if width >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << width) - 1
+                };
+                let res = match m {
+                    Mnemonic::Ubfx => (src >> lsb) & field_mask,
+                    Mnemonic::Sbfx => {
+                        let raw = (src >> lsb) & field_mask;
+                        let sign = 1u64 << (width - 1);
+                        if raw & sign != 0 {
+                            raw | !field_mask
+                        } else {
+                            raw
+                        }
+                    }
+                    Mnemonic::Bfi => {
+                        let old = self.read_reg(dst).unwrap_or(0);
+                        (old & !(field_mask << lsb)) | ((src & field_mask) << lsb)
+                    }
+                    _ => {
+                        let old = self.read_reg(dst).unwrap_or(0);
+                        (old & (field_mask << lsb)) | ((src & field_mask) << lsb)
+                    }
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Rev
+            | Mnemonic::Rev16
+            | Mnemonic::Rev32
+            | Mnemonic::Clz
+            | Mnemonic::Cls
+            | Mnemonic::Rbit => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let v = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let bits: u32 = if Self::reg_is_32(dst) { 32 } else { 64 };
+                let res = match m {
+                    Mnemonic::Rev => {
+                        if bits == 32 {
+                            (v as u32).swap_bytes() as u64
+                        } else {
+                            v.swap_bytes()
+                        }
+                    }
+                    Mnemonic::Rev32 => (v as u32).swap_bytes() as u64,
+                    Mnemonic::Rev16 => {
+                        let mut out = 0u64;
+                        for i in 0..(bits / 16) {
+                            let half = ((v >> (i * 16)) & 0xffff) as u16;
+                            out |= (half.swap_bytes() as u64) << (i * 16);
+                        }
+                        out
+                    }
+                    Mnemonic::Clz => {
+                        if bits == 32 {
+                            (v as u32).leading_zeros() as u64
+                        } else {
+                            v.leading_zeros() as u64
+                        }
+                    }
+                    Mnemonic::Cls => {
+                        if bits == 32 {
+                            let x = v as u32;
+                            let inv = if (x >> 31) == 1 { !x } else { x };
+                            inv.leading_zeros() as u64 - 1
+                        } else {
+                            let inv = if (v >> 63) == 1 { !v } else { v };
+                            inv.leading_zeros() as u64 - 1
+                        }
+                    }
+                    _ => {
+                        let mut out = 0u64;
+                        for i in 0..bits {
+                            if (v >> i) & 1 == 1 {
+                                out |= 1u64 << (bits - 1 - i);
+                            }
+                        }
+                        out
+                    }
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Fmov => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let value = self.fp_read(src).ok_or(Stop::Unsupported(m))?;
+                self.fp_write(dst, value);
+                self.pc = next_pc;
+            }
+            Mnemonic::Fcmp => {
+                let a_bits = self.fp_bits(&ops, 0);
+                let b_bits = self.fp_bits(&ops, 1);
+                let src0 = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let (a, b) = if Self::fp_is_single(src0) {
+                    (
+                        f32::from_bits(a_bits as u32) as f64,
+                        f32::from_bits(b_bits as u32) as f64,
+                    )
+                } else {
+                    (f64::from_bits(a_bits), f64::from_bits(b_bits))
+                };
+                let (n, z, c, v) = if a.is_nan() || b.is_nan() {
+                    (0u32, 0u32, 1u32, 1u32)
+                } else if a == b {
+                    (0, 1, 1, 0)
+                } else if a < b {
+                    (1, 0, 0, 0)
+                } else {
+                    (0, 0, 1, 0)
+                };
+                self.nzcv = (n << 3) | (z << 2) | (c << 1) | v;
+                self.pc = next_pc;
+            }
+            Mnemonic::Fneg | Mnemonic::Fabs | Mnemonic::Fsqrt => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let res = if Self::fp_is_single(dst) {
+                    let x = f32::from_bits(src as u32);
+                    let r = match m {
+                        Mnemonic::Fneg => -x,
+                        Mnemonic::Fabs => x.abs(),
+                        _ => x.sqrt(),
+                    };
+                    r.to_bits() as u64
+                } else {
+                    let x = f64::from_bits(src);
+                    let r = match m {
+                        Mnemonic::Fneg => -x,
+                        Mnemonic::Fabs => x.abs(),
+                        _ => x.sqrt(),
+                    };
+                    r.to_bits()
+                };
+                self.fp_write(dst, res);
+                self.pc = next_pc;
+            }
+            Mnemonic::Scvtf | Mnemonic::Ucvtf => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let v = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                let wide = !Self::reg_is_32(src);
+                let res = if Self::fp_is_single(dst) {
+                    let f = if m == Mnemonic::Scvtf {
+                        if wide {
+                            v as i64 as f32
+                        } else {
+                            v as u32 as i32 as f32
+                        }
+                    } else if wide {
+                        v as f32
+                    } else {
+                        v as u32 as f32
+                    };
+                    f.to_bits() as u64
+                } else {
+                    let f = if m == Mnemonic::Scvtf {
+                        if wide {
+                            v as i64 as f64
+                        } else {
+                            v as u32 as i32 as f64
+                        }
+                    } else if wide {
+                        v as f64
+                    } else {
+                        v as u32 as f64
+                    };
+                    f.to_bits()
+                };
+                self.fp_write(dst, res);
+                self.pc = next_pc;
+            }
+            Mnemonic::Fcvtzs | Mnemonic::Fcvtzu => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let src_reg = Self::reg_of(&ops, 1).map_err(Stop::Unsupported)?;
+                let bits = self.fp_bits(&ops, 1);
+                let v = if Self::fp_is_single(src_reg) {
+                    f32::from_bits(bits as u32) as f64
+                } else {
+                    f64::from_bits(bits)
+                };
+                let res = if m == Mnemonic::Fcvtzs {
+                    if Self::reg_is_32(dst) {
+                        (v as i32) as u32 as u64
+                    } else {
+                        (v as i64) as u64
+                    }
+                } else if Self::reg_is_32(dst) {
+                    v as u32 as u64
+                } else {
+                    v as u64
+                };
+                self.write_reg(dst, res).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Csetm => {
+                let dst = Self::reg_of(&ops, 0).map_err(Stop::Unsupported)?;
+                let mut cond = Cond::Al;
+                for op in &ops {
+                    if let Operand::Cond(c) = op {
+                        cond = *c;
+                    }
+                }
+                let v = if Self::flag(cond, self.nzcv) { u64::MAX } else { 0 };
+                self.write_reg(dst, v).ok_or(Stop::Unsupported(m))?;
+                self.pc = next_pc;
+            }
+            Mnemonic::Ccmp | Mnemonic::Ccmn => {
+                let mut cond = Cond::Al;
+                let mut nzcv_imm: Option<u64> = None;
+                for (i, op) in ops.iter().enumerate() {
+                    if let Operand::Cond(c) = op {
+                        cond = *c;
+                    }
+                    if i >= 3 {
+                        if let Operand::Imm { value, .. } = op {
+                            nzcv_imm = Some(*value as u64);
+                        }
+                    }
+                }
+                if Self::flag(cond, self.nzcv) {
+                    let a = self.operand_value(&ops, 0).ok_or(Stop::Unsupported(m))?;
+                    let b = self.operand_value(&ops, 1).ok_or(Stop::Unsupported(m))?;
+                    let (res, carry, overflow) = if m == Mnemonic::Ccmp {
+                        let r = a.wrapping_sub(b);
+                        (r, a >= b, ((a ^ b) & (a ^ r)) >> 63 != 0)
+                    } else {
+                        let r = a.wrapping_add(b);
+                        (r, r < a, (!(a ^ b) & (a ^ r)) >> 63 != 0)
+                    };
+                    self.set_nz(res, carry, overflow);
+                } else if let Some(v) = nzcv_imm {
+                    self.nzcv = (v & 0xf) as u32;
+                }
+                self.pc = next_pc;
+            }
+
             Mnemonic::B => {
                 // unconditional or conditional branch
                 if let Some(Operand::Cond(c)) = ops.first() {
@@ -712,6 +963,25 @@ mod tests {
         assert_eq!(cpu.run(20), Stop::Ret);
         assert_eq!(cpu.x[0], 0xbb);
         assert_eq!(cpu.mem.read(0x1808, 8), Some(0xbb));
+    }
+
+    #[test]
+    fn bitfield_and_reverse_ops_work() {
+        // ubfx x0, x1, #0, #16 ; rev x2, x1 ; clz x3, x4 ; scvtf d0, x5 ; ret
+        let code = [
+            0xd344_2c20u32, // ubfx x0, x1, #4, #8
+            0xdac0_0c22,    // rev x2, x1
+            0xdac0_1023,    // clz x3, x1 (x1 = 1 -> 63)
+            0x9e62_00a0,    // scvtf d0, x5
+            0xd65f_03c0,    // ret
+        ];
+        let mut cpu = Arm64::new(0x1000, mem_with(&code));
+        cpu.x[1] = 0x0102_0304_0506_0708;
+        cpu.x[5] = 7;
+        assert_eq!(cpu.run(20), Stop::Ret);
+        assert_eq!(cpu.x[0], 0x70, "(x1 >> 4) & 0xff");
+        assert_eq!(cpu.x[2], 0x0807_0605_0403_0201);
+        assert_eq!(f64::from_bits(cpu.v[0][0]), 7.0);
     }
 
     #[test]
