@@ -1508,6 +1508,114 @@ mod tests {
     }
 
     #[test]
+    fn avx2_gather_loads_masked_elements() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let data = 0x40_3000u64;
+        let idx = 0x40_3100u64;
+        let mask = 0x40_3200u64;
+        let dst = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, data).unwrap();
+        a.vmovdqu(ymm2, ymmword_ptr(idx)).unwrap();
+        a.vmovdqu(ymm3, ymmword_ptr(mask)).unwrap();
+        a.vpxor(ymm1, ymm1, ymm1).unwrap();
+        let head = a.assemble(base).unwrap();
+        // vpgatherdd ymm1, [rax + ymm2*4], ymm3 (VEX.256.66.0F38.W0 90 /vsib)
+        let gather: [u8; 6] = [0xc4, 0xe2, 0x65, 0x90, 0x0c, 0x90];
+        let mut b = CodeAssembler::new(64).unwrap();
+        b.mov(rbx, dst).unwrap();
+        b.vmovdqu(ymmword_ptr(rbx), ymm1).unwrap();
+        b.hlt().unwrap();
+        let tail = b
+            .assemble(base + head.len() as u64 + gather.len() as u64)
+            .unwrap();
+        let mut code = head;
+        code.extend_from_slice(&gather);
+        code.extend_from_slice(&tail);
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut data_raw: Vec<u8> = Vec::new();
+        for v in 0u32..32 {
+            data_raw.extend_from_slice(&(v * 10).to_le_bytes());
+        }
+        uc.mem_write(data, &data_raw).unwrap();
+        let mut idx_raw: Vec<u8> = Vec::new();
+        for v in [1u32, 3, 5, 7, 0, 2, 4, 6] {
+            idx_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(idx, &idx_raw).unwrap();
+        let mut mask_raw: Vec<u8> = Vec::new();
+        for v in [0x8000_0000u32, 0x8000_0000, 0, 0x8000_0000, 0, 0, 0x8000_0000, 0] {
+            mask_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(mask, &mask_raw).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+
+        let got = uc.mem_read_as_vec(dst, 32).unwrap();
+        let got_dw: Vec<u32> = got
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        // lanes with the mask MSB set are loaded; the others keep the zero
+        assert_eq!(got_dw, vec![10, 30, 0, 70, 0, 0, 40, 0]);
+    }
+
+    #[test]
+    fn avx2_maskmov_loads_and_stores_selected_lanes() {
+        use iced_x86::code_asm::*;
+        let base = 0x40_0000u64;
+        let src = 0x40_3000u64;
+        let mask = 0x40_3100u64;
+        let dst_load = 0x40_3200u64;
+        let dst_store = 0x40_3300u64;
+        let mut a = CodeAssembler::new(64).unwrap();
+        a.mov(rax, mask).unwrap();
+        a.vmovdqu(xmm1, xmmword_ptr(rax)).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vpmaskmovd(xmm2, xmm1, xmmword_ptr(rax)).unwrap();
+        a.mov(rbx, dst_load).unwrap();
+        a.vmovdqu(xmmword_ptr(rbx), xmm2).unwrap();
+        a.mov(rax, src).unwrap();
+        a.vmovdqu(xmm0, xmmword_ptr(rax)).unwrap();
+        a.mov(rbx, dst_store).unwrap();
+        a.vpmaskmovd(xmmword_ptr(rbx), xmm1, xmm0).unwrap();
+        a.hlt().unwrap();
+        let code = a.assemble(base).unwrap();
+
+        let mut uc: GuestCpu<'static, ()> = GuestCpu::new(Arch::X86, Mode::MODE_64).unwrap();
+        uc.mem_map(base, 0x5000, Prot::ALL).unwrap();
+        uc.mem_write(base, &code).unwrap();
+        let mut src_raw: Vec<u8> = Vec::new();
+        for v in [11u32, 22, 33, 44] {
+            src_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(src, &src_raw).unwrap();
+        let mut mask_raw: Vec<u8> = Vec::new();
+        for v in [0x8000_0000u32, 0, 0x8000_0000, 0] {
+            mask_raw.extend_from_slice(&v.to_le_bytes());
+        }
+        uc.mem_write(mask, &mask_raw).unwrap();
+        uc.mem_write(dst_store, &vec![0xee; 16]).unwrap();
+        uc.reg_write(RegisterX86::RIP as i32, base).unwrap();
+        uc.set_fault_exit(true);
+        uc.emu_start(base, 0, 0, 0).unwrap();
+
+        let lanes = |addr: u64| -> Vec<u32> {
+            uc.mem_read_as_vec(addr, 16)
+                .unwrap()
+                .chunks(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
+        assert_eq!(lanes(dst_load), vec![11, 0, 33, 0]);
+        assert_eq!(lanes(dst_store), vec![11, 0xeeee_eeee, 33, 0xeeee_eeee]);
+    }
+
+    #[test]
     fn sbb_uses_carry_from_sub() {
         // mov rax, 5; mov rdx, 9; sub rax, rdx; xor r9, r9; sbb r9, 0; hlt
         let base = 0x10_0000u64;
