@@ -499,9 +499,9 @@ For frequently asked questions, please refer to [FAQ.md](./FAQ.md).
 - Thanks to Hacı Murad for collecting and compiling some machine learning signatures (https://github.com/hacimurad41). 
 - Thanks to Yusuf testing HyperVisior on Intel (https://github.com/caymazyusuf72).
 - Thanks to Emrah for .agent folder (https://github.com/emrahd0732).
-## Extraction and Decompilation Directories
+## Extraction and Decompilation Directories (OLD)
 
-See [EXTRACTION_OUTPUT_DIRECTORIES.md](./EXTRACTION_OUTPUT_DIRECTORIES.md) for the extraction/decompilation output directory map and troubleshooting notes.
+See [EXTRACTION_OUTPUT_DIRECTORIES_OLD.md](./EXTRACTION_OUTPUT_DIRECTORIES_OLD.md) for the extraction/decompilation output directory map and troubleshooting notes.
 
 ## Citing:
 - For equalize malware and benign dataset (202k and new dataset is coming), I used this project.
