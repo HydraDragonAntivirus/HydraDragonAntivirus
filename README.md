@@ -128,7 +128,7 @@ This project does not aim to replace your primary daily antivirus solution.
 
 ### Known Limitations
 
-- Files larger than **2 GB** are skipped by the scanner and are not scanned. Do not treat a skipped file as clean.
+- Files larger than **100 MB** are skipped by cloud scanner and are not scanned. Do not treat a skipped file as clean.
 - Transparent TLS Proxy/Inspector may install a local **HydraDragon Firewall CA** certificate when certificate installation consent is enabled. The firewall GUI can add/remove it manually, and the uninstaller removes it on a best-effort basis.
 
 ---
