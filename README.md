@@ -209,13 +209,9 @@ C:\ProgramData\HydraDragonQuarantine
 ## Description
 At this stage:
 - The application includes local protections and optional cloud-backed services through VirusKov Cloud / Multron Server.
-- Features may be incomplete or unstable.
-- Breaking changes may occur without prior notice.
-- This project is **not production-ready** and should be used for development and testing purposes only.
-
 - **OpenEDR (client EDR):** endpoint agent and telemetry components (`OpenEDR/owlyshield_predict`, `OpenEDR/edrav2`, `OpenEDR/openedr_cloud`, ...).
 - **Multron Server (server EDR):** `multron_server.exe` (`OpenEDR/multron_server_rs`) provides cloud scanning, the VirusKov Cloud API, EDR telemetry collection, machine tracking and the analyst dashboard. The public site files live in `viruskov/`.
-- **Static and dynamic analysis:** `OpenEDR/openedr_static`, HydraDragonSig, ClamAV, YARA-X, machine learning models (`hydradragon_ml_models`), behavioral analysis, unpacking/deobfuscation/decompilation (`hydradragonemu`, `hydradragondecompiler`, etc.), website/URL signatures, Suricata, Hayabusa/Sigma, Ghidra scripts, and kernel/hypervisor-based protection components (`Sanctum`, `MBRFilter`, `Owlyshield`, `HydraDragonFirewall`).
+- **Static and dynamic analysis:** `OpenEDR/openedr_static`, HydraDragonSig, ClamAV, YARA-X, machine learning models (`hydradragon_ml_models`), behavioral analysis, unpacking/deobfuscation/decompilation (`hydradragonemu`, `hydradragondecompiler`, etc.), website/URL signatures, Suricata, Hayabusa/Sigma, Ghidra scripts, and kernel/hypervisor-based protection components (`Sanctum`, `MBRFilter`, `HydraDragonFirewall`).
 
 ## License
 
