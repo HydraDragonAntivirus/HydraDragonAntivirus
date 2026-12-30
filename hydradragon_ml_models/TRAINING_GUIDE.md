@@ -8,6 +8,27 @@ holds), where that inner part came from, and the string counts of both together.
 model sees `inner_source` and `inner_is_pe` as features, so it learns on its own how
 much to trust the shell or the content; there is no separate inner / shell model.
 
+## Extraction output directories
+
+| Directory | State |
+|---|---|
+| `cache_chunks_pe_v2` | **current** PE v2 chunks (`pe_feature_dump`) |
+| `cache_chunks_apk_OLD` | stale (2026-10-16), reference only |
+| `cache_chunks_js_OLD` | stale + empty, reference only |
+| `cache_chunks_master_OLD` | stale + empty, reference only |
+
+`_OLD` means the directory is no longer written or read by the trainers: keep it only
+for reference, never train on it. The live output carries no tag.
+
+## The output is Rust, not Python
+
+Feature extraction — everything written into the chunk directories (`cache_chunks_pe_v2`,
+`cache_chunks_*_OLD`, ...) and every `.xf` / string-filter file — is produced by the Rust
+tools (`pe_feature_dump`, `apk_feature_dump`, `js_feature_dump`, `xorfilter_writer`).
+Python is **not** used on that output path any more. It stays on the machine-learning
+input side (loading the chunks, training, exporting the model) and on small tasks
+(`dataset_paths.py`, `find_pe_label_noise.py`, the threshold JSON files).
+
 ## Prerequisites
 
 - Install packages from `requirements.txt` in the Python environment used for training.

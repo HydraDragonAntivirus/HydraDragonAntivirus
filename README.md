@@ -71,15 +71,6 @@ Breaking changes, bugs, and incomplete features should be expected.
 It contains low-level system components and experimental security drivers that require professional knowledge to handle safely.
 </p>
 
-
-> [!CAUTION]
-> ### 🛑 USER LIABILITY & SAFEGUARD LIMITATIONS
-> HydraDragon is designed to protect against **malicious automated threats**, not human error or intentional system modifications.
->
-> 1. **Manual Deletion**: The antivirus **WILL NOT** stop you from running commands like `rd C: /s /q` or manually deleting your own files. It recognizes that if you (the Administrator) are explicitly deleting something, it is a **real user mistake** rather than a malware intrusion. The system is designed to permit intentional administrative decisions without interference.
-> 2. **Driver/System Misconfiguration**: The software does not protect against manual installation of incompatible drivers or incorrect system settings. A "Inaccessible Boot Device" or other system failures caused by manual registry edits or driver experiments are **NOT** considered malware behavior and are not blocked.
-> 3. **Experimental Nature**: You are responsible for any data loss or system instability caused by using this experimental software. **Always test in a Virtual Machine (VM) first.**
-
 ## POC
 
 - 🧹 **Try the engine**: [Multron Win Cleaner](https://github.com/winball501/MultronWcleaner) now scans with our engine (VirusKov / Multron server), so you can test HydraDragon detections there. Or [Multron Download Manager](https://github.com/Multron-Community/Multron-Download-Manager)

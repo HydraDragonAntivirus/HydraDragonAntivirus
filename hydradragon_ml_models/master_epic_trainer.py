@@ -26,9 +26,9 @@ def get_chunk_stats():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     stats = {
         "master": glob.glob(os.path.join(base_dir, "cache_chunks_master", "chunk_*.joblib")),
-        "pe": glob.glob(os.path.join(base_dir, "cache_chunks_pe", "chunk_pe_*.joblib")),
-        "js": glob.glob(os.path.join(base_dir, "cache_chunks_js", "chunk_js_*.joblib")),
-        "apk": glob.glob(os.path.join(base_dir, "cache_chunks_apk", "chunk_apk_*.joblib")),
+        "pe": glob.glob(os.path.join(base_dir, "cache_chunks_pe_v2", "chunk_pe_*.joblib")),
+        "js": glob.glob(os.path.join(base_dir, "cache_chunks_js_OLD", "chunk_js_*.joblib")),
+        "apk": glob.glob(os.path.join(base_dir, "cache_chunks_apk_OLD", "chunk_apk_*.joblib")),
         "coach": glob.glob(os.path.join(base_dir, "cache_chunks", "chunk_*.joblib")),
     }
     return stats
