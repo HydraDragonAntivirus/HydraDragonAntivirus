@@ -102,3 +102,9 @@ YAML; her kuralda `id`, `title`, `severity`, `verdict` (`malware`, `pua`, `suspi
 - Kullanıcının dosyalarını, veri setlerini ve saklanan örnekleri asla silme veya üzerine yazma; dönüştürülmüş çıktıyı yeni dosya olarak yaz.
 - Bir şeyi "tespit/temiz" sayan her yeni mantıkta önce şunu sor: **temiz bir dosyada yanlış alarm verirse ne olur?** Belirsizlikte daha muhafazakâr seçeneği seç ve kullanıcıya açıkça söyle.
 - Commit/push sadece kullanıcı isterse.
+
+## 7. OpenEDR ajan sürümü ve makine uç noktası bağlama
+
+- OpenEDR sürüm şeması git release etiketi `viruskov-openedr-<N>` çizgisidir. En son yayınlanan etiket `viruskov-openedr-39`'dur (`24b42ce16`, 2026-12-24). `development-version` dalı bu etiketin ilerisinde ve `viruskov-openedr-40` etiketi henüz yok; bu nedenle mevcut geliştirme ağacı kendini **`40-dev`** olarak bildirir. `viruskov-openedr-40` etiketlendiğinde yalnızca `OpenEDR/owlyshield_predict/src/edr_version.rs` içindeki `EDR_VERSION` sabiti `"40-release"` yapılır.
+- `ffi.rs` (`AGENT_START` sysop `version`), `remote_console.rs` (heartbeat `agent_version`), öz-tanılama raporu (`edr_version`) ve tüm EDR telemetri isteklerindeki `X-EDR-Version` başlığı bu tek `EDR_VERSION` sabitini kullanır.
+- Sunucu (`multron_server_rs`), `edr_machines` tablosunda `machine_id` -> `ip` / `local_ip` / `hostname` / `edr_version` bağlantısını SQLite'ta kalıcı tutar; gelen isteklerin istemci IP'si ve LAN IP'si (flow `src_ip` veya rapor alanı) ile ajanın `X-EDR-Version` başlığı/rapor alanı `/api/v1/edr/telemetry/machines` üzerinden panele sunulur. Dashboard makine hücresi/tooltip/inceleme paneli/seçicide IP ve EDR sürümünü gösterir.
