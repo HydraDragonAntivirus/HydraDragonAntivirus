@@ -214,7 +214,7 @@ def main():
     cols = ["fls_verdict", "sha256", "sha1", "file_name", "folder", "ext", "size", "engine_verdict",
             "detections", "signer", "seen_count", "ips", "note"]
     counts = {}
-    with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
+    with open(args.out, "w", newline="", encoding="utf-8-sig", errors="backslashreplace") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
         for r in rows:
