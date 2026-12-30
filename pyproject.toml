@@ -57,7 +57,7 @@ dependencies = [
     "tqdm",
     "rich",
     "seqeval",
-    "transformers==4.46.1",
+    "transformers==5.25.0",
     "transformers[torch]",
     "xdis>=6.1.4",
     "click"
