@@ -1,6 +1,6 @@
 # Hydra Dragon Antivirus
-## WARNING: Highly outdated documenation here but for reference I keep it.
-## Other than OpenEDR, MBRFilter, Sanctum etc. directories are fully deperecated  for performance (so detection rate may decrease also we removed commerical YARA rules and analyst_signatures may not contain latest rules).
+## WARNING: Parts of this documentation may be outdated; always verify against the current source tree.
+## Active components include OpenEDR (client EDR), Multron Server (`multron_server.exe`, server EDR and cloud backend), Sanctum, MBRFilter, HydraDragonFirewall, HydraDragonSig, hydradragonemu, the ML models and the related engines. Some older directories are deprecated. Commercial YARA rules have been removed; analyst signatures might not be up to date.
 
 <p align="center">
   <img
@@ -89,9 +89,7 @@ It contains low-level system components and experimental security drivers that r
 
 ## Analyst Signatures
 
-The analyst signatures used by the VirusKov / Multron server (`analyst_signatures/`: HydraDragonSig, YARA and ClamAV rules written during manual analysis) are **not published in this repository for now**. They change constantly as new samples are reviewed, so a public snapshot would be out of date almost immediately.
-
-If you need them, ask (see [Contact](#contact)) and we will send a copy as it is at that time, with the understanding that it will not be the current version.
+The analyst signatures used by the VirusKov / Multron server are published under `analyst_signatures/` (HydraDragonSig, YARA and ClamAV rules written during manual analysis). They change constantly as new samples are reviewed, so the snapshot in this repository **might not be up to date**.
 
 ## One Man Project
 
@@ -149,9 +147,9 @@ Edit: You no longer need fresh Windows install.
 
 ### Project Scope
 
-HydraDragon is a local antivirus (except Xcitium cloud) project currently under active and experimental development.
+HydraDragon is an antivirus/EDR project with local protections and cloud-backed services (VirusKov Cloud / Multron Server), currently under active and experimental development.
 
-- It operates locally on the system.
+- It operates locally on the system and can use VirusKov Cloud / Multron Server for cloud scanning, telemetry, and analysis.
 - It is intended for research, learning, and malware analysis experimentation.
 
 This project does not aim to replace your primary daily antivirus solution.
@@ -232,9 +230,9 @@ https://github.com/adrianyy/kernelhook/issues/1
 
 ### Process Protection & Orchestration
 
-- **Unified Orchestration**: The `HydraDragonController` acts as the master orchestrator for the entire security stack. It manages the lifecycle of the C++ AV Engine, the Python EDR Core, and the Sanctum PPL Runner.
-- **Protected Launcher**: The antivirus launcher itself is protected. While it can be manually terminated by an Administrator, malware cannot terminate it as the driver verifies the origin of all termination requests.
-- **Manual Control**: If you close the GUI manually, the background security engines remain active.
+- **Client/Server EDR**: `OpenEDR` is the client-side EDR agent; `multron_server.exe` (Multron Server, `OpenEDR/multron_server_rs`) is the server-side EDR, cloud backend and analyst dashboard.
+- **Kernel Components**: Driver-level protection is provided by the Sanctum, MBRFilter, Owlyshield and HydraDragonFirewall components under their respective directories.
+- **Manual Control**: Closing the GUI manually may leave background services or drivers active; use the documented uninstall steps to stop and remove them.
 
 ---
 
@@ -263,12 +261,14 @@ C:\ProgramData\HydraDragonQuarantine
 
 ## Description
 At this stage:
-- The application works **locally only (Except Xcitium cloud)**.
+- The application includes local protections and optional cloud-backed services through VirusKov Cloud / Multron Server.
 - Features may be incomplete or unstable.
 - Breaking changes may occur without prior notice.
 - This project is **not production-ready** and should be used for development and testing purposes only.
 
-- Dynamic and static analysis with Real Time Malware Analysis with Antivirus for Windows, including open-source XDR (3 EDR projects), ClamAV, YARA-X, machine learning AI, behavioral analysis, Unpacker, Deobfuscator, Decompiler, website signatures, Ghidra, Suricata, Sigma, Kernel, Hypervisior based protection and much more than you can imagine.
+- **OpenEDR (client EDR):** endpoint agent and telemetry components (`OpenEDR/owlyshield_predict`, `OpenEDR/edrav2`, `OpenEDR/openedr_cloud`, ...).
+- **Multron Server (server EDR):** `multron_server.exe` (`OpenEDR/multron_server_rs`) provides cloud scanning, the VirusKov Cloud API, EDR telemetry collection, machine tracking and the analyst dashboard. The public site files live in `viruskov/`.
+- **Static and dynamic analysis:** `OpenEDR/openedr_static`, HydraDragonSig, ClamAV, YARA-X, machine learning models (`hydradragon_ml_models`), behavioral analysis, unpacking/deobfuscation/decompilation (`hydradragonemu`, `hydradragondecompiler`, etc.), website/URL signatures, Suricata, Hayabusa/Sigma, Ghidra scripts, and kernel/hypervisor-based protection components (`Sanctum`, `MBRFilter`, `Owlyshield`, `HydraDragonFirewall`).
 
 ## License
 
@@ -299,14 +299,15 @@ See the [LICENSE](./LICENSE) file for more information.
 - Build documentation is being split into component pages.
 - More component-specific pages will be added over time.
 
-## Ghidra Source Code
-- I now using 12.0.4: https://ghidra-sre.org/
-
-## Java Development Kit
-- Just look at https://www.oracle.com/java/technologies/downloads/#jdk25-windows
+## Ghidra and Java
+- Ghidra: https://ghidra-sre.org/
+- HydraDragon Ghidra scripts: `hydradragon/ghidra_scripts/` (for example `DecompileAndSave.java`).
+- Install a JDK compatible with your Ghidra version: https://www.oracle.com/java/technologies/downloads/
 
 ## Setup
-- Setup file on release HydraDragonAntivirus.exe
+- Windows releases are published on the GitHub Releases page.
+- The portable server/EDR package is in `OpenMalwareScannerPortable/` (`multron_server.exe` together with its rule sets and databases).
+- Some components are still built or installed separately; verify paths against the current source tree.
 
 ## Uninstallation
 
@@ -315,12 +316,8 @@ For complete removal of kernel drivers and system services, please follow the **
 > [!IMPORTANT]
 > A reboot into **Safe Mode** is required to fully remove protected driver files (`.sys`) and associated DLLs.
 
-## Ghidra
-- Ghidra: %ProgramFiles%\aHydraDragonAntivirus\hydradragon\ghidra
-- Ghidra scripts: %ProgramFiles%\aHydraDragonAntivirus\hydradragon\scripts
- 
- ## Sigma-HQ - Hayabusa
- - https://github.com/Yamato-Security/hayabusa/releases/tag/v3.9.0 (hayabusa-3.9.0-win-x64.zip)
+## Sigma-HQ - Hayabusa
+- https://github.com/Yamato-Security/hayabusa
 
  ## IMPORTANT
   - **Vulnerable Drivers & Post-Infection Risk**: This project utilizes drivers like `WinDivert`. These drivers are currently vulnerable. If you see this driver abused you probably infected.
@@ -371,7 +368,7 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 - Allow Java on the Windows firewall, as it'll decompile the PE file.
 
 **Note 2:**
-- If you find an issue, please create an issue. Antivirus software might be triggered by website signatures because they are not obfuscated, so exclude the `%ProgramFiles%\aHydraDragonAntivirus\hydradragon` folder. Due to risks please only use in a VM.
+- If you find an issue, please create an issue. Antivirus software might be triggered by website signatures because they are not obfuscated, so exclude the `%ProgramFiles%\HydraDragonAntivirus\hydradragon` folder. Due to risks please only use in a VM.
 
 **Note 3:**
 
@@ -477,7 +474,7 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 - I have collected every malicious IP, domain from the Internet. So there must be big false positives, but I handle them.
 
 **Note 7:**
-- Inno Setup version 6.7.3
+- `OpenEDR` is the client-side EDR agent; `multron_server.exe` (Multron Server) is the server-side EDR and cloud backend.
 
 **Note 8:**
 - The Sanctum scanner is not a full antivirus engine scan. It only checks some static components.
@@ -496,7 +493,6 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
   - **Core Engines (AV/Python)**: Look in `%ProgramFiles%\HydraDragonAntivirus\hydradragon\antivirus_scripts\log\`
   - **Sanctum Engine**: Look in `%ProgramFiles%\HydraDragonAntivirus\hydradragon\Sanctum\logs\sanctum.log`
   - **Sanctum PPL Runner**: This component logs to the **Windows Event Log** (Source: `SanctumPPLRunner`). Check Event Viewer -> Windows Logs -> Application.
-  - **Main Controller**: Logs to the **Windows Event Log** (Source: `HydraDragonController`).
 
 ### Tip 4:
 - Close the Windows Firewall on the VM to avoid any firewall blocking. We are testing this program not Windows Firewall.
@@ -514,112 +510,7 @@ For frequently asked questions, please refer to [FAQ.md](./FAQ.md).
 - Thanks to Emrah for .agent folder (https://github.com/emrahd0732).
 ## Extraction and Decompilation Directories
 
-This document describes all the output directories used by the executalbe analysis tool for various extraction, decompilation, and unpacking operations.
-
-# HydraDragon Extraction & Decompilation Output — README
-
-This document describes the output directories used by the HydraDragon analysis tool and what each directory contains. Keep this README next to the analysis output so analysts can quickly find decompiled/ extracted artifacts.
-
----
-
-## How the output is organized
-
-* Each extractor/decompiler writes into a dedicated directory under the analysis root.
-* Tools create numbered subfolders (`1/`, `2/`, ...) to avoid overwrites when the same packer/result is processed multiple times.
-* Filenames and subfolders are preserved where possible to make tracing back to the original artifact easier.
-* Directories are created automatically by the extraction/decompilation modules.
-
----
-
-## Top-level directory categories (quick reference)
-
-* **Packer/Obfuscator extraction**: `hydra_dragon_dumper_extracted/`, `upx_extracted/`, `themida_unpacked/`, `vmprotect_unpacked/`, `debloat/`
-* **.NET analysis**: `dotnet/`, `obfuscar/`, `de4dot_extracted/`, `net_reactor_extracted/`, `un_confuser_ex_extracted/`, `eazfixer/`
-* **Android/APK**: `jadx_decompiled/`, `androguard/`
-* **Python**: `pyinstaller_extracted/`, `pyarmor8_and_9_extracted/`, `pyarmor7_extracted/`, `nuitka/`, `nuitka_extracted/`, `nuitka_source_code/`, `cx_freeze_extracted/`, `pylingual_extracted/`, `python_deobfuscated/`, `python_deobfuscated_marshal_pyc/`, `pycdas_extracted/`, `python_source_code/`
-* **JavaScript / Node / Electron**: `webcrack_javascript_deobfuscated/`, `asar/`, `npm_pkg_extracted/`, `decompiled_jsc/`
-* **Java**: `jar_extracted/`, `FernFlower_decompiled/`
-* **Installer / archive**: `inno_setup_unpacked/`, `advanced_installer_extracted/`, `installshield_extracted/`, `zip_extracted/`, `seven_zip_extracted/`, `tar_extracted/`, `general_extracted_with_7z/`, `pe_extracted/`
-* **Script decompilers**: `autohotkey_decompiled/`, `autoit_extracted/`
-* **Go / Ungarbler outputs**: `ungarbler/`, `ungarbler_string/`
-* **Misc / analysis artifacts**: `decompiled/`, `ole2/`, `memory/`, `resource_extractor/`, `html_extracted/`
-
----
-
-## Detailed directory descriptions
-
-(Each line shows directory name and the purpose of files found there.)
-
-* `hydra_dragon_dumper_extracted/` — Hydra Dragon Dumper (Mega Dumper Fork) output extracted.
-* `enigma1_extracted/` — Enigma Virtual Box extracted files.
-* `decompiled/` — General decompiled files from miscellaneous tools.
-* `upx_extracted/` — UPX (Ultimate Packer for eXecutables) extracted files.
-* `webcrack_javascript_deobfuscated/` — JavaScript files deobfuscated with webcrack.
-* `inno_setup_unpacked/` — Inno Setup unpacked installer files.
-* `autohotkey_decompiled/` — AutoHotkey script decompiled outputs.
-* `themida_unpacked/` — Themida unpacked outputs.
-* `nuitka/` — Nuitka onefile extracted directory.
-* `ole2/` — OLE2 extracted resources and compound file structures.
-* `dotnet/` — .NET decompiled sources.
-* `jadx_decompiled/` — APK decompiled with JADX (Java sources).
-* `androguard/` — APK decompiled output from androguard (smali/java).
-* `asar/` — ASAR (Electron) archive extracted contents.
-* `npm_pkg_extracted/` — NPM package extraction (JavaScript bundles).
-* `decompiled_jsc/` — V8 / JSC bytecode objects and decompiled artifacts.
-* `obfuscar/` — .NET assemblies obfuscated with Obfuscar.
-* `de4dot_extracted/` — .NET files deobfuscated using de4dot.
-* `net_reactor_extracted/` — .NET Reactor Slayer outputs.
-* `un_confuser_ex_extracted/` — UnConfuserEx deobfuscation outputs.
-* `eazfixer/` — EazFixer deobfuscation outputs for Eazfuscator-protected .NET assemblies.
-* `pyinstaller_extracted/` — PyInstaller onefile extraction results.
-* `pyarmor8_and_9_extracted/` — PyArmor 8/9 unpacked outputs.
-* `pyarmor7_extracted/` — PyArmor 7-specific unpacking outputs.
-* `cx_freeze_extracted/` — cx_Freeze `library.zip` contents extracted.
-* `pe_extracted/` — PE file internals and extracted sections/resources.
-* `zip_extracted/` — ZIP archive contents.
-* `seven_zip_extracted/` — 7-Zip archive contents.
-* `general_extracted_with_7z/` — General extraction area for 7-Zip operations.
-* `nuitka_extracted/` — Nuitka binary outputs and support files.
-* `advanced_installer_extracted/` — Advanced Installer extraction outputs.
-* `tar_extracted/` — TAR archive contents.
-* `memory/` — Dynamic analysis memory dump files (.dmp / raw memory dumps).
-* `resource_extractor/` — RCData and embedded resources extracted by resource extractor.
-* `ungarbler/` — Deobfuscated Go (garble) binaries and output.
-* `ungarbler_string/` — Deobfuscated strings from Go Garble outputs.
-* `debloat/` — Debloated files directory (trimmed installers/binaries).
-* `jar_extracted/` — Extracted contents of JAR files.
-* `FernFlower_decompiled/` — JARs decompiled with FernFlower.
-* `pylingual_extracted/` — pylingual-reversed Python sources (.pyc -> .py).
-* `vmprotect_unpacked/` — VMProtect unpacked directories.
-* `python_deobfuscated/` — Deobfuscated Python sources.
-* `python_deobfuscated_marshal_pyc/` — Deobfuscated .pyc from marshal blobs.
-* `pycdas_extracted/` — pycdas / Decompyle++ extracted Python sources. ( 21-Oct-2025)
-* `python_source_code/` — Extracted and organized Python project sources.
-* `nuitka_source_code/` — Nuitka reversed-engineered source tree.
-* `html_extracted/` — HTML and web page resources captured during analysis.
-* `installshield_extracted/` — InstallShield unpack outputs.
-* `autoit_extracted/` — AutoIt script extraction results.
-
----
-
-## Usage & Best practices
-
-* Inspect each extraction directory after the run to locate configuration blobs, embedded resources, strings, and suspicious binaries.
-* If you need to regenerate extracted outputs, run the relevant extractor again; numbered subfolders prevent accidental overwrites.
-
----
-
-## Troubleshooting
-
-* If a directory is empty, check the corresponding extraction log for errors. Tools may fail silently if binaries are corrupted.
-* If references look malformed (e.g. `Unknown.0,Unknown`), run the provided `reference_fix_and_rebuild.py` to normalize and rebuild references.
-* If the loader is slow, enable shard caching or batch queries (see loader docs) rather than re-loading every shard for each lookup.
-
----
-
-## Contact
-
-For changes to this README or to add new extractor directories, update this file and check it into your repo so everyone can see the mapping.
+See [EXTRACTION_OUTPUT_DIRECTORIES.md](./EXTRACTION_OUTPUT_DIRECTORIES.md) for the extraction/decompilation output directory map and troubleshooting notes.
 
 ## Citing:
 - For equalize malware and benign dataset (202k and new dataset is coming), I used this project.
@@ -636,6 +527,3 @@ For changes to this README or to add new extractor directories, update this file
 
 ## Other Projects Which Uses This Engine
 https://github.com/winball501/MultronWcleaner
-
-## Donate:
-- **For donate HydraDragonAV-Mobile creator go to here:https://boosty.to/yusif_musayev/single-payment/donation/817954/target?share=target_link  (Yusif Musayev HydraDragonAV-Mobile creator)** (outdated link)
