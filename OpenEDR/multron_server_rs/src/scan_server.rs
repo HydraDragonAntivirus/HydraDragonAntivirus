@@ -4368,12 +4368,7 @@ async fn handle_edr_report(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| client_ip.clone());
-    edr_telemetry.record_machine_presence(
-        &machine_id,
-        Some(&client_ip),
-        None,
-        None,
-    );
+    edr_telemetry.record_machine_presence(&machine_id, Some(&client_ip), None, None);
 
     let machine_id_bg = machine_id.clone();
     if let Err(e) = tokio::task::spawn_blocking(move || {
@@ -4466,12 +4461,7 @@ async fn handle_public_edr_behavior(
     let events = Arc::clone(&server.events);
     let client_ip_for_store = client_ip.clone();
     match tokio::task::spawn_blocking(move || {
-        store.record_machine_presence(
-            &payload.machine_id,
-            Some(&client_ip_for_store),
-            None,
-            None,
-        );
+        store.record_machine_presence(&payload.machine_id, Some(&client_ip_for_store), None, None);
         crate::edr_telemetry::ingest_behavior(&store, &events, payload)
     })
     .await
@@ -4554,12 +4544,7 @@ async fn handle_public_edr_killchain(
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::KillchainBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
-        store.record_machine_presence(
-            &batch.machine_id,
-            Some(&client_ip_for_store),
-            None,
-            None,
-        );
+        store.record_machine_presence(&batch.machine_id, Some(&client_ip_for_store), None, None);
         let (new, merged) = store
             .ingest_killchain(&batch)
             .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
@@ -4624,12 +4609,7 @@ async fn handle_public_edr_events(
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::EdrEventBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
-        store.record_machine_presence(
-            &batch.machine_id,
-            Some(&client_ip_for_store),
-            None,
-            None,
-        );
+        store.record_machine_presence(&batch.machine_id, Some(&client_ip_for_store), None, None);
         let resp = crate::edr_telemetry::ingest_edr_events(&store, &events, &batch);
         Ok::<_, (StatusCode, String)>(resp)
     })

@@ -750,8 +750,7 @@ impl EdrTelemetryStore {
             }
             kc_cache.refreshed_at = Some(Instant::now());
         }
-        let (machines, machines_loaded): (HashMap<String, MachineEndpoint>, bool) = if defer_stats
-        {
+        let (machines, machines_loaded): (HashMap<String, MachineEndpoint>, bool) = if defer_stats {
             (HashMap::new(), false)
         } else {
             match db.machines() {
@@ -2305,12 +2304,8 @@ pub async fn handle_edr_telemetry_threat(
     ClientIp(client_ip): ClientIp,
     Json(report): Json<ThreatReport>,
 ) -> impl IntoResponse {
-    app.edr_telemetry.record_machine_presence(
-        &report.machine_id,
-        client_ip.as_deref(),
-        None,
-        None,
-    );
+    app.edr_telemetry
+        .record_machine_presence(&report.machine_id, client_ip.as_deref(), None, None);
     app.edr_telemetry.add_threat(&report);
 
     app.events.add(Event {
@@ -3149,9 +3144,7 @@ pub async fn handle_get_killchain_machines(
 
 /// Handler for GET /api/v1/edr/telemetry/machines: every endpoint machine id bound
 /// to the IP address(es) its telemetry arrived from.
-pub async fn handle_get_edr_machines(
-    State(app): State<Arc<AppState>>,
-) -> axum::response::Response {
+pub async fn handle_get_edr_machines(State(app): State<Arc<AppState>>) -> axum::response::Response {
     let store = Arc::clone(&app.edr_telemetry);
     match tokio::task::spawn_blocking(move || store.machines()).await {
         Ok(rows) => Json(serde_json::json!({ "machines": rows })).into_response(),
@@ -3384,10 +3377,7 @@ mod tests {
 
     #[test]
     fn machine_endpoint_binds_ip_to_machine_id_and_persists() {
-        let p = std::env::temp_dir().join(format!(
-            "edr_db_{}_machines.db",
-            std::process::id()
-        ));
+        let p = std::env::temp_dir().join(format!("edr_db_{}_machines.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let store = EdrTelemetryStore::open(&p);
         store.record_machine_presence(
@@ -3440,10 +3430,16 @@ mod tests {
             .iter()
             .find(|m| m.machine_id == "machine-merge")
             .unwrap();
-        assert_eq!(merged.ip, "203.0.113.8", "live IP wins over stored older IP");
+        assert_eq!(
+            merged.ip, "203.0.113.8",
+            "live IP wins over stored older IP"
+        );
         assert_eq!(merged.local_ip, "192.168.50.7", "stored LAN IP is merged");
         assert_eq!(merged.hostname, "host-7", "stored hostname is merged");
-        let live = rows.iter().find(|m| m.machine_id == "machine-live").unwrap();
+        let live = rows
+            .iter()
+            .find(|m| m.machine_id == "machine-live")
+            .unwrap();
         assert_eq!(live.ip, "198.51.100.9");
         assert!(store.machine_ip("machine-merge").contains("192.168.50.7"));
         drop(store);
@@ -3454,10 +3450,7 @@ mod tests {
 
     #[test]
     fn ingest_flows_binds_lan_ip_from_flow_source() {
-        let p = std::env::temp_dir().join(format!(
-            "edr_db_{}_flow_machine.db",
-            std::process::id()
-        ));
+        let p = std::env::temp_dir().join(format!("edr_db_{}_flow_machine.db", std::process::id()));
         let _ = std::fs::remove_file(&p);
         let store = EdrTelemetryStore::open(&p);
         let events = EventLog::new(false);
