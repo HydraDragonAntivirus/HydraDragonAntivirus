@@ -117,7 +117,9 @@ fn strip_origin(mut name: &str) -> &str {
     }
 }
 
-fn kind_of_layer(layer: &str) -> &'static str {
+/// Engine family of a reported layer name (`ClamAV` -> `clamav`, `..._YARA` ->
+/// `yara`, `...HydraSig` -> `hydrasig`, anything else -> `other`).
+pub fn kind_of_layer(layer: &str) -> &'static str {
     if layer.ends_with("ClamAV") {
         "clamav"
     } else if layer.ends_with("YARA") {

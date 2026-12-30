@@ -5804,7 +5804,57 @@ async fn handle_fp_top_signatures(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let filter = q.q.unwrap_or_default();
     let ti = Arc::clone(&app.threat_intel);
-    let res = tokio::task::spawn_blocking(move || ti.top_signatures(limit, &filter)).await;
+    let rules = fp_rules_dir(&app).ok();
+    let res = tokio::task::spawn_blocking(move || {
+        let mut items = ti.top_signatures(limit, &filter);
+        // Which engine family each row belongs to, whether it can be inspected
+        // (only ClamAV signatures are parsed) and whether it is already turned off
+        // (read back from the ignore lists, so Refresh picks it up).
+        let lists: Vec<crate::fp_ignore::KindLists> = match &rules {
+            Some(dir) => crate::fp_ignore::Kind::ALL
+                .iter()
+                .map(|k| crate::fp_ignore::list(dir, *k))
+                .collect(),
+            None => Vec::new(),
+        };
+        for it in items.iter_mut() {
+            let engine = it
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = it
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let kind = crate::fp_ignore::kind_of_layer(&engine);
+            it["kind"] = serde_json::json!(kind);
+            it["inspectable"] = serde_json::json!(kind == "clamav");
+            let mut off: Option<(String, String)> = None;
+            for l in lists.iter().filter(|l| l.kind == kind) {
+                for f in &l.files {
+                    if let Some(e) = f.entries.iter().find(|e| e.name == name) {
+                        off = Some((f.file.clone(), e.comment.join(" \u{00b7} ")));
+                        break;
+                    }
+                }
+                if off.is_some() {
+                    break;
+                }
+            }
+            match off {
+                Some((file, comment)) => {
+                    it["turned_off"] = serde_json::json!(true);
+                    it["ignore_file"] = serde_json::json!(file);
+                    it["reason"] = serde_json::json!(comment);
+                }
+                None => it["turned_off"] = serde_json::json!(false),
+            }
+        }
+        items
+    })
+    .await;
     match res {
         Ok(items) => Json(serde_json::json!({ "ok": true, "signatures": items })).into_response(),
         Err(e) => (

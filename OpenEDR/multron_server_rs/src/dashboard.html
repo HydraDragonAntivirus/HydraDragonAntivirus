@@ -980,6 +980,7 @@
         <button class="ghost" id="tsRefreshBtn" style="width:auto;padding:5px 12px;font-size:12px">Refresh</button>
         <button class="ghost" id="tsSelAllBtn" style="width:auto;padding:5px 10px;font-size:12px">Select all</button>
         <button class="ghost" id="tsClearBtn" style="width:auto;padding:5px 10px;font-size:12px">Clear</button>
+        <button class="ghost" id="tsOffToggle" style="width:auto;padding:5px 10px;font-size:12px">Turned off (0)</button>
         <label style="font-size:12px;display:flex;gap:4px;align-items:center"><input id="tsAutoRescan" type="checkbox" checked> Auto-rescan affected</label>
         <button class="primary" id="tsTurnOffBtn" disabled style="width:auto;padding:5px 14px;font-size:12px">Turn off selected (0)</button>
       </div>
@@ -989,6 +990,16 @@
           <thead><tr><th style="width:32px"></th><th>Signature</th><th>Engine</th><th style="width:70px">Total</th><th style="width:80px">Malicious</th><th style="width:85px">Suspicious</th><th style="width:225px">Action</th></tr></thead>
           <tbody id="tsRows"><tr><td colspan="7" class="hint">Click Refresh to load top signatures.</td></tr></tbody>
         </table>
+      </div>
+      <div id="tsOffBox" hidden style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
+          <h3 id="tsOffTitle" style="margin:0;font-size:13.5px">Turned off signatures</h3>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="ghost" id="tsOffRefresh" style="width:auto;padding:3px 10px;font-size:11.5px">Refresh</button>
+            <button class="ghost" id="tsOffBoxClose" style="width:auto;padding:3px 10px;font-size:11.5px">Close</button>
+          </div>
+        </div>
+        <div id="tsOffBody" class="hint" style="font-size:12px">Loading the ignore lists…</div>
       </div>
       <div id="tsInspectBox" hidden style="background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
@@ -1007,6 +1018,24 @@
             <thead><tr><th>Verdict</th><th>File</th><th>SHA-256</th><th>Seen</th><th>Action</th></tr></thead>
             <tbody id="tsMatchRows"></tbody>
           </table>
+        </div>
+      </div>
+      <div id="tsOffDlg" style="display:none;position:fixed;inset:0;z-index:1100;background:rgba(0,0,0,.45);align-items:flex-start;justify-content:center;padding:6vh 16px;overflow:auto">
+        <div style="background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:10px;width:min(560px,100%);padding:16px 18px;box-shadow:0 12px 40px rgba(0,0,0,.35);text-align:left">
+          <h2 style="margin:0 0 6px;font-size:15px">Turn off signature</h2>
+          <div id="tsOffDlgNames" style="font-family:Consolas,monospace;font-size:12px;word-break:break-all;color:var(--muted);margin-bottom:10px"></div>
+          <label for="tsOffReason">Reason (kept as a comment above the entry)</label>
+          <textarea id="tsOffReason" style="min-height:66px" placeholder="FP on &lt;product / file&gt;: &lt;why the signature is wrong&gt;"></textarea>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <div style="flex:1"><label for="tsOffFile">List file</label><select id="tsOffFile"></select></div>
+            <div style="flex:1"><label for="tsOffNewFile">New file name</label><input id="tsOffNewFile" type="text" placeholder="multron_fp.ign2" disabled></div>
+          </div>
+          <label style="margin-top:10px;font-weight:400"><input type="checkbox" id="tsOffReload"> Reload the engine after saving</label>
+          <div id="tsOffDlgMsg" class="error"></div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+            <button class="ghost" id="tsOffCancel" style="width:auto;padding:5px 12px;font-size:12px">Cancel</button>
+            <button class="primary" id="tsOffSave" style="width:auto;padding:5px 14px;font-size:12px">Turn off</button>
+          </div>
         </div>
       </div>
     </div>
@@ -3137,12 +3166,23 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
 
   // Top Signature Matches (multi-select turn off + auto-rescan + matched files inspector)
   let tsItems = [];
+  const TS_KINDS = ["clamav", "hydrasig", "yara"];
+  const TS_KIND_LABEL = { clamav: "ClamAV", hydrasig: "HydraDragonSig", yara: "YARA" };
+  // Engine family of a signature row: the server sends `kind`; the layer name is the fallback.
   const tsKind = (eng) => {
     const e = String(eng || "").toLowerCase();
-    if (e.includes("clam")) return "clamav";
-    if (e.includes("yara")) return "yara";
-    return "hydrasig";
+    if (e.endsWith("clamav")) return "clamav";
+    if (e.endsWith("yara")) return "yara";
+    if (e.endsWith("hydrasig")) return "hydrasig";
+    return "other";
   };
+  const tsRowKind = (s) => s.kind || tsKind(s.engine);
+  const tsCanTurnOff = (s) => TS_KINDS.includes(tsRowKind(s));
+  // Only ClamAV signatures can be decoded: the inspector reads the ClamAV database files.
+  const tsCanInspect = (s) => (s.inspectable !== undefined ? !!s.inspectable : tsRowKind(s) === "clamav");
+  const tsKindNote = (s) => tsCanTurnOff(s)
+    ? `${TS_KIND_LABEL[tsRowKind(s)]} list`
+    : "not a named signature (ML / heuristic / source name): it cannot be turned off — give the file a clean human verdict instead";
   const tsUpdateBtn = () => {
     const n = document.querySelectorAll("#tsRows input.ts-chk:checked").length;
     const btn = $("tsTurnOffBtn");
@@ -3166,20 +3206,31 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         return;
       }
       msg.textContent = `${tsItems.length} signature(s)`;
-      rows.innerHTML = tsItems.map((s, i) => `<tr>
-        <td><input type="checkbox" class="ts-chk" data-i="${i}"></td>
-        <td style="font-family:Consolas,monospace;font-size:12px;word-break:break-all"><a href="#" data-ts-view="${i}" style="color:var(--text)">${haEsc(s.name)}</a></td>
-        <td style="font-size:12px;color:var(--muted)">${haEsc(s.engine)}</td>
+      rows.innerHTML = tsItems.map((s, i) => {
+        const kind = tsRowKind(s);
+        const off = !!s.turned_off;
+        const insp = tsCanInspect(s);
+        const canOff = tsCanTurnOff(s);
+        return `<tr>
+        <td><input type="checkbox" class="ts-chk" data-i="${i}" ${canOff ? "" : "disabled title=\"not a named signature\""}></td>
+        <td style="font-family:Consolas,monospace;font-size:12px;word-break:break-all"><a href="#" data-ts-view="${i}" style="color:var(--text)">${haEsc(s.name)}</a>
+          ${off ? `<div style="margin-top:3px"><span class="tag t-clean">TURNED OFF</span> <span style="font-family:inherit;font-size:11px;color:var(--muted)">${haEsc(s.ignore_file || "")}</span></div>
+          <div style="font-size:11px;color:var(--muted);word-break:break-word">${haEsc(s.reason || "")}</div>` : ""}</td>
+        <td style="font-size:12px;color:var(--muted)">${haEsc(s.engine)}${canOff ? ` <span style="opacity:.7">· ${haEsc(TS_KIND_LABEL[kind])}</span>` : ""}</td>
         <td style="font-family:Consolas,monospace;font-weight:700">${s.total}</td>
         <td style="font-family:Consolas,monospace;color:var(--red)">${s.malicious}</td>
         <td style="font-family:Consolas,monospace;color:var(--amber)">${s.suspicious}</td>
         <td style="white-space:nowrap">
-          <button class="ghost" data-ts-inspect="${i}" style="padding:3px 8px;font-size:11.5px">Inspect</button>
+          <button class="ghost" data-ts-inspect="${i}" style="padding:3px 8px;font-size:11.5px"${insp ? "" : " disabled title=\"Inspect is only available for ClamAV signatures (it reads the ClamAV .ndb/.ldb/.hdb databases)\""}>Inspect</button>
           <button class="ghost" data-ts-view="${i}" style="padding:3px 8px;font-size:11.5px">Matches</button>
-          <button class="ghost" data-ts-off="${i}" style="color:var(--red);padding:3px 8px;font-size:11.5px">Turn off</button>
+          ${off
+            ? `<button class="ghost" data-ts-on="${i}" style="color:var(--amber);padding:3px 8px;font-size:11.5px">Turn back on</button>`
+            : `<button class="ghost" data-ts-off="${i}" style="color:var(--red);padding:3px 8px;font-size:11.5px"${canOff ? "" : " disabled title=\"not a named signature\""}>Turn off</button>`}
         </td>
-      </tr>`).join("");
+      </tr>`;
+      }).join("");
       tsUpdateBtn();
+      tsOffCount();
     } catch (e) {
       msg.textContent = e.message;
       rows.innerHTML = `<tr><td colspan="7" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
@@ -3253,66 +3304,196 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       mrows.innerHTML = `<tr><td colspan="5" style="color:var(--red)">${haEsc(e.message)}</td></tr>`;
     }
   }
-  async function tsTurnOffList(list) {
-    if (!list.length) return;
-    if (!confirm(`Turn off ${list.length} signature(s)?`)) return;
-    const msg = $("tsMsg");
-    let ok = 0, fail = 0;
-    const turnedOffNames = [];
-    for (const s of list) {
-      try {
-        const r = await fetch("/api/fp/ignore", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            kind: tsKind(s.engine),
-            name: s.name,
-            reason: "Turned off from Top Signatures",
-            analyst: haAnalystName(),
-            sha256: "",
-            file_name: "",
-          })
-        });
-        const d = await r.json();
-        if (r.ok && d.ok) { ok++; turnedOffNames.push(s.name); } else fail++;
-      } catch (_) { fail++; }
+  const tsPost = async (url, body) => {
+    // X-Multron-Dashboard is required by the server for every POST (403 without it).
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Multron-Dashboard": "1" },
+      body: JSON.stringify(body || {})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.error || r.statusText);
+    return d;
+  };
+  // ---- Turn off a signature (asks for the reason, then reloads the table) ----
+  let tsOffTargets = [];
+  const tsOffCount = () => {
+    const n = tsItems.filter(s => s.turned_off).length;
+    const b = $("tsOffToggle");
+    if (b) b.textContent = `Turned off (${n})`;
+  };
+  async function tsOffLoad() {
+    const box = $("tsOffBox"), body = $("tsOffBody");
+    if (!box || !body) return;
+    box.hidden = false;
+    body.innerHTML = '<div class="hint">Loading the ignore lists…</div>';
+    try {
+      const d = await (await fetch("/api/fp/lists", { cache: "no-store" })).json();
+      const lists = d.lists || [];
+      const parts = lists.map(l => {
+        const rows = [];
+        for (const f of (l.files || [])) {
+          for (const e of (f.entries || [])) {
+            rows.push(`<div class="fp-entry"><div><div class="nm">${haEsc(e.name)}</div>
+              <div class="cm">${(e.comment || []).map(haEsc).join("<br>")}</div>
+              <div class="cm">${haEsc(f.file)} · ${haEsc(l.kind)}</div></div>
+              <button class="ghost" data-ts-on-detail="${haEsc(l.kind)}|${haEsc(f.file)}|${haEsc(e.name)}" style="width:auto;padding:3px 8px;font-size:11.5px">Turn back on</button></div>`);
+          }
+        }
+        return `<div style="margin-top:8px"><b style="font-size:12.5px">${haEsc(TS_KIND_LABEL[l.kind] || l.kind)}</b> <span class="hint" style="margin:0;font-size:11px">${haEsc(l.dir || "")}</span></div>` +
+          (rows.length ? `<div class="fp-scroll">${rows.join("")}</div>` : '<div class="hint" style="margin:2px 0 0">Nothing turned off.</div>');
+      }).join("");
+      body.innerHTML = parts || '<div class="hint">No ignore list found for the loaded rules folder.</div>';
+    } catch (e) {
+      body.innerHTML = `<div style="color:var(--red)">${haEsc(e.message)}</div>`;
     }
-    let extra = "";
-    if ($("tsAutoRescan").checked && turnedOffNames.length) {
-      try {
-        const rr = await fetch("/api/fp/rescan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ names: turnedOffNames })
-        });
-        const rd = await rr.json();
-        if (rr.ok && rd.ok) extra = ` · Rescan queued: ${rd.queued}`;
-      } catch (_) {}
-    }
-    msg.textContent = `Turned off: ${ok}${fail ? ` · failed: ${fail}` : ""}${extra}`;
-    window.tsLoad();
   }
-  if ($("tsRefreshBtn")) $("tsRefreshBtn").onclick = () => window.tsLoad();
+  async function tsOpenTurnOff(list) {
+    const usable = (list || []).filter(tsCanTurnOff);
+    const skipped = (list || []).length - usable.length;
+    if (!usable.length) {
+      $("tsMsg").textContent = "Nothing to turn off: these are not named ClamAV / HydraDragonSig / YARA signatures (ML, heuristic or source names cannot be turned off — give the file a clean human verdict instead).";
+      return;
+    }
+    tsOffTargets = usable;
+    const dlg = $("tsOffDlg");
+    if (!dlg) return;
+    $("tsOffDlgNames").innerHTML = usable.map(s => `${haEsc(s.name)} <span style="opacity:.7">· ${haEsc(s.engine)} · ${haEsc(TS_KIND_LABEL[tsRowKind(s)])}</span>`).join("<br>") +
+      (skipped ? `<div class="hint" style="margin:6px 0 0">${skipped} row(s) skipped: not a named signature.</div>` : "");
+    $("tsOffReason").value = "";
+    $("tsOffDlgMsg").textContent = "";
+    $("tsOffSave").disabled = false;
+    $("tsOffSave").textContent = usable.length > 1 ? `Turn off (${usable.length})` : "Turn off";
+    $("tsOffNewFile").value = "";
+    $("tsOffNewFile").disabled = true;
+    dlg.style.display = "flex";
+    try {
+      const dl = await (await fetch("/api/fp/lists", { cache: "no-store" })).json();
+      const l = (dl.lists || []).find(x => x.kind === tsRowKind(usable[0]));
+      if (l) {
+        const names = (l.files || []).map(f => f.file);
+        if (l.default_file && !names.includes(l.default_file)) names.unshift(l.default_file);
+        $("tsOffFile").innerHTML = names.map(n => `<option>${haEsc(n)}</option>`).join("") + '<option value="">New file…</option>';
+      }
+    } catch (_) {}
+    $("tsOffReason").focus();
+  }
+  function tsCloseTurnOff() {
+    const dlg = $("tsOffDlg");
+    if (dlg) dlg.style.display = "none";
+    tsOffTargets = [];
+  }
+  async function tsDoTurnOff() {
+    const targets = tsOffTargets.slice();
+    if (!targets.length) return;
+    const msgEl = $("tsOffDlgMsg"), btn = $("tsOffSave");
+    const reason = $("tsOffReason").value.trim();
+    if (reason.length < 3) { msgEl.textContent = "Write the reason: why is this signature a false positive?"; $("tsOffReason").focus(); return; }
+    const file = $("tsOffFile").value || $("tsOffNewFile").value.trim();
+    if (!file) { msgEl.textContent = "Pick a list file or enter a new file name."; $("tsOffNewFile").focus(); return; }
+    const doReload = $("tsOffReload") ? $("tsOffReload").checked : false;
+    btn.disabled = true;
+    msgEl.textContent = "";
+    const saved = [], fails = [];
+    for (let i = 0; i < targets.length; i++) {
+      const s = targets[i];
+      btn.textContent = `Saving ${i + 1}/${targets.length}…`;
+      try {
+        await tsPost("/api/fp/ignore", {
+          kind: tsRowKind(s), name: s.name, file, reason,
+          analyst: haAnalystName(), sha256: "", file_name: ""
+        });
+        saved.push(s);
+      } catch (e) {
+        fails.push(`${s.name}: ${e.message}`);
+      }
+    }
+    let note = `Turned off: ${saved.length} into ${file}.`;
+    if (fails.length) note += ` · failed: ${fails.length} (${fails[0]})`;
+    if (saved.length && $("tsAutoRescan") && $("tsAutoRescan").checked) {
+      try {
+        const rd = await tsPost("/api/fp/rescan", { names: saved.map(s => s.name) });
+        note += ` · Rescan queued: ${rd.queued}`;
+      } catch (e) { note += ` · rescan: ${e.message}`; }
+    }
+    if (doReload && saved.length) {
+      try {
+        await tsPost("/api/engine/reload", {});
+        note += " · engine reload started";
+      } catch (e) { note += ` · reload: ${e.message}`; }
+    }
+    btn.disabled = false;
+    tsCloseTurnOff();
+    $("tsMsg").textContent = note;
+    if (fails.length) msgEl.textContent = fails.join(" | ");
+    await window.tsLoad();
+    if (!$("tsOffBox").hidden) tsOffLoad();
+  }
+  async function tsTurnBackOn(kind, file, name) {
+    if (!confirm(`Turn ${name} back on (remove it from ${file})?`)) return;
+    try {
+      const r = await tsPost("/api/fp/unignore", { kind, file, name });
+      $("tsMsg").textContent = r.note || "Removed.";
+    } catch (e) {
+      $("tsMsg").textContent = e.message;
+    }
+    await window.tsLoad();
+    if (!$("tsOffBox").hidden) tsOffLoad();
+  }
+  if ($("tsRefreshBtn")) $("tsRefreshBtn").onclick = () => { window.tsLoad(); if (!$("tsOffBox").hidden) tsOffLoad(); };
   if ($("tsLimit")) $("tsLimit").onchange = () => window.tsLoad();
   if ($("tsSearch")) $("tsSearch").onkeydown = (e) => { if (e.key === "Enter") window.tsLoad(); };
-  if ($("tsSelAllBtn")) $("tsSelAllBtn").onclick = () => { document.querySelectorAll("#tsRows input.ts-chk").forEach(c => c.checked = true); tsUpdateBtn(); };
+  if ($("tsSelAllBtn")) $("tsSelAllBtn").onclick = () => { document.querySelectorAll("#tsRows input.ts-chk:not([disabled])").forEach(c => c.checked = true); tsUpdateBtn(); };
   if ($("tsClearBtn")) $("tsClearBtn").onclick = () => { document.querySelectorAll("#tsRows input.ts-chk").forEach(c => c.checked = false); tsUpdateBtn(); };
   if ($("tsTurnOffBtn")) $("tsTurnOffBtn").onclick = () => {
     const sel = [];
-    document.querySelectorAll("#tsRows input.ts-chk:checked").forEach(c => { const it = tsItems[Number(c.dataset.i)]; if (it) sel.push(it); });
-    tsTurnOffList(sel);
+    document.querySelectorAll("#tsRows input.ts-chk:checked:not([disabled])").forEach(c => { const it = tsItems[Number(c.dataset.i)]; if (it) sel.push(it); });
+    tsOpenTurnOff(sel);
   };
+  if ($("tsOffToggle")) $("tsOffToggle").onclick = () => {
+    const box = $("tsOffBox");
+    if (!box.hidden) { box.hidden = true; return; }
+    tsOffLoad();
+  };
+  if ($("tsOffBoxClose")) $("tsOffBoxClose").onclick = () => { $("tsOffBox").hidden = true; };
+  if ($("tsOffRefresh")) $("tsOffRefresh").onclick = () => tsOffLoad();
+  if ($("tsOffBody")) $("tsOffBody").onclick = (e) => {
+    const b = e.target.closest("[data-ts-on-detail]");
+    if (!b) return;
+    const [kind, file, name] = b.dataset.tsOnDetail.split("|");
+    tsTurnBackOn(kind, file, name);
+  };
+  if ($("tsOffCancel")) $("tsOffCancel").onclick = tsCloseTurnOff;
+  if ($("tsOffSave")) $("tsOffSave").onclick = tsDoTurnOff;
+  if ($("tsOffFile")) $("tsOffFile").onchange = () => {
+    const nf = $("tsOffNewFile");
+    nf.disabled = $("tsOffFile").value !== "";
+    if (!nf.disabled) nf.focus();
+  };
+  if ($("tsOffDlg")) $("tsOffDlg").addEventListener("click", (e) => { if (e.target === $("tsOffDlg")) tsCloseTurnOff(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("tsOffDlg") && $("tsOffDlg").style.display === "flex") tsCloseTurnOff(); });
   if ($("tsInspectClose")) $("tsInspectClose").onclick = () => { $("tsInspectBox").hidden = true; };
   if ($("tsMatchesClose")) $("tsMatchesClose").onclick = () => { $("tsMatchesBox").hidden = true; };
   if ($("tsRows")) {
     $("tsRows").onchange = (e) => { if (e.target.classList.contains("ts-chk")) tsUpdateBtn(); };
     $("tsRows").onclick = (e) => {
       const ins = e.target.closest("[data-ts-inspect]");
-      if (ins) { e.preventDefault(); const s = tsItems[Number(ins.dataset.tsInspect)]; if (s) tsInspectSig(s); return; }
+      if (ins) {
+        e.preventDefault();
+        const s = tsItems[Number(ins.dataset.tsInspect)];
+        if (!s) return;
+        if (!tsCanInspect(s)) { $("tsMsg").textContent = "Inspect is only available for ClamAV signatures."; return; }
+        tsInspectSig(s); return;
+      }
       const v = e.target.closest("[data-ts-view]");
       if (v) { e.preventDefault(); const s = tsItems[Number(v.dataset.tsView)]; if (s) tsShowMatches(s); return; }
       const o = e.target.closest("[data-ts-off]");
-      if (o) { const s = tsItems[Number(o.dataset.tsOff)]; if (s) tsTurnOffList([s]); }
+      if (o) { const s = tsItems[Number(o.dataset.tsOff)]; if (s) tsOpenTurnOff([s]); return; }
+      const on = e.target.closest("[data-ts-on]");
+      if (on) {
+        const s = tsItems[Number(on.dataset.tsOn)];
+        if (s) tsTurnBackOn(tsRowKind(s), s.ignore_file || "", s.name);
+      }
     };
   }
 
