@@ -286,9 +286,6 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 
 - Here is the server link: https://discord.gg/7XMCuj5mbP
 
-## Prepare environment
-- Create too many files to detect ransomware.
-
 ## Guide
 
 **Note 1:**
