@@ -6303,7 +6303,10 @@ mod guard_tests {
             "#haEdrSysopRows tr[data-edr-kind]",
             "#haEdrSysReportRows tr[data-edr-kind]",
         ] {
-            assert!(DASHBOARD_HTML.contains(row), "missing right-click selector {row}");
+            assert!(
+                DASHBOARD_HTML.contains(row),
+                "missing right-click selector {row}"
+            );
         }
         assert!(DASHBOARD_HTML.contains("haEdrViewKillchain"));
         for action in [
@@ -6322,7 +6325,10 @@ mod guard_tests {
             "edr-mark-unknown",
             "buildFileItems",
         ] {
-            assert!(DASHBOARD_HTML.contains(action), "missing EDR context action {action}");
+            assert!(
+                DASHBOARD_HTML.contains(action),
+                "missing EDR context action {action}"
+            );
         }
         for wired in [
             "/api/v1/edr/telemetry/machines",
@@ -6332,7 +6338,10 @@ mod guard_tests {
             "extractEventName",
             "edrDeepSha",
         ] {
-            assert!(DASHBOARD_HTML.contains(wired), "missing EDR machine/IP wiring {wired}");
+            assert!(
+                DASHBOARD_HTML.contains(wired),
+                "missing EDR machine/IP wiring {wired}"
+            );
         }
     }
 }
