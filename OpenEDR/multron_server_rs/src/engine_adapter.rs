@@ -2920,7 +2920,7 @@ fn build_result(report: &StaticScanReport, sha: &str) -> ResultMessage {
         }
     }
 
-    // Explicitly summarize extracted objects (rsemu unpacked, archives, overlays)
+    // Explicitly summarize extracted objects (hydradragonemu unpacked, archives, overlays)
     if !report.extracted_objects.is_empty() {
         let unpacked_count = report
             .extracted_objects
@@ -2947,7 +2947,7 @@ fn build_result(report: &StaticScanReport, sha: &str) -> ResultMessage {
                 .map(|o| o.size)
                 .sum();
             summary_tags.push(format!(
-                "rsemu Unpacked: {} PE ({} KB)",
+                "hydradragonemu Unpacked: {} PE ({} KB)",
                 unpacked_count,
                 (total_unpacked_bytes + 1023) / 1024
             ));

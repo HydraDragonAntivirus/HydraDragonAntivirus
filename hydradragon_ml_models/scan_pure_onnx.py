@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 HydraDragon Pure ONNX Scanner - Zero Automata, Instant Inference.
-PE (unified v2 vector with rsemu + Disassembler)
+PE (unified v2 vector with hydradragonemu + Disassembler)
 + Generic Whole-Buffer (20) + JS (48) + APK (52) + URL (32) + Master (8) -> all ONNX.
 """
 
@@ -70,7 +70,7 @@ def predict_prob(kind, feats):
 
 
 def evaluate_pe_v2(filepath: str):
-    """Runs pe_feature_dump.exe --v2 (rsemu + Disassembler)
+    """Runs pe_feature_dump.exe --v2 (hydradragonemu + Disassembler)
     and predicts with the unified pe_model.onnx on the full v2 feature vector."""
     if not filepath or not os.path.isfile(filepath) or not os.path.isfile(PE_DUMP_EXE):
         return None

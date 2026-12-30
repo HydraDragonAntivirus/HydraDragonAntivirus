@@ -1,6 +1,6 @@
 //! The guest-processor constant surface used by the emulator facade.
 //!
-//! This is the small, hand-written subset of the RsEmu API shape the crate
+//! This is the small, hand-written subset of the HydraDragonEmu API shape the crate
 //! actually uses: architectures, modes, memory permissions, register ids, hook
 //! kinds, memory access kinds, syscall ids and the error codes.
 

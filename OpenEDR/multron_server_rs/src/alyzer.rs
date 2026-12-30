@@ -882,7 +882,7 @@ const UNPACK_MAX_TIMEOUT_SECS: u64 = 15 * 60;
 /// Upper bound for `max_instructions`.
 const UNPACK_MAX_INSNS: usize = 1_000_000_000;
 
-/// Optional rsemu run settings for `handle_unpack` (analyzer-only tuning: how long
+/// Optional hydradragonemu run settings for `handle_unpack` (analyzer-only tuning: how long
 /// and how far the emulation may go, and which stops apply). Every field is optional;
 /// missing ones keep the engine's own default (the packer profile picked for the sample).
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -958,7 +958,7 @@ impl UnpackSettings {
     }
 }
 
-/// Body of the unpack endpoint: the open document token plus optional rsemu run
+/// Body of the unpack endpoint: the open document token plus optional hydradragonemu run
 /// settings. `{ token }` alone stays valid (defaults).
 #[derive(Deserialize)]
 pub struct UnpackBody {
@@ -967,9 +967,9 @@ pub struct UnpackBody {
     config: Option<UnpackConfigIn>,
 }
 
-/// rsemu PE emulation (hydradragonemu, the engine's own unpacker): runs the
+/// hydradragonemu PE emulation (hydradragonemu, the engine's own unpacker): runs the
 /// file in the emulator, dumps the memory image and opens it as a new document.
-/// Optional `config` tunes the rsemu run (time/instruction budget, stops, trace);
+/// Optional `config` tunes the hydradragonemu run (time/instruction budget, stops, trace);
 /// missing fields keep the engine's defaults.
 pub async fn handle_unpack(
     headers: HeaderMap,
@@ -998,7 +998,7 @@ pub async fn handle_unpack(
     if !data.starts_with(b"MZ") {
         return err(
             StatusCode::BAD_REQUEST,
-            "the rsemu unpacker runs PE files only",
+            "the hydradragonemu unpacker runs PE files only",
         );
     }
     let started = std::time::Instant::now();
@@ -1006,7 +1006,7 @@ pub async fn handle_unpack(
     let (tx, rx) = tokio::sync::oneshot::channel::<Result<(Vec<u8>, String, String), String>>();
     // The emulator needs a big stack (as in the engine's scan threads).
     let spawned = std::thread::Builder::new()
-        .name("alyzer-rsemu".into())
+        .name("alyzer-hydradragonemu".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
@@ -1083,7 +1083,7 @@ pub async fn handle_unpack(
         &app,
         format!("{name}.unpacked.bin"),
         format!(
-            "{name} › rsemu unpack ({status}, {} ms)",
+            "{name} › hydradragonemu unpack ({status}, {} ms)",
             started.elapsed().as_millis()
         ),
         dumped,
@@ -1725,7 +1725,7 @@ fn export_name(name: &str, sha: &str) -> String {
     format!("{}_{safe}{tail}", &sha[..12.min(sha.len())])
 }
 
-/// "Save copy": writes the open file as it is now - an rsemu memory image, a member
+/// "Save copy": writes the open file as it is now - an hydradragonemu memory image, a member
 /// extracted from an archive, a decoded stream - to `alyzer_saved/` next to the
 /// server. Until now such files lived only in memory (only hex edits could be saved).
 pub async fn handle_export(headers: HeaderMap, Json(b): Json<TokenBody>) -> Response {
@@ -1812,7 +1812,7 @@ pub async fn handle_scan(
             "matches": matches,
             "ok": true, "verdict": r.verdict, "threat": r.threat, "detail": r.detail,
             "score": r.score, "ms": r.scan_ms, "signer": r.signer,
-            // What the engine itself pulled out: archive members, rsemu-unpacked PE,
+            // What the engine itself pulled out: archive members, hydradragonemu-unpacked PE,
             // overlay, stripped buffers, each with its own verdict.
             "extracted_objects": r.extracted_objects,
             "detections": r.detections,

@@ -4,6 +4,7 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -306,6 +307,44 @@ where
     }
 }
 
+fn machine_ip_summary(m: &MachineEndpoint) -> String {
+    if m.ip.is_empty() {
+        m.local_ip.clone()
+    } else if m.local_ip.is_empty() || m.ip == m.local_ip {
+        m.ip.clone()
+    } else {
+        format!("{} (LAN {})", m.ip, m.local_ip)
+    }
+}
+
+fn merge_machine_field(dst: &mut String, src: String, prefer_src: bool) {
+    if !src.is_empty() && (prefer_src || dst.is_empty()) {
+        *dst = src;
+    }
+}
+
+/// Merges a stored binding into an in-memory one without losing live updates:
+/// when the stored row is older, the live fields win and the stored row only
+/// fills blanks; when it is newer (or the live entry is empty), it wins.
+fn merge_machine_endpoint(existing: &mut MachineEndpoint, incoming: MachineEndpoint) {
+    let incoming_newer = existing.last_seen.is_empty()
+        || (!incoming.last_seen.is_empty() && incoming.last_seen >= existing.last_seen);
+    merge_machine_field(&mut existing.ip, incoming.ip, incoming_newer);
+    merge_machine_field(&mut existing.local_ip, incoming.local_ip, incoming_newer);
+    merge_machine_field(&mut existing.hostname, incoming.hostname, incoming_newer);
+    if existing.machine_id.is_empty() {
+        existing.machine_id = incoming.machine_id;
+    }
+    if !incoming.first_seen.is_empty()
+        && (existing.first_seen.is_empty() || incoming.first_seen < existing.first_seen)
+    {
+        existing.first_seen = incoming.first_seen;
+    }
+    if incoming.last_seen > existing.last_seen {
+        existing.last_seen = incoming.last_seen;
+    }
+}
+
 fn non_empty_trimmed(v: Option<&str>) -> Option<String> {
     v.map(str::trim)
         .filter(|s| !s.is_empty())
@@ -358,6 +397,7 @@ pub struct EdrTelemetryStore {
     inner: RwLock<EdrStoreInner>,
     killchain_cache: RwLock<KillchainCache>,
     machines: RwLock<HashMap<String, MachineEndpoint>>,
+    machines_loaded: AtomicBool,
     db: Option<crate::edr_db::EdrDb>,
 }
 
@@ -374,6 +414,7 @@ impl EdrTelemetryStore {
             inner: RwLock::new(EdrStoreInner::default()),
             killchain_cache: RwLock::new(KillchainCache::default()),
             machines: RwLock::new(HashMap::new()),
+            machines_loaded: AtomicBool::new(false),
             db: None,
         }
     }
@@ -428,25 +469,36 @@ impl EdrTelemetryStore {
         }
     }
 
+    /// Loads persisted machine bindings once and merges them with any live
+    /// presence recorded before the database rows were read.
+    fn ensure_machines_loaded(&self) {
+        if self.machines_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(db) = self.db.as_ref() else { return };
+        let Ok(db_rows) = db.machines() else { return };
+        {
+            let mut map = self.machines.write().unwrap_or_else(|e| e.into_inner());
+            for m in db_rows {
+                match map.get_mut(&m.machine_id) {
+                    Some(existing) => merge_machine_endpoint(existing, m),
+                    None => {
+                        map.insert(m.machine_id.clone(), m);
+                    }
+                }
+            }
+        }
+        self.machines_loaded.store(true, Ordering::Release);
+    }
+
     /// All known machine id -> IP bindings, most recently seen first.
     pub fn machines(&self) -> Vec<MachineEndpoint> {
+        self.ensure_machines_loaded();
         let mut rows: Vec<MachineEndpoint> = self
             .machines
             .read()
             .map(|m| m.values().cloned().collect())
             .unwrap_or_default();
-        if rows.is_empty() {
-            if let Some(db) = self.db.as_ref() {
-                if let Ok(db_rows) = db.machines() {
-                    rows = db_rows;
-                    if let Ok(mut map) = self.machines.write() {
-                        for r in &rows {
-                            map.insert(r.machine_id.clone(), r.clone());
-                        }
-                    }
-                }
-            }
-        }
         rows.sort_by(|a, b| {
             b.last_seen
                 .cmp(&a.last_seen)
@@ -462,21 +514,12 @@ impl EdrTelemetryStore {
         if mid.is_empty() {
             return String::new();
         }
+        self.ensure_machines_loaded();
         let g = match self.machines.read() {
             Ok(g) => g,
             Err(_) => return String::new(),
         };
-        match g.get(mid) {
-            Some(m) => match (m.ip.is_empty(), m.local_ip.is_empty()) {
-                (false, false) if m.ip != m.local_ip => {
-                    format!("{} (LAN {})", m.ip, m.local_ip)
-                }
-                (false, _) => m.ip.clone(),
-                (true, false) => m.local_ip.clone(),
-                (true, true) => String::new(),
-            },
-            None => String::new(),
-        }
+        g.get(mid).map(machine_ip_summary).unwrap_or_default()
     }
 
     pub fn has_db(&self) -> bool {
@@ -597,12 +640,7 @@ impl EdrTelemetryStore {
             g.stats.total_system_reports =
                 g.stats.total_system_reports.max(stats.total_system_reports);
         }
-        if let Ok(rows) = db.machines() {
-            let mut map = self.machines.write().unwrap_or_else(|e| e.into_inner());
-            for m in rows {
-                map.entry(m.machine_id.clone()).or_insert(m);
-            }
-        }
+        self.ensure_machines_loaded();
         let totals = db.killchain_totals().ok();
         let machines = db.killchain_machines().ok();
         {
@@ -712,17 +750,20 @@ impl EdrTelemetryStore {
             }
             kc_cache.refreshed_at = Some(Instant::now());
         }
-        let machines = if defer_stats {
-            HashMap::new()
+        let (machines, machines_loaded): (HashMap<String, MachineEndpoint>, bool) = if defer_stats
+        {
+            (HashMap::new(), false)
         } else {
             match db.machines() {
-                Ok(rows) => rows
-                    .into_iter()
-                    .map(|m| (m.machine_id.clone(), m))
-                    .collect(),
+                Ok(rows) => (
+                    rows.into_iter()
+                        .map(|m| (m.machine_id.clone(), m))
+                        .collect(),
+                    true,
+                ),
                 Err(e) => {
                     eprintln!("[EDR] could not read machine endpoint bindings: {e}");
-                    HashMap::new()
+                    (HashMap::new(), false)
                 }
             }
         };
@@ -730,6 +771,7 @@ impl EdrTelemetryStore {
             inner: RwLock::new(inner),
             killchain_cache: RwLock::new(kc_cache),
             machines: RwLock::new(machines),
+            machines_loaded: AtomicBool::new(machines_loaded),
             db: Some(db),
         }
     }
@@ -3089,15 +3131,8 @@ pub async fn handle_get_killchain_machines(
                 row["local_ip"] = serde_json::json!(ep.local_ip);
                 row["hostname"] = serde_json::json!(ep.hostname);
                 if let Some(obj) = row.as_object_mut() {
-                    obj.entry("ip_summary").or_insert_with(|| {
-                        serde_json::json!(if ep.ip.is_empty() {
-                            ep.local_ip.clone()
-                        } else if ep.local_ip.is_empty() || ep.ip == ep.local_ip {
-                            ep.ip.clone()
-                        } else {
-                            format!("{} (LAN {})", ep.ip, ep.local_ip)
-                        })
-                    });
+                    obj.entry("ip_summary")
+                        .or_insert_with(|| serde_json::json!(machine_ip_summary(ep)));
                 }
             }
             out.push(row);
@@ -3381,6 +3416,40 @@ mod tests {
         assert_eq!(rows[0].local_ip, "192.168.1.20");
         drop(reopened);
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn deferred_machine_load_merges_persisted_and_live_bindings() {
+        let p = tmp_db("machine_merge");
+        {
+            let store = EdrTelemetryStore::open(&p);
+            store.record_machine_presence(
+                "machine-merge",
+                Some("203.0.113.7"),
+                Some("192.168.50.7"),
+                Some("host-7"),
+            );
+        }
+        let store = EdrTelemetryStore::open_unwarmed(&p);
+        // Live presence arrives before the persisted rows are loaded.
+        store.record_machine_presence("machine-live", Some("198.51.100.9"), None, None);
+        store.record_machine_presence("machine-merge", Some("203.0.113.8"), None, None);
+        let rows = store.machines();
+        assert_eq!(rows.len(), 2);
+        let merged = rows
+            .iter()
+            .find(|m| m.machine_id == "machine-merge")
+            .unwrap();
+        assert_eq!(merged.ip, "203.0.113.8", "live IP wins over stored older IP");
+        assert_eq!(merged.local_ip, "192.168.50.7", "stored LAN IP is merged");
+        assert_eq!(merged.hostname, "host-7", "stored hostname is merged");
+        let live = rows.iter().find(|m| m.machine_id == "machine-live").unwrap();
+        assert_eq!(live.ip, "198.51.100.9");
+        assert!(store.machine_ip("machine-merge").contains("192.168.50.7"));
+        drop(store);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", p.display()));
+        }
     }
 
     #[test]

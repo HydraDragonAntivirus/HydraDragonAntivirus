@@ -1,6 +1,6 @@
 //! `emu` — the in-crate, GuestCpu-shaped facade over `hydradragonjit`.
 //!
-//! `hydradragonemu` used to emulate guest code through the external `rsemu-uc`
+//! `hydradragonemu` used to emulate guest code through an external emulation
 //! crate. This module keeps the API the engine, the disinfector, the VID stub
 //! emulator and the VM tooling were written against, but runs everything on
 //! the crate's own `hydradragonjit::JitEngine`:

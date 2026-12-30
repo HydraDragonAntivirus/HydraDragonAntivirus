@@ -15,8 +15,8 @@
 //!   `pe_strings_benign.xf`, BinaryFuse16) and yarGen/YARA-X/ClamAV malicious strings
 //!   (`pe_strings_malicious.xf`, BinaryFuse32) are queried in O(1) time.
 //! - Includes strings recovered from:
-//!   1. The rsemu-unpacked / memory-dumped inner PE (`inner.pe`)
-//!   2. The rsemu emulator behavior trace (`BehaviorTrace` API calls, args, files,
+//!   1. The hydradragonemu-unpacked / memory-dumped inner PE (`inner.pe`)
+//!   2. The hydradragonemu emulator behavior trace (`BehaviorTrace` API calls, args, files,
 //!      registry keys, network targets, processes)
 //!   3. The disassembler / decompiler-lite (`hydradragondecompiler`: CodeRef strings,
 //!      StackStrings built via immediate-to-memory MOVs, and OpcodePatterns)
@@ -289,12 +289,12 @@ impl PeStringMlEngine {
     }
 }
 
-/// 5 String + Disassembler + rsemu ML features, computed over the unpacked / content
+/// 5 String + Disassembler + hydradragonemu ML features, computed over the unpacked / content
 /// PE (`inner_*`) and over the file itself (`shell_*`):
 /// 1. `mal_str_hits`: `ln(1 + unique_malicious_strings)` (in the malicious filter, not benign)
 /// 2. `mal_str_density`: `mal_unique / (total_unique_strings + 1.0)`
 /// 3. `decompiler_Auto_strings`: `ln(1 + stack_strings + code_ref_strings + opcode_patterns)`
-/// 4. `rsemu_trace_strings`: `ln(1 + unique strings captured by rsemu API/behavior trace)`
+/// 4. `hydradragonemu_trace_strings`: `ln(1 + unique strings captured by hydradragonemu API/behavior trace)`
 /// 5. `total_unique_strings_log`: `ln(1 + total_unique_strings)`
 ///
 /// No feature reads the benign filter: it is built from the training corpus itself, so
@@ -307,7 +307,7 @@ pub struct PeStringMlMetrics {
     pub mal_str_hits: f32,
     pub mal_str_density: f32,
     pub decompiler_strings: f32,
-    pub rsemu_trace_strings: f32,
+    pub hydradragonemu_trace_strings: f32,
     pub total_unique_strings_log: f32,
 }
 
@@ -320,13 +320,13 @@ impl PeStringMlMetrics {
         "mal_str_hits",
         "mal_str_density",
         "decompiler_strings",
-        "rsemu_trace_strings",
+        "hydradragonemu_trace_strings",
     ];
     pub const NAMES: [&'static str; Self::LEN] = [
         "mal_str_hits",
         "mal_str_density",
         "decompiler_strings",
-        "rsemu_trace_strings",
+        "hydradragonemu_trace_strings",
         "total_unique_strings_log",
     ];
 
@@ -335,7 +335,7 @@ impl PeStringMlMetrics {
             self.mal_str_hits,
             self.mal_str_density,
             self.decompiler_strings,
-            self.rsemu_trace_strings,
+            self.hydradragonemu_trace_strings,
         ]
     }
 
@@ -344,7 +344,7 @@ impl PeStringMlMetrics {
             self.mal_str_hits,
             self.mal_str_density,
             self.decompiler_strings,
-            self.rsemu_trace_strings,
+            self.hydradragonemu_trace_strings,
             self.total_unique_strings_log,
         ]
     }
@@ -414,7 +414,7 @@ fn extract_ascii_and_utf16(bytes: &[u8], out: &mut Vec<String>) {
 /// Extracts:
 /// 1. Standard ASCII & UTF-16LE strings (both alignments, matching Multron Server `each_string`)
 /// 2. Disassembler / Decompiler-Lite strings (`hydradragondecompiler`: `CodeRef`, `StackString`, `OpcodePattern`)
-/// 3. rsemu Emulation `BehaviorTrace` strings (API names, string arguments, files, registry, network, processes)
+/// 3. hydradragonemu Emulation `BehaviorTrace` strings (API names, string arguments, files, registry, network, processes)
 fn collect_all_inner_strings(
     data: &[u8],
     extra_raw: Option<&[u8]>,
@@ -453,7 +453,7 @@ fn collect_all_inner_strings(
         }
     }
 
-    // rsemu Emulation BehaviorTrace strings (APIs, decoded arguments, files, registry, network, processes)
+    // hydradragonemu Emulation BehaviorTrace strings (APIs, decoded arguments, files, registry, network, processes)
     let mut trace_count = 0usize;
     if let Some(tr) = trace {
         let mut push_tr = |s: &str| {
@@ -491,7 +491,7 @@ fn collect_all_inner_strings(
     (out, decomp_count, trace_count)
 }
 
-/// Evaluates `inner` PE bytes + Disassembler (`hydradragondecompiler`) + rsemu `BehaviorTrace` against:
+/// Evaluates `inner` PE bytes + Disassembler (`hydradragondecompiler`) + hydradragonemu `BehaviorTrace` against:
 /// 1. Multron Server Dynamic String Whitelist (`C:\Users\semae\OneDrive\Belgeler\stringwhitelist`)
 /// 2. yarGen Full Benign String Filter (`pe_strings_benign.xf`)
 /// 3. yarGen/YARA/ClamAV Malicious String Filter (`pe_strings_malicious.xf`)
@@ -529,7 +529,7 @@ pub struct PeStringBreakdown {
     pub unknown: Vec<String>,
     pub total_unique: usize,
     pub decompiler_strings: usize,
-    pub rsemu_trace_strings: usize,
+    pub hydradragonemu_trace_strings: usize,
 }
 
 impl PeStringBreakdown {
@@ -540,7 +540,7 @@ impl PeStringBreakdown {
             mal_str_hits: mal_f.ln_1p(),
             mal_str_density: mal_f / (tot_f + 1.0),
             decompiler_strings: (self.decompiler_strings as f32).ln_1p(),
-            rsemu_trace_strings: (self.rsemu_trace_strings as f32).ln_1p(),
+            hydradragonemu_trace_strings: (self.hydradragonemu_trace_strings as f32).ln_1p(),
             total_unique_strings_log: tot_f.ln_1p(),
         }
     }
@@ -607,7 +607,7 @@ pub fn classify_string_list(mut strings: Vec<String>) -> PeStringBreakdown {
     out
 }
 
-/// Splits the inner PE's strings (image + overlay + decompiler + rsemu trace) into
+/// Splits the inner PE's strings (image + overlay + decompiler + hydradragonemu trace) into
 /// malicious / benign / unknown. Whitelist always wins over the malicious filter.
 pub fn classify_inner_pe_strings(
     data: &[u8],
@@ -618,7 +618,7 @@ pub fn classify_inner_pe_strings(
 }
 
 /// `classify_inner_pe_strings`, also feeding `urls` (when given) with the URLs of the raw
-/// bytes (`data`, `extra_raw`, their Flate streams) and of the decompiler / rsemu trace
+/// bytes (`data`, `extra_raw`, their Flate streams) and of the decompiler / hydradragonemu trace
 /// strings, so the decompiler and the emulation trace are walked once for both.
 fn classify_inner_pe_strings_and_urls(
     data: &[u8],
@@ -645,7 +645,7 @@ fn classify_inner_pe_strings_and_urls(
     }
     let mut out = classify_string_list(strings);
     out.decompiler_strings = decomp_count;
-    out.rsemu_trace_strings = trace_count;
+    out.hydradragonemu_trace_strings = trace_count;
     out
 }
 

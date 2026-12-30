@@ -1,5 +1,5 @@
 // emulator/cpu_backend.rs — CPU emulator backend on the in-crate `emu` facade
-// (the RsEmu-shaped layer over `hydradragonjit`).
+// (the HydraDragonEmu-shaped layer over `hydradragonjit`).
 //
 // Ported from the legacy C backend to the `emu` facade, keeping the `Emulator` trait
 // contract used by the scanner. The engine is the JIT back end in `src/emu`,

@@ -401,7 +401,7 @@ def parse_args():
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PE_DUMP_EXE = os.path.join(BASE_DIR, "pe_feature_dump", "target", "release", "pe_feature_dump.exe")
-# rsemu (in-process) for the unpacker in pe_feature_dump.
+# hydradragonemu (in-process) for the unpacker in pe_feature_dump.
 EMU_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
 # Feature names of the chunks being trained (v2: read from pe_feature_dump's header).
 TRAIN_FEATURE_NAMES = list(FEATURE_NAMES)
@@ -419,7 +419,7 @@ RETIRED_V2_FEATURES = {
     "inner_mal_str_hits", "shell_mal_str_hits",
     "inner_mal_str_density", "shell_mal_str_density",
     "inner_decompiler_strings", "shell_decompiler_strings",
-    "inner_rsemu_trace_strings", "shell_rsemu_trace_strings",
+    "inner_hydradragonemu_trace_strings", "shell_hydradragonemu_trace_strings",
     "inner_total_unique_strings_log", "shell_total_unique_strings_log",
     "inner_url_unwhitelisted_count_log", "shell_url_unwhitelisted_count_log",
     "inner_url_ml_max_prob", "shell_url_ml_max_prob",
