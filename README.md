@@ -82,10 +82,6 @@ The analyst signatures used by the VirusKov / Multron server are published under
 
 - HydraDragon is a three-year independent open-source antivirus/EDR project built primarily by one developer.
 
-## TODO
-- Add HydraDragonIDE to project (static analyzer).
-- Remove Npcap since it's not really open source and replace with custom Suricata build.
-
 ## About Feature Of Project
 - I said this about month ago: NOTE: This project is become far more complex than you think so I switched to Android to join AV-Test to become first open source antivirus which going to join professional tests: https://github.com/HydraDragonAntivirus/HydraDragonAV-Mobile
 - Then this UPDATE: I was planning to use only best signatures and remove a lot of dynamic analysis based antivirus with only Owlyshield + OpenEDR + Firewall because in real world we need to focus real-time-protection without heavy signatures.
