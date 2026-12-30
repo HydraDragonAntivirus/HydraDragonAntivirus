@@ -37,10 +37,10 @@ use crate::config::app_dir;
 /// The telemetry is not among them: `threat_insights.db` is written while it is copied
 /// (a copy can be torn), so its changes are appended to the archive's
 /// `threat_insights.jsonl` instead (`export_insights`). The local `.jsonl` is the old
-/// store, already in the database: copied after the newer lines it would win.
-pub const MIRROR_FILES: [&str; 7] = [
-    "verdict_changes.jsonl",
-    "verdict_changes_backfill.jsonl",
+/// store, already in the database: copied after the newer lines it would win. The
+/// verdict history is in `verdict_history.db` for the same reason: only its changes are
+/// exported, into the archive's `verdict_changes.jsonl` (`verdict_history::export_to`).
+pub const MIRROR_FILES: [&str; 5] = [
     "multron_cache.jsonl",
     "tlsh_index.jsonl",
     "multron_events.ecs.jsonl",
@@ -48,8 +48,7 @@ pub const MIRROR_FILES: [&str; 7] = [
     "sample_api_keys.txt",
 ];
 /// Append-only line databases: added to in the archive, never replaced (see the module docs).
-pub const LOG_FILES: [&str; 5] = [
-    "verdict_changes.jsonl",
+pub const LOG_FILES: [&str; 4] = [
     "multron_cache.jsonl",
     "tlsh_index.jsonl",
     "multron_events.ecs.jsonl",
@@ -316,6 +315,23 @@ impl Mirror {
                 let mut s = self.stats.lock().unwrap();
                 s.failed += 1;
                 s.last_error = format!("threat_insights.jsonl: {e}");
+            }
+        }
+
+        // Verdict history lives in `verdict_history.db`: its changes go to the archive's
+        // `verdict_changes.jsonl` (the archive indexes that file).
+        self.stats.lock().unwrap().current = "verdict_changes.jsonl".into();
+        match crate::verdict_history::export_to(&target) {
+            Ok(n) if n > 0 => {
+                let mut s = self.stats.lock().unwrap();
+                s.appended += 1;
+                s.bytes += n;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                let mut s = self.stats.lock().unwrap();
+                s.failed += 1;
+                s.last_error = format!("verdict_changes.jsonl: {e}");
             }
         }
 

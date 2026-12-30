@@ -656,8 +656,7 @@ fn startup_upkeep_with_kept(
     ti: &Arc<threat_intel::ThreatIntelStore>,
     kept_files: Vec<engine_adapter::KeptFile>,
 ) {
-    // One-off: verdict history from the existing append-only logs (background).
-    verdict_history::backfill_if_missing();
+    // Verdict history (database, past history backfilled) is started with the server.
     engine.sort_legacy_kept(|sha| ti.get(sha).map(|i| i.verdict.to_string()));
     // Kept files follow human verdicts (e.g. bulk whitelists made by older builds).
     let queued = ti.sync_review_queue(&|s| engine.is_kept_in_index(s));
