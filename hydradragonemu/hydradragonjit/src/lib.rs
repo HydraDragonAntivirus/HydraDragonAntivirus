@@ -501,6 +501,38 @@ mod tests {
         assert_eq!(eng.state.xmm[0], [0, 0]);
     }
 
+    /// `rol/ror [mem], cl`: the TLB-translated pointer lives in RCX and the
+    /// count in CL. Loading CL used to overwrite the pointer, so the store
+    /// after the rotate wrote to `[cl]` — a null pointer when CL was 0.
+    #[test]
+    fn rotate_memory_by_cl_keeps_the_pointer() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        let buf = 0x40_2000u64;
+        eng.mem.map(base, 0x3000).unwrap();
+        eng.mem.write_bytes(buf, &[0x81]);
+        // mov rax, 0x402000; mov rcx, 0; ror byte ptr [rax], cl;
+        // mov rcx, 3; ror byte ptr [rax], cl; hlt
+        let code: Vec<u8> = vec![
+            0x48, 0xc7, 0xc0, 0x00, 0x20, 0x40, 0x00, // mov rax, 0x402000
+            0x48, 0xc7, 0xc1, 0x00, 0x00, 0x00, 0x00, // mov rcx, 0
+            0xd2, 0x08, // ror byte ptr [rax], cl
+            0x48, 0xc7, 0xc1, 0x03, 0x00, 0x00, 0x00, // mov rcx, 3
+            0xd2, 0x08, // ror byte ptr [rax], cl
+            0xf4, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.regs[state::REG_RSP] = 0x40_2800;
+
+        let exit = eng.run(200);
+        assert_eq!(exit, ExitReason::Halted);
+        // 0x81 ror 0 = 0x81, then ror 3 = 0x30
+        let mut got = [0u8; 1];
+        eng.mem.read_bytes(buf, &mut got);
+        assert_eq!(got[0], 0x30);
+    }
+
     #[test]
     fn breakpoint_stops_before_armed_instruction() {
         let mut eng = JitEngine::new(false).unwrap();

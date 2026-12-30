@@ -3724,11 +3724,13 @@ impl JitEngine {
                 // the rotate needs the guest flags (RCL/RCR read CF)
                 self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
                 self.code.load_flags(CodeBuf::R10);
+                // the pointer is in RCX: park it while CL is used. This has to
+                // happen before CL is loaded into RCX, which overwrites the
+                // pointer (the store below then wrote to [cl] -- a nullptr).
+                self.code.mov_r64_r64(CodeBuf::R8, ptr);
                 if by_cl {
                     self.code.load_u8_zext(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 8);
                 }
-                // the pointer is in RCX: park it while CL is used
-                self.code.mov_r64_r64(CodeBuf::R8, ptr);
                 if width == 8 {
                     self.code.u8(0x48);
                 } else if width == 2 {

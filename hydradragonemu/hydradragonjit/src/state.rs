@@ -33,7 +33,11 @@ pub enum ExitReason {
     MemWriteHook = 13,
 }
 
-#[repr(C)]
+/// The generated code addresses the XMM slots with aligned SSE instructions
+/// (e.g. `cmpeqps xmm0, [r12+XMM_OFF]`), so the whole state must be 16-byte
+/// aligned: with the 8-byte alignment `repr(C)` gives it, the store/load lived
+/// at a 8-mod-16 address and faulted (#GP -> access violation).
+#[repr(C, align(16))]
 pub struct CpuState {
     /// Architectural GPRs in x86 encoding order (RAX..R15).
     pub regs: [u64; 16],
