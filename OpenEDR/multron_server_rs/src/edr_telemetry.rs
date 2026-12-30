@@ -264,6 +264,66 @@ fn format_killchain_machines(
         .collect()
 }
 
+/// One endpoint machine bound to the public (request) IP and LAN IP its telemetry
+/// was last received from, plus its latest reported hostname.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MachineEndpoint {
+    #[serde(default)]
+    pub machine_id: String,
+    #[serde(default)]
+    pub ip: String,
+    #[serde(default)]
+    pub local_ip: String,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub first_seen: String,
+    #[serde(default)]
+    pub last_seen: String,
+}
+
+/// Optional client IP extractor: available when the router is served with
+/// `into_make_service_with_connect_info`, silently absent in router unit tests.
+#[derive(Debug, Clone, Default)]
+pub struct ClientIp(pub Option<String>);
+
+#[axum::async_trait]
+impl<S> axum::extract::FromRequestParts<S> for ClientIp
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| crate::scan_server::extract_client_ip(ci.0, &parts.headers));
+        Ok(ClientIp(ip))
+    }
+}
+
+fn non_empty_trimmed(v: Option<&str>) -> Option<String> {
+    v.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn first_public_local_ip(ip: &str) -> Option<String> {
+    let trimmed = ip.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(addr) if !addr.is_loopback() && !addr.is_unspecified() => Some(trimmed.to_string()),
+        Ok(addr) if addr.is_loopback() => None,
+        _ => Some(trimmed.to_string()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct EdrStats {
     pub total_behaviors: u64,
@@ -297,6 +357,7 @@ struct EdrStoreInner {
 pub struct EdrTelemetryStore {
     inner: RwLock<EdrStoreInner>,
     killchain_cache: RwLock<KillchainCache>,
+    machines: RwLock<HashMap<String, MachineEndpoint>>,
     db: Option<crate::edr_db::EdrDb>,
 }
 
@@ -312,7 +373,109 @@ impl EdrTelemetryStore {
         Self {
             inner: RwLock::new(EdrStoreInner::default()),
             killchain_cache: RwLock::new(KillchainCache::default()),
+            machines: RwLock::new(HashMap::new()),
             db: None,
+        }
+    }
+
+    /// Binds a machine id to the public IP (request source) and/or LAN IP (flow
+    /// source or report field) it was last seen from. Persisted in SQLite when present.
+    pub fn record_machine_presence(
+        &self,
+        machine_id: &str,
+        ip: Option<&str>,
+        local_ip: Option<&str>,
+        hostname: Option<&str>,
+    ) {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return;
+        }
+        let now = Utc::now().to_rfc3339();
+        let ip_clean = non_empty_trimmed(ip);
+        let local_clean = non_empty_trimmed(local_ip);
+        let host_clean = non_empty_trimmed(hostname);
+        let snapshot = {
+            let mut map = self.machines.write().unwrap_or_else(|e| e.into_inner());
+            let entry = map
+                .entry(mid.to_string())
+                .or_insert_with(|| MachineEndpoint {
+                    machine_id: mid.to_string(),
+                    ..MachineEndpoint::default()
+                });
+            if entry.machine_id.is_empty() {
+                entry.machine_id = mid.to_string();
+            }
+            if entry.first_seen.is_empty() {
+                entry.first_seen = now.clone();
+            }
+            if let Some(v) = ip_clean {
+                entry.ip = v;
+            }
+            if let Some(v) = local_clean {
+                entry.local_ip = v;
+            }
+            if let Some(v) = host_clean {
+                entry.hostname = v;
+            }
+            entry.last_seen = now;
+            entry.clone()
+        };
+        if let Some(db) = self.db.as_ref() {
+            if let Err(e) = db.upsert_machine(&snapshot) {
+                eprintln!("[EDR] could not store machine endpoint binding: {e}");
+            }
+        }
+    }
+
+    /// All known machine id -> IP bindings, most recently seen first.
+    pub fn machines(&self) -> Vec<MachineEndpoint> {
+        let mut rows: Vec<MachineEndpoint> = self
+            .machines
+            .read()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        if rows.is_empty() {
+            if let Some(db) = self.db.as_ref() {
+                if let Ok(db_rows) = db.machines() {
+                    rows = db_rows;
+                    if let Ok(mut map) = self.machines.write() {
+                        for r in &rows {
+                            map.insert(r.machine_id.clone(), r.clone());
+                        }
+                    }
+                }
+            }
+        }
+        rows.sort_by(|a, b| {
+            b.last_seen
+                .cmp(&a.last_seen)
+                .then_with(|| a.machine_id.cmp(&b.machine_id))
+        });
+        rows
+    }
+
+    /// IP summary for a machine: request IP first, LAN IP in parentheses when both
+    /// are known. Empty string when the machine has no binding yet.
+    pub fn machine_ip(&self, machine_id: &str) -> String {
+        let mid = machine_id.trim();
+        if mid.is_empty() {
+            return String::new();
+        }
+        let g = match self.machines.read() {
+            Ok(g) => g,
+            Err(_) => return String::new(),
+        };
+        match g.get(mid) {
+            Some(m) => match (m.ip.is_empty(), m.local_ip.is_empty()) {
+                (false, false) if m.ip != m.local_ip => {
+                    format!("{} (LAN {})", m.ip, m.local_ip)
+                }
+                (false, _) => m.ip.clone(),
+                (true, false) => m.local_ip.clone(),
+                (true, true) => String::new(),
+            },
+            None => String::new(),
         }
     }
 
@@ -434,6 +597,12 @@ impl EdrTelemetryStore {
             g.stats.total_system_reports =
                 g.stats.total_system_reports.max(stats.total_system_reports);
         }
+        if let Ok(rows) = db.machines() {
+            let mut map = self.machines.write().unwrap_or_else(|e| e.into_inner());
+            for m in rows {
+                map.entry(m.machine_id.clone()).or_insert(m);
+            }
+        }
         let totals = db.killchain_totals().ok();
         let machines = db.killchain_machines().ok();
         {
@@ -543,9 +712,24 @@ impl EdrTelemetryStore {
             }
             kc_cache.refreshed_at = Some(Instant::now());
         }
+        let machines = if defer_stats {
+            HashMap::new()
+        } else {
+            match db.machines() {
+                Ok(rows) => rows
+                    .into_iter()
+                    .map(|m| (m.machine_id.clone(), m))
+                    .collect(),
+                Err(e) => {
+                    eprintln!("[EDR] could not read machine endpoint bindings: {e}");
+                    HashMap::new()
+                }
+            }
+        };
         Self {
             inner: RwLock::new(inner),
             killchain_cache: RwLock::new(kc_cache),
+            machines: RwLock::new(machines),
             db: Some(db),
         }
     }
@@ -1292,8 +1476,15 @@ pub struct TelemetryQuery {
 /// Handler for POST /api/v1/edr/telemetry/behavior
 pub async fn handle_edr_telemetry_behavior(
     State(app): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<BehaviorTelemetryPayload>,
 ) -> impl IntoResponse {
+    app.edr_telemetry.record_machine_presence(
+        &payload.machine_id,
+        client_ip.as_deref(),
+        None,
+        None,
+    );
     Json(ingest_behavior(&app.edr_telemetry, &app.events, payload))
 }
 
@@ -1814,6 +2005,7 @@ pub fn ingest_behavior(
             &format!("mid:{}", payload.machine_id.trim()),
         );
     }
+    store.record_machine_presence(&payload.machine_id, None, None, None);
     let (is_malicious, is_suspicious) = behavior_severity(&payload);
 
     let verdict = if is_malicious {
@@ -1909,8 +2101,19 @@ pub fn ingest_behavior(
 /// Handler for POST /api/v1/edr/telemetry/network-flows
 pub async fn handle_edr_telemetry_network_flows(
     State(app): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     Json(batch): Json<NetworkFlowBatch>,
 ) -> impl IntoResponse {
+    let local_ip = batch
+        .flows
+        .iter()
+        .find_map(|f| first_public_local_ip(&f.src_ip));
+    app.edr_telemetry.record_machine_presence(
+        &batch.machine_id,
+        client_ip.as_deref(),
+        local_ip.as_deref(),
+        None,
+    );
     Json(ingest_flows(&app.edr_telemetry, &app.events, &batch))
 }
 
@@ -1923,6 +2126,11 @@ pub fn ingest_flows(
     if !batch.machine_id.trim().is_empty() {
         crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", batch.machine_id.trim()));
     }
+    let local_ip = batch
+        .flows
+        .iter()
+        .find_map(|f| first_public_local_ip(&f.src_ip));
+    store.record_machine_presence(&batch.machine_id, None, local_ip.as_deref(), None);
     ingest_flows_with_lookup(store, events, batch, |flow| {
         crate::firewall_rules::lookup_tls_fingerprint(flow)
     })
@@ -2052,8 +2260,15 @@ fn ingest_flows_with_lookup(
 /// Handler for POST /api/v1/edr/telemetry/threat and POST /api/v1/edr/report
 pub async fn handle_edr_telemetry_threat(
     State(app): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     Json(report): Json<ThreatReport>,
 ) -> impl IntoResponse {
+    app.edr_telemetry.record_machine_presence(
+        &report.machine_id,
+        client_ip.as_deref(),
+        None,
+        None,
+    );
     app.edr_telemetry.add_threat(&report);
 
     app.events.add(Event {
@@ -2087,13 +2302,47 @@ pub async fn handle_edr_telemetry_threat(
 /// Handler for POST /api/v1/edr/telemetry/report
 pub async fn handle_edr_telemetry_report(
     State(app): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    Json(ingest_system_report(
-        &app.edr_telemetry,
-        &app.events,
-        &payload,
-    ))
+    let machine_id = payload
+        .get("machine_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let stored = ingest_system_report(&app.edr_telemetry, &app.events, &payload);
+    let local_ip = report_local_ip(&payload);
+    app.edr_telemetry.record_machine_presence(
+        &machine_id,
+        client_ip.as_deref(),
+        local_ip.as_deref(),
+        payload_first_str(&payload, &["hostname"]).as_deref(),
+    );
+    Json(stored)
+}
+
+fn payload_first_str(payload: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|k| {
+        payload
+            .get(*k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// Cleaned LAN IP from a flow source address (loopback/unspecified ignored).
+pub(crate) fn clean_local_ip(ip: &str) -> Option<String> {
+    first_public_local_ip(ip)
+}
+
+/// LAN IP field carried by a diagnostic report payload, when present.
+pub(crate) fn report_local_ip(payload: &serde_json::Value) -> Option<String> {
+    payload_first_str(
+        payload,
+        &["local_ip", "ip_address", "host_ip", "ip", "ipv4"],
+    )
 }
 
 /// Records a system diagnostic report (full SQLite persistence + AGENT_KEEPALIVE SysOp
@@ -2110,6 +2359,13 @@ pub fn ingest_system_report(
             &format!("mid:{}", stored.machine_id.trim()),
         );
     }
+    let local_ip = report_local_ip(payload);
+    store.record_machine_presence(
+        &stored.machine_id,
+        None,
+        local_ip.as_deref(),
+        non_empty_trimmed(Some(&stored.hostname)).as_deref(),
+    );
     let keepalive_detail = format!(
         "hostname={} os={} processes={} rootkit_findings={}",
         stored.hostname,
@@ -2353,6 +2609,7 @@ pub fn ingest_edr_events(
     if !batch.machine_id.trim().is_empty() {
         crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", batch.machine_id.trim()));
     }
+    store.record_machine_presence(&batch.machine_id, None, None, None);
     let ingested = store.add_edr_events(&batch.machine_id, &batch.events);
     let mut hips_prompts: Vec<serde_json::Value> = Vec::new();
     for rec in &batch.events {
@@ -2483,6 +2740,7 @@ impl EdrTelemetryStore {
         if !machine.trim().is_empty() {
             crate::app_stats::record_ping("openedr-cloud", &format!("mid:{}", machine.trim()));
         }
+        self.record_machine_presence(&machine, None, None, None);
         let records: Vec<crate::edr_db::KillchainRow> = batch
             .records
             .iter()
@@ -2808,14 +3066,60 @@ pub async fn handle_get_killchain_stats(
 }
 
 /// Handler for GET /api/v1/edr/telemetry/killchain/machines: the machines that
-/// uploaded kill chain events, with their counts and upload times.
+/// uploaded kill chain events, with their counts, upload times, and bound IPs.
 pub async fn handle_get_killchain_machines(
     State(app): State<Arc<AppState>>,
 ) -> axum::response::Response {
     let store = Arc::clone(&app.edr_telemetry);
-    match tokio::task::spawn_blocking(move || store.killchain_machines()).await {
+    let result = tokio::task::spawn_blocking(move || {
+        let rows = store.killchain_machines()?;
+        let endpoints = store.machines();
+        let mut out = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let mid = row
+                .get("machine_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(ep) = endpoints
+                .iter()
+                .find(|m| m.machine_id.eq_ignore_ascii_case(&mid))
+            {
+                row["ip"] = serde_json::json!(ep.ip);
+                row["local_ip"] = serde_json::json!(ep.local_ip);
+                row["hostname"] = serde_json::json!(ep.hostname);
+                if let Some(obj) = row.as_object_mut() {
+                    obj.entry("ip_summary").or_insert_with(|| {
+                        serde_json::json!(if ep.ip.is_empty() {
+                            ep.local_ip.clone()
+                        } else if ep.local_ip.is_empty() || ep.ip == ep.local_ip {
+                            ep.ip.clone()
+                        } else {
+                            format!("{} (LAN {})", ep.ip, ep.local_ip)
+                        })
+                    });
+                }
+            }
+            out.push(row);
+        }
+        Ok::<_, String>(out)
+    })
+    .await;
+    match result {
         Ok(Ok(rows)) => Json(serde_json::json!({ "machines": rows })).into_response(),
         Ok(Err(e)) => (axum::http::StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+        Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// Handler for GET /api/v1/edr/telemetry/machines: every endpoint machine id bound
+/// to the IP address(es) its telemetry arrived from.
+pub async fn handle_get_edr_machines(
+    State(app): State<Arc<AppState>>,
+) -> axum::response::Response {
+    let store = Arc::clone(&app.edr_telemetry);
+    match tokio::task::spawn_blocking(move || store.machines()).await {
+        Ok(rows) => Json(serde_json::json!({ "machines": rows })).into_response(),
         Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -2841,6 +3145,7 @@ pub struct EdrEventsExportQuery {
 /// Handler for POST /api/v1/edr/telemetry/events (dashboard route; supports Brotli & plain JSON).
 pub async fn handle_edr_telemetry_events(
     State(app): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
@@ -2859,6 +3164,7 @@ pub async fn handle_edr_telemetry_events(
                 format!("bad JSON: {e}"),
             )
         })?;
+        store.record_machine_presence(&batch.machine_id, client_ip.as_deref(), None, None);
         Ok::<_, (axum::http::StatusCode, String)>(ingest_edr_events(&store, &events, &batch))
     })
     .await;
@@ -3037,6 +3343,79 @@ mod tests {
         assert_eq!(aa["count_all"], 10);
         assert_eq!(aa["machine_id"], "m2");
         assert_eq!(store.export_killchain(Some("nobody")).unwrap().1, 0);
+        drop(store);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn machine_endpoint_binds_ip_to_machine_id_and_persists() {
+        let p = std::env::temp_dir().join(format!(
+            "edr_db_{}_machines.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&p);
+        let store = EdrTelemetryStore::open(&p);
+        store.record_machine_presence(
+            "machine-abc",
+            Some("203.0.113.5"),
+            Some("192.168.1.20"),
+            Some("workstation-01"),
+        );
+        // A later report with no IP/hostname keeps the last known values.
+        store.record_machine_presence("machine-abc", None, None, None);
+        let rows = store.machines();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].machine_id, "machine-abc");
+        assert_eq!(rows[0].ip, "203.0.113.5");
+        assert_eq!(rows[0].local_ip, "192.168.1.20");
+        assert_eq!(rows[0].hostname, "workstation-01");
+        assert!(store.machine_ip("machine-abc").contains("192.168.1.20"));
+        assert_eq!(store.machine_ip("unknown"), "");
+        drop(store);
+
+        let reopened = EdrTelemetryStore::open(&p);
+        let rows = reopened.machines();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].machine_id, "machine-abc");
+        assert_eq!(rows[0].ip, "203.0.113.5");
+        assert_eq!(rows[0].local_ip, "192.168.1.20");
+        drop(reopened);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn ingest_flows_binds_lan_ip_from_flow_source() {
+        let p = std::env::temp_dir().join(format!(
+            "edr_db_{}_flow_machine.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&p);
+        let store = EdrTelemetryStore::open(&p);
+        let events = EventLog::new(false);
+        let batch = NetworkFlowBatch {
+            machine_id: "machine-flow".into(),
+            flows: vec![NetworkFlowRecord {
+                timestamp: 1,
+                pid: 10,
+                process_name: "chrome.exe".into(),
+                src_ip: "10.0.0.42".into(),
+                src_port: 51000,
+                dst_ip: "1.1.1.1".into(),
+                dst_port: 443,
+                protocol: "TCP".into(),
+                hostname: None,
+                dns_query: None,
+                url: None,
+                http_method: None,
+                ja3: None,
+                ja3s: None,
+            }],
+        };
+        let _ = ingest_flows(&store, &events, &batch);
+        let rows = store.machines();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].machine_id, "machine-flow");
+        assert_eq!(rows[0].local_ip, "10.0.0.42");
         drop(store);
         let _ = std::fs::remove_file(&p);
     }

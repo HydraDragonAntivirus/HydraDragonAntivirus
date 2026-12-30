@@ -19,7 +19,7 @@ against them.
 > ships a kernel minifilter driver, an ELAM/PPL early-launch component, a kernel
 > filter driver, a privileged service, and a native scanning engine
 > (`openedr_static`) that parses untrusted files with YARA-X, ClamAV, Capstone,
-> pefile-rs and rsemu. A bug in any of these is a bug in a privileged component.
+> pefile-rs and hydradragonemu. A bug in any of these is a bug in a privileged component.
 
 In-scope, and treated as real vulnerabilities:
 

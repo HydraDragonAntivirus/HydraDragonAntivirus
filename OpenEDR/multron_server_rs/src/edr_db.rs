@@ -22,8 +22,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::edr_telemetry::{
-    EdrStats, StoredBehavior, StoredEdrEvent, StoredFlow, StoredKillchainEvent, StoredSystemReport,
-    StoredThreat,
+    EdrStats, MachineEndpoint, StoredBehavior, StoredEdrEvent, StoredFlow, StoredKillchainEvent,
+    StoredSystemReport, StoredThreat,
 };
 
 type Res<T> = rusqlite::Result<T>;
@@ -398,6 +398,14 @@ impl EdrDb {
                  events     INTEGER NOT NULL,
                  first_seen TEXT,
                  last_seen  TEXT
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS edr_machines (
+                 machine_id TEXT PRIMARY KEY,
+                 ip         TEXT NOT NULL DEFAULT '',
+                 local_ip   TEXT NOT NULL DEFAULT '',
+                 hostname   TEXT NOT NULL DEFAULT '',
+                 first_seen TEXT NOT NULL,
+                 last_seen  TEXT NOT NULL
              ) WITHOUT ROWID;",
         )?;
         // Per machine: how often it saw the event, when it uploaded it, and the
@@ -1468,6 +1476,50 @@ impl EdrDb {
             &[&limit],
             |r: &mut StoredSystemReport, id| r.id = id,
         )
+    }
+
+    /// Binds an endpoint machine id to its last seen IP addresses and hostname.
+    /// Existing non-empty values are kept when a later report has none.
+    pub fn upsert_machine(&self, m: &MachineEndpoint) -> Res<()> {
+        let conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        conn.prepare_cached(
+            "INSERT INTO edr_machines (machine_id, ip, local_ip, hostname, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(machine_id) DO UPDATE SET
+                 ip = CASE WHEN excluded.ip <> '' THEN excluded.ip ELSE edr_machines.ip END,
+                 local_ip = CASE WHEN excluded.local_ip <> '' THEN excluded.local_ip ELSE edr_machines.local_ip END,
+                 hostname = CASE WHEN excluded.hostname <> '' THEN excluded.hostname ELSE edr_machines.hostname END,
+                 last_seen = CASE WHEN excluded.last_seen >= edr_machines.last_seen THEN excluded.last_seen ELSE edr_machines.last_seen END",
+        )?
+        .execute(params![
+            m.machine_id,
+            m.ip,
+            m.local_ip,
+            m.hostname,
+            m.first_seen,
+            m.last_seen
+        ])?;
+        Ok(())
+    }
+
+    /// All machine id -> IP bindings, most recently seen first.
+    pub fn machines(&self) -> Res<Vec<MachineEndpoint>> {
+        let conn = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = conn.prepare(
+            "SELECT machine_id, ip, local_ip, hostname, first_seen, last_seen
+             FROM edr_machines ORDER BY last_seen DESC, machine_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(MachineEndpoint {
+                machine_id: r.get(0)?,
+                ip: r.get(1)?,
+                local_ip: r.get(2)?,
+                hostname: r.get(3)?,
+                first_seen: r.get(4)?,
+                last_seen: r.get(5)?,
+            })
+        })?;
+        rows.collect()
     }
 }
 

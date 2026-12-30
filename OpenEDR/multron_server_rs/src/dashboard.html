@@ -5409,19 +5409,23 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     menu.id = "ctxMenu";
     const items = [];
     if (edr) {
+      const machineIp = edr.machine && typeof window.edrMachineIp === "function" ? window.edrMachineIp(edr.machine) : "";
       const parts = [];
       if (name) parts.push(esc(name));
       else if (edr.kind) parts.push(esc(edr.kind));
       if (edr.pid && edr.pid !== "0") parts.push("PID " + esc(edr.pid));
+      if (edr.machine) parts.push(esc(edr.machine) + (machineIp ? ` <span style="color:var(--accent)">(${esc(machineIp)})</span>` : ""));
       const hdText = parts.join(" · ") + (hasSha ? ` · <span style="font-family:Consolas,monospace">${esc(sha.slice(0, 16))}…</span>` : "");
       items.push(["hd", hdText]);
       items.push(["edr-inspect", "&#128269;", "Inspect telemetry details…"]);
       items.push(["edr-copyjson", "&#128203;", "Copy full JSON", !edr.row]);
       if (edr.path) items.push(["edr-copypath", "&#128193;", "Copy path"]);
+      if (edr.name) items.push(["edr-copyname", "A", "Copy file name"]);
+      if (machineIp) items.push(["edr-copyip", "#", "Copy machine IP (" + esc(machineIp) + ")"]);
       if (edr.row && edr.row.command_line) items.push(["edr-copycmd", ">_", "Copy command line"]);
       if (edr.kind === "flows" && dstText) items.push(["edr-copydst", "&#8599;", "Copy destination / URL"]);
       if (edr.pid && edr.pid !== "0") items.push(["edr-filterpid", "&#9776;", "Filter EDR by PID " + esc(edr.pid)]);
-      if (edr.machine) items.push(["edr-filtermachine", "&#128187;", "Filter EDR by machine"]);
+      if (edr.machine) items.push(["edr-filtermachine", "&#128187;", "Filter EDR by machine" + (machineIp ? " (" + esc(edr.machine) + ")" : "")]);
       if (hasSha) {
         items.push(
           ["edr-mark-fp", "&#128686;", "Report false positive (human analysis)\u2026"],
@@ -5474,6 +5478,16 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         }
         if (act === "edr-copypath") {
           if (edr.path) copy(edr.path, "Path");
+          return;
+        }
+        if (act === "edr-copyname") {
+          const fileName = name || (edr.path ? String(edr.path).split(/[\\/]/).pop() : "");
+          if (fileName) copy(fileName, "File name");
+          return;
+        }
+        if (act === "edr-copyip") {
+          const machineIp = edr.machine && typeof window.edrMachineIp === "function" ? window.edrMachineIp(edr.machine) : "";
+          if (machineIp) copy(machineIp, "Machine IP");
           return;
         }
         if (act === "edr-copycmd") {
@@ -7218,9 +7232,49 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     let edrViewInFlight = false;
     let lastKcMachinesSig = "";
     let edrHiddenTick = 0;
+    let edrMachineEndpoints = {};
 
     const edrEsc = (x) => String(x ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const edrCache = { behaviors: [], threats: [], events: [], killchain: [], flows: [], sysops: [], reports: [] };
+    const edrMachineInfo = (mid) => {
+      const id = String(mid ?? "").trim();
+      if (!id) return null;
+      return edrMachineEndpoints[id] || edrMachineEndpoints[id.toLowerCase()] || null;
+    };
+    const edrMachineIpDisplay = (mid) => {
+      const m = edrMachineInfo(mid);
+      if (!m) return "";
+      const ip = String(m.ip || "").trim();
+      const local = String(m.local_ip || "").trim();
+      if (ip && local && ip !== local) return `${ip} (LAN ${local})`;
+      return ip || local || "";
+    };
+    window.edrMachineIp = edrMachineIpDisplay;
+    const edrMachineIpHtml = (mid) => {
+      const ip = edrMachineIpDisplay(mid);
+      if (!ip) return "";
+      const m = edrMachineInfo(mid);
+      const host = m && m.hostname ? ` title="${edrEsc(m.hostname)} · ${edrEsc(m.machine_id)}"` : ` title="${edrEsc(mid)}"`;
+      return `<div style="font-size:10.5px;color:var(--accent);font-family:Consolas,monospace;max-width:130px;overflow:hidden;text-overflow:ellipsis"${host}>IP: ${edrEsc(ip)}</div>`;
+    };
+    const edrSetMachines = (rows) => {
+      const map = {};
+      for (const m of rows || []) {
+        if (!m || !m.machine_id) continue;
+        map[m.machine_id] = m;
+      }
+      edrMachineEndpoints = map;
+    };
+    const edrResolveSearch = (q) => {
+      const s = String(q ?? "").trim();
+      if (!s) return "";
+      const hit = Object.values(edrMachineEndpoints).find(m =>
+        (m.ip && String(m.ip).trim() === s)
+        || (m.local_ip && String(m.local_ip).trim() === s)
+        || (edrMachineIpDisplay(m.machine_id) === s)
+      );
+      return hit ? hit.machine_id : s;
+    };
     // Slow EDR queries must never hold the dashboard: cap every request with a timeout.
     const edrFetch = (url, ms = 8000) => {
       const ctl = new AbortController();
@@ -7236,18 +7290,80 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     const extractEventPid = (ev) => {
       const r = (ev && ev.raw) ? ev.raw : {};
       const p = (r.process && r.process.pid != null) ? r.process.pid : (r.sourceProcessPid != null ? r.sourceProcessPid : r.pid);
-      return (p != null && Number(p) > 0) ? Number(p) : "";
+      const n = (p != null && Number(p) > 0) ? Number(p) : Number((ev && ev.pid) || 0);
+      return n > 0 ? n : "";
+    };
+    const edrDeepSha = (v, depth = 0, seen = new Set()) => {
+      if (depth > 7 || v == null) return "";
+      if (typeof v === "string") return edrHex64(v);
+      if (typeof v !== "object") return "";
+      if (seen.has(v)) return "";
+      seen.add(v);
+      for (const key of ["sha256", "rawHash", "imageHash", "hash", "sha"]) {
+        if (Object.prototype.hasOwnProperty.call(v, key)) {
+          const h = edrDeepSha(v[key], depth + 1, seen);
+          if (h) return h;
+        }
+      }
+      for (const val of Object.values(v)) {
+        if (val && typeof val === "object") {
+          const h = edrDeepSha(val, depth + 1, seen);
+          if (h) return h;
+        }
+      }
+      return "";
     };
     const extractEventSha = (ev) => {
       const r = (ev && ev.raw) ? ev.raw : {};
-      return edrHex64(ev && ev.sha256)
+      const direct = edrHex64(ev && ev.sha256)
         || edrHex64(r.sha256)
         || edrHex64(r.hashes && r.hashes.sha256)
         || edrHex64(r.file && r.file.rawHash)
         || edrHex64(r.file && r.file.hash)
+        || edrHex64(r.file && r.file.sha256)
         || edrHex64(r.process && r.process.imageFile && r.process.imageFile.rawHash)
         || edrHex64(r.process && r.process.imageFile && r.process.imageFile.hash)
-        || edrHex64(r.process && r.process.imageHash);
+        || edrHex64(r.process && r.process.imageHash)
+        || edrHex64(r.target && r.target.imageFile && r.target.imageFile.rawHash)
+        || edrHex64(r.target && r.target.imageFile && r.target.imageFile.hash);
+      return direct || edrDeepSha(r);
+    };
+    const extractEventPath = (ev) => {
+      const r = (ev && ev.raw) ? ev.raw : {};
+      const clean = (v) => (typeof v === "string" && v.trim() && v.trim() !== "<undefined>" && v.trim() !== "null") ? v.trim() : "";
+      const candidates = [
+        r.file && r.file.abstractPath,
+        r.file && r.file.rawPath,
+        r.file && r.file.path,
+        r.target && r.target.imageFile && r.target.imageFile.abstractPath,
+        r.target && r.target.imageFile && r.target.imageFile.rawPath,
+        r.target && r.target.imageFile && r.target.imageFile.path,
+        r.process && r.process.imageFile && r.process.imageFile.abstractPath,
+        r.process && r.process.imageFile && r.process.imageFile.path,
+        r.childProcess && r.childProcess.imageFile && r.childProcess.imageFile.abstractPath,
+        r.childProcess && r.childProcess.imageFile && r.childProcess.imageFile.path,
+        r.imageFile && r.imageFile.abstractPath,
+        r.imageFile && r.imageFile.rawPath,
+        r.imageFile && r.imageFile.path,
+        r.filePath,
+        r.abstractPath,
+        r.rawPath,
+        r.path,
+        ev && ev.exe_path,
+      ];
+      for (const c of candidates) {
+        const s = clean(c);
+        if (s) return s;
+      }
+      return "";
+    };
+    const extractEventName = (ev, path) => {
+      const r = (ev && ev.raw) ? ev.raw : {};
+      const base = String(path || "").split(/[\\/]/).filter(Boolean).pop();
+      const fromRaw = (r.file && (r.file.name || r.file.fileName))
+        || (r.target && r.target.imageFile && (r.target.imageFile.name || r.target.imageFile.fileName))
+        || (r.process && r.process.imageFile && (r.process.imageFile.name || r.process.imageFile.fileName));
+      return String(fromRaw || base || (ev && (ev.process_name || ev.file_name || ev.event_type)) || "").trim();
     };
     const edrRowAttrs = (kind, idx, o) => {
       const attrs = [`data-edr-kind="${edrEsc(kind)}"`, `data-edr-idx="${idx}"`];
@@ -7328,6 +7444,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       addKv("Category", kind);
       addKv("Time", row.time_iso);
       addKv("Machine ID", row.machine_id, true);
+      const rowMachine = edrMachineInfo(row.machine_id);
+      addKv("IP Address", edrMachineIpDisplay(row.machine_id), true);
+      if (rowMachine && rowMachine.hostname && !row.hostname) addKv("Hostname", rowMachine.hostname);
       if (row.pid != null) addKv("PID", row.pid, true);
       if (row.gid) addKv("GID", row.gid, true);
       let sha = edrHex64(row.sha256);
@@ -7355,13 +7474,17 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         addKv("Source", row.source);
       } else if (kind === "events" || kind === "sysops") {
         sha = sha || extractEventSha(row);
+        const evPath = extractEventPath(row);
         addKv("Event Type", row.event_type, true);
         addKv("Process", row.process_name);
-        addKv("Path", row.exe_path, true);
+        addKv("File Name", extractEventName(row, evPath));
+        addKv("Path", evPath || row.exe_path, true);
         addKv("SHA-256", sha, true);
         addKv("Details", row.details);
       } else if (kind === "killchain") {
         sha = extractEventSha(row);
+        addKv("Path", extractEventPath(row) || row.exe, true);
+        addKv("SHA-256", sha, true);
         const evPid = extractEventPid(row);
         if (evPid) addKv("PID", evPid, true);
         addKv("Shape Key", row.key, true);
@@ -7386,7 +7509,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         addKv("JA3", row.ja3, true);
         addKv("JA3S", row.ja3s, true);
       } else if (kind === "reports") {
-        addKv("Hostname", row.hostname);
+        addKv("Hostname", row.hostname || (rowMachine && rowMachine.hostname));
         addKv("OS Version", row.os_version);
         addKv("Monitored Processes", row.monitored_processes_count);
         addKv("Rootkit Findings", row.rootkit_findings_count);
@@ -7493,11 +7616,16 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
             if (edrActiveSub === "killchain") loadEdrKillchain();
           });
         }
-        const [statsRes, kcRes, kmRes] = await Promise.allSettled([
+        const [statsRes, kcRes, kmRes, machRes] = await Promise.allSettled([
           edrFetch("/api/v1/edr/telemetry/stats"),
           edrFetch("/api/v1/edr/telemetry/killchain/stats"),
           sel ? edrFetch("/api/v1/edr/telemetry/killchain/machines") : Promise.resolve(null),
+          edrFetch("/api/v1/edr/telemetry/machines"),
         ]);
+        if (machRes.status === "fulfilled" && machRes.value && machRes.value.ok) {
+          const md = await machRes.value.json();
+          edrSetMachines(md.machines || []);
+        }
         if (statsRes.status === "fulfilled" && statsRes.value && statsRes.value.ok) {
           const d = await statsRes.value.json();
           const total = (d.total_behaviors || 0) + (d.total_threats || 0);
@@ -7519,7 +7647,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         }
         if (sel && kmRes.status === "fulfilled" && kmRes.value && kmRes.value.ok) {
           const list = (await kmRes.value.json()).machines || [];
-          const sig = list.map(m => `${m.machine_id}\t${m.shapes || 0}\t${m.events || 0}`).join("\n");
+          const sig = list.map(m => `${m.machine_id}\t${m.shapes || 0}\t${m.events || 0}\t${m.ip_summary || m.ip || m.local_ip || ""}`).join("\n");
           if (sig !== lastKcMachinesSig && document.activeElement !== sel) {
             lastKcMachinesSig = sig;
             const keep = sel.value;
@@ -7527,7 +7655,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
             for (const m of list) {
               const o = document.createElement("option");
               o.value = m.machine_id;
-              o.textContent = `${m.machine_id || "(no id)"} — ${(m.shapes || 0).toLocaleString()} shapes, ${(m.events || 0).toLocaleString()} events`;
+              const ip = m.ip_summary || m.ip || m.local_ip || edrMachineIpDisplay(m.machine_id);
+              const ipTag = ip ? ` [${ip}]` : "";
+              o.textContent = `${m.machine_id || "(no id)"}${ipTag} — ${(m.shapes || 0).toLocaleString()} shapes, ${(m.events || 0).toLocaleString()} events`;
               sel.appendChild(o);
             }
             sel.value = list.some(m => m.machine_id === keep) ? keep : "";
@@ -7545,7 +7675,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if (!tbody) return;
       try {
         const risk = $("haEdrRiskF") ? $("haEdrRiskF").value : "all";
-        const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
+        const q = edrResolveSearch($("haEdrSearch") ? $("haEdrSearch").value : "");
         const res = await edrFetch(`/api/v1/edr/telemetry/behaviors?limit=150&risk=${encodeURIComponent(risk)}&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -7573,6 +7703,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
             <td>
               <div style="font-weight:600;font-family:Consolas,monospace">PID ${b.pid}</div>
               <div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;max-width:110px" title="${edrEsc(b.machine_id)}">${edrEsc(b.machine_id)}</div>
+              ${edrMachineIpHtml(b.machine_id)}
             </td>
             <td>
               <div style="font-weight:600">${edrEsc(b.process_name)}</div>
@@ -7604,7 +7735,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const tbody = $("haEdrFlowRows");
       if (!tbody) return;
       try {
-        const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
+        const q = edrResolveSearch($("haEdrSearch") ? $("haEdrSearch").value : "");
         const res = await edrFetch(`/api/v1/edr/telemetry/flows?limit=250&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -7625,7 +7756,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           const attrs = edrRowAttrs("flows", idx, { name: f.process_name, path: flowDst, pid: f.pid, machine: f.machine_id });
           return `<tr ${attrs}>
             <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)">${edrEsc(time)}</td>
-            <td style="font-size:11px;color:var(--muted);max-width:110px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(f.machine_id)}">${edrEsc(f.machine_id)}</td>
+            <td style="font-size:11px;color:var(--muted);max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(f.machine_id)}"><div>${edrEsc(f.machine_id)}</div>${edrMachineIpHtml(f.machine_id)}</td>
             <td style="font-family:Consolas,monospace">PID ${f.pid}</td>
             <td style="font-weight:600">${edrEsc(f.process_name)}</td>
             <td style="font-family:Consolas,monospace;color:var(--muted)">${edrEsc(f.src_ip)}:${f.src_port}</td>
@@ -7645,7 +7776,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       if (!tbody) return;
       try {
         const et = ($("haEdrEventTypeF") ? $("haEdrEventTypeF").value : "").trim();
-        const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
+        const q = edrResolveSearch($("haEdrSearch") ? $("haEdrSearch").value : "");
         const res = await edrFetch(`/api/v1/edr/telemetry/events?limit=250&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`);
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
@@ -7660,17 +7791,22 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           const rawStr = ev.raw ? JSON.stringify(ev.raw) : "";
           const rawClip = rawStr.length > 260 ? rawStr.slice(0, 260) + "..." : rawStr;
           const sha = extractEventSha(ev);
-          const attrs = edrRowAttrs("events", idx, { sha, name: ev.process_name || ev.event_type, path: ev.exe_path, pid: ev.pid, machine: ev.machine_id });
+          const evPath = extractEventPath(ev);
+          const evName = extractEventName(ev, evPath);
+          const evPid = ev.pid || extractEventPid(ev);
+          const attrs = edrRowAttrs("events", idx, { sha, name: evName || ev.process_name || ev.event_type, path: evPath, pid: evPid, machine: ev.machine_id });
           return `<tr ${attrs}>
             <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)">${edrEsc(time)}</td>
             <td>
-              <div style="font-weight:600;font-family:Consolas,monospace">PID ${ev.pid}</div>
+              <div style="font-weight:600;font-family:Consolas,monospace">PID ${ev.pid || "—"}</div>
               <div style="font-size:11px;color:var(--muted);max-width:110px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(ev.machine_id)}">${edrEsc(ev.machine_id)}</div>
+              ${edrMachineIpHtml(ev.machine_id)}
             </td>
             <td><span class="tag" style="background:var(--panel2);font-family:Consolas,monospace;font-size:11px">${edrEsc(ev.event_type)}</span></td>
             <td>
               <div style="font-weight:600">${edrEsc(ev.process_name || "—")}</div>
-              <div style="font-size:11px;color:var(--muted);font-family:Consolas,monospace;word-break:break-all">${edrEsc(ev.exe_path || "")}</div>
+              <div style="font-size:11px;color:var(--muted);font-family:Consolas,monospace;word-break:break-word">${edrEsc(evPath || ev.exe_path || "")}</div>
+              ${sha ? `<div style="font-size:10.5px;color:var(--muted);font-family:Consolas,monospace" title="${sha}">SHA-256: ${sha.slice(0, 16)}…</div>` : ""}
             </td>
             <td>
               <div style="font-size:12px;word-break:break-all">${edrEsc(ev.details || "")}</div>
@@ -7690,7 +7826,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       try {
         const mach = ($("edrKcMachine") ? $("edrKcMachine").value : "").trim();
         const et = ($("haEdrEventTypeF") ? $("haEdrEventTypeF").value : "").trim();
-        const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
+        const q = edrResolveSearch($("haEdrSearch") ? $("haEdrSearch").value : "");
         const res = await edrFetch(
           `/api/v1/edr/telemetry/killchain?limit=250&machine=${encodeURIComponent(mach)}&event_type=${encodeURIComponent(et)}&q=${encodeURIComponent(q)}`
         );
@@ -7713,12 +7849,14 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
           const rawClip = rawStr.length > 260 ? rawStr.slice(0, 260) + "..." : rawStr;
           const sha = extractEventSha(r);
           const pid = extractEventPid(r);
-          const attrs = edrRowAttrs("killchain", idx, { sha, name: procName !== "—" ? procName : r.event, path: r.exe, pid, machine: r.machine_id });
+          const kcPath = extractEventPath(r) || r.exe;
+          const attrs = edrRowAttrs("killchain", idx, { sha, name: procName !== "—" ? procName : r.event, path: kcPath, pid, machine: r.machine_id });
           return `<tr ${attrs}>
             <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)"><div>${edrEsc(evTime)}</div>${seenTime ? `<div style="font-size:10.5px">seen ${edrEsc(seenTime)}</div>` : ""}</td>
             <td>
               <div style="font-weight:600;font-family:Consolas,monospace">${countHtml}</div>
               <div style="font-size:11px;color:var(--muted);max-width:125px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(r.machine_id)}">${edrEsc(r.machine_id || "—")}</div>
+              ${edrMachineIpHtml(r.machine_id)}
             </td>
             <td><span class="tag" style="background:var(--panel2);font-family:Consolas,monospace;font-size:11px">${edrEsc(r.event)}</span></td>
             <td>
@@ -7742,7 +7880,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       const tbody = $("haEdrSysopRows");
       const rbody = $("haEdrSysReportRows");
       try {
-        const q = ($("haEdrSearch") ? $("haEdrSearch").value : "").trim();
+        const q = edrResolveSearch($("haEdrSearch") ? $("haEdrSearch").value : "");
         const [evRes, repRes] = await Promise.all([
           edrFetch(`/api/v1/edr/telemetry/events?limit=200&sysops=true&q=${encodeURIComponent(q)}`),
           edrFetch("/api/v1/edr/telemetry/system-reports?limit=50"),
@@ -7754,10 +7892,11 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
             const time = ev.time_iso ? ev.time_iso.slice(0, 19).replace("T", " ") : "";
             const cls = ev.event_type === "AGENT_ERROR" ? "t-malicious" : ev.event_type === "AGENT_UNINSTALL" || ev.event_type === "AGENT_STOP" ? "t-suspicious" : "t-clean";
             const sha = extractEventSha(ev);
-            const attrs = edrRowAttrs("sysops", idx, { sha, name: ev.event_type, path: ev.exe_path, pid: ev.pid, machine: ev.machine_id });
+            const evPath = extractEventPath(ev);
+            const attrs = edrRowAttrs("sysops", idx, { sha, name: ev.event_type, path: evPath, pid: ev.pid, machine: ev.machine_id });
             return `<tr ${attrs}>
               <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)">${edrEsc(time)}</td>
-              <td style="font-size:11px;color:var(--muted);max-width:120px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(ev.machine_id)}">${edrEsc(ev.machine_id)}</td>
+              <td style="font-size:11px;color:var(--muted);max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(ev.machine_id)}"><div>${edrEsc(ev.machine_id)}</div>${edrMachineIpHtml(ev.machine_id)}</td>
               <td><span class="tag ${cls}">${edrEsc(ev.event_type)}</span></td>
               <td style="font-family:Consolas,monospace">PID ${ev.pid}</td>
               <td style="word-break:break-all;font-size:12px">${edrEsc(ev.details || JSON.stringify(ev.raw || {}))}</td>
@@ -7772,7 +7911,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
             const attrs = edrRowAttrs("reports", idx, { name: r.hostname || r.machine_id, machine: r.machine_id });
             return `<tr ${attrs}>
               <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)">${edrEsc(time)}</td>
-              <td style="font-size:11px;color:var(--muted);max-width:120px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(r.machine_id)}">${edrEsc(r.machine_id)}</td>
+              <td style="font-size:11px;color:var(--muted);max-width:130px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(r.machine_id)}"><div>${edrEsc(r.machine_id)}</div>${edrMachineIpHtml(r.machine_id)}</td>
               <td><b>${edrEsc(r.hostname || "—")}</b> <span style="color:var(--muted);font-size:11px">${edrEsc(r.os_version || "")}</span></td>
               <td style="font-family:Consolas,monospace">${r.monitored_processes_count}</td>
               <td style="font-family:Consolas,monospace">${r.rootkit_findings_count}</td>
@@ -7802,10 +7941,9 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         tbody.innerHTML = items.map((t, idx) => {
           const time = t.time_iso ? t.time_iso.slice(11, 19) : "";
           const sha = edrHex64(t.sha256);
-          const attrs = edrRowAttrs("threats", idx, { sha, name: t.file_name, path: t.original_path, pid: t.pid, machine: "" });
+          const attrs = edrRowAttrs("threats", idx, { sha, name: t.file_name, path: t.original_path, pid: t.pid, machine: t.machine_id });
           return `<tr ${attrs}>
-            <td style="white-space:nowrap;font-size:11.5px;color:var(--muted)">${edrEsc(time)}</td>
-            <td style="font-family:Consolas,monospace">PID ${t.pid || '—'}</td>
+            <td style="font-family:Consolas,monospace">PID ${t.pid || '—'}<div style="font-family:inherit;font-size:11px;color:var(--muted);max-width:120px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(t.machine_id)}">${edrEsc(t.machine_id || '')}</div>${edrMachineIpHtml(t.machine_id)}</td>
             <td>
               <div style="font-weight:600">${edrEsc(t.file_name)}</div>
               <div style="font-size:11px;color:var(--muted);word-break:break-all">${edrEsc(t.original_path)}</div>

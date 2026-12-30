@@ -969,16 +969,23 @@ async fn ban_guard(
     next.run(req).await
 }
 
-fn extract_client_ip(addr: SocketAddr, headers: &HeaderMap) -> String {
+pub(crate) fn extract_client_ip(addr: SocketAddr, headers: &HeaderMap) -> String {
     let mut client_ip = addr.ip().to_string();
     if addr.ip().is_loopback() {
-        if let Some(cf) = headers
-            .get("cf-connecting-ip")
-            .and_then(|v| v.to_str().ok())
-        {
-            let cf = cf.trim();
-            if !cf.is_empty() && cf.len() <= 64 && cf.parse::<std::net::IpAddr>().is_ok() {
-                client_ip = cf.to_string();
+        let header_ip = |name: &str| -> Option<String> {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(',').next())
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                .map(str::to_string)
+        };
+        for name in ["cf-connecting-ip", "x-real-ip", "x-forwarded-for"] {
+            if let Some(ip) = header_ip(name) {
+                client_ip = ip;
+                break;
             }
         }
     }
@@ -4361,6 +4368,12 @@ async fn handle_edr_report(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| client_ip.clone());
+    edr_telemetry.record_machine_presence(
+        &machine_id,
+        Some(&client_ip),
+        None,
+        None,
+    );
 
     let machine_id_bg = machine_id.clone();
     if let Err(e) = tokio::task::spawn_blocking(move || {
@@ -4451,7 +4464,14 @@ async fn handle_public_edr_behavior(
     }
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
+    let client_ip_for_store = client_ip.clone();
     match tokio::task::spawn_blocking(move || {
+        store.record_machine_presence(
+            &payload.machine_id,
+            Some(&client_ip_for_store),
+            None,
+            None,
+        );
         crate::edr_telemetry::ingest_behavior(&store, &events, payload)
     })
     .await
@@ -4478,7 +4498,18 @@ async fn handle_public_edr_flows(
     }
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
+    let client_ip_for_store = client_ip.clone();
     match tokio::task::spawn_blocking(move || {
+        let local_ip = batch
+            .flows
+            .iter()
+            .find_map(|f| crate::edr_telemetry::clean_local_ip(&f.src_ip));
+        store.record_machine_presence(
+            &batch.machine_id,
+            Some(&client_ip_for_store),
+            local_ip.as_deref(),
+            None,
+        );
         crate::edr_telemetry::ingest_flows(&store, &events, &batch)
     })
     .await
@@ -4517,11 +4548,18 @@ async fn handle_public_edr_killchain(
         )
     };
     let store = Arc::clone(&server.edr_telemetry);
+    let client_ip_for_store = client_ip.clone();
     let result = tokio::task::spawn_blocking(move || {
         let json = crate::edr_telemetry::killchain_body(&body, brotli)
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::KillchainBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
+        store.record_machine_presence(
+            &batch.machine_id,
+            Some(&client_ip_for_store),
+            None,
+            None,
+        );
         let (new, merged) = store
             .ingest_killchain(&batch)
             .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
@@ -4580,11 +4618,18 @@ async fn handle_public_edr_events(
         .is_some_and(|v| v.eq_ignore_ascii_case("br") || v.eq_ignore_ascii_case("brotli"));
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
+    let client_ip_for_store = client_ip.clone();
     let result = tokio::task::spawn_blocking(move || {
         let json = crate::edr_telemetry::decode_events_body(&body, brotli)
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::EdrEventBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
+        store.record_machine_presence(
+            &batch.machine_id,
+            Some(&client_ip_for_store),
+            None,
+            None,
+        );
         let resp = crate::edr_telemetry::ingest_edr_events(&store, &events, &batch);
         Ok::<_, (StatusCode, String)>(resp)
     })
@@ -4617,7 +4662,24 @@ async fn handle_public_edr_system(
     }
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
+    let client_ip_for_store = client_ip.clone();
     match tokio::task::spawn_blocking(move || {
+        let machine_id = payload
+            .get("machine_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let local_ip = crate::edr_telemetry::report_local_ip(&payload);
+        let hostname = payload
+            .get("hostname")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        store.record_machine_presence(
+            &machine_id,
+            Some(&client_ip_for_store),
+            local_ip.as_deref(),
+            hostname.as_deref(),
+        );
         crate::edr_telemetry::ingest_system_report(&store, &events, &payload)
     })
     .await

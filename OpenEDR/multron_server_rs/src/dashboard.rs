@@ -470,6 +470,10 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             "/api/v1/edr/telemetry/killchain/machines",
             get(crate::edr_telemetry::handle_get_killchain_machines),
         )
+        .route(
+            "/api/v1/edr/telemetry/machines",
+            get(crate::edr_telemetry::handle_get_edr_machines),
+        )
         .route("/api/v1/firewall/rules", get(handle_firewall_rules_export))
         .route(
             "/api/v1/firewall/sslbl",
@@ -6290,10 +6294,45 @@ mod guard_tests {
     fn edr_telemetry_right_click_inspection_wired() {
         assert!(DASHBOARD_HTML.contains("edrInspectDlg"));
         assert!(DASHBOARD_HTML.contains("window.edrInspectRow"));
-        assert!(DASHBOARD_HTML.contains("#haEdrThreatRows tr[data-edr-kind]"));
-        assert!(DASHBOARD_HTML.contains("#haEdrBehaviorRows tr[data-edr-kind]"));
-        assert!(DASHBOARD_HTML.contains("#haEdrEventRows tr[data-edr-kind]"));
-        assert!(DASHBOARD_HTML.contains("#haEdrKillchainRows tr[data-edr-kind]"));
+        for row in [
+            "#haEdrThreatRows tr[data-edr-kind]",
+            "#haEdrBehaviorRows tr[data-edr-kind]",
+            "#haEdrEventRows tr[data-edr-kind]",
+            "#haEdrKillchainRows tr[data-edr-kind]",
+            "#haEdrFlowRows tr[data-edr-kind]",
+            "#haEdrSysopRows tr[data-edr-kind]",
+            "#haEdrSysReportRows tr[data-edr-kind]",
+        ] {
+            assert!(DASHBOARD_HTML.contains(row), "missing right-click selector {row}");
+        }
         assert!(DASHBOARD_HTML.contains("haEdrViewKillchain"));
+        for action in [
+            "edr-inspect",
+            "edr-copyjson",
+            "edr-copypath",
+            "edr-copyname",
+            "edr-copyip",
+            "edr-copycmd",
+            "edr-copydst",
+            "edr-filterpid",
+            "edr-filtermachine",
+            "edr-mark-fp",
+            "edr-mark-tp",
+            "edr-mark-tn",
+            "edr-mark-unknown",
+            "buildFileItems",
+        ] {
+            assert!(DASHBOARD_HTML.contains(action), "missing EDR context action {action}");
+        }
+        for wired in [
+            "/api/v1/edr/telemetry/machines",
+            "edrMachineIpDisplay",
+            "edrMachineIpHtml",
+            "extractEventPath",
+            "extractEventName",
+            "edrDeepSha",
+        ] {
+            assert!(DASHBOARD_HTML.contains(wired), "missing EDR machine/IP wiring {wired}");
+        }
     }
 }
