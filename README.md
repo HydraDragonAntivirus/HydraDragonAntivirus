@@ -387,9 +387,7 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 - I used these projects for hash based detection.
 
 **Note 4:**.
-- You will need an internet connection to install. It's not an offline installer.
-- Installer note: when setup disables Hyper-V/VBS or asks for a reboot, that is only for this repo's Windows driver and testing compatibility.
-- It is not the same thing as the separate hypervisor material mentioned in the wiki or other folders.
+- You will need an internet connection to work with cloud.
 
 **Note 5:**
 
@@ -402,9 +400,6 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 
 **Note 7:**
 - `OpenEDR` is the client-side EDR agent; `multron_server.exe` (Multron Server) is the server-side EDR and cloud backend.
-
-**Note 8:**
-- The Sanctum scanner is not a full antivirus engine scan. It only checks some static components.
 
 ## FAQ (OLD)
 
