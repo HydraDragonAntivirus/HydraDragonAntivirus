@@ -222,7 +222,7 @@ At this stage:
 This project is licensed under the **GNU General Public License v2.0** (GPLv2).  
 See the [LICENSE](./LICENSE) file for more information.
 
-## Download Machine Learning Malware And Benign Database
+## Download Machine Learning Malware And Benign Database (NOT UP TO DATE DUE TO BIG SIZE)
 - Newest database:
 - **PE Benign Database (202k+):** [Download Link](https://drive.google.com/file/d/1lRSCTCqlBROIZW-NAufvqedlfWS5sXY-)
 - **PE Malware Database (202k+):** [Download Link](https://drive.google.com/file/d/1yztJuC5efF6Vqw51x2tSSZSAFbKHgugY)
