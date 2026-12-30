@@ -90,8 +90,16 @@ impl MemSpace {
         perms: u8,
     ) -> Result<(), &'static str> {
         let aligned_base = base & !PAGE_MASK;
-        let aligned_end = (base + size as u64 + PAGE_MASK) & !PAGE_MASK;
-        let alloc_size = (aligned_end - aligned_base) as usize;
+        // A mapping that wraps the address space (a fault address near the top
+        // of the range becomes a page like 0xFFFF_FFFF_FFFF_F000) is not a
+        // mapping: it used to be allocated with a length that wrapped and then
+        // matched every other region in the page lookup below.
+        let end = base
+            .checked_add(size as u64)
+            .and_then(|e| e.checked_add(PAGE_MASK))
+            .ok_or("mapping wraps the address space")?;
+        let aligned_end = end & !PAGE_MASK;
+        let alloc_size = aligned_end.wrapping_sub(aligned_base) as usize;
         if alloc_size == 0 {
             return Err("zero-size mapping");
         }
@@ -231,10 +239,12 @@ impl MemSpace {
     /// Translate a guest page into a host pointer for `read_tlb` or `write_tlb`.
     #[inline]
     fn host_page_mut_perm(&mut self, page: u64, need: u8) -> Option<*mut u8> {
-        let r = self
-            .regions
-            .iter_mut()
-            .find(|r| page >= r.base && page + PAGE_SIZE as u64 <= r.base + r.data.len() as u64)?;
+        // `page >= base` then the offset inside the region, so neither side can
+        // wrap: with `page + PAGE_SIZE <= base + len` a page like
+        // 0xFFFF_FFFF_FFFF_F000 wrapped to 0 and matched the first region.
+        let r = self.regions.iter_mut().find(|r| {
+            page >= r.base && (page - r.base) + PAGE_SIZE as u64 <= r.data.len() as u64
+        })?;
         if r.perms & need != need {
             return None;
         }

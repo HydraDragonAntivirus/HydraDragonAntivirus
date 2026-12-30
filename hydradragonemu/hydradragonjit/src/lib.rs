@@ -533,6 +533,20 @@ mod tests {
         assert_eq!(got[0], 0x30);
     }
 
+    /// A guest store to a wild address (0xFFFF_FFFF_FFFF_F000: a fault page
+    /// near the top of the range) must not resolve to a region. `page +
+    /// PAGE_SIZE` wrapped to 0 and matched the first region, so the TLB handed
+    /// out `data.as_mut_ptr() + huge` and the store faulted on the host.
+    #[test]
+    fn a_wrapping_page_never_matches_a_region() {
+        let mut eng = JitEngine::new(true).unwrap();
+        eng.mem.map(0x40_0000, 0x2000).unwrap();
+        let page = 0xFFFF_FFFF_FFFF_F000u64;
+        assert!(eng.mem.fill_write_tlb(page).is_none());
+        assert!(eng.mem.fill_read_tlb(page).is_none());
+        assert!(eng.mem.map(page, 0x1000).is_err(), "a mapping that wraps is rejected");
+    }
+
     #[test]
     fn breakpoint_stops_before_armed_instruction() {
         let mut eng = JitEngine::new(false).unwrap();
