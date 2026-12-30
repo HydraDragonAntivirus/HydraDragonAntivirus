@@ -291,13 +291,7 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 
 ## Guide
 
-**Note 1:**.
-- Allow Java on the Windows firewall, as it'll decompile the PE file.
-
-**Note 2:**
-- If you find an issue, please create an issue. Antivirus software might be triggered by website signatures because they are not obfuscated, so exclude the `%ProgramFiles%\HydraDragonAntivirus\hydradragon` folder. Due to risks please only use in a VM.
-
-**Note 3:**
+**Note 1:**
 
 - https://github.com/icsharpcode/ILSpy/tree/master/ICSharpCode.ILSpyCmd
 - https://github.com/extremecoders-re/nuitka-extractor
@@ -386,19 +380,19 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 - https://github.com/HydraDragonAntivirus/HydraDragonAntivirus/releases/tag/HashDatabase
 - I used these projects for hash based detection.
 
-**Note 4:**.
+**Note 2:**.
 - You will need an internet connection to work with cloud.
 
-**Note 5:**
+**Note 3:**
 
 - Don't forget to do a clean up, as it takes up too much space while processing files against ransomware, etc. 
 - You need too much storage because it logs everything. 
 
-**Note 6:**
+**Note 4:**
 
 - I have collected every malicious IP, domain from the Internet. So there must be big false positives, but I handle them.
 
-**Note 7:**
+**Note 5:**
 - `OpenEDR` is the client-side EDR agent; `multron_server.exe` (Multron Server) is the server-side EDR and cloud backend.
 
 ## FAQ (OLD)
