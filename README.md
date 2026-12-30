@@ -444,10 +444,9 @@ HydraDragon uses a **Zero-Disk Rule Architecture** to prevent post-infection tam
 ### Tip 4:
 - Close the Windows Firewall on the VM to avoid any firewall blocking. We are testing this program not Windows Firewall.
 
-## FAQ
+## FAQ (OLD)
 
 For frequently asked questions, please refer to [FAQ.md](./FAQ.md).
-
 
 ### Credits:
 - All credits goes to Emirhan Uçan (yes it's one man project until Yusif come out https://github.com/Siradankullanici)
@@ -472,5 +471,3 @@ See [EXTRACTION_OUTPUT_DIRECTORIES_OLD.md](./EXTRACTION_OUTPUT_DIRECTORIES_OLD.m
 }
 - https://github.com/CS-and-AI/RawMal-TF
 
-## Other Projects Which Uses This Engine
-https://github.com/winball501/MultronWcleaner
