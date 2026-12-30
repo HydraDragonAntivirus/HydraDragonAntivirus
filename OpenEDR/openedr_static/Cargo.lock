@@ -2272,6 +2272,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydradragonarm"
+version = "0.1.0"
+dependencies = [
+ "exarmo-aarch32",
+ "exarmo-aarch64",
+]
+
+[[package]]
 name = "hydradragonclamav"
 version = "0.1.0"
 dependencies = [
@@ -2311,6 +2319,7 @@ dependencies = [
  "bzip2",
  "colored",
  "flate2",
+ "hydradragonarm",
  "hydradragonextractor",
  "hydradragonjit",
  "hydradragonsig",
