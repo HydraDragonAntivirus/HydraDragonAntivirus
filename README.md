@@ -173,16 +173,6 @@ C:\ProgramData\HydraDragonQuarantine
 
 ---
 
-### Ransomware Recovery Limitation
-
-- Current ransomware response focuses on detection, blocking, process termination, quarantine, and telemetry.
-- There is currently no automatic file restore fallback after ransomware modifies or encrypts files.
-- Shadow Copy based file rollback is exists but don't trust them.
-- Registry rollback already exists for supported ransomware-related persistence or configuration changes; this is separate from file content restoration.
-- Keep independent backups and restore points; detection is not a replacement for recovery.
-
----
-
 ### Firewall / HIPS Alert Note
 
 - Do not quarantine every alert that appears from firewall "new connection" notifications.
@@ -247,8 +237,7 @@ For complete removal of kernel drivers and system services, please follow the **
 - https://github.com/Yamato-Security/hayabusa
 
  ## IMPORTANT
-  - **Vulnerable Drivers & Post-Infection Risk**: This project utilizes drivers like `WinDivert`. These drivers are currently vulnerable. If you see this driver abused you probably infected.
- - **Post-Infection Scenario**: By default, this project assumes your system is **clean** at the time of installation. It is NOT designed to clean or repair an already infected system.
+  - **Vulnerable Drivers**: This project utilizes drivers like `WinDivert`. These drivers are currently abused. If you see this driver abused by other program than me then you probably infected.
  - **Zero Responsibility**: If you install this on a system that is already compromised, resident malware may exploit these drivers or the centralized dependency structure (Python/Node.js) to escalate or persist. The developer is not responsible for any damage in a post-infection scenario.
 - **Don't Run in Safe Mode:** HydraDragonAntivirus is not compatible with Safe Mode, and running it there is strongly discouraged. To prevent malware from abusing Safe Mode, HydraDragonAntivirus includes a Safe Mode protection rule that detects attempts to enable Safe Mode boot options, modify related registry settings, or otherwise force the system to boot into Safe Mode.
 - **QUIC Protocol Blocking**: The HydraDragon Firewall blocks QUIC (UDP port 443) traffic by default to prevent malware from bypassing traditional TLS inspection. This forces applications to use standard HTTPS/TLS, enabling proper deep packet inspection. Some modern applications (Chrome, Firefox, etc.) may experience initial connection delays as they fall back from QUIC to HTTPS.
