@@ -76,6 +76,26 @@ python train_pe_lgbm.py --features v2 --extract-only
 
 A new `pe_feature_dump` build makes the next run rebuild the chunks.
 
+## Honest split and the recall@FPR table
+
+The default split is a random row split. Malware families and repeated builds put
+near-identical samples on both sides, so the recall it prints is optimistic.
+
+```powershell
+python train_pe_lgbm.py --features v2 --train-only --group-split cluster
+```
+
+`cluster` groups near-duplicate feature vectors with MiniBatchKMeans (`--group-clusters`,
+default 4000) and keeps a whole cluster on one side, inside each class. That number is the
+real generalisation estimate. Keep `random` only when comparing against older runs.
+
+Every run also prints a `recall@FPR` table (FPR 0, 1e-5, 1e-4, 1e-3, 5e-3, 1e-2, 5e-2):
+the threshold for each row is placed so that exactly that share of the test benign is
+flagged. Read the model there, not at one threshold: 99 % recall only means something next
+to the FPR it costs (FPR 0.1 % on 215 844 benign is 215 false positives). A justified
+threshold that sits at the 0.9999 cap while recall collapses is the sign that the benign
+scores are piled at 1.0 and the model does not actually separate the classes.
+
 ## Threshold
 
 The report shows recall and false-positive rate on a held-out test set at 0.50, 0.90

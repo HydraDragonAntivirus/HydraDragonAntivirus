@@ -384,6 +384,12 @@ def parse_args():
     parser.add_argument("--fp-dirs", type=str, default="ml_fp_benign",
                         help="Comma-separated folder names: a benign file with one of them in its path is a "
                              "collected false positive (needs chunks that store paths)")
+    parser.add_argument("--group-split", choices=("random", "cluster"), default="random",
+                        help="random: the old row split (sibling samples of one family can land on both "
+                             "sides, which inflates recall). cluster: near-duplicate clusters stay on one "
+                             "side, so the test numbers are a real generalisation estimate")
+    parser.add_argument("--group-clusters", type=int, default=4000,
+                        help="Number of near-duplicate clusters for --group-split cluster")
     parser.add_argument("--no-sync", action="store_true", help="Do not copy pe_trees.bin into the engine model folders")
     parser.add_argument("--features", choices=("v1", "v2"), default="v1",
                         help="v1: the 65 shell features (default). v2: unified model on the full feature "
@@ -755,6 +761,54 @@ def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=Non
     return X, y, fp
 
 
+def recall_at_fpr_table(y_true, prob, fprs=(0.0, 1e-5, 1e-4, 1e-3, 5e-3, 1e-2, 5e-2)):
+    """Recall at fixed false-positive rates: the honest way to read a detection model.
+
+    A single threshold hides where the curve actually flattens. The threshold for each row is
+    placed so that exactly this share of the test benign is flagged.
+    """
+    ben = np.sort(prob[y_true == 0])
+    mal = prob[y_true == 1]
+    n_ben = len(ben)
+    if n_ben == 0 or len(mal) == 0:
+        return
+    print("  recall@FPR  (threshold placed so this share of the test benign is flagged)")
+    print("      FPR target        thr     recall    FP   FP per 1M benign")
+    for fpr in fprs:
+        k = int(np.ceil(n_ben * (1.0 - fpr))) - 1
+        thr = float(ben[min(max(k, 0), n_ben - 1)]) + 1e-9
+        rec = float((mal >= thr).mean()) * 100.0
+        fp = int((prob[y_true == 0] >= thr).sum())
+        print(f"      {fpr * 100:9.5f}%  {thr:.6f}  {rec:7.2f}%  {fp:5d}  {fp / n_ben * 1e6:10.1f}")
+
+
+def group_split_masks(X, y, n_clusters):
+    """Cluster-disjoint 70 / 15 / 15 masks.
+
+    Near-duplicate samples (one malware family, one build of an installer) fall into the same
+    cluster; a whole cluster goes to one side only, so siblings cannot leak from train into
+    test. Clusters are assigned inside each class so both sides keep both labels.
+    """
+    from sklearn.cluster import MiniBatchKMeans
+    k = max(2, min(int(n_clusters), len(y) // 20))
+    cl = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=4096, n_init=3).fit_predict(X)
+    tr = np.zeros(len(y), bool)
+    va = np.zeros(len(y), bool)
+    rng = np.random.default_rng(42)
+    for c in (0, 1):
+        m = np.where(y == c)[0]
+        uc = np.unique(cl[m])
+        rng.shuffle(uc)
+        for j, u in enumerate(uc):
+            idx = m[cl[m] == u]
+            frac = j / max(len(uc), 1)
+            if frac < 0.70:
+                tr[idx] = True
+            elif frac < 0.85:
+                va[idx] = True
+    return tr, va, ~(tr | va)
+
+
 def report(name, y_true, prob, thr):
     pred = (prob >= thr).astype(int)
     cm = confusion_matrix(y_true, pred, labels=[0, 1])
@@ -793,10 +847,20 @@ def main():
     weight = np.where(fp, args.fp_weight, 1.0)
 
     # 70 % train, 15 % validation (threshold), 15 % test (final numbers).
-    X_train, X_rest, y_train, y_rest, w_train, _, fp_train, fp_rest = train_test_split(
-        X, y, weight, fp, test_size=0.30, random_state=42, stratify=y)
-    X_val, X_test, y_val, y_test, fp_val, fp_test = train_test_split(
-        X_rest, y_rest, fp_rest, test_size=0.50, random_state=42, stratify=y_rest)
+    if args.group_split == "cluster":
+        tr_m, va_m, te_m = group_split_masks(X, y, args.group_clusters)
+        split_name = "cluster-disjoint (near-duplicate clusters stay on one side)"
+    else:
+        idx = np.arange(len(y))
+        i_tr, i_rest = train_test_split(idx, test_size=0.30, random_state=42, stratify=y)
+        i_va, i_te = train_test_split(i_rest, test_size=0.50, random_state=42, stratify=y[i_rest])
+        tr_m = np.zeros(len(y), bool); va_m = np.zeros(len(y), bool); te_m = np.zeros(len(y), bool)
+        tr_m[i_tr] = True; va_m[i_va] = True; te_m[i_te] = True
+        split_name = "random row split (siblings may leak across sides -> optimistic)"
+    X_train, y_train, w_train, fp_train = X[tr_m], y[tr_m], weight[tr_m], fp[tr_m]
+    X_val, y_val, fp_val = X[va_m], y[va_m], fp[va_m]
+    X_test, y_test, fp_test = X[te_m], y[te_m], fp[te_m]
+    print(f"[*] Split: {split_name}")
     if fp.any():
         print(f"[*] Collected false positives: {int(fp_train.sum())} train (weight {args.fp_weight:g}), "
               f"{int(fp_val.sum())} validation, {int(fp_test.sum())} test")
@@ -829,6 +893,7 @@ def main():
     report("0.90", y_test, prob_test, 0.90)
     report("engine PE_TREE_THRESHOLD 0.95", y_test, prob_test, 0.95)  # openedr_static engine.rs
     report(f"calibrated (target FPR {args.target_fpr * 100:.3f}%)", y_test, prob_test, thr)
+    recall_at_fpr_table(y_test, prob_test)
     if args.target_fpr == 0 and np.any(prob_test[y_test == 0] >= thr):
         thr = min(max(thr, float(prob_test[y_test == 0].max()) + 1e-6), 0.9999)
         report("above every held-out benign (val+test)", y_test, prob_test, thr)
