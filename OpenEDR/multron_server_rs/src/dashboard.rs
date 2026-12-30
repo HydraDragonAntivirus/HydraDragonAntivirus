@@ -529,6 +529,12 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             "/api/dataset/remove-incoming-duplicates",
             post(handle_remove_incoming_duplicates),
         )
+        .route("/api/suspicious-moves", get(handle_suspicious_moves))
+        .route("/api/suspicious-moves.csv", get(handle_suspicious_moves_csv))
+        .route(
+            "/api/suspicious-moves/apply",
+            post(handle_suspicious_moves_apply),
+        )
         .route("/api/kept/sort-by-type", post(handle_sort_kept_by_type))
         .route("/api/kept/unpack-xz", post(handle_unpack_kept_xz))
         .route("/api/compress-low-disk", post(handle_compress_low_disk))
@@ -1346,6 +1352,117 @@ async fn handle_dataset_conflicts(State(app): State<Arc<AppState>>) -> impl Into
             Json(serde_json::json!({ "ok": true, "enabled": true, "conflicts": list }))
         }
         None => Json(serde_json::json!({ "ok": true, "enabled": false, "conflicts": [] })),
+    }
+}
+
+// ---------------------------------------------------------------- suspicious moves
+
+/// The recorded moved hashes (clean-dataset triage), as JSON.
+async fn handle_suspicious_moves() -> impl IntoResponse {
+    let moves = tokio::task::spawn_blocking(crate::suspicious_moves::all)
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "ok": true,
+        "read_only": crate::config::is_archive(),
+        "count": moves.len(),
+        "moves": moves,
+    }))
+}
+
+/// The same list as a CSV file, downloaded by the dashboard.
+async fn handle_suspicious_moves_csv() -> Response {
+    let body = tokio::task::spawn_blocking(crate::suspicious_moves::csv)
+        .await
+        .unwrap_or_default();
+    axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "text/csv; charset=utf-8",
+        )
+        .header(
+            axum::http::header::CONTENT_DISPOSITION,
+            "attachment; filename=\"suspicious_moves.csv\"",
+        )
+        .header(axum::http::header::CACHE_CONTROL, "no-store")
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|e| {
+            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
+        })
+}
+
+#[derive(Debug, Deserialize)]
+struct SuspiciousMovesApplyBody {
+    /// The manifest itself (CSV text), or a path on this computer.
+    #[serde(default)]
+    csv: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    analyst: String,
+}
+
+/// Applies a moved-hash manifest to the server's stores through the same calls the
+/// analyst panel makes: human verdict (suspicious), verdict history, verdict cache and
+/// the dataset folders. Nothing is deleted; a hash with a different completed verdict is
+/// left as it is.
+async fn handle_suspicious_moves_apply(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(mut b): Json<SuspiciousMovesApplyBody>,
+) -> Response {
+    apply_analyst(&who, &mut b.analyst);
+    let inline = b.csv.filter(|c| !c.trim().is_empty());
+    let text = match (inline, b.path.filter(|p| !p.trim().is_empty())) {
+        (Some(c), _) => c,
+        (None, Some(p)) => match std::fs::read_to_string(p.trim()) {
+            Ok(t) => t,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": format!("cannot read {}: {e}", p.trim())})),
+                )
+                    .into_response();
+            }
+        },
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "give the manifest as \"csv\" (text) or \"path\" (a file on this computer)"
+                })),
+            )
+                .into_response();
+        }
+    };
+    let server = Arc::clone(&app.scan_server);
+    let analyst = b.analyst;
+    let result = tokio::task::spawn_blocking(move || {
+        crate::suspicious_moves::apply(&server, &text, &analyst)
+    })
+    .await;
+    match result {
+        Ok(Ok(rep)) => {
+            info_event(
+                &app,
+                format!(
+                    "suspicious moves applied: {} hashes ({} new), {} verdicts, {} cached",
+                    rep.total, rep.new, rep.verdicts, rep.cached
+                ),
+            );
+            Json(serde_json::json!({"ok": true, "report": rep})).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": e})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("worker failed: {e}")})),
+        )
+            .into_response(),
     }
 }
 

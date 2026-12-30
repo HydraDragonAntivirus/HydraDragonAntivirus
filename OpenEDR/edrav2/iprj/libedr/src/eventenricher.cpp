@@ -4396,7 +4396,7 @@ static bool rescanOne(const std::string& dos, uint32_t nPid, bool fIsRetry, bool
 		const int nStaticScan = DetectionNotifier::scanFileWithStaticEngine(dos);
 		if (nStaticScan != 2)
 		{
-			LOGLVL(Warning, FMT("enricher: [ASYNC RESCAN] known-malware path <" << dos
+			LOGLVL(Critical, FMT("enricher: [ASYNC RESCAN] known-malware path <" << dos
 				<< "> has no explicit malicious static verdict (verdict=" << nStaticScan
 				<< "); skipping quarantine for current content"));
 			return true;
@@ -6001,7 +6001,7 @@ void EventEnricher::executeUnfilteredLocalScan(Variant& vEvent, Variant& vProces
 		}
 		else if (r == 2 || r == 3)
 		{
-			LOGLVL(Warning, FMT("enricher: [UNFILTERED SCAN] EDR finding <" << sThreat
+			LOGLVL(Critical, FMT("enricher: [UNFILTERED SCAN] EDR finding <" << sThreat
 				<< "> on <" << dos << "> was telemetry-only; static engine did not confirm malicious verdict"));
 			vEvent.put("staticVerdictConfirmed", false);
 		}

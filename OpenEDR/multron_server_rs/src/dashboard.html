@@ -518,6 +518,20 @@
         <button class="ghost" id="mrDedupe" title="The same sample in more than one category folder of the archive (a file whose verdict changed): keeps the copy where this server has it, or the one in the folder of its current verdict, and deletes the others. Also runs at the end of every copy.">Remove duplicates</button>
       </div>
       <div id="mrMsg" class="hint"></div>
+      <h2 style="margin-top:18px">Suspicious pool moves</h2>
+      <div class="hint">The hashes of the clean-dataset triage (PE candidates taken out of the benign dataset into the archive's <code>multron_incoming/suspicious</code> pool), kept in <code>suspicious_moves.db</code> with their provenance (kind, size, name, paths, FLS / Emsisoft detections). Download the list as a CSV file, or apply a manifest: every hash gets the human verdict <code>suspicious</code> in <code>human_verdicts.db</code>, the verdict history, <code>multron_cache.db</code> and the dataset folders. Nothing is deleted; a hash that already has another completed verdict is left as it is, and the archive server is read-only.</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+        <a class="ghost" id="smDownload" href="/api/suspicious-moves.csv" download style="text-decoration:none">Download moved hashes (CSV)</a>
+        <span class="hint" id="smCount" style="margin:0"></span>
+      </div>
+      <label for="smPath" style="margin-top:8px">Manifest file on this computer (CSV), or paste it below</label>
+      <div class="row2">
+        <input id="smPath" type="text" placeholder="C:\...\out\data2_suspicious_moved.csv">
+        <button class="ghost" id="smApplyPath">Apply file</button>
+      </div>
+      <textarea id="smText" rows="3" placeholder="sha256,kind,size,name,from,to,fls,eek,reason" style="margin-top:8px"></textarea>
+      <div class="row2" style="margin-top:8px"><button class="ghost" id="smApplyText">Apply pasted manifest</button></div>
+      <div id="smMsg" class="hint"></div>
       <div id="engineError" class="error"></div>
     </section>
 
@@ -2576,6 +2590,29 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
     } catch (e) { msg.textContent = "Error: " + e.message; }
     finally { btn.disabled = false; }
   };
+
+  // ---- suspicious pool moves (clean-dataset triage)
+  const smLoad = async () => {
+    try {
+      const s = await (await fetch("/api/suspicious-moves")).json();
+      $("smCount").textContent = `${s.count || 0} moved hashes recorded` + (s.read_only ? " (archive server: read-only)" : "");
+    } catch (_) {}
+  };
+  const smPost = async (body) => {
+    const msg = $("smMsg");
+    msg.textContent = "Applying…";
+    try {
+      const r = await post("/api/suspicious-moves/apply", body);
+      const p = r.report || {};
+      msg.textContent = `${p.total || 0} hashes: ${p.new || 0} new, ${p.known || 0} already recorded; ${p.verdicts || 0} verdicts, ${p.cached || 0} cached`
+        + (p.dataset_files ? `, ${p.dataset_files} dataset files moved` : "")
+        + (p.errors && p.errors.length ? ` — ${p.errors.length} skipped: ${p.errors.slice(0, 3).join("; ")}` : "");
+      smLoad();
+    } catch (e) { msg.textContent = "Error: " + e.message; }
+  };
+  $("smApplyPath").onclick = () => smPost({ path: $("smPath").value });
+  $("smApplyText").onclick = () => smPost({ csv: $("smText").value });
+  smLoad();
 
   $("tlshBlacklistDist").onchange = async (e) => {
     try { await post("/api/tlsh-blacklist-distance", { distance: +e.target.value }); }

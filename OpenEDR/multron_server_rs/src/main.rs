@@ -55,6 +55,7 @@ mod sslbl;
 mod stamp;
 mod string_wl;
 mod supervised_similarity;
+mod suspicious_moves;
 mod threat_intel;
 mod tunnel_keepalive;
 mod uptime;

@@ -539,6 +539,42 @@ JSON body:
 
 <sub>Handler: `src/dashboard.rs` → `handle_remove_incoming_duplicates`</sub>
 
+#### `GET /api/suspicious-moves`
+
+Hashes moved out of the benign PE dataset into the archive's suspicious pool (clean-dataset triage), as recorded in `suspicious_moves.db`: SHA-256, kind, size, file name, from/to paths, the FLS verdict and the Emsisoft detection, the reason and when it was recorded. `read_only` is true on the archive server.
+
+<sub>Handler: `src/dashboard.rs` → `handle_suspicious_moves`</sub>
+
+#### `GET /api/suspicious-moves.csv`
+
+The same list as a CSV file (`Content-Disposition: attachment; filename="suspicious_moves.csv"`). A file handed out by the panel reads back as a manifest for the endpoint below.
+
+<sub>Handler: `src/dashboard.rs` → `handle_suspicious_moves_csv`</sub>
+
+#### `POST /api/suspicious-moves/apply`
+
+Applies a moved-hash manifest to the server's stores: every hash is recorded in `suspicious_moves.db` and gets the human verdict `suspicious` (never malicious) in `human_verdicts.db`, the verdict history (`verdict_history.db`), the verdict cache (`multron_cache.db`) and the dataset folders / index (`dataset_moves.jsonl`), through the same calls the analyst panel makes. Nothing is deleted; a hash that already has a different completed verdict is reported and left as it is, and the archive server refuses the call. A manifest is the triage CSV (header or the triage layout), a CSV with a `sha256` column, or plain hashes one per line.
+
+JSON body (one of `csv` or `path`):
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `csv` | `string` | no | The manifest itself (CSV text) |
+| `path` | `string` | no | A manifest file on this computer |
+| `analyst` | `string` | no | Analyst name stored with the verdicts (with an analyst key, the key's owner) |
+
+Response: `{ "ok": true, "report": { "total", "new", "known", "verdicts", "cached", "dataset_files", "errors" } }`.
+
+```bash
+# the triage manifest that took the 241 candidates out of data2
+curl -s -X POST http://127.0.0.1:9440/api/suspicious-moves/apply -H "Content-Type: application/json" \
+  -d '{"path": "C:\\Users\\semae\\OneDrive\\Belgeler\\GitHub\\HydraDragonAntivirus\\out\\data2_suspicious_moved.csv", "analyst": "Claude"}'
+# download what was recorded
+curl -s -o suspicious_moves.csv http://127.0.0.1:9440/api/suspicious-moves.csv
+```
+
+<sub>Handler: `src/dashboard.rs` → `handle_suspicious_moves_apply`</sub>
+
 #### `POST /api/kept/sort-by-type`
 
 Sorts multron_incoming by ClamAV file type: `<category>/<type>/`.
