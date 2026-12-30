@@ -278,6 +278,8 @@ pub struct MachineEndpoint {
     #[serde(default)]
     pub hostname: String,
     #[serde(default)]
+    pub edr_version: String,
+    #[serde(default)]
     pub first_seen: String,
     #[serde(default)]
     pub last_seen: String,
@@ -307,6 +309,35 @@ where
     }
 }
 
+/// EDR version the agent reports about itself in the `X-EDR-Version` header.
+pub(crate) fn edr_version_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-edr-version")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(64).collect())
+}
+
+/// Optional `X-EDR-Version` extractor for EDR telemetry handlers.
+#[derive(Debug, Clone, Default)]
+pub struct EdrVersion(pub Option<String>);
+
+#[axum::async_trait]
+impl<S> axum::extract::FromRequestParts<S> for EdrVersion
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(EdrVersion(edr_version_from_headers(&parts.headers)))
+    }
+}
+
 fn machine_ip_summary(m: &MachineEndpoint) -> String {
     if m.ip.is_empty() {
         m.local_ip.clone()
@@ -332,6 +363,7 @@ fn merge_machine_endpoint(existing: &mut MachineEndpoint, incoming: MachineEndpo
     merge_machine_field(&mut existing.ip, incoming.ip, incoming_newer);
     merge_machine_field(&mut existing.local_ip, incoming.local_ip, incoming_newer);
     merge_machine_field(&mut existing.hostname, incoming.hostname, incoming_newer);
+    merge_machine_field(&mut existing.edr_version, incoming.edr_version, incoming_newer);
     if existing.machine_id.is_empty() {
         existing.machine_id = incoming.machine_id;
     }
@@ -428,6 +460,19 @@ impl EdrTelemetryStore {
         local_ip: Option<&str>,
         hostname: Option<&str>,
     ) {
+        self.record_machine_presence_versioned(machine_id, ip, local_ip, hostname, None);
+    }
+
+    /// Like [`Self::record_machine_presence`], also binding the EDR version the
+    /// agent reports about itself (`X-EDR-Version` / system report field).
+    pub fn record_machine_presence_versioned(
+        &self,
+        machine_id: &str,
+        ip: Option<&str>,
+        local_ip: Option<&str>,
+        hostname: Option<&str>,
+        edr_version: Option<&str>,
+    ) {
         let mid = machine_id.trim();
         if mid.is_empty() {
             return;
@@ -436,6 +481,7 @@ impl EdrTelemetryStore {
         let ip_clean = non_empty_trimmed(ip);
         let local_clean = non_empty_trimmed(local_ip);
         let host_clean = non_empty_trimmed(hostname);
+        let version_clean = non_empty_trimmed(edr_version);
         let snapshot = {
             let mut map = self.machines.write().unwrap_or_else(|e| e.into_inner());
             let entry = map
@@ -458,6 +504,9 @@ impl EdrTelemetryStore {
             }
             if let Some(v) = host_clean {
                 entry.hostname = v;
+            }
+            if let Some(v) = version_clean {
+                entry.edr_version = v;
             }
             entry.last_seen = now;
             entry.clone()
@@ -1519,13 +1568,15 @@ pub struct TelemetryQuery {
 pub async fn handle_edr_telemetry_behavior(
     State(app): State<Arc<AppState>>,
     ClientIp(client_ip): ClientIp,
+    EdrVersion(edr_version): EdrVersion,
     Json(payload): Json<BehaviorTelemetryPayload>,
 ) -> impl IntoResponse {
-    app.edr_telemetry.record_machine_presence(
+    app.edr_telemetry.record_machine_presence_versioned(
         &payload.machine_id,
         client_ip.as_deref(),
         None,
         None,
+        edr_version.as_deref(),
     );
     Json(ingest_behavior(&app.edr_telemetry, &app.events, payload))
 }
@@ -2144,17 +2195,19 @@ pub fn ingest_behavior(
 pub async fn handle_edr_telemetry_network_flows(
     State(app): State<Arc<AppState>>,
     ClientIp(client_ip): ClientIp,
+    EdrVersion(edr_version): EdrVersion,
     Json(batch): Json<NetworkFlowBatch>,
 ) -> impl IntoResponse {
     let local_ip = batch
         .flows
         .iter()
         .find_map(|f| first_public_local_ip(&f.src_ip));
-    app.edr_telemetry.record_machine_presence(
+    app.edr_telemetry.record_machine_presence_versioned(
         &batch.machine_id,
         client_ip.as_deref(),
         local_ip.as_deref(),
         None,
+        edr_version.as_deref(),
     );
     Json(ingest_flows(&app.edr_telemetry, &app.events, &batch))
 }
@@ -2303,13 +2356,15 @@ fn ingest_flows_with_lookup(
 pub async fn handle_edr_telemetry_threat(
     State(app): State<Arc<AppState>>,
     ClientIp(client_ip): ClientIp,
+    EdrVersion(edr_version): EdrVersion,
     Json(report): Json<ThreatReport>,
 ) -> impl IntoResponse {
-    app.edr_telemetry.record_machine_presence(
+    app.edr_telemetry.record_machine_presence_versioned(
         &report.machine_id,
         client_ip.as_deref(),
         None,
         None,
+        edr_version.as_deref(),
     );
     app.edr_telemetry.add_threat(&report);
 
@@ -2345,6 +2400,7 @@ pub async fn handle_edr_telemetry_threat(
 pub async fn handle_edr_telemetry_report(
     State(app): State<Arc<AppState>>,
     ClientIp(client_ip): ClientIp,
+    EdrVersion(edr_version): EdrVersion,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let machine_id = payload
@@ -2354,11 +2410,13 @@ pub async fn handle_edr_telemetry_report(
         .to_string();
     let stored = ingest_system_report(&app.edr_telemetry, &app.events, &payload);
     let local_ip = report_local_ip(&payload);
-    app.edr_telemetry.record_machine_presence(
+    let payload_version = payload_first_str(&payload, &["edr_version"]);
+    app.edr_telemetry.record_machine_presence_versioned(
         &machine_id,
         client_ip.as_deref(),
         local_ip.as_deref(),
         payload_first_str(&payload, &["hostname"]).as_deref(),
+        edr_version.as_deref().or(payload_version.as_deref()),
     );
     Json(stored)
 }
@@ -2402,11 +2460,13 @@ pub fn ingest_system_report(
         );
     }
     let local_ip = report_local_ip(payload);
-    store.record_machine_presence(
+    let edr_version = payload_first_str(payload, &["edr_version"]);
+    store.record_machine_presence_versioned(
         &stored.machine_id,
         None,
         local_ip.as_deref(),
         non_empty_trimmed(Some(&stored.hostname)).as_deref(),
+        edr_version.as_deref(),
     );
     let keepalive_detail = format!(
         "hostname={} os={} processes={} rootkit_findings={}",
@@ -3130,6 +3190,7 @@ pub async fn handle_get_killchain_machines(
                 row["ip"] = serde_json::json!(ep.ip);
                 row["local_ip"] = serde_json::json!(ep.local_ip);
                 row["hostname"] = serde_json::json!(ep.hostname);
+                row["edr_version"] = serde_json::json!(ep.edr_version);
                 if let Some(obj) = row.as_object_mut() {
                     obj.entry("ip_summary")
                         .or_insert_with(|| serde_json::json!(machine_ip_summary(ep)));
@@ -3188,6 +3249,7 @@ pub async fn handle_edr_telemetry_events(
         .get("content-encoding")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("br") || v.eq_ignore_ascii_case("brotli"));
+    let edr_version = edr_version_from_headers(&headers);
     let store = Arc::clone(&app.edr_telemetry);
     let events = Arc::clone(&app.events);
     let res = tokio::task::spawn_blocking(move || {
@@ -3199,7 +3261,13 @@ pub async fn handle_edr_telemetry_events(
                 format!("bad JSON: {e}"),
             )
         })?;
-        store.record_machine_presence(&batch.machine_id, client_ip.as_deref(), None, None);
+        store.record_machine_presence_versioned(
+            &batch.machine_id,
+            client_ip.as_deref(),
+            None,
+            None,
+            edr_version.as_deref(),
+        );
         Ok::<_, (axum::http::StatusCode, String)>(ingest_edr_events(&store, &events, &batch))
     })
     .await;
@@ -3390,13 +3458,14 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&p);
         let store = EdrTelemetryStore::open(&p);
-        store.record_machine_presence(
+        store.record_machine_presence_versioned(
             "machine-abc",
             Some("203.0.113.5"),
             Some("192.168.1.20"),
             Some("workstation-01"),
+            Some("40-dev"),
         );
-        // A later report with no IP/hostname keeps the last known values.
+        // A later report with no IP/hostname/version keeps the last known values.
         store.record_machine_presence("machine-abc", None, None, None);
         let rows = store.machines();
         assert_eq!(rows.len(), 1);
@@ -3404,6 +3473,7 @@ mod tests {
         assert_eq!(rows[0].ip, "203.0.113.5");
         assert_eq!(rows[0].local_ip, "192.168.1.20");
         assert_eq!(rows[0].hostname, "workstation-01");
+        assert_eq!(rows[0].edr_version, "40-dev");
         assert!(store.machine_ip("machine-abc").contains("192.168.1.20"));
         assert_eq!(store.machine_ip("unknown"), "");
         drop(store);
@@ -3414,6 +3484,7 @@ mod tests {
         assert_eq!(rows[0].machine_id, "machine-abc");
         assert_eq!(rows[0].ip, "203.0.113.5");
         assert_eq!(rows[0].local_ip, "192.168.1.20");
+        assert_eq!(rows[0].edr_version, "40-dev");
         drop(reopened);
         let _ = std::fs::remove_file(&p);
     }
@@ -3423,11 +3494,12 @@ mod tests {
         let p = tmp_db("machine_merge");
         {
             let store = EdrTelemetryStore::open(&p);
-            store.record_machine_presence(
+            store.record_machine_presence_versioned(
                 "machine-merge",
                 Some("203.0.113.7"),
                 Some("192.168.50.7"),
                 Some("host-7"),
+                Some("40-dev"),
             );
         }
         let store = EdrTelemetryStore::open_unwarmed(&p);
@@ -3443,6 +3515,7 @@ mod tests {
         assert_eq!(merged.ip, "203.0.113.8", "live IP wins over stored older IP");
         assert_eq!(merged.local_ip, "192.168.50.7", "stored LAN IP is merged");
         assert_eq!(merged.hostname, "host-7", "stored hostname is merged");
+        assert_eq!(merged.edr_version, "40-dev", "stored EDR version is merged");
         let live = rows.iter().find(|m| m.machine_id == "machine-live").unwrap();
         assert_eq!(live.ip, "198.51.100.9");
         assert!(store.machine_ip("machine-merge").contains("192.168.50.7"));

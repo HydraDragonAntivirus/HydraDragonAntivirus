@@ -236,6 +236,7 @@ pub fn stream_network_flows_async(flows: Vec<NetworkFlowRecord>) {
                 ("User-Agent", "VirusKov-EDR-Telemetry/1.0"),
                 ("X-Machine-ID", machine_id.as_str()),
                 ("X-Endpoint-ID", machine_id.as_str()),
+                ("X-EDR-Version", crate::edr_version::EDR_VERSION),
             ];
             let api_key_opt = std::env::var("VIRUSKOV_API_KEY").ok();
             if let Some(ref key) = api_key_opt {
@@ -1026,6 +1027,7 @@ fn post_to_server_opt(
         ("User-Agent", "VirusKov-EDR-Feedback/1.0"),
         ("X-Machine-ID", machine_id.as_str()),
         ("X-Endpoint-ID", machine_id.as_str()),
+        ("X-EDR-Version", crate::edr_version::EDR_VERSION),
     ];
     if let Some(enc) = content_encoding {
         headers.push(("Content-Encoding", enc));
@@ -1074,6 +1076,7 @@ pub fn report_threat_async(mut report: ThreatReport, file_bytes: Option<Vec<u8>>
                 ("User-Agent", "VirusKov-EDR-Feedback/1.0"),
                 ("X-Machine-ID", machine_id.as_str()),
                 ("X-Endpoint-ID", machine_id.as_str()),
+                ("X-EDR-Version", crate::edr_version::EDR_VERSION),
             ];
             let api_key_opt = std::env::var("VIRUSKOV_API_KEY").ok();
             if let Some(ref key) = api_key_opt {
@@ -1158,6 +1161,7 @@ pub fn report_threat_async(mut report: ThreatReport, file_bytes: Option<Vec<u8>>
                         ("Content-Type", "application/octet-stream"),
                         ("X-Machine-ID", machine_id.as_str()),
                         ("X-Endpoint-ID", machine_id.as_str()),
+                        ("X-EDR-Version", crate::edr_version::EDR_VERSION),
                     ];
                     if let Some(ref key) = api_key_opt {
                         upload_headers.push(("X-API-Key", key.as_str()));
@@ -1356,6 +1360,7 @@ fn stream_behavior_telemetry_inner(
                 ("User-Agent", "VirusKov-EDR-Feedback/1.0"),
                 ("X-Machine-ID", machine_id.as_str()),
                 ("X-Endpoint-ID", machine_id.as_str()),
+                ("X-EDR-Version", crate::edr_version::EDR_VERSION),
             ];
             let api_key_opt = std::env::var("VIRUSKOV_API_KEY").ok();
             if let Some(ref key) = api_key_opt {
@@ -1483,6 +1488,7 @@ fn stream_behavior_telemetry_inner(
                             ("Content-Type", "application/octet-stream"),
                             ("X-Machine-ID", machine_id.as_str()),
                             ("X-Endpoint-ID", machine_id.as_str()),
+                            ("X-EDR-Version", crate::edr_version::EDR_VERSION),
                         ];
                         if let Some(ref key) = api_key_opt {
                             upload_headers.push(("X-API-Key", key.as_str()));
@@ -2357,6 +2363,7 @@ pub struct SystemDiagnosticTelemetry {
     pub timestamp: String,
     pub hostname: String,
     pub os_version: String,
+    pub edr_version: String,
     pub monitored_processes_count: usize,
     pub rootkit_findings_count: usize,
     pub processes: Vec<serde_json::Value>,
@@ -2389,6 +2396,7 @@ pub fn stream_system_report_async(report: &crate::report::SystemReport) {
         timestamp: report.timestamp.clone(),
         hostname: report.hostname.clone(),
         os_version: report.os_version.clone(),
+        edr_version: crate::edr_version::EDR_VERSION.to_string(),
         monitored_processes_count: report.monitored_processes.len(),
         rootkit_findings_count: report.rootkit_findings.len(),
         processes: procs,
@@ -2408,6 +2416,7 @@ pub fn stream_system_report_async(report: &crate::report::SystemReport) {
                 ("User-Agent", "VirusKov-EDR-Feedback/1.0"),
                 ("X-Machine-ID", machine_id.as_str()),
                 ("X-Endpoint-ID", machine_id.as_str()),
+                ("X-EDR-Version", crate::edr_version::EDR_VERSION),
             ];
             let api_key_opt = std::env::var("VIRUSKOV_API_KEY").ok();
             if let Some(ref key) = api_key_opt {

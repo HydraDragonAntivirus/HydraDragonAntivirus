@@ -400,12 +400,13 @@ impl EdrDb {
                  last_seen  TEXT
              ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS edr_machines (
-                 machine_id TEXT PRIMARY KEY,
-                 ip         TEXT NOT NULL DEFAULT '',
-                 local_ip   TEXT NOT NULL DEFAULT '',
-                 hostname   TEXT NOT NULL DEFAULT '',
-                 first_seen TEXT NOT NULL,
-                 last_seen  TEXT NOT NULL
+                 machine_id  TEXT PRIMARY KEY,
+                 ip          TEXT NOT NULL DEFAULT '',
+                 local_ip    TEXT NOT NULL DEFAULT '',
+                 hostname    TEXT NOT NULL DEFAULT '',
+                 edr_version TEXT NOT NULL DEFAULT '',
+                 first_seen  TEXT NOT NULL,
+                 last_seen   TEXT NOT NULL
              ) WITHOUT ROWID;",
         )?;
         // Per machine: how often it saw the event, when it uploaded it, and the
@@ -443,6 +444,15 @@ impl EdrDb {
                     "ALTER TABLE killchain_events ADD COLUMN {col} {decl}"
                 ))?;
             }
+        }
+        let have_machines: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('edr_machines')")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        if !have_machines.iter().any(|c| c == "edr_version") {
+            conn.execute_batch(
+                "ALTER TABLE edr_machines ADD COLUMN edr_version TEXT NOT NULL DEFAULT ''",
+            )?;
         }
         let need_indexes = missing_any_index(
             &conn,
@@ -1483,12 +1493,13 @@ impl EdrDb {
     pub fn upsert_machine(&self, m: &MachineEndpoint) -> Res<()> {
         let conn = self.write.lock().unwrap_or_else(|e| e.into_inner());
         conn.prepare_cached(
-            "INSERT INTO edr_machines (machine_id, ip, local_ip, hostname, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO edr_machines (machine_id, ip, local_ip, hostname, edr_version, first_seen, last_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(machine_id) DO UPDATE SET
                  ip = CASE WHEN excluded.ip <> '' THEN excluded.ip ELSE edr_machines.ip END,
                  local_ip = CASE WHEN excluded.local_ip <> '' THEN excluded.local_ip ELSE edr_machines.local_ip END,
                  hostname = CASE WHEN excluded.hostname <> '' THEN excluded.hostname ELSE edr_machines.hostname END,
+                 edr_version = CASE WHEN excluded.edr_version <> '' THEN excluded.edr_version ELSE edr_machines.edr_version END,
                  last_seen = CASE WHEN excluded.last_seen >= edr_machines.last_seen THEN excluded.last_seen ELSE edr_machines.last_seen END",
         )?
         .execute(params![
@@ -1496,6 +1507,7 @@ impl EdrDb {
             m.ip,
             m.local_ip,
             m.hostname,
+            m.edr_version,
             m.first_seen,
             m.last_seen
         ])?;
@@ -1506,7 +1518,7 @@ impl EdrDb {
     pub fn machines(&self) -> Res<Vec<MachineEndpoint>> {
         let conn = self.read.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = conn.prepare(
-            "SELECT machine_id, ip, local_ip, hostname, first_seen, last_seen
+            "SELECT machine_id, ip, local_ip, hostname, edr_version, first_seen, last_seen
              FROM edr_machines ORDER BY last_seen DESC, machine_id",
         )?;
         let rows = st.query_map([], |r| {
@@ -1515,8 +1527,9 @@ impl EdrDb {
                 ip: r.get(1)?,
                 local_ip: r.get(2)?,
                 hostname: r.get(3)?,
-                first_seen: r.get(4)?,
-                last_seen: r.get(5)?,
+                edr_version: r.get(4)?,
+                first_seen: r.get(5)?,
+                last_seen: r.get(6)?,
             })
         })?;
         rows.collect()

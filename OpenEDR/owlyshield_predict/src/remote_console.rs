@@ -645,7 +645,7 @@ fn run_console_loop() {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|_| "Windows-Endpoint".to_string());
     let os_version = sysinfo::System::long_os_version().unwrap_or_else(|| "Windows".to_string());
-    let agent_version = env!("CARGO_PKG_VERSION").to_string();
+    let agent_version = crate::edr_version::EDR_VERSION.to_string();
 
     let mut notified_pub = String::new();
 

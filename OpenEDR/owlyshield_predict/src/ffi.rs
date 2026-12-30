@@ -150,7 +150,7 @@ pub extern "C" fn owlyshield_dll_start() -> i32 {
         "Owlyshield EDR engine started",
         serde_json::json!({
             "pid": std::process::id(),
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": crate::edr_version::EDR_VERSION,
         }),
         false,
     );

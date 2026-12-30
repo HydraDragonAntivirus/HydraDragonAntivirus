@@ -7250,12 +7250,19 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       return ip || local || "";
     };
     window.edrMachineIp = edrMachineIpDisplay;
+    const edrMachineVersion = (mid) => {
+      const m = edrMachineInfo(mid);
+      return m && m.edr_version ? String(m.edr_version).trim() : "";
+    };
+    window.edrMachineVersion = edrMachineVersion;
     const edrMachineIpHtml = (mid) => {
       const ip = edrMachineIpDisplay(mid);
-      if (!ip) return "";
+      const ver = edrMachineVersion(mid);
+      if (!ip && !ver) return "";
       const m = edrMachineInfo(mid);
-      const host = m && m.hostname ? ` title="${edrEsc(m.hostname)} · ${edrEsc(m.machine_id)}"` : ` title="${edrEsc(mid)}"`;
-      return `<div style="font-size:10.5px;color:var(--accent);font-family:Consolas,monospace;max-width:130px;overflow:hidden;text-overflow:ellipsis"${host}>IP: ${edrEsc(ip)}</div>`;
+      const host = [m && m.hostname, m && m.machine_id, ver ? `EDR ${ver}` : ""].filter(Boolean).join(" · ") || String(mid ?? "");
+      const text = [ip ? `IP: ${ip}` : "", ver ? `EDR ${ver}` : ""].filter(Boolean).join(" · ");
+      return `<div style="font-size:10.5px;color:var(--accent);font-family:Consolas,monospace;max-width:140px;overflow:hidden;text-overflow:ellipsis" title="${edrEsc(host)}">${edrEsc(text)}</div>`;
     };
     const edrSetMachines = (rows) => {
       const map = {};
@@ -7449,6 +7456,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
       addKv("Machine ID", row.machine_id, true);
       const rowMachine = edrMachineInfo(row.machine_id);
       addKv("IP Address", edrMachineIpDisplay(row.machine_id), true);
+      if (rowMachine && rowMachine.edr_version) addKv("EDR Version", rowMachine.edr_version, true);
       if (rowMachine && rowMachine.hostname && !row.hostname) addKv("Hostname", rowMachine.hostname);
       if (row.pid != null) addKv("PID", row.pid, true);
       if (row.gid) addKv("GID", row.gid, true);
@@ -7650,7 +7658,7 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
         }
         if (sel && kmRes.status === "fulfilled" && kmRes.value && kmRes.value.ok) {
           const list = (await kmRes.value.json()).machines || [];
-          const sig = list.map(m => `${m.machine_id}\t${m.shapes || 0}\t${m.events || 0}\t${m.ip_summary || m.ip || m.local_ip || ""}`).join("\n");
+          const sig = list.map(m => `${m.machine_id}\t${m.shapes || 0}\t${m.events || 0}\t${m.ip_summary || m.ip || m.local_ip || ""}\t${m.edr_version || ""}`).join("\n");
           if (sig !== lastKcMachinesSig && document.activeElement !== sel) {
             lastKcMachinesSig = sig;
             const keep = sel.value;
@@ -7659,8 +7667,10 @@ window.sigKey = (list) => list && list.length ? `${list[0].layer}: ${list[0].nam
               const o = document.createElement("option");
               o.value = m.machine_id;
               const ip = m.ip_summary || m.ip || m.local_ip || edrMachineIpDisplay(m.machine_id);
+              const ver = m.edr_version || edrMachineVersion(m.machine_id);
               const ipTag = ip ? ` [${ip}]` : "";
-              o.textContent = `${m.machine_id || "(no id)"}${ipTag} — ${(m.shapes || 0).toLocaleString()} shapes, ${(m.events || 0).toLocaleString()} events`;
+              const verTag = ver ? ` (EDR ${ver})` : "";
+              o.textContent = `${m.machine_id || "(no id)"}${ipTag}${verTag} — ${(m.shapes || 0).toLocaleString()} shapes, ${(m.events || 0).toLocaleString()} events`;
               sel.appendChild(o);
             }
             sel.value = list.some(m => m.machine_id === keep) ? keep : "";

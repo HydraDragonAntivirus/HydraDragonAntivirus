@@ -2247,6 +2247,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydradragonarm"
+version = "0.1.0"
+dependencies = [
+ "exarmo-aarch32",
+ "exarmo-aarch64",
+]
+
+[[package]]
 name = "hydradragonclamav"
 version = "0.1.0"
 dependencies = [
@@ -2286,14 +2294,15 @@ dependencies = [
  "bzip2",
  "colored",
  "flate2",
+ "hydradragonarm",
  "hydradragonextractor",
+ "hydradragonjit",
  "hydradragonsig",
  "iced-x86",
  "log",
  "nsis",
  "pefile-rs",
  "rand",
- "rsemu-uc",
  "serde",
  "sevenz-rust2",
  "thiserror 2.0.21",
@@ -2321,6 +2330,13 @@ dependencies = [
  "thiserror 2.0.21",
  "unrar-ng",
  "zstd 0.13.3",
+]
+
+[[package]]
+name = "hydradragonjit"
+version = "0.1.0"
+dependencies = [
+ "iced-x86",
 ]
 
 [[package]]
@@ -2401,9 +2417,9 @@ dependencies = [
 
 [[package]]
 name = "iced-x86"
-version = "1.21.0"
+version = "1.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c447cff8c7f384a7d4f741cfcff32f75f3ad02b406432e8d6c878d56b1edf6b"
+checksum = "c23ad4d19dca41180e835ef6fbd2c1ee655777eca086ad80dd517e0513322879"
 dependencies = [
  "lazy_static",
 ]
@@ -4938,80 +4954,6 @@ dependencies = [
  "signature 3.0.0",
  "spki 0.8.1",
  "zeroize",
-]
-
-[[package]]
-name = "rsemu-core"
-version = "0.2.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c0cdf40c160e12ecbcaa465fc212649a32c74f7811932e660bf8bd978c20cc2"
-
-[[package]]
-name = "rsemu-cpu-arm"
-version = "0.4.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2cef95622acbbe419b6923c544c3f181766a3d02b7fc32de998a5bce60f31b4"
-dependencies = [
- "rsemu-core",
- "rsemu-float",
- "rsemu-ir",
- "rsemu-jit 0.2.6 (registry+https://github.com/rust-lang/crates.io-index)",
-]
-
-[[package]]
-name = "rsemu-cpu-x86"
-version = "0.4.9"
-source = "git+https://github.com/HydraDragonAntivirus/rsemu-cpu-x86?branch=master#b3c83fecccf81f36cb3660c77e34fb3b14095d2b"
-dependencies = [
- "rsemu-core",
- "rsemu-float",
- "rsemu-ir",
- "rsemu-jit 0.2.6 (git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master)",
-]
-
-[[package]]
-name = "rsemu-float"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0d43d037910ae9e8d6a5beeef50ea6dc5745cd80e9dd87ba44abd3c129ac5d8"
-
-[[package]]
-name = "rsemu-ir"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f836cd684872e853b9dabd73c5ccabdb20819f4d0f06582cd888876d40f42a48"
-dependencies = [
- "rsemu-core",
-]
-
-[[package]]
-name = "rsemu-jit"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64546bc106ff1ee69db187940b63cd78c6a6e820f4bf8e2c4081035072f7b2c2"
-dependencies = [
- "rsemu-core",
- "rsemu-ir",
-]
-
-[[package]]
-name = "rsemu-jit"
-version = "0.2.6"
-source = "git+https://github.com/HydraDragonAntivirus/rsemu-jit?branch=master#6f70ac038a17b1dd8812175aab1dea8925cb6fec"
-dependencies = [
- "rsemu-core",
- "rsemu-ir",
-]
-
-[[package]]
-name = "rsemu-uc"
-version = "0.1.0"
-dependencies = [
- "rsemu-core",
- "rsemu-cpu-arm",
- "rsemu-cpu-x86",
- "rsemu-float",
- "rsemu-ir",
 ]
 
 [[package]]

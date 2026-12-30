@@ -4368,11 +4368,13 @@ async fn handle_edr_report(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| client_ip.clone());
-    edr_telemetry.record_machine_presence(
+    let edr_version = crate::edr_telemetry::edr_version_from_headers(&headers);
+    edr_telemetry.record_machine_presence_versioned(
         &machine_id,
         Some(&client_ip),
         None,
         None,
+        edr_version.as_deref(),
     );
 
     let machine_id_bg = machine_id.clone();
@@ -4465,12 +4467,14 @@ async fn handle_public_edr_behavior(
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
     let client_ip_for_store = client_ip.clone();
+    let edr_version = crate::edr_telemetry::edr_version_from_headers(&headers);
     match tokio::task::spawn_blocking(move || {
-        store.record_machine_presence(
+        store.record_machine_presence_versioned(
             &payload.machine_id,
             Some(&client_ip_for_store),
             None,
             None,
+            edr_version.as_deref(),
         );
         crate::edr_telemetry::ingest_behavior(&store, &events, payload)
     })
@@ -4499,16 +4503,18 @@ async fn handle_public_edr_flows(
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
     let client_ip_for_store = client_ip.clone();
+    let edr_version = crate::edr_telemetry::edr_version_from_headers(&headers);
     match tokio::task::spawn_blocking(move || {
         let local_ip = batch
             .flows
             .iter()
             .find_map(|f| crate::edr_telemetry::clean_local_ip(&f.src_ip));
-        store.record_machine_presence(
+        store.record_machine_presence_versioned(
             &batch.machine_id,
             Some(&client_ip_for_store),
             local_ip.as_deref(),
             None,
+            edr_version.as_deref(),
         );
         crate::edr_telemetry::ingest_flows(&store, &events, &batch)
     })
@@ -4549,16 +4555,18 @@ async fn handle_public_edr_killchain(
     };
     let store = Arc::clone(&server.edr_telemetry);
     let client_ip_for_store = client_ip.clone();
+    let edr_version = crate::edr_telemetry::edr_version_from_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
         let json = crate::edr_telemetry::killchain_body(&body, brotli)
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::KillchainBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
-        store.record_machine_presence(
+        store.record_machine_presence_versioned(
             &batch.machine_id,
             Some(&client_ip_for_store),
             None,
             None,
+            edr_version.as_deref(),
         );
         let (new, merged) = store
             .ingest_killchain(&batch)
@@ -4619,16 +4627,18 @@ async fn handle_public_edr_events(
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
     let client_ip_for_store = client_ip.clone();
+    let edr_version = crate::edr_telemetry::edr_version_from_headers(&headers);
     let result = tokio::task::spawn_blocking(move || {
         let json = crate::edr_telemetry::decode_events_body(&body, brotli)
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         let batch: crate::edr_telemetry::EdrEventBatch = serde_json::from_slice(&json)
             .map_err(|e| (StatusCode::BAD_REQUEST, format!("bad JSON: {e}")))?;
-        store.record_machine_presence(
+        store.record_machine_presence_versioned(
             &batch.machine_id,
             Some(&client_ip_for_store),
             None,
             None,
+            edr_version.as_deref(),
         );
         let resp = crate::edr_telemetry::ingest_edr_events(&store, &events, &batch);
         Ok::<_, (StatusCode, String)>(resp)
@@ -4663,6 +4673,7 @@ async fn handle_public_edr_system(
     let store = Arc::clone(&server.edr_telemetry);
     let events = Arc::clone(&server.events);
     let client_ip_for_store = client_ip.clone();
+    let header_version = crate::edr_telemetry::edr_version_from_headers(&headers);
     match tokio::task::spawn_blocking(move || {
         let machine_id = payload
             .get("machine_id")
@@ -4674,11 +4685,20 @@ async fn handle_public_edr_system(
             .get("hostname")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        store.record_machine_presence(
+        let edr_version = header_version.or_else(|| {
+            payload
+                .get("edr_version")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        });
+        store.record_machine_presence_versioned(
             &machine_id,
             Some(&client_ip_for_store),
             local_ip.as_deref(),
             hostname.as_deref(),
+            edr_version.as_deref(),
         );
         crate::edr_telemetry::ingest_system_report(&store, &events, &payload)
     })

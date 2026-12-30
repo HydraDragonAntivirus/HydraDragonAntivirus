@@ -8,6 +8,7 @@ pub mod cidr;
 pub mod config;
 pub mod connectors;
 pub mod edr_feedback;
+pub mod edr_version;
 pub mod extensions;
 pub mod ffi;
 pub mod firewall;
