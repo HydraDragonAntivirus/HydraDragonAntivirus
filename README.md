@@ -104,20 +104,9 @@ HydraDragon is an antivirus/EDR project with local protections and cloud-backed 
 - False positives can still happen in rare cases; please report them.
 - The system assumes the machine is in a clean state (not post-infection).
 - The project prioritizes deeper analysis over speed.
-- The goal is long-term detection improvement rather than quick but shallow detection.
-- This does NOT mean the project achieves a 99% detection rate — it reflects the development philosophy only.
 - This antivirus not only uses his best signatures but almost every new signatures. That's why it's heavy.
 - UPDATE: Detection philosophy is highly changed we prefer 90% instant detection instead of 99% very slow detection
 - UPDATE: We now work on the principle of near-zero false positives, lowering the detection rate when that is needed.
-
----
-
-### Experimental Status
-
-- This is a highly experimental project.
-- Some architectural decisions in earlier versions were not optimal and affected stability.
-- The project is actively being improved and refined.
-- Use with caution.
 
 ---
 
