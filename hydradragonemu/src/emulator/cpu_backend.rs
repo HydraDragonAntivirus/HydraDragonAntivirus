@@ -17,7 +17,8 @@ use std::rc::Rc;
 const STACK_ADDR: u64 = 0x7F00_0000;
 const STACK_SIZE: u64 = 0x0010_0000;
 const PAGE_SIZE: u64 = 0x1000;
-const TIMEOUT_US: u64 = 10 * 1_000_000;
+/// 30 s wall clock per emulation run: the per-file cap the unpacker uses too.
+const TIMEOUT_US: u64 = 30 * 1_000_000;
 
 fn page_align(n: u64) -> u64 {
     (n + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)

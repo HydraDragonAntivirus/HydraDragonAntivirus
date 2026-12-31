@@ -45,9 +45,12 @@ pub struct InfectorFinding {
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 /// EPO candidates tried at most (each is a separate emulation).
 const MAX_EPO_CANDIDATES: usize = 6;
-/// Per-candidate limits.
-const TIMEOUT_US: u64 = 2_000_000;
-const MAX_INSTRUCTIONS: usize = 20_000_000;
+/// Per-candidate limits (the whole walk is capped by `TOTAL_TIMEOUT_US`).
+const TIMEOUT_US: u64 = 30_000_000;
+const MAX_INSTRUCTIONS: usize = 200_000_000;
+/// Wall clock for every candidate together: 30 s, the same per-file cap the
+/// unpacker path uses (Windows Defender's scan limit).
+const TOTAL_TIMEOUT_US: u64 = 30_000_000;
 /// Trailing section smaller than this is not a virus body.
 const MIN_BODY_RAW: u32 = 2048;
 
@@ -326,7 +329,14 @@ pub fn find_self_decrypting_body(data: &[u8]) -> Option<InfectorFinding> {
         return None;
     }
     let intact = host_code_intact(&sample);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_micros(TOTAL_TIMEOUT_US);
     for (start, from_epo, transfer_from) in cands {
+        let left = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .as_micros() as u64;
+        if left == 0 {
+            break;
+        }
         let Ok(s) = Sample::from_bytes(data) else {
             continue;
         };
@@ -338,7 +348,7 @@ pub fn find_self_decrypting_body(data: &[u8]) -> Option<InfectorFinding> {
         eng.set_end_addr(u64::MAX);
         eng.set_map_on_fault(true);
         seed_registers(&mut eng, sample_is_64(data));
-        let _ = eng.emu_from(start, TIMEOUT_US, MAX_INSTRUCTIONS);
+        let _ = eng.emu_from(start, left.min(TIMEOUT_US), MAX_INSTRUCTIONS);
         let Some(wx) = eng.wx_hit else { continue };
         let (rlo, rhi) = eng
             .write_targets
