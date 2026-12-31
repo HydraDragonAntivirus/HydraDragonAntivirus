@@ -8,7 +8,7 @@ name = "sanctum"
 crate-type = ["cdylib"]
 
 [dependencies]
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_SystemServices",
