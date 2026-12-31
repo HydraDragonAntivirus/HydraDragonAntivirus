@@ -273,7 +273,7 @@ fn unpack_trace(bytes: &[u8]) {
     // Same settings as pe_combined::unpack.
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
-    let r = eng.emu_from(ep, 20_000_000, UNPACK_MAX_INSTRUCTIONS);
+    let r = eng.emu_from(ep, 30_000_000, UNPACK_MAX_INSTRUCTIONS);
     let mut exec: Vec<_> = eng.sections_executed.iter().collect();
     exec.sort();
     println!("unpack: emu {:?}; sections executed {exec:?}; write ranges {}; wx {:?}; api calls {:?}", r, eng.write_targets.len(), eng.wx_hit, eng.apicall_counter);

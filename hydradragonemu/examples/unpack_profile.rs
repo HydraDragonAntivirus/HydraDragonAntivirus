@@ -18,10 +18,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
 use hydradragonemu::unpacker::plan::{Budget, Outcome, UnpackRules};
 
-const MAX_INSTRUCTIONS: usize = 20_000_000;
-const TIMEOUT_US: u64 = 20_000_000;
-const EXTRA_INSTRUCTIONS: usize = 80_000_000;
-const EXTRA_TIMEOUT_US: u64 = 40_000_000;
+const MAX_INSTRUCTIONS: usize = 200_000_000;
+// 30 s wall clock, no extension: the cap `pe_combined::unpack` also uses.
+const TIMEOUT_US: u64 = 30_000_000;
+// Unpacked payloads that run (an injector's 200 KB shellcode, a dropper's own
+// PE) need well past the first 100M instructions: this sample finishes at ~150M.
+const EXTRA_INSTRUCTIONS: usize = 150_000_000;
+const EXTRA_TIMEOUT_US: u64 = 0;
 const MAX_BYTES: usize = 64 << 20;
 
 fn esc(s: &str) -> String {

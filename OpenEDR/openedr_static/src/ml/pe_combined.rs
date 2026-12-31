@@ -29,11 +29,14 @@ use super::pe_features::{
 
 /// Strings shorter than this are not counted (`pe_strings::MIN_LEN`).
 const MIN_STRING: usize = crate::pe_strings::MIN_LEN;
-/// Instructions the emulator may run on one file (deterministic bound): 100M. The
-/// 20 s wall clock below is the real limit; the JIT made instructions ~4x cheaper.
-pub const UNPACK_MAX_INSTRUCTIONS: usize = 100_000_000;
-/// Hard wall-clock stop (microseconds): 20 s, no extension.
-const UNPACK_TIMEOUT_US: u64 = 20_000_000;
+/// Instructions the emulator may run on one file (deterministic bound): 200M. A
+/// stub that unpacks a payload and then runs it needs well past 100M (an injector
+/// with a 200 KB shellcode finishes at ~150M), so the deterministic bound sits
+/// above that; the 30 s wall clock below is still the real limit.
+pub const UNPACK_MAX_INSTRUCTIONS: usize = 200_000_000;
+/// Hard wall-clock stop (microseconds): 30 s, no extension - the same cap Windows
+/// Defender puts on scanning one file.
+const UNPACK_TIMEOUT_US: u64 = 30_000_000;
 
 /// A PE is emulated only when one of these says it looks suspicious (see `emulation_reason`).
 /// Section entropy (bits per byte) at or above which a section counts as packed / encrypted.
