@@ -2080,13 +2080,6 @@ fn handle_loader_api(
                 s.abort_reason =
                     Some(format!("{fn_name}({rcx:#x}) called by packed loader{caller}"));
             }
-            if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                let rip = uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0);
-                eprintln!(
-                    "[selfprotect] {fn_name} rip={rip:#x} caller={:?}",
-                    s.exit_caller
-                );
-            }
             let _ = uc.emu_stop();
             0
         }

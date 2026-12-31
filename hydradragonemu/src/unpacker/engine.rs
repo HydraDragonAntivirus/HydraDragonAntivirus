@@ -472,9 +472,6 @@ struct HookState {
     block_insns: HashMap<(u64, u32), (u32, bool)>,
     blocks_seen: u32,
     total_blocks: u64,
-    /// Last 64 basic-block starts, dumped on a fatal fault when
-    /// `HYDRADRAGON_DEBUG_EXIT` is set.
-    rip_ring: std::collections::VecDeque<u64>,
     vm_indirect_blocks: u64,
     sample_sections: Vec<Section>,
     unpacker: UnpackerConfig,
@@ -2036,9 +2033,7 @@ fn run_api_stub<E: GuestEmu>(
                     api_name
                 );
                 st.api_end = Some(EmuEnd::Exited);
-                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                    eprintln!("[engine-exit] {api_name} caller={ret_addr:#x}");
-                }
+                eprintln!("[dbg-exit] {} caller={ret_addr:#x}", api_name);
                 true
             } else if !can_continue
                 || ret_addr == 0
@@ -2206,6 +2201,7 @@ fn run_api_stub<E: GuestEmu>(
                     st.behavior_trace.truncated = true;
                 } else {
                     st.trace_bytes += call_size;
+                    eprintln!("[dbg] {} caller={ret_addr:#x} ret={ret_val:#x}", api_name);
                     st.behavior_trace.calls.push(ApiCall {
                         api: api_name.clone(),
                         args: formatted_args.clone(),
@@ -2397,7 +2393,6 @@ impl UnpackerEngine {
                 block_insns: HashMap::new(),
                 blocks_seen: 0,
                 total_blocks: 0,
-                rip_ring: std::collections::VecDeque::new(),
                 vm_indirect_blocks: 0,
                 sample_sections: sections,
                 unpacker,
@@ -3125,12 +3120,6 @@ impl UnpackerEngine {
                     let end = addr + (size as u64).max(1);
                     st.blocks_seen = st.blocks_seen.wrapping_add(1);
                     st.total_blocks = st.total_blocks.wrapping_add(1);
-                    if debug_exit_enabled() {
-                        if st.rip_ring.len() >= 64 {
-                            st.rip_ring.pop_front();
-                        }
-                        st.rip_ring.push_back(addr);
-                    }
                     let out_of_time = st.blocks_seen & 255 == 0
                         && st.deadline.is_some_and(|d| Instant::now() >= d);
                     let (n, indirect) = match st.block_insns.get(&(addr, size)) {
@@ -3352,23 +3341,6 @@ impl UnpackerEngine {
                         eip,
                         esp
                     );
-                    if debug_exit_enabled()
-                        && matches!(mem_type, MemType::FETCH_UNMAPPED | MemType::FETCH_PROT)
-                    {
-                        eprintln!("[fetch-fault] ip={eip:#x} target={addr:#x} rsp={esp:#x}");
-                        let ring: Vec<u64> =
-                            hook_state3.borrow().rip_ring.iter().rev().take(24).rev().copied().collect();
-                        for (i, r) in ring.iter().enumerate() {
-                            eprintln!("  rip[-{}] = {:#x}", ring.len() - i, r);
-                        }
-                        for k in 0..8u64 {
-                            let mut buf = [0u8; 8];
-                            match uc.mem_read(esp + k * 8, &mut buf) {
-                                Ok(()) => eprintln!("  [rsp+{:#x}] = {:#x}", k * 8, u64::from_le_bytes(buf)),
-                                Err(_) => eprintln!("  [rsp+{:#x}] = <unreadable>", k * 8),
-                            }
-                        }
-                    }
                     false
                 },
             )
@@ -3527,12 +3499,8 @@ impl UnpackerEngine {
             v
         };
         let mut fast = std::collections::HashSet::new();
-        let disabled = std::env::var_os("HYDRADRAGON_NO_FAST_APIS").is_some();
         let traced = self.hook_state.borrow().traced_api_names.clone();
         for (addr, name) in targets {
-            if disabled {
-                break;
-            }
             let norm = apicalls::normalize_api_name_cow(&name).to_string();
             let Some(ret) = native_api_return(&norm) else {
                 continue;
@@ -3870,22 +3838,6 @@ impl UnpackerEngine {
         self.hook_state.borrow_mut().map_on_fault = on;
     }
 
-    /// One-line diagnostic of the last run's stop reason (fault state and the
-    /// recent instruction ring), for `HYDRA_EMU_DEBUG` callers.
-    pub fn emu_debug_state(&self) -> String {
-        let hs = self.hook_state.borrow();
-        let fault = hs
-            .last_fault
-            .map(|f| format!("addr={:#x} insn={:#x} access={}", f.address, f.instruction, f.access))
-            .unwrap_or_else(|| "none".into());
-        let seh = hs
-            .seh_fault
-            .map(|f| format!("code={:#x} addr={:#x} insn={:#x}", f.code, f.address, f.instruction))
-            .unwrap_or_else(|| "none".into());
-        let ring: Vec<String> = hs.rip_ring.iter().rev().take(12).rev().map(|a| format!("{a:#x}")).collect();
-        format!("fault={fault} seh={seh} ring={ring:?}")
-    }
-
     /// Emulate from `start` (absolute address) for at most `timeout_us`
     /// microseconds and `count` instructions (0 = no limit).
     pub fn emu_from(&mut self, start: u64, timeout_us: u64, count: usize) -> UnpackerResult<()> {
@@ -4066,12 +4018,6 @@ impl UnpackerEngine {
                     // exactly as the interpreted path does through its hooks.
                     if exit.reason == hydradragonjit::ExitReason::Fault {
                         let fault = seh_fault_of(&exit);
-                        if std::env::var_os("HYDRA_EMU_DEBUG").is_some() {
-                            eprintln!(
-                                "JITFAULT code={:#x} addr={:#x} insn={:#x} pc={:#x}",
-                                fault.code, fault.address, fault.instruction, pc
-                            );
-                        }
                         // The handler starts with `TF` clear, as under
                         // Windows; left set, it traps on its own first
                         // instruction and is dispatched again, forever.
@@ -5069,13 +5015,6 @@ pub fn read_pe_headers_from_disk(
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
-
-/// `HYDRADRAGON_DEBUG_EXIT` is read once: the block hook runs for every block
-/// and an environment lookup there is a lock and a scan per block.
-fn debug_exit_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some())
-}
 
 pub fn page_align(value: u64) -> u64 {
     (value + PAGE_SIZE - 1) & !(PAGE_SIZE - 1)

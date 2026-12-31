@@ -40,7 +40,7 @@ hydradragonclamav = { path = "../owlyshield_predict/hydradragonclamav" }
 hydradragonsig = { path = "../../hydradragonsig", default-features = false, features = ["bytecode"] }
 # Retrohunt: one saved analyst YARA document compiled on its own (same version as
 # openedr_static, so no second copy is built).
-yara-x = "1.24"
+yara-x = "1.25"
 # TLSH (Trend Micro similarity digest), output verified identical to the reference
 # C++ implementation. Pinned: the crate is pre-1.0.
 fast-tlsh = "=0.1.10"

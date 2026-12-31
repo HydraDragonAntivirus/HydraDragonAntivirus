@@ -657,13 +657,6 @@ impl JitEngine {
                     break;
                 }
                 EmitResult::Unsupported => {
-                    if std::env::var_os("HYDRA_JIT_UNSUPPORTED").is_some() {
-                        eprintln!(
-                            "JITUNSUPPORTED pc={cur_ip:#x} {:?} {} (block {start_pc:#x})",
-                            insn.mnemonic(),
-                            insn.op_count()
-                        );
-                    }
                     if count == 0 {
                         self.state.fault_addr = cur_ip;
                         self.state.exit = ExitReason::Unsupported as u32;
@@ -3199,6 +3192,9 @@ impl JitEngine {
                     return EmitResult::Unsupported;
                 };
                 let x_off = OFF_XMM + (x as i32) * 16;
+                // An SSE move leaves the flags alone, but the TLB check clobbers
+                // them: keep the guest RFLAGS across it, as MOV does.
+                self.emit_save_flags();
                 if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
                     return EmitResult::Unsupported;
                 }
@@ -3214,6 +3210,8 @@ impl JitEngine {
                     self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, x_off + 8);
                     self.code.store_r64(ptr, 8, CodeBuf::RAX);
                 }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
                 EmitResult::Continue
             }
 
@@ -3918,6 +3916,8 @@ impl JitEngine {
                     return EmitResult::Unsupported;
                 };
                 let x_off = OFF_XMM + (x as i32) * 16;
+                // Flag-neutral move: the TLB check must not leak into the guest RFLAGS.
+                self.emit_save_flags();
                 if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
                     return EmitResult::Unsupported;
                 }
@@ -3959,6 +3959,8 @@ impl JitEngine {
                         }
                     }
                 }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
                 EmitResult::Continue
             }
 

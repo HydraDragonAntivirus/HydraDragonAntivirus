@@ -697,32 +697,6 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
     let _ = eng.emu_from(ep, UNPACK_TIMEOUT_US, UNPACK_MAX_INSTRUCTIONS);
-    if std::env::var_os("HYDRA_EMU_DEBUG").is_some() {
-        use hydradragonemu::emu::RegisterX86;
-        let (pc, sp, rax) = eng
-            .emu_mut()
-            .map(|uc| {
-                (
-                    uc.reg_read(RegisterX86::RIP as i32).unwrap_or(0),
-                    uc.reg_read(RegisterX86::RSP as i32).unwrap_or(0),
-                    uc.reg_read(RegisterX86::RAX as i32).unwrap_or(0),
-                )
-            })
-            .unwrap_or((0, 0, 0));
-        let ret = eng
-            .emu_mut()
-            .and_then(|uc| uc.mem_read_as_vec(sp, 8).ok())
-            .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
-            .map(u64::from_le_bytes)
-            .unwrap_or(0);
-        eprintln!(
-            "EMUDBG end={:?} pc={pc:#x} rsp={sp:#x} [rsp]={ret:#x} rax={rax:#x} insn={} limit={} {}",
-            eng.end,
-            eng.insn_count,
-            eng.stopped_by_limit,
-            eng.emu_debug_state()
-        );
-    }
     let trace = eng.behavior_trace().clone();
     // Code ran from memory it wrote: in the image, or in VirtualAlloc'd memory.
     let unpacked = eng.wx_hit.is_some();

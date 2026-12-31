@@ -170,8 +170,6 @@ pub struct Arm64 {
     /// interpreter's dominant cost, so each instruction is decoded once and the
     /// lookup is a single array index instead of a hash.
     decoded: Vec<Option<(u64, CachedInsn)>>,
-    /// Decode cache on/off (off for the A/B measurement).
-    cache_enabled: bool,
 }
 
 /// A decoded instruction kept between runs.
@@ -210,7 +208,6 @@ impl Arm64 {
             sysregs: std::collections::HashMap::new(),
             exclusive: None,
             decoded: vec![None; DECODE_CACHE_SIZE],
-            cache_enabled: std::env::var_os("ARM64_NO_DECODE_CACHE").is_none(),
         }
     }
 
@@ -470,13 +467,9 @@ impl Arm64 {
     pub fn step(&mut self) -> Result<(), Stop> {
         let pc_now = self.pc;
         let slot = ((pc_now >> 2) as usize) & (DECODE_CACHE_SIZE - 1);
-        let (m, ops): (Mnemonic, std::rc::Rc<[Operand]>) = match if self.cache_enabled {
-            match &self.decoded[slot] {
-                Some((pc, c)) if *pc == pc_now => Some(c),
-                _ => None,
-            }
-        } else {
-            None
+        let (m, ops): (Mnemonic, std::rc::Rc<[Operand]>) = match match &self.decoded[slot] {
+            Some((pc, c)) if *pc == pc_now => Some(c),
+            _ => None,
         } {
             Some(c) => (c.mnemonic, c.ops.clone()),
             None => {

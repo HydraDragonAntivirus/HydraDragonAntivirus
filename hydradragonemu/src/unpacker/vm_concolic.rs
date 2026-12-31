@@ -221,35 +221,6 @@ impl ConcolicProbe {
             }
         });
         let _ = hook;
-        // Diagnose CPU exceptions: log the vector + invalid-mem address once.
-        {
-            let dbg = std::env::var("HYDRADRAGON_DEBUG_CONCOLIC").is_ok();
-            if dbg {
-                let intr = std::rc::Rc::new(std::cell::Cell::new(0u64));
-                let intr2 = intr.clone();
-                uc.add_intr_hook(move |_uc, intno| {
-                    let prev = intr2.replace(intno as u64);
-                    if prev == 0 {
-                        eprintln!("[concolic] first intr/exception vector={intno}");
-                    }
-                });
-                use crate::emu::uc_const::HookType as HT;
-                uc.add_mem_hook(
-                    HT::MEM_READ_UNMAPPED
-                        | HT::MEM_WRITE_UNMAPPED
-                        | HT::MEM_FETCH_UNMAPPED
-                        | HT::MEM_READ_PROT
-                        | HT::MEM_WRITE_PROT
-                        | HT::MEM_FETCH_PROT,
-                    0,
-                    u64::MAX,
-                    move |_uc, typ, addr, _size, _value| -> bool {
-                        eprintln!("[concolic] invalid mem type={typ:?} addr={addr:#x}");
-                        false
-                    },
-                );
-            }
-        }
         if let Err(e) = uc.emu_start(start_rip, SENTINEL_RET, self.max_insns * 1000, 0) {
             let rip = uc.reg_read(RegisterX86::RIP).unwrap_or(0);
             let msg = uc.reg_read(RegisterX86::EFLAGS).map(|f| format!("eflags={f:#x}")).unwrap_or_default();

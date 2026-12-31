@@ -566,6 +566,8 @@ pub struct ApiState {
     /// Where a section is mapped: every view of it is that memory (a writable and an
     /// executable view of one section is how JIT code is written and then run).
     pub section_views: HashMap<u64, (u64, u64)>,
+    /// Next entry a Toolhelp module walk (Module32First/Next) hands out.
+    pub toolhelp_index: usize,
 }
 
 impl Default for ApiState {
@@ -595,6 +597,7 @@ impl Default for ApiState {
             scratch: HashMap::new(),
             sections: HashMap::new(),
             section_views: HashMap::new(),
+            toolhelp_index: 0,
         }
     }
 }
@@ -1747,6 +1750,143 @@ pub fn handle_api_call<E: GuestEmu>(
             0
         }
         "ntunmapviewofsection" | "ntunmapviewofsectionex" => 0,
+        // Toolhelp module walk (CreateToolhelp32Snapshot(TH32CS_SNAPMODULE)): one
+        // entry, the emulated module itself. An empty snapshot made the shellcode
+        // injector stop before it touched its payload.
+        // Directory paths a dropper builds its target path from: the buffer holds the
+        // string, not just the length in the return value (0 made the injector quit).
+        "getsystemdirectorya" | "getsystemdirectoryw" | "getwindowsdirectorya"
+        | "getwindowsdirectoryw" => {
+            let wide = norm.ends_with('w');
+            let s = if norm.starts_with("getsystemdirectory") {
+                "C:\\Windows\\System32"
+            } else {
+                "C:\\Windows"
+            };
+            let (buf, cap) = (arg(args, 0), arg(args, 1) as usize);
+            let out = if wide { wide_z(s) } else { ansi_z(s) };
+            if buf >= 0x10000 && cap.saturating_mul(if wide { 2 } else { 1 }) >= out.len() {
+                let _ = uc.mem_write(buf, &out);
+            }
+            s.len() as u64
+        }
+        "getdiskfreespaceexa" | "getdiskfreespaceexw" => {
+            // (path, *free_avail, *total, *total_free): a roomy disk, so the
+            // free-space check does not read as a sandbox.
+            for slot in [1usize, 2, 3] {
+                let p = arg(args, slot);
+                if p >= 0x10000 {
+                    let _ = uc.mem_write(p, &1_000_000_000_000u64.to_le_bytes());
+                }
+            }
+            1
+        }
+        // A fresh snapshot restarts the module walk.
+        "createtoolhelp32snapshot" => {
+            api_state.toolhelp_index = 0;
+            0x1300
+        }
+        "module32firstw" | "module32nextw" => {
+            let p = arg(args, 1);
+            if p < 0x10000 {
+                return 0;
+            }
+            // The same list the PEB's LDR carries: the image, then ntdll,
+            // kernel32, kernelbase, then whichever fake DLLs were loaded.
+            let mut list: Vec<(String, u64)> = vec![(
+                api_state
+                    .self_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or("sample.exe")
+                    .to_string(),
+                api_state.image_base,
+            )];
+            for want in ["ntdll.dll", "kernel32.dll", "kernelbase.dll"] {
+                if let Some(&b) = api_state
+                    .dll_bases
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(want))
+                    .map(|(_, v)| v)
+                {
+                    list.push((want.to_string(), b));
+                }
+            }
+            let mut rest: Vec<(String, u64)> = api_state
+                .dll_bases
+                .iter()
+                .filter(|(n, _)| {
+                    !["ntdll.dll", "kernel32.dll", "kernelbase.dll"]
+                        .iter()
+                        .any(|w| n.eq_ignore_ascii_case(w))
+                })
+                .map(|(n, &b)| (n.clone(), b))
+                .collect();
+            rest.sort_by_key(|(_, b)| *b);
+            list.extend(rest);
+            let idx = if norm.starts_with("module32next") {
+                api_state.toolhelp_index
+            } else {
+                0
+            };
+            let Some((mod_name, mod_base)) = list.get(idx).cloned() else {
+                return 0;
+            };
+            api_state.toolhelp_index = idx + 1;
+            eprintln!("[dbg-mod] {} idx={idx} base={mod_base:#x}", mod_name);
+            let is_64 = api_state.is_64;
+            // MODULEENTRY32W: 1080 bytes on x64, 1064 on x86.
+            let (entry_size, base_off, size_off, hmod_off, mod_off, path_off) = if is_64 {
+                (1080usize, 24usize, 32usize, 40usize, 48usize, 560usize)
+            } else {
+                (1064usize, 20usize, 24usize, 28usize, 32usize, 544usize)
+            };
+            // SizeOfImage out of the emulated image's own headers.
+            let mut image_size = 0x100000u64;
+            if mod_base == api_state.image_base {
+                if let Some(e) = api_state
+                    .sample_data
+                    .get(0x3c..0x40)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes)
+                    .map(|v| v as usize)
+                {
+                    if let Some(b) = api_state.sample_data.get(e + 80..e + 84) {
+                        image_size = u32::from_le_bytes(b.try_into().unwrap()) as u64;
+                    }
+                }
+            }
+            let mut buf = vec![0u8; entry_size];
+            buf[0..4].copy_from_slice(&(entry_size as u32).to_le_bytes());
+            buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+            // The pid CreateToolhelp32Snapshot was asked for (0x4d2 = 1234 when it
+            // was the emulator's own: the snapshot carries no pid of its own).
+            buf[8..12].copy_from_slice(&0x4d2u32.to_le_bytes());
+            buf[12..16].copy_from_slice(&1u32.to_le_bytes());
+            buf[16..20].copy_from_slice(&1u32.to_le_bytes());
+            let base = mod_base;
+            let ptr_bytes = if is_64 { 8 } else { 4 };
+            buf[base_off..base_off + ptr_bytes]
+                .copy_from_slice(&base.to_le_bytes()[..ptr_bytes]);
+            buf[size_off..size_off + 4].copy_from_slice(&(image_size as u32).to_le_bytes());
+            buf[hmod_off..hmod_off + ptr_bytes]
+                .copy_from_slice(&base.to_le_bytes()[..ptr_bytes]);
+            let path = if base == api_state.image_base {
+                api_state.self_path.clone()
+            } else {
+                format!("C:\\Windows\\System32\\{mod_name}")
+            };
+            for (off, s) in [(mod_off, &mod_name), (path_off, &path)] {
+                let room = entry_size.saturating_sub(off) / 2;
+                for (i, c) in s.encode_utf16().take(room - 1).enumerate() {
+                    buf[off + i * 2..off + i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+                }
+            }
+            if uc.mem_write(p, &buf).is_err() {
+                return 0;
+            }
+            1
+        }
         // --- printf family reading a va_list (UCRT and msvcrt) ---
         // UCRT: (options, buffer, count, [max_count,] format, locale, va_list)
         "stdio_common_vsprintf"

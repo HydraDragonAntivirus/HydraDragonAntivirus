@@ -527,10 +527,6 @@ impl ExprArena {
     pub fn opaque(&mut self) -> ExprId {
         let oid = self.next_opaque;
         self.next_opaque += 1;
-        if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
-            eprintln!("[opaque] #{oid} created at:
-{}", std::backtrace::Backtrace::force_capture());
-        }
         let node = ExprNode::Opaque(oid);
         let id = ExprId(self.nodes.len() as u32);
         self.intern.insert(node.clone(), id);

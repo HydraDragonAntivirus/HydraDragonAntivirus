@@ -917,17 +917,6 @@ fn find_x64_vmenter_key_prefix(
         return None;
     }
     let prev = insns[w_idx - 1];
-    if std::env::var_os("VMDEVIRT_DEBUG_KEYPREFIX").is_some() {
-        let next_rva = (insns[w_idx].ip() - image_base) as u32;
-        let prev_rva = (prev.ip() - image_base) as u32;
-        let contig = prev_rva + prev.len() as u32 == next_rva;
-        let is_mov0 = is_mov_rsp_disp_imm64(&prev, 0);
-        eprintln!(
-            "STEP1 w_idx={w_idx} prev_ip={:#x} next_ip={:#x} mn={:?} contig={contig} is_mov0={is_mov0} bt_next={} bt_interior={}",
-            prev.ip(), insns[w_idx].ip(), prev.mnemonic(), branch_targets.contains(&next_rva),
-            ((prev_rva + 1)..next_rva).any(|b| branch_targets.contains(&b))
-        );
-    }
     // Pattern A: `push imm`
     if prev.mnemonic() == Mnemonic::Push
         && prev.op0_kind().is_imm()
@@ -950,16 +939,6 @@ fn find_x64_vmenter_key_prefix(
             branch_targets,
             image_base,
         );
-        if std::env::var_os("VMDEVIRT_DEBUG_KEYPREFIX").is_some() {
-            let cur_rva = (prev.ip() - image_base) as u32;
-            let next_rva = (insns[w_idx].ip() - image_base) as u32;
-            eprintln!(
-                "KEYPREFIX B hit prev_ip={:#x} next_ip={:#x} chain={} branch_targets_contains_next={} mem_size={:?} disp={:#x} op1={:?}",
-                prev.ip(), insns[w_idx].ip(), chain, branch_targets.contains(&next_rva),
-                prev.memory_size(), prev.memory_displacement64(), prev.op1_kind()
-            );
-            let _ = cur_rva;
-        }
         if chain {
             return Some(w_idx - 1);
         }
@@ -2442,12 +2421,6 @@ impl SymState {
 
     #[inline]
     fn set_flags(&mut self, flags: FlagState) {
-        if std::env::var("HYDRADRAGON_DEBUG_FLAGS").is_ok()
-            && matches!(flags, FlagState::Unknown)
-            && !matches!(self.flags, FlagState::Unknown)
-        {
-            eprintln!("[flags->Unknown] at {:?}", std::backtrace::Backtrace::force_capture());
-        }
         self.flags = flags;
         self.known_rflags_bits = None;
     }
@@ -3339,9 +3312,6 @@ fn eval_mem_ea(
             }
             return addr;
         }
-        if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
-            eprintln!("[opaque-ea] seg insn @{:#x}: {}", ins.ip(), ins);
-        }
         return arena.opaque();
     }
     if ins.is_ip_rel_memory_operand() {
@@ -3360,9 +3330,6 @@ fn eval_mem_ea(
         r => match ArchReg::from_iced(r) {
             Some((ar, sl)) => state.read_reg(arena, bitness, ar, sl),
             None => {
-                if std::env::var("HYDRADRAGON_DEBUG_OPAQUE").is_ok() {
-                    eprintln!("[opaque-ea] base insn @{:#x}: {}", ins.ip(), ins);
-                }
                 return arena.opaque();
             }
         },
@@ -4341,12 +4308,6 @@ fn plan_vm_exit(
     va: u64,
 ) -> Option<VmExit> {
     const GAP: i64 = 64;
-    let _stage = std::env::var_os("HYDRADRAGON_DEBUG_EXIT").is_some();
-    let _trace = |name: &str| {
-        if _stage {
-            eprintln!("[plan_vm_exit] {va:#x} stage={name}");
-        }
-    };
     if view.bitness != 64 || !view.is_executable_va(va) {
         return None;
     }
@@ -4358,15 +4319,10 @@ fn plan_vm_exit(
             // A dynamic RSP the codegen deferred (`mov esp, eax` - the
             // machine RSP is still the static frame): the final RSP is the
             // value of this expression, materialized with the other temps.
-            if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                eprintln!("[rsp_not_offset] @{va:#x} rsp={}", expr_brief(arena, rsp_expr, 0));
-            }
             if !state.aligned_defs.is_empty() || state.aligned_dyn.iter().any(|d| d.is_some()) {
-                _trace("rsp_expr_with_bases");
                 return None;
             }
             if !expr_is_pure_arith(arena, rsp_expr) {
-                _trace("rsp_expr_impure");
                 return None;
             }
             (None, 0)
@@ -4381,11 +4337,9 @@ fn plan_vm_exit(
     if bases.len() != state.next_aligned_id as usize
         || final_base.is_some_and(|k| k as usize >= bases.len())
     {
-        _trace("aligned_defs_mismatch");
         return None;
     }
     if state.aligned_dyn.len() != bases.len() {
-        _trace("aligned_dyn_mismatch");
         return None;
     }
     // Lowest address (from the entry RSP) each aligned base can have; a run-time part
@@ -4395,12 +4349,10 @@ fn plan_vm_exit(
         let align = match (!mask).checked_add(1) {
             Some(a) => a as i64,
             None => {
-                _trace("align_overflow");
                 return None;
             }
         };
         if !(2..=256).contains(&align) {
-            _trace("align_range");
             return None;
         }
         let parent_lower = match parent {
@@ -4408,7 +4360,6 @@ fn plan_vm_exit(
             StackSpace::AlignedScratch(p) => match lower.get(p as usize) {
                 Some(v) => *v,
                 None => {
-                    _trace("parent_lower");
                     return None;
                 }
             },
@@ -4418,12 +4369,10 @@ fn plan_vm_exit(
                 let (lo, _) = match value_range(arena, d, 0) {
                     Some(v) => v,
                     None => {
-                        _trace("dyn_value_range");
                         return None;
                     }
                 };
                 if lo < -(1 << 24) {
-                    _trace("dyn_lo_range");
                     return None;
                 }
                 lo
@@ -4437,7 +4386,6 @@ fn plan_vm_exit(
         {
             Some(v) => lower.push(v),
             None => {
-                _trace("lower_overflow");
                 return None;
             }
         }
@@ -4602,7 +4550,6 @@ fn plan_vm_exit(
                 width,
             } => {
                 let Some(cfv) = cf else {
-                    _trace("incdec_cf_unknown");
                     return None;
                 };
                 let ofv = of_of_res(arena, *res, *is_inc, *width);
@@ -4710,10 +4657,6 @@ fn plan_vm_exit(
                         flags_kind = Some(FlagPlan::Bits(vec![(0, 0), (11, 1)]));
                     }
                     other => {
-                        _trace("override_base");
-                        if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                            eprintln!("[flags_kind] override base={other:?}");
-                        }
                         return None;
                     }
                 }
@@ -4740,10 +4683,6 @@ fn plan_vm_exit(
                 flags_kind = Some(FlagPlan::Popf);
             }
             other => {
-                _trace("flags_kind");
-                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                    eprintln!("[flags_kind] state={other:?}");
-                }
                 return None;
             }
         }
@@ -4754,7 +4693,6 @@ fn plan_vm_exit(
             && state.system_flags_changed
             && !matches!(state.flags, FlagState::PoppedRflags(_))
         {
-            _trace("system_flags");
             return None;
         }
     }
@@ -4767,7 +4705,6 @@ fn plan_vm_exit(
         match lower[k as usize].checked_add(o) {
             Some(v) => lowest = lowest.min(v),
             None => {
-                _trace("aligned_lower");
                 return None;
             }
         }
@@ -4776,7 +4713,6 @@ fn plan_vm_exit(
         Some(k) => match lower[k as usize].checked_add(final_off) {
             Some(v) => v,
             None => {
-                _trace("final_lower");
                 return None;
             }
         },
@@ -4785,14 +4721,12 @@ fn plan_vm_exit(
     match final_lower.checked_sub(GAP) {
         Some(v) => lowest = lowest.min(v),
         None => {
-            _trace("gap_lower");
             return None;
         }
     }
     let temp_end = match lowest.checked_sub(GAP) {
         Some(v) => v,
         None => {
-            _trace("temp_end");
             return None;
         }
     };
@@ -4801,13 +4735,11 @@ fn plan_vm_exit(
     {
         Some(v) => v,
         None => {
-            _trace("temp_start");
             return None;
         }
     };
     let rsp_delta = (temp_start - 16).div_euclid(16) * 16;
     if rsp_delta < -0x4000_0000 {
-        _trace("rsp_delta_range");
         return None;
     }
 
@@ -4873,7 +4805,6 @@ fn plan_vm_exit(
             if matches!(w, 1 | 2 | 4 | 8) {
                 Some(())
             } else {
-                _trace("flags_width");
                 None
             }
         };
@@ -6501,7 +6432,6 @@ fn lift_vm_entry_cfg_inner(
         let mut ip_visit_counts: HashMap<u64, usize> = HashMap::new();
         let mut last_cur_ip: u64;
         let mut last_ins: Option<Instruction>;
-        let mut rsp_was_pure = true;
         let mut pending_diag_detail: Option<String> = None;
         // The aligned frames of this block's path (`LiftedBlock::aligned_defs`).
         let mut block_aligned = state.aligned_defs.clone();
@@ -6510,19 +6440,6 @@ fn lift_vm_entry_cfg_inner(
             last_cur_ip = state.ip;
             if view.bitness == 64 && adopt_rsp_alignment(&mut state, &mut arena) {
                 block_aligned = state.aligned_defs.clone();
-            }
-            let dbg_rsp = std::env::var_os("HYDRADRAGON_DEBUG_RSP").is_some();
-            if dbg_rsp {
-                let pure = arena.as_stack_offset(state.regs[ArchReg::Rsp.idx()]).is_some();
-                if pure != rsp_was_pure {
-                    let f = expr_full(&arena, state.regs[ArchReg::Rsp.idx()]);
-                    eprintln!(
-                        "[rsp] entry={entry_va:#x} at={:#x} pure={pure} rsp={}",
-                        state.ip,
-                        f.chars().take(160).collect::<String>()
-                    );
-                    rsp_was_pure = pure;
-                }
             }
             if block_insns >= cfg.max_insns_per_block
                 || raw_vm_insns >= cfg.max_total_insns_per_entry
@@ -6569,13 +6486,6 @@ fn lift_vm_entry_cfg_inner(
             }
 
             let Some(ins) = view.decode_insn(cur_ip) else {
-                if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                    let ctx = view
-                        .read_exec_slice(cur_ip, 16)
-                        .map(|b| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" "))
-                        .unwrap_or_default();
-                    eprintln!("[decode_failed] @{cur_ip:#x} bytes=[{ctx}]");
-                }
                 last_ins = None;
                 // The bytes may be runtime-decrypted junk (VMP polymorphic
                 // junk code): the VM itself resumes fine at this address, so
@@ -6823,9 +6733,6 @@ fn lift_vm_entry_cfg_inner(
                         eval_cond_for_mnemonic(&state, &mut arena, m)
                     };
                     let Some(cond) = cond else {
-                        if std::env::var("HYDRADRAGON_DEBUG_EXIT").is_ok() {
-                            eprintln!("[jcc] {m:?} @{cur_ip:#x} flags={:?}", state.flags);
-                        }
                         break exit_to_vm_or_bailout(
                             cfg,
                             &state,
@@ -10237,16 +10144,12 @@ fn split_partial_stack_store_for_slot(
     ) -> Option<ByteInfo> {
         // Deep MBA chains are common here; the memo keeps the DAG walk linear.
         if depth > 96 {
-            if std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok() {
-                eprintln!("[split] DEPTH FAIL id={id:?} byte={byte} node={:?}", arena.get(id));
-            }
             return None;
         }
         if let Some(v) = memo.get(&(id, byte)) {
             return *v;
         }
         // Compute then memoize (the arena is a DAG: no cycles).
-        let dbg = std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok();
         let info: Option<ByteInfo> = match arena.get(id) {
             ExprNode::And(l, r) => {
                 // Direct pad-mask marker: this node itself is
@@ -10260,9 +10163,6 @@ fn split_partial_stack_store_for_slot(
                 };
                 if let Some(m) = direct_mask {
                     let mb = (m >> (8 * byte as u64)) & 0xff;
-                    if dbg {
-                        eprintln!("[split] and-pad id={id:?} byte={byte} mb={mb:#x}");
-                    }
                     if mb == 0xff {
                         Some(ByteInfo::Untouched)
                     } else if mb == 0 {
@@ -10437,9 +10337,6 @@ fn split_partial_stack_store_for_slot(
             // `Byte` and is rejected below (it would materialize as a value).
             _ => Some(ByteInfo::Byte(id, byte as u32)),
         };
-        if dbg && info.is_none() {
-            eprintln!("[split] FAIL id={id:?} node={:?} byte={byte}", arena.get(id));
-        }
         memo.insert((id, byte), info);
         info
     }
@@ -10451,13 +10348,9 @@ fn split_partial_stack_store_for_slot(
     }
     let mut memo: HashMap<(ExprId, u8), Option<ByteInfo>> = HashMap::new();
     let mut byte_val: [Option<PartialVal>; 8] = Default::default();
-    let split_dbg = std::env::var("HYDRADRAGON_DEBUG_SPLIT").is_ok();
     for i in 0..8usize {
         match eval_byte(arena, val, i as u8, 0, target_slot, &mut memo) {
             None => {
-                if split_dbg {
-                    eprintln!("[split] val={val:?} byte={i} => eval fail");
-                }
                 return None;
             }
             Some(ByteInfo::Untouched) => {}
@@ -10467,9 +10360,6 @@ fn split_partial_stack_store_for_slot(
                     // A run-time opaque inside a computed byte: not storable
                     // natively; the whole value stays rejected. `SlotPad`
                     // bytes are fine: they read back the slot's real memory.
-                    if split_dbg {
-                        eprintln!("[split] val={val:?} byte={i} => opaque term {} ({e:?})", expr_brief(arena, e, 2));
-                    }
                     return None;
                 }
                 byte_val[i] = Some(PartialVal::Expr { term: e, shift: 8 * j });

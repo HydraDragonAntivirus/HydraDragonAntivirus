@@ -315,6 +315,7 @@ fn main() {
                 eprintln!("ERROR: cannot create output file {}: {e}", args.out.display());
                 std::process::exit(2);
             });
+            {
             let mut tmp_w = std::io::BufWriter::new(&f);
             writeln!(
                 tmp_w,
@@ -326,6 +327,7 @@ fn main() {
             )
             .unwrap();
             tmp_w.flush().unwrap();
+            }
             f
         };
         let mut w = std::io::BufWriter::new(out_file);

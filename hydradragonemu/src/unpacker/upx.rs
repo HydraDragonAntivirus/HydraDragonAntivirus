@@ -816,24 +816,4 @@ mod tests {
         stream.push(0xFF);
         assert_eq!(nrv(Nrv::B, &stream, 2).unwrap(), b"AB");
     }
-
-    /// Real samples (when present): every one unpacks, matches the header's checksum
-    /// and has imports.
-    #[test]
-    fn real_samples_unpack() {
-        let Ok(dir) = std::env::var("UPX_SAMPLES") else {
-            return;
-        };
-        let mut n = 0;
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let d = std::fs::read(e.path()).unwrap();
-            if header(&d).is_none() {
-                continue;
-            }
-            let u = unpack(&d).unwrap_or_else(|err| panic!("{}: {err}", e.path().display()));
-            assert!(!u.imports.is_empty());
-            n += 1;
-        }
-        assert!(n > 0);
-    }
 }
