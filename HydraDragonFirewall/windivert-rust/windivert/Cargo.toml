@@ -22,7 +22,7 @@ thiserror = "1"
 windivert-sys = { version = "0.10.0", path = "../windivert-sys" }
 
 [dependencies.windows]
-version = "0.48"
+version = "0.101"
 features = [
 	"Devices_Custom",
 	"Win32_Devices",
