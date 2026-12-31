@@ -340,9 +340,18 @@ def convert_lightgbm_standard(dump):
     return trees
 
 
+def split_cutoff(value):
+    # Preserve x <= cutoff for float32 inputs even if nearest rounding goes up.
+    rounded = np.float32(value)
+    return float(np.nextafter(rounded, np.float32(-np.inf))) if float(rounded) > value else float(rounded)
+
+
 def export_standard_tree_bundle(clf, out_path: str):
-    dump = clf.booster_.dump_model()
+    dump = getattr(clf, 'booster_', clf).dump_model()
     trees = convert_lightgbm_standard(dump)
+    for tree in trees:
+        tree.nodes = [(i, f, split_cutoff(t), l, r, leaf, w)
+                      for i, f, t, l, r, leaf, w in tree.nodes]
     raw = struct.pack("<I", len(trees)) + b"".join(t.emit() for t in trees)
     with open(out_path, "wb") as f:
         f.write(raw)
@@ -391,10 +400,10 @@ def parse_args():
     parser.add_argument("--group-clusters", type=int, default=4000,
                         help="Number of near-duplicate clusters for --group-split cluster")
     parser.add_argument("--no-sync", action="store_true", help="Do not copy pe_trees.bin into the engine model folders")
-    parser.add_argument("--compare-size", action="store_true", help="Evaluate the 187-column baseline on the same v2 split")
+    parser.add_argument("--compare-size", action="store_true", help="Evaluate the 179-column baseline on the same v2 split")
     parser.add_argument("--features", choices=("v1", "v2"), default="v1",
                         help="v1: the 65 shell features (default). v2: unified model on the full feature "
-                             "vector (shell + inner + meta + combined + size metrics, 193 "
+                             "vector (shell + inner + meta + combined + size metrics, 185 "
                              "features), from pe_feature_dump "
                              "(openedr_static ml/pe_combined.rs); uses its own chunk folder")
     args = parser.parse_args()
@@ -418,27 +427,7 @@ PE_DUMP_EXE = os.path.join(BASE_DIR, "pe_feature_dump", "target", "release", "pe
 EMU_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "OpenMalwareScannerPortable"))
 # Feature names of the chunks being trained (v2: read from pe_feature_dump's header).
 TRAIN_FEATURE_NAMES = list(FEATURE_NAMES)
-# v2 features the engine no longer computes. Chunks built before the removal still hold
-# them; load_chunks drops those columns, so the old chunks train a model the current
-# engine can run (no re-extraction). unknown_str_ratio: the string filters are built from
-# the training corpus, so it measured "not seen in training" and flagged unseen clean files.
-# ben_str_hits / mal_ben_str_ratio read the same benign filter: the same measure from the
-# other side, retired with it.
-RETIRED_V2_FEATURES = {
-    "inner_unknown_str_ratio", "shell_unknown_str_ratio",
-    "inner_ben_str_hits", "shell_ben_str_hits",
-    "inner_mal_ben_str_ratio", "shell_mal_ben_str_ratio",
-    # String ML and URL ML retired from file ML models (used only in VirusKovAlyzer).
-    "inner_mal_str_hits", "shell_mal_str_hits",
-    "inner_mal_str_density", "shell_mal_str_density",
-    "inner_decompiler_strings", "shell_decompiler_strings",
-    "inner_hydradragonemu_trace_strings", "shell_hydradragonemu_trace_strings",
-    "inner_total_unique_strings_log", "shell_total_unique_strings_log",
-    "inner_url_unwhitelisted_count_log", "shell_url_unwhitelisted_count_log",
-    "inner_url_ml_max_prob", "shell_url_ml_max_prob",
-    "inner_url_ml_mean_prob", "shell_url_ml_mean_prob",
-    "inner_url_ml_high_count_log", "shell_url_ml_high_count_log",
-}
+PE_V2_FEATURE_COUNT = 185
 
 
 CRASH_LOG = os.path.join(BASE_DIR, "pe_feature_dump_crashes.txt")
@@ -465,6 +454,7 @@ def _dump_v2(files, chunk_dir):
     with open(out, newline="", encoding="utf-8") as fh:
         rd = csv.reader(fh)
         names = next(rd)[1:]
+        validate_v2_names(names, PE_DUMP_EXE)
         rows, paths = [], []
         for r in rd:
             rows.append([float(v) for v in r[1:]])
@@ -561,7 +551,8 @@ def retry_crashed_files(args):
         if os.path.isfile(chunk_path):
             # Rows from an earlier retry stay; load_chunks drops exact duplicates.
             old = joblib.load(chunk_path)
-            if list(old.get("names", names)) == list(names):
+            validate_v2_chunk(old, chunk_path)
+            if list(old["names"]) == list(names):
                 X = np.vstack([old["X"], X])
                 paths = list(old.get("paths", [""] * len(old["X"]))) + list(paths)
         data = {"X": X, "y": np.full(len(X), label_val, dtype=np.int32), "names": names, "paths": paths}
@@ -688,6 +679,19 @@ SIZE_FEATURES = ['shell_sz_file_log', 'shell_sz_code_share', 'shell_sz_data_shar
                  'shell_sz_image_file_ratio', 'shell_sz_code_per_section', 'shell_sz_headers_share']
 
 
+def validate_v2_names(names, source):
+    if (len(names) != PE_V2_FEATURE_COUNT or list(names[179:]) != SIZE_FEATURES
+            or any(n.startswith('shell_emu_') for n in names)):
+        raise ValueError(f'{source}: expected the 185-column PE v2 layout, got {len(names)} columns. '
+                         'Rebuild pe_feature_dump and run --features v2 --extract-only.')
+
+
+def validate_v2_chunk(data, source):
+    validate_v2_names(data.get('names', []), source)
+    if data['X'].shape != (len(data['y']), PE_V2_FEATURE_COUNT):
+        raise ValueError(f'{source}: inconsistent PE v2 chunk dimensions: {data["X"].shape}')
+
+
 def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=None, fp_dirs=(), v2=False):
     """Load every feature chunk. By default ALL samples are used (benign > malicious is
     fine and lowers false positives); `balance` restores the old 50/50 undersampling.
@@ -705,26 +709,18 @@ def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=Non
 
     print(f"[*] Found {len(chunk_files)} chunk files in {chunk_dir}.")
     global TRAIN_FEATURE_NAMES
+    TRAIN_FEATURE_NAMES = list(FEATURE_NAMES)
     X_mal_list, X_ben_list = [], []
     for cf in chunk_files:
         data = joblib.load(cf)
-        if v2 and (data['X'].shape != (len(data['y']), 193) or len(data.get('names', [])) != 193
-                   or list(data['names'][-6:]) != SIZE_FEATURES):
-            raise ValueError(f"{cf}: expected 193 PE v2 columns including size metrics; finish extraction first")
+        if v2:
+            validate_v2_chunk(data, cf)
         if len(data["y"]) == 0:
             continue
-        if "names" in data and RETIRED_V2_FEATURES.intersection(data["names"]):
-            keep = [i for i, n in enumerate(data["names"]) if n not in RETIRED_V2_FEATURES]
-            data["X"] = np.ascontiguousarray(data["X"][:, keep])
-            data["names"] = [data["names"][i] for i in keep]
         if "names" in data:
             if TRAIN_FEATURE_NAMES != list(FEATURE_NAMES) and TRAIN_FEATURE_NAMES != list(data["names"]):
-                if "retry" in os.path.basename(cf):
-                    print(f"[*] Skipping stale/mismatched retry chunk: {cf}")
-                    continue
                 raise RuntimeError(f"{cf}: other feature names than the earlier chunks (rebuild {chunk_dir})")
-            if "retry" not in os.path.basename(cf) or TRAIN_FEATURE_NAMES == list(FEATURE_NAMES):
-                TRAIN_FEATURE_NAMES = list(data["names"])
+            TRAIN_FEATURE_NAMES = list(data["names"])
         data_X = data["X"]
         (X_mal_list if data["y"][0] == 1 else X_ben_list).append(data_X)
         paths = data.get("paths")
@@ -879,6 +875,35 @@ def evaluate(clf, X_test, y_test, thr, target_fpr):
     return scores
 
 
+def export_pe_onnx(clf, path):
+    import onnx
+    initial_type = [('float_input', FloatTensorType([None, getattr(clf, 'booster_', clf).num_feature()]))]
+    model = onnxmltools.convert_lightgbm(clf, initial_types=initial_type, target_opset=14)
+    graph = model.graph
+    # Match the BIN's float32 <= semantics. Follow ONNX child IDs because the
+    # converter numbers nodes differently from LightGBM's split_index.
+    ensemble = next(n for n in graph.node if n.op_type == 'TreeEnsembleClassifier')
+    attrs = {a.name: a for a in ensemble.attribute}
+    offsets = {(tid, nid): i for i, (tid, nid) in enumerate(zip(
+        attrs['nodes_treeids'].ints, attrs['nodes_nodeids'].ints))}
+    for tid, tree in enumerate(getattr(clf, 'booster_', clf).dump_model()['tree_info']):
+        stack = [(0, tree['tree_structure'])]
+        while stack:
+            nid, node = stack.pop()
+            if 'leaf_value' in node:
+                continue
+            pos = offsets[tid, nid]
+            if (attrs['nodes_modes'].strings[pos] != b'BRANCH_LEQ' or
+                    attrs['nodes_featureids'].ints[pos] != node['split_feature']):
+                raise ValueError('ONNX tree layout differs from LightGBM')
+            attrs['nodes_values'].floats[pos] = split_cutoff(node['threshold'])
+            stack.append((attrs['nodes_truenodeids'].ints[pos], node['left_child']))
+            stack.append((attrs['nodes_falsenodeids'].ints[pos], node['right_child']))
+    graph.output[0].type.tensor_type.shape.dim[0].dim_param = 'batch'
+    onnx.checker.check_model(model)
+    onnx.save(model, path)
+
+
 def main():
     args = parse_args()
     print("=" * 65)
@@ -929,7 +954,7 @@ def main():
     print(f"[*] Train: {len(X_train)} | Validation: {len(X_val)} | Test: {len(X_test)}")
 
     if args.compare_size:
-        print('[*] Baseline: 187 columns')
+        print('[*] Baseline: 179 columns')
         baseline, base_thr = fit_model(X_train[:, :-6], y_train, w_train, X_val[:, :-6], y_val, args.target_fpr)
         base_scores = evaluate(baseline, X_test[:, :-6], y_test, base_thr, args.target_fpr)
     print(f'[*] Full model: {X.shape[1]} columns')
@@ -943,10 +968,7 @@ def main():
     print("=" * 89)
 
     print(f"[*] Converting LightGBM model to ONNX: {args.output_onnx}...")
-    initial_type = [("float_input", FloatTensorType([None, X.shape[1]]))]
-    onnx_model = onnxmltools.convert_lightgbm(clf, initial_types=initial_type, target_opset=14)
-    with open(args.output_onnx, "wb") as f:
-        f.write(onnx_model.SerializeToString())
+    export_pe_onnx(clf, args.output_onnx)
     print(f"[+] ONNX model successfully saved to {args.output_onnx}!")
 
     print(f"[*] Exporting standard binary tree bundle: {args.output_bin}...")
@@ -955,7 +977,7 @@ def main():
     with open(stem + "_threshold.json", "w") as f:
         json.dump({"pe_tree_threshold": thr, "target_fpr": args.target_fpr,
                    "features": args.features, "columns": X.shape[1], "split": args.group_split,
-                   "best_iteration": clf.best_iteration_}, f)
+                   "best_iteration": clf.best_iteration_, "feature_indices": list(range(X.shape[1]))}, f)
     if args.group_split == 'cluster':
         np.savez_compressed(stem + '_evaluation.npz', clusters=clusters, train=tr_m, validation=va_m,
                             test=te_m, labels=y, test_scores=prob_test, names=TRAIN_FEATURE_NAMES,

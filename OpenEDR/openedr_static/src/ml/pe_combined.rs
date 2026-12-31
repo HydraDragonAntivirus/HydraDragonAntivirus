@@ -1062,96 +1062,6 @@ impl PeImportMetrics {
 
 // ---------------------------------------------------------------- emulation behaviour
 
-/// What the run did (hydradragonemu trace): the calls a packer / injector stub makes
-/// before it hands control to its payload. Zeros when the file was not emulated.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PeEmuMetrics {
-    pub calls_log: f32,
-    pub distinct_apis_log: f32,
-    pub alloc_log: f32,
-    pub protect_log: f32,
-    pub thread_log: f32,
-    pub file_read_log: f32,
-    pub network_log: f32,
-    pub failed: f32,
-}
-
-impl PeEmuMetrics {
-    pub const NAMES: [&'static str; 8] = [
-        "shell_emu_calls_log",
-        "shell_emu_distinct_apis_log",
-        "shell_emu_alloc_log",
-        "shell_emu_protect_log",
-        "shell_emu_thread_log",
-        "shell_emu_file_read_log",
-        "shell_emu_network_log",
-        "shell_emu_failed",
-    ];
-    pub const LEN: usize = 8;
-
-    pub fn to_array(&self) -> [f32; Self::LEN] {
-        [
-            self.calls_log,
-            self.distinct_apis_log,
-            self.alloc_log,
-            self.protect_log,
-            self.thread_log,
-            self.file_read_log,
-            self.network_log,
-            self.failed,
-        ]
-    }
-
-    pub fn of(trace: Option<&hydradragonsig::models::BehaviorTrace>, failed: bool) -> Self {
-        let Some(t) = trace else {
-            return Self {
-                failed: failed as u8 as f32,
-                ..Self::default()
-            };
-        };
-        let count = |names: &[&str]| -> usize {
-            t.calls
-                .iter()
-                .filter(|c| names.iter().any(|n| c.api.eq_ignore_ascii_case(n)))
-                .count()
-        };
-        let mut apis: Vec<&str> = t.calls.iter().map(|c| c.api.as_str()).collect();
-        apis.sort_unstable();
-        apis.dedup();
-        let alloc = count(&[
-            "VirtualAlloc",
-            "VirtualAllocEx",
-            "NtAllocateVirtualMemory",
-            "HeapAlloc",
-            "LocalAlloc",
-            "GlobalAlloc",
-        ]);
-        let protect = count(&[
-            "VirtualProtect",
-            "VirtualProtectEx",
-            "NtProtectVirtualMemory",
-        ]);
-        let thread = count(&[
-            "CreateThread",
-            "CreateRemoteThread",
-            "CreateRemoteThreadEx",
-            "RtlCreateUserThread",
-            "NtCreateThreadEx",
-            "QueueUserAPC",
-        ]);
-        Self {
-            calls_log: (t.calls.len() as f32).ln_1p(),
-            distinct_apis_log: (apis.len() as f32).ln_1p(),
-            alloc_log: (alloc as f32).ln_1p(),
-            protect_log: (protect as f32).ln_1p(),
-            thread_log: (thread as f32).ln_1p(),
-            file_read_log: (t.files_read.len() as f32).ln_1p(),
-            network_log: (t.network_targets.len() as f32).ln_1p(),
-            failed: failed as u8 as f32,
-        }
-    }
-}
-
 /// Shell 65 + shell strings 3 + inner 65 + inner strings 3 + meta 4 + combined strings 3
 /// + shell / inner `dotnet_kind` + shell / inner `PeMimicryMetrics`
 /// + shell `PeInfectorMetrics` (9: file-infector traces, so a virus-infected copy and
@@ -1160,16 +1070,15 @@ impl PeEmuMetrics {
 ///   i.e. changed after signing)
 /// + shell `PeOverlayMetrics` (8: what the overlay holds, not only its size)
 /// + shell `PeImportMetrics` (8: import table shape, dynamic API resolution)
-/// + shell `PeEmuMetrics` (8: what the emulated stub called)
-/// (each block appended last, so earlier positions never move: a model trained before
-/// a block was added reads it as unused columns).
+/// + shell `PeSizeMetrics` (6, indices 179..185). The model uses the same compact
+/// layout; older 193-column models used different indices for these six values.
 /// `unknown_str_ratio`, `ben_str_hits`, and `mal_ben_str_ratio` were removed first
 /// (corpus-leakage features), and later all 18 remaining String ML and URL ML features
 /// (inner/shell `mal_str_hits`, `mal_str_density`, `decompiler_strings`,
 /// `hydradragonemu_trace_strings`, `total_unique_strings_log`, `url_unwhitelisted_count_log`,
 /// `url_ml_max_prob`, `url_ml_mean_prob`, `url_ml_high_count_log`) were retired from
 /// PE v2 so they are used only in VirusKovAlyzer. Positions after them moved down by
-/// 18 (181 -> 163); `train_pe_lgbm.py` drops them from old chunks via `RETIRED_V2_FEATURES`.
+/// 18 (181 -> 163). Training requires chunks matching the current layout.
 /// The unified PE model (`pe_trees.bin`) reads all of it.
 pub const PE_V2_FEATURE_COUNT: usize = 65
     + 3
@@ -1183,7 +1092,6 @@ pub const PE_V2_FEATURE_COUNT: usize = 65
     + super::pe_signature::LEN
     + PeOverlayMetrics::LEN
     + PeImportMetrics::LEN
-    + PeEmuMetrics::LEN
     + PeSizeMetrics::LEN;
 
 /// Code bytes against the real file size.
@@ -1349,13 +1257,6 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         let _t = crate::memtrack::stage("ml:pe_imports");
         PeImportMetrics::of(data).to_array()
     });
-    put(&{
-        let _t = crate::memtrack::stage("ml:pe_emu_metrics");
-        // The trace of the file's own run (not of an archive member inside it).
-        let own_run = matches!(inner.source, InnerSource::Unpacked | InnerSource::Image);
-        let trace = own_run.then_some(inner.trace.as_ref()).flatten();
-        PeEmuMetrics::of(trace, inner.source == InnerSource::UnpackFailed).to_array()
-    });
     put(&PeSizeMetrics::of(&shell, data.len()).to_array());
     Some(v)
 }
@@ -1419,7 +1320,6 @@ pub fn pe_v2_feature_names() -> Vec<String> {
     );
     n.extend(PeOverlayMetrics::NAMES.iter().map(|s| s.to_string()));
     n.extend(PeImportMetrics::NAMES.iter().map(|s| s.to_string()));
-    n.extend(PeEmuMetrics::NAMES.iter().map(|s| s.to_string()));
     n.extend(PeSizeMetrics::NAMES.iter().map(|s| s.to_string()));
     n
 }
@@ -1507,43 +1407,6 @@ mod tests {
     }
 
     #[test]
-    fn emu_metrics_follow_the_trace() {
-        assert_eq!(
-            PeEmuMetrics::of(None, false).to_array(),
-            [0.0; PeEmuMetrics::LEN]
-        );
-        assert_eq!(PeEmuMetrics::of(None, true).failed, 1.0);
-        let call = |api: &str| hydradragonsig::models::ApiCall {
-            api: api.into(),
-            args: Vec::new(),
-            ret: 0,
-        };
-        let trace = hydradragonsig::models::BehaviorTrace {
-            calls: vec![
-                call("VirtualAlloc"),
-                call("VirtualProtect"),
-                call("VirtualProtect"),
-                call("CreateRemoteThread"),
-                call("GetProcAddress"),
-            ],
-            files_read: vec!["C:\\x\\sample.exe".into()],
-            ..Default::default()
-        };
-        let m = PeEmuMetrics::of(Some(&trace), false);
-        assert!((m.calls_log - 6f32.ln()).abs() < 1e-5, "{}", m.calls_log);
-        assert!(
-            (m.distinct_apis_log - 4f32.ln()).abs() < 1e-5,
-            "{}",
-            m.distinct_apis_log
-        );
-        assert!((m.alloc_log - 2f32.ln()).abs() < 1e-5);
-        assert!((m.protect_log - 3f32.ln()).abs() < 1e-5);
-        assert!((m.thread_log - 2f32.ln()).abs() < 1e-5);
-        assert!((m.file_read_log - 2f32.ln()).abs() < 1e-5);
-        assert_eq!((m.network_log, m.failed), (0.0, 0.0));
-    }
-
-    #[test]
     fn string_runs_count_ascii_and_utf16_apart() {
         let mut d = b"\x00hello world\x00ab\x00".to_vec();
         for c in "Unicode text".encode_utf16() {
@@ -1620,15 +1483,14 @@ mod tests {
                 "{removed} removed from PE ML"
             );
         }
-        assert_eq!(PE_V2_FEATURE_COUNT, 193);
+        assert_eq!(PE_V2_FEATURE_COUNT, 185);
         assert_eq!(SHELL_INFECTOR, 153);
         assert_eq!(names[SHELL_INFECTOR], "shell_inf_ep_section_position");
         assert_eq!(names[161], "shell_inf_overlay_pe_share");
         assert_eq!(names[162], "shell_signature_tampered");
         assert_eq!(names[163], "shell_ov_entropy");
         assert_eq!(names[171], "shell_imp_dlls_log");
-        assert_eq!(names[179], "shell_emu_calls_log");
-        assert_eq!(names[PE_V2_FEATURE_COUNT - 7], "shell_emu_failed");
+        assert_eq!(&names[179..], PeSizeMetrics::NAMES);
         assert_eq!(names[PE_V2_FEATURE_COUNT - 6], "shell_sz_file_log");
         assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_sz_headers_share");
         assert_eq!(pe_v2_feature_names_static().len(), PE_V2_FEATURE_COUNT);

@@ -42,7 +42,7 @@ import numpy as np
 from sklearn.model_selection import StratifiedKFold
 
 import dataset_paths
-from train_pe_lgbm import RETIRED_V2_FEATURES
+from train_pe_lgbm import validate_v2_chunk
 
 
 def row_key(row: np.ndarray) -> str:
@@ -56,17 +56,14 @@ def load(chunk_dir):
     X, y, src, paths, names = [], [], [], [], None
     for cf in files:
         d = joblib.load(cf)
+        validate_v2_chunk(d, cf)
         if len(d["y"]) == 0:
             continue
-        n = list(d.get("names", []))
-        if RETIRED_V2_FEATURES.intersection(n):  # same columns as the trainer sees
-            keep = [i for i, name in enumerate(n) if name not in RETIRED_V2_FEATURES]
-            d["X"], n = d["X"][:, keep], [n[i] for i in keep]
+        n = list(d["names"])
         if names is None:
             names = n
         elif n != names:
-            print(f"[*] skipping {os.path.basename(cf)}: other feature names than the other chunks")
-            continue
+            raise ValueError(f'{cf}: inconsistent PE v2 feature names')
         X.append(d["X"])
         y.append(d["y"])
         base = os.path.basename(cf)

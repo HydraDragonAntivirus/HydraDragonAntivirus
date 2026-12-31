@@ -17,7 +17,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 sys.path.insert(0, os.path.join(os.path.dirname(BASE_DIR), "OpenEDR", "openedr_web", "tools"))
 
-from train_pe_lgbm import PE_DUMP_EXE, EMU_DIR  # noqa: E402 (after sys.path.insert)
+from train_pe_lgbm import PE_DUMP_EXE, EMU_DIR, PE_V2_FEATURE_COUNT, validate_v2_names  # noqa: E402 (after sys.path.insert)
 from train_js_lgbm import extract_js_features_from_source  # noqa: E402 (after sys.path.insert)
 from train_url_lgbm import extract_url_features  # noqa: E402 (after sys.path.insert)
 from train_generic_lgbm import featurize_buffer  # noqa: E402 (after sys.path.insert)
@@ -52,6 +52,8 @@ def predict_prob(kind, feats):
     sess, inp, exp_dim = get_sess(kind)
     if sess is None or feats is None:
         return 0.0
+    if kind == 'pe' and (exp_dim != PE_V2_FEATURE_COUNT or len(feats) != PE_V2_FEATURE_COUNT):
+        raise ValueError(f'Expected 185 PE v2 columns; model={exp_dim}, extractor={len(feats)}')
     if exp_dim and len(feats) > exp_dim:
         feats = feats[:exp_dim]
     X = np.array([feats], dtype=np.float32)
@@ -91,6 +93,7 @@ def evaluate_pe_v2(filepath: str):
             if not names or not row_raw:
                 return None
             names = names[1:]
+            validate_v2_names(names, PE_DUMP_EXE)
             row = [float(v) for v in row_raw[1:]]
 
     prob = predict_prob("pe", row)

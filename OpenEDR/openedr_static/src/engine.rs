@@ -23,8 +23,8 @@ use crate::yara::YaraScanner;
 /// APK tree-model decision threshold. Tuned to 0.85 for 0% FPR (FP=0, TN=421) on benign APKs.
 pub const APK_TREE_THRESHOLD: f32 = 0.85;
 
-/// Unified PE tree-model decision threshold (single model on the full v2 vector).
-pub const PE_TREE_THRESHOLD: f32 = 0.95;
+/// Validation threshold for the 185-column PE model (target FPR 0.1%).
+pub const PE_TREE_THRESHOLD: f32 = 0.997_651_16;
 
 /// JS tree-model decision threshold. Set to 0.90 (Malicious cutoff) to eliminate
 /// false positives in the 0.75-0.84 suspicious range on minified/bundled JS files.
