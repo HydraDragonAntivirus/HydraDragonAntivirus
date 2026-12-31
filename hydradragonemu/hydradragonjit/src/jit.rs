@@ -563,8 +563,12 @@ impl JitEngine {
     }
 
     fn compile_block(&mut self, start_pc: u64) -> Option<CompiledBlock> {
-        let max_bytes = (PAGE_SIZE - (start_pc & PAGE_MASK) as usize).min(self.insn_cap * 15);
-        let mut fetch_buf = [0u8; MAX_BLOCK_INSNS * 15];
+        // The fetch window is the rest of the mapped region (capped): an
+        // instruction starting on the last byte of a page continues into the
+        // next one, and cutting the window at the page boundary made its first
+        // bytes decode as invalid — a bogus #UD the guest's SEH dispatched.
+        let mut fetch_buf = [0u8; MAX_BLOCK_INSNS * 15 + 15];
+        let max_bytes = fetch_buf.len();
         if self.mem.perms_of(start_pc) & PROT_EXEC == 0 {
             self.state.fault_addr = start_pc;
             self.state.exit = ExitReason::UnmappedFetch as u32;
