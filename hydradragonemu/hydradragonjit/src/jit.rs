@@ -1301,6 +1301,48 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // TEST r/m, r (the CRT tests a config flag in memory against a register)
+            Mnemonic::Test
+                if insn.op0_kind() == OpKind::Memory
+                    && insn.op1_kind() == OpKind::Register =>
+            {
+                let Some((_, width, _)) = map_gpr(insn.op1_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if !matches!(width, 1 | 2 | 4 | 8) {
+                    return EmitResult::Unsupported;
+                }
+                self.emit_save_flags();
+                if !self.emit_load_reg(CodeBuf::RAX, insn.op1_register()) {
+                    return EmitResult::Unsupported;
+                }
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, false, cur_ip, retired);
+                match width {
+                    8 => self.code.load_r64(CodeBuf::RCX, ptr, 0),
+                    4 => self.code.load_r32(CodeBuf::RCX, ptr, 0),
+                    2 => self.code.load_u16_zext(CodeBuf::RCX, ptr, 0),
+                    _ => self.code.load_u8_zext(CodeBuf::RCX, ptr, 0),
+                }
+                match width {
+                    8 => self.code.test_r64_r64(CodeBuf::RAX, CodeBuf::RCX),
+                    4 => self.code.test_r32_r32(CodeBuf::RAX, CodeBuf::RCX),
+                    2 => {
+                        self.code.u8(0x66);
+                        self.code.test_r32_r32(CodeBuf::RAX, CodeBuf::RCX);
+                    }
+                    _ => {
+                        self.code.u8(0x84);
+                        self.code.u8(0xc0 | (CodeBuf::RAX << 3) | CodeBuf::RCX);
+                    }
+                }
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
+                EmitResult::Continue
+            }
+
             // PUSH r / PUSH imm
             Mnemonic::Push if insn.op0_kind() == OpKind::Register || is_imm_kind(insn.op0_kind()) => {
                 let step = if is_64 { 8 } else { 4 };
