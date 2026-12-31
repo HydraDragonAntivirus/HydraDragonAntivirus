@@ -653,6 +653,13 @@ impl JitEngine {
                     break;
                 }
                 EmitResult::Unsupported => {
+                    if std::env::var_os("HYDRA_JIT_UNSUPPORTED").is_some() {
+                        eprintln!(
+                            "JITUNSUPPORTED pc={cur_ip:#x} {:?} {} (block {start_pc:#x})",
+                            insn.mnemonic(),
+                            insn.op_count()
+                        );
+                    }
                     if count == 0 {
                         self.state.fault_addr = cur_ip;
                         self.state.exit = ExitReason::Unsupported as u32;
@@ -1806,89 +1813,6 @@ impl JitEngine {
                 let no_trap_pos = self.code.len();
                 self.code.patch_rel32(no_trap, no_trap_pos);
                 self.code.load_flags(CodeBuf::RAX);
-                EmitResult::Continue
-            }
-
-            // IMUL r (1-op signed multiply: AX/DX:AX/EDX:EAX/RDX:RAX = AX/EAX/RAX * r)
-            Mnemonic::Imul if insn.op_count() == 1 && insn.op0_kind() == OpKind::Register => {
-                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
-                    return EmitResult::Unsupported;
-                };
-                if width != 4 && width != 8 {
-                    return EmitResult::Unsupported;
-                }
-                if !self.emit_load_reg(CodeBuf::RCX, insn.op0_register()) {
-                    return EmitResult::Unsupported;
-                }
-                self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_REGS);
-                if width == 8 {
-                    self.code.u8(0x48);
-                    self.code.u8(0xf7);
-                    self.code.u8(0xe9); // imul rcx
-                    self.code.store_r64(CodeBuf::R12, OFF_REGS, CodeBuf::RAX);
-                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 16, CodeBuf::RDX);
-                } else {
-                    self.code.u8(0xf7);
-                    self.code.u8(0xe9); // imul ecx
-                    self.code.mov_r32_r32_zext(CodeBuf::RAX, CodeBuf::RAX);
-                    self.code.mov_r32_r32_zext(CodeBuf::RDX, CodeBuf::RDX);
-                    self.code.store_r64(CodeBuf::R12, OFF_REGS, CodeBuf::RAX);
-                    self.code.store_r64(CodeBuf::R12, OFF_REGS + 16, CodeBuf::RDX);
-                }
-                EmitResult::Continue
-            }
-
-            // IMUL r, r (2-operand signed multiply)
-            Mnemonic::Imul
-                if insn.op_count() == 2
-                    && insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Register =>
-            {
-                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
-                    return EmitResult::Unsupported;
-                };
-                if width != 4 && width != 8 {
-                    return EmitResult::Unsupported;
-                }
-                if !self.emit_load_reg(CodeBuf::RAX, insn.op0_register())
-                    || !self.emit_load_reg(CodeBuf::RCX, insn.op1_register())
-                {
-                    return EmitResult::Unsupported;
-                }
-                if width == 8 {
-                    self.code.u8(0x48);
-                }
-                self.code.u8(0x0f);
-                self.code.u8(0xaf);
-                self.code.u8(0xc1); // imul eax, ecx
-                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
-                EmitResult::Continue
-            }
-
-            // IMUL r, r, imm (3-operand signed multiply)
-            Mnemonic::Imul
-                if insn.op_count() == 3
-                    && insn.op0_kind() == OpKind::Register
-                    && insn.op1_kind() == OpKind::Register
-                    && is_imm_kind(insn.op2_kind()) =>
-            {
-                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
-                    return EmitResult::Unsupported;
-                };
-                if width != 4 && width != 8 {
-                    return EmitResult::Unsupported;
-                }
-                let imm = insn.immediate(2) as i32;
-                if !self.emit_load_reg(CodeBuf::RCX, insn.op1_register()) {
-                    return EmitResult::Unsupported;
-                }
-                if width == 8 {
-                    self.code.u8(0x48);
-                }
-                self.code.u8(0x69);
-                self.code.u8(0xc1); // imul eax, ecx, imm32
-                self.code.i32(imm);
-                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
                 EmitResult::Continue
             }
 
@@ -3190,20 +3114,26 @@ impl JitEngine {
                 if !three_op && !self.emit_load_reg(CodeBuf::RAX, insn.op0_register()) {
                     return EmitResult::Unsupported;
                 }
+                // Preserve the flags saved at entry across the operand loads.
+                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                self.code.load_flags(CodeBuf::R10);
                 if width == 8 {
                     self.code.u8(0x48);
                 }
                 if three_op {
                     self.code.u8(0x69); // imul rax/eax, rdx, imm32
-                    self.code.u8(0xc0 | CodeBuf::RDX);
+                    self.code.u8(0xc0 | (CodeBuf::RAX << 3) | CodeBuf::RDX);
                     self.code.i32(insn.immediate(2) as i32);
                 } else {
                     self.code.u8(0x0f);
                     self.code.u8(0xaf); // imul rax/eax, rdx
-                    self.code.u8(0xc0 | CodeBuf::RDX);
+                    self.code.u8(0xc0 | (CodeBuf::RAX << 3) | CodeBuf::RDX);
                 }
                 self.emit_save_flags();
-                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
+                // Storing the result may clobber host flags, but IMUL's CF/OF
+                // must remain live for a following SETO/JO in the same block.
+                self.code.mov_r64_r64(CodeBuf::R9, CodeBuf::RAX);
+                self.emit_store_reg(insn.op0_register(), CodeBuf::R9);
                 self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
                 self.code.load_flags(CodeBuf::R10);
                 EmitResult::Continue
@@ -4309,7 +4239,9 @@ impl JitEngine {
 
             // Two-operand SSE instructions (xmm, xmm/m): bitwise, integer
             // add/sub/compare, unpack, and the scalar double arithmetic.
-            _ if sse_op_of(m).is_some() => {
+            _ if sse_op_of(m).is_some()
+                && (matches!(insn.op1_kind(), OpKind::Register | OpKind::Memory)
+                    || matches!(m, Mnemonic::Pshufd | Mnemonic::Shufps | Mnemonic::Pshufhw | Mnemonic::Pshuflw)) => {
                 let (prefix, op, gpr_source) = sse_op_of(m).unwrap();
                 if insn.op0_kind() != OpKind::Register {
                     return EmitResult::Unsupported;
@@ -4359,7 +4291,7 @@ impl JitEngine {
                 }
                 // load the destination, apply the op, store it back
                 self.code.sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 0, CodeBuf::R12, d_off);
-                if m == Mnemonic::Pshufd {
+                if matches!(m, Mnemonic::Pshufd | Mnemonic::Shufps | Mnemonic::Pshufhw | Mnemonic::Pshuflw) {
                     // PSHUFD takes an imm8 the shared path cannot append
                     let imm = insn.immediate(insn.op_count() - 1) as u8;
                     if src_is_mem {
@@ -4426,14 +4358,42 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // PSRAD / PSRLD / PSLLD xmm, imm8 (66 0F 72 /4, /2, /6)
+            Mnemonic::Psrad | Mnemonic::Psrld | Mnemonic::Pslld
+                if insn.op0_kind() == OpKind::Register
+                    && !matches!(insn.op1_kind(), OpKind::Register | OpKind::Memory) =>
+            {
+                let Some(d) = map_xmm(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                let ext = match m {
+                    Mnemonic::Psrad => 4,
+                    Mnemonic::Psrld => 2,
+                    _ => 6,
+                };
+                self.code.sse_xmm_imm(
+                    &[0x0f, 0x72],
+                    ext,
+                    CodeBuf::R12,
+                    OFF_XMM + (d as i32) * 16,
+                    insn.immediate(insn.op_count() - 1) as u8,
+                );
+                EmitResult::Continue
+            }
+
             // PSLLDQ / PSRLDQ xmm, imm8
             Mnemonic::Pslldq | Mnemonic::Psrldq if insn.op0_kind() == OpKind::Register => {
                 let Some(d) = map_xmm(insn.op0_register()) else {
                     return EmitResult::Unsupported;
                 };
                 let ext = if m == Mnemonic::Pslldq { 7 } else { 3 };
-                self.code
-                    .sse_xmm_imm(&[0x0f, 0x73], ext, d as u8, insn.immediate(1) as u8);
+                self.code.sse_xmm_imm(
+                    &[0x0f, 0x73],
+                    ext,
+                    CodeBuf::R12,
+                    OFF_XMM + (d as i32) * 16,
+                    insn.immediate(insn.op_count() - 1) as u8,
+                );
                 EmitResult::Continue
             }
 
@@ -5198,7 +5158,8 @@ impl JitEngine {
                         self.code.u8(0xc0); // pshufd xmm0, xmm0, imm8
                         self.code.u8(imm);
                     } else {
-                        self.code.sse_xmm_imm(&[0x0f, opcode], ext, 0, imm);
+                        // host xmm0 already holds the value (loaded above)
+                        self.code.sse_xmm0_imm(&[0x0f, opcode], ext, imm);
                     }
                     self.code.sse_mem_op(
                         Some(0xf3),
@@ -10661,6 +10622,16 @@ fn sse_op_of(m: Mnemonic) -> Option<(Option<u8>, &'static [u8], bool)> {
         Punpckhdq => (Some(0x66), &[0x0f, 0x6a], false),
         Punpckhqdq => (Some(0x66), &[0x0f, 0x6d], false),
         Pshufd => (Some(0x66), &[0x0f, 0x70], false),
+        Pshufhw => (Some(0xf3), &[0x0f, 0x70], false),
+        Pshuflw => (Some(0xf2), &[0x0f, 0x70], false),
+        Shufps => (None, &[0x0f, 0xc6], false),
+        Psrad => (Some(0x66), &[0x0f, 0xe2], false),
+        Psrld => (Some(0x66), &[0x0f, 0xd2], false),
+        Pslld => (Some(0x66), &[0x0f, 0xf2], false),
+        Pmuldq => (Some(0x66), &[0x0f, 0x38, 0x28], false),
+        Pmulld => (Some(0x66), &[0x0f, 0x38, 0x40], false),
+        Packuswb => (Some(0x66), &[0x0f, 0x67], false),
+        Andps => (None, &[0x0f, 0x54], false),
         Addsd => (Some(0xf2), &[0x0f, 0x58], false),
         Subsd => (Some(0xf2), &[0x0f, 0x5c], false),
         Mulsd => (Some(0xf2), &[0x0f, 0x59], false),

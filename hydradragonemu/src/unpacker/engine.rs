@@ -3870,6 +3870,22 @@ impl UnpackerEngine {
         self.hook_state.borrow_mut().map_on_fault = on;
     }
 
+    /// One-line diagnostic of the last run's stop reason (fault state and the
+    /// recent instruction ring), for `HYDRA_EMU_DEBUG` callers.
+    pub fn emu_debug_state(&self) -> String {
+        let hs = self.hook_state.borrow();
+        let fault = hs
+            .last_fault
+            .map(|f| format!("addr={:#x} insn={:#x} access={}", f.address, f.instruction, f.access))
+            .unwrap_or_else(|| "none".into());
+        let seh = hs
+            .seh_fault
+            .map(|f| format!("code={:#x} addr={:#x} insn={:#x}", f.code, f.address, f.instruction))
+            .unwrap_or_else(|| "none".into());
+        let ring: Vec<String> = hs.rip_ring.iter().rev().take(12).rev().map(|a| format!("{a:#x}")).collect();
+        format!("fault={fault} seh={seh} ring={ring:?}")
+    }
+
     /// Emulate from `start` (absolute address) for at most `timeout_us`
     /// microseconds and `count` instructions (0 = no limit).
     pub fn emu_from(&mut self, start: u64, timeout_us: u64, count: usize) -> UnpackerResult<()> {
@@ -4050,6 +4066,12 @@ impl UnpackerEngine {
                     // exactly as the interpreted path does through its hooks.
                     if exit.reason == hydradragonjit::ExitReason::Fault {
                         let fault = seh_fault_of(&exit);
+                        if std::env::var_os("HYDRA_EMU_DEBUG").is_some() {
+                            eprintln!(
+                                "JITFAULT code={:#x} addr={:#x} insn={:#x} pc={:#x}",
+                                fault.code, fault.address, fault.instruction, pc
+                            );
+                        }
                         // The handler starts with `TF` clear, as under
                         // Windows; left set, it traps on its own first
                         // instruction and is dispatched again, forever.

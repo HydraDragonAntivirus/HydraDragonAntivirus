@@ -101,6 +101,132 @@ mod tests {
     }
 
     #[test]
+    fn imul_register_destinations_and_overflow_work() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // Keep the IMUL destinations away from host RAX/RDX. The shared emitter
+        // stages the result in RAX, so encoding the destination as RAX would
+        // corrupt both arithmetic and the following overflow checks.
+        let code: [u8; 41] = [
+            0xb9, 0x06, 0x00, 0x00, 0x00, // mov ecx, 6
+            0xbb, 0x07, 0x00, 0x00, 0x00, // mov ebx, 7
+            0x0f, 0xaf, 0xd9, // imul ebx, ecx
+            0x69, 0xf3, 0x05, 0x00, 0x00, 0x00, // imul esi, ebx, 5
+            0xba, 0x00, 0x00, 0x00, 0x40, // mov edx, 0x40000000
+            0x0f, 0xaf, 0xd1, // imul edx, ecx
+            0x40, 0x0f, 0x90, 0xc7, // seto dil
+            0x69, 0xda, 0x04, 0x00, 0x00, 0x00, // imul ebx, edx, 4
+            0x0f, 0x90, 0xc0, // seto al
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        assert_eq!(eng.run(100), ExitReason::Halted);
+        assert_eq!(eng.state.regs[6], 210); // ESI = 7 * 6 * 5
+        assert_eq!(eng.state.regs[2], 0x8000_0000); // 0x40000000 * 6, truncated
+        assert_eq!(eng.state.regs[7] & 0xff, 1); // two-operand overflow
+        assert_eq!(eng.state.regs[3], 0);
+        assert_eq!(eng.state.regs[0] & 0xff, 1); // three-operand overflow
+    }
+
+    #[test]
+    fn sse41_multiplies_shuffles_and_immediate_shifts_work() {
+        if !is_x86_feature_detected!("sse4.1") {
+            return;
+        }
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        let code: [u8; 24] = [
+            0x66, 0x0f, 0x38, 0x28, 0xc1, // pmuldq xmm0, xmm1
+            0x66, 0x0f, 0x38, 0x40, 0xd3, // pmulld xmm2, xmm3
+            0xf3, 0x0f, 0x70, 0xe5, 0xd8, // pshufhw xmm4, xmm5, 0xd8
+            0xf2, 0x0f, 0x70, 0xf7, 0xd8, // pshuflw xmm6, xmm7, 0xd8
+            0xf4, 0x90, 0x90, 0x90,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.xmm[0] = [0x0000_0009_0000_0005, 0xffff_fff9_ffff_fffd];
+        eng.state.xmm[1] = [0x0000_0006_0000_000b, 0xffff_fffe_ffff_fffc];
+        eng.state.xmm[2] = [0x0000_0004_0000_0003, 0x0000_0008_0000_0007];
+        eng.state.xmm[3] = [0x0000_000a_0000_0005, 0x0000_000e_0000_000b];
+        eng.state.xmm[4] = [0, 0];
+        eng.state.xmm[5] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+        eng.state.xmm[6] = [0xbbbb_bbbb_bbbb_bbbb, 0];
+        eng.state.xmm[7] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+        eng.state.xmm[8] = [0xffff_ffff_8000_0000, 0x8000_0001_1234_5678];
+        eng.state.xmm[9] = [0xffff_ffff_8000_0000, 0x8000_0001_1234_5678];
+        assert_eq!(eng.run(100), ExitReason::Halted);
+        assert_eq!(eng.state.xmm[0], [55, 12]);
+        assert_eq!(eng.state.xmm[2], [0x0000_0028_0000_000f, 0x0000_0070_0000_004d]);
+        assert_eq!(eng.state.xmm[4], [0x1111_2222_3333_4444, 0x5555_7777_6666_8888]);
+        assert_eq!(eng.state.xmm[6], [0x1111_3333_2222_4444, 0x5555_6666_7777_8888]);
+    }
+
+    #[test]
+    fn high_xmm_immediate_shifts_hit_the_right_register() {
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        // A high XMM register: `sse_xmm_imm` used to set REX.B instead of REX.R,
+        // so the shift landed on the low half of the register number (xmm1
+        // instead of xmm9) and left the guest register untouched.
+        let code: [u8; 13] = [
+            0x66, 0x45, 0x0f, 0x72, 0xf1, 0x03, // pslld xmm9, 3
+            0x66, 0x45, 0x0f, 0x73, 0xf9, 0x04, // pslldq xmm9, 4
+            0xf4,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.xmm[1] = [0xdead_beef_dead_beef, 0xdead_beef_dead_beef];
+        eng.state.xmm[9] = [0x0000_0020_0000_0030, 0x0000_0004_0000_0001];
+        assert_eq!(eng.run(100), ExitReason::Halted);
+        // xmm1 must not have been touched
+        assert_eq!(eng.state.xmm[1], [0xdead_beef_dead_beef, 0xdead_beef_dead_beef]);
+        // (0x30, 0x20, 1, 4) << 3 = (0x180, 0x100, 8, 0x20),
+        // then shifted left by 4 bytes: the low 96 bits move to the top
+        assert_eq!(eng.state.xmm[9], [0x0000_0180_0000_0000, 0x0000_0008_0000_0100]);
+    }
+
+    #[test]
+    fn remaining_crt_sse_forms_work() {
+        if !is_x86_feature_detected!("sse4.1") {
+            return;
+        }
+        let mut eng = JitEngine::new(true).unwrap();
+        let base = 0x40_0000u64;
+        eng.mem.map(base, 0x2000).unwrap();
+        let code: [u8; 29] = [
+            0x0f, 0xc6, 0xc1, 0xdd, // shufps xmm0, xmm1, 0xdd
+            0x66, 0x41, 0x0f, 0xe2, 0xd2, // psrad xmm2, xmm10
+            0x66, 0x41, 0x0f, 0xd2, 0xda, // psrld xmm3, xmm10
+            0x66, 0x41, 0x0f, 0xf2, 0xe2, // pslld xmm4, xmm10
+            0x66, 0x0f, 0x67, 0xed, // packuswb xmm5, xmm5
+            0x0f, 0x54, 0xf7, // andps xmm6, xmm7
+            0xf4, 0x90, 0x90,
+        ];
+        eng.mem.write_bytes(base, &code);
+        eng.state.rip = base;
+        eng.state.xmm[0] = [0x0000_0004_0000_0003, 0x0000_0002_0000_0001];
+        eng.state.xmm[1] = [0x0000_0008_0000_0007, 0x0000_0006_0000_0005];
+        eng.state.xmm[2] = [0x8000_0000_ffff_ffff, 0x7fff_ffff_0000_0004];
+        eng.state.xmm[3] = eng.state.xmm[2];
+        eng.state.xmm[4] = [0x0000_0004_0000_0003, 0x0000_0002_0000_0001];
+        eng.state.xmm[5] = [0xfffe_0001_0000_007f, 0x0100_0080_0000_0000];
+        eng.state.xmm[6] = [0x00ff_00ff_00ff_00ff, 0x00ff_00ff_00ff_00ff];
+        eng.state.xmm[7] = [0x00ff_00ff_00ff_00ff, 0x00ff_00ff_00ff_00ff];
+        eng.state.xmm[10] = [4, 0];
+        assert_eq!(eng.run(100), ExitReason::Halted);
+        assert_eq!(eng.state.xmm[0], [0x0000_0002_0000_0004, 0x0000_0006_0000_0008]);
+        assert_eq!(eng.state.xmm[2], [0xf800_0000_ffff_ffff, 0x07ff_ffff_0000_0000]);
+        assert_eq!(eng.state.xmm[3], [0x0800_0000_0fff_ffff, 0x07ff_ffff_0000_0000]);
+        assert_eq!(eng.state.xmm[4], [0x0000_0040_0000_0030, 0x0000_0020_0000_0010]);
+        assert_eq!(eng.state.xmm[5], [0xff80_0000_0001_007f, 0xff80_0000_0001_007f]);
+        assert_eq!(eng.state.xmm[6], [0x00ff_00ff_00ff_00ff, 0x00ff_00ff_00ff_00ff]);
+    }
+
+    #[test]
     fn cmpxchg_and_lods_direction_work() {
         let mut eng = JitEngine::new(true).unwrap();
         let base = 0x40_0000u64;

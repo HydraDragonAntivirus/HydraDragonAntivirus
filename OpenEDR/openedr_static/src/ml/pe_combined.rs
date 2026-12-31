@@ -716,8 +716,11 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
             .map(u64::from_le_bytes)
             .unwrap_or(0);
         eprintln!(
-            "EMUDBG end={:?} pc={pc:#x} rsp={sp:#x} [rsp]={ret:#x} rax={rax:#x} insn={} limit={}",
-            eng.end, eng.insn_count, eng.stopped_by_limit
+            "EMUDBG end={:?} pc={pc:#x} rsp={sp:#x} [rsp]={ret:#x} rax={rax:#x} insn={} limit={} {}",
+            eng.end,
+            eng.insn_count,
+            eng.stopped_by_limit,
+            eng.emu_debug_state()
         );
     }
     let trace = eng.behavior_trace().clone();

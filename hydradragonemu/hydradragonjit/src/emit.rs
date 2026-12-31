@@ -343,18 +343,33 @@ impl CodeBuf {
     }
 
     /// `pslldq`/`psrldq` style shift-by-immediate (the XMM is the r/m operand).
+    /// `66 0F opcode /ext` on host `xmm0`, with an imm8 (the caller loads and
+    /// stores the guest register around it).
     #[inline]
-    pub fn sse_xmm_imm(&mut self, op: &[u8], ext: u8, xmm: u8, imm: u8) {
+    pub fn sse_xmm0_imm(&mut self, op: &[u8], ext: u8, imm: u8) {
         self.u8(0x66);
-        let rex = 0x40 | (if xmm >= 8 { 1 } else { 0 });
-        if rex != 0x40 {
-            self.u8(rex);
-        }
         for b in op {
             self.u8(*b);
         }
-        self.u8(0xc0 | ((ext & 7) << 3) | (xmm & 7));
+        self.u8(0xc0 | ((ext & 7) << 3));
         self.u8(imm);
+    }
+
+    /// `psrad/psrld/pslld/pslldq/psrldq xmm, imm8` on the guest register
+    /// `x`: the slot is loaded into host xmm15, shifted in place and stored
+    /// back. (`66 0F 72..73 /r` has no memory-operand form the JIT could aim at
+    /// the slot directly.)
+    #[inline]
+    pub fn sse_xmm_imm(&mut self, op: &[u8], ext: u8, base: u8, disp: i32, imm: u8) {
+        self.sse_mem_op(Some(0xf3), &[0x0f, 0x6f], 15, base, disp); // movdqu xmm15, [slot]
+        self.u8(0x66);
+        self.u8(0x41); // REX.B: the shifted register is the r/m field, here xmm15
+        for b in op {
+            self.u8(*b);
+        }
+        self.u8(0xc0 | ((ext & 7) << 3) | 7); // mod=11, reg=/ext, rm=xmm15 (REX.B)
+        self.u8(imm);
+        self.sse_mem_op(Some(0xf3), &[0x0f, 0x7f], 15, base, disp); // movdqu [slot], xmm15
     }
 
 
