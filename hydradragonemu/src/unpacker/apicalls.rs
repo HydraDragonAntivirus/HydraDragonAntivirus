@@ -539,6 +539,13 @@ pub struct ApiState {
     pub dll_bases: HashMap<String, u64>,
     pub find_handles: HashMap<u64, u32>,
     pub file_handles: HashMap<u64, (String, bool)>,
+    /// Bytes of the file being emulated, for self-reading loaders
+    /// (GetModuleFileName -> CreateFile -> SetFilePointer -> ReadFile).
+    pub sample_data: std::sync::Arc<Vec<u8>>,
+    /// Current offset of every self-file handle.
+    pub file_positions: HashMap<u64, u64>,
+    /// Path `GetModuleFileName*` reports for the emulated module.
+    pub self_path: String,
     pub simulated_tick_count: u64,
     pub is_64: bool,
     pub dns_cache: HashMap<String, [u8; 4]>,
@@ -571,6 +578,9 @@ impl Default for ApiState {
             dll_bases: HashMap::new(),
             find_handles: HashMap::new(),
             file_handles: HashMap::new(),
+            sample_data: std::sync::Arc::new(Vec::new()),
+            file_positions: HashMap::new(),
+            self_path: String::new(),
             simulated_tick_count: 100_000,
             is_64: false,
             dns_cache: HashMap::new(),
@@ -590,6 +600,19 @@ impl Default for ApiState {
 }
 
 impl ApiState {
+    /// Whether `path` is the emulated module's own path (the one
+    /// `GetModuleFileName*` reports), so reads from it serve the sample bytes.
+    pub fn is_self_path(&self, path: &str) -> bool {
+        fn norm(s: &str) -> String {
+            s.replace('/', "\\").to_ascii_lowercase()
+        }
+        norm(path) == norm(&self.self_path)
+    }
+
+    pub fn is_self_handle(&self, handle: u64) -> bool {
+        self.file_positions.contains_key(&handle)
+    }
+
     /// Resolves a hostname to a unique RFC 5737 TEST-NET address (TEST-NET-1, TEST-NET-2, TEST-NET-3)
     /// or extended private range (10.200.x.y) without rollover or overwriting previous host mappings,
     /// recording both hostname -> IP and IP -> hostname so `connect()` calls can map
@@ -1810,7 +1833,90 @@ pub fn handle_api_call<E: GuestEmu>(
             }
             0
         }
-        "ntqueryinformationprocess" | "ntqueryinformationthread" | "ntquerysysteminformation" => {
+        "ntqueryvolumeinformationfile" => {
+            // Roomy NTFS volume: free-space answers must not read as a tiny
+            // sandbox disk (loaders bail out when they do).
+            let (class, buf, len, ret_p) = (
+                arg(args, 1),
+                arg(args, 2),
+                arg(args, 3) as usize,
+                arg(args, 4),
+            );
+            let total_units: u64 = 2_000_000_000_000 / 4096;
+            let free_units: u64 = 900_000_000_000 / 4096;
+            let mut out: Vec<u8> = Vec::new();
+            match class {
+                7 => {
+                    // FileFsFullSizeInformation
+                    out.extend_from_slice(&total_units.to_le_bytes());
+                    out.extend_from_slice(&free_units.to_le_bytes());
+                    out.extend_from_slice(&free_units.to_le_bytes());
+                    out.extend_from_slice(&8u32.to_le_bytes());
+                    out.extend_from_slice(&512u32.to_le_bytes());
+                }
+                3 => {
+                    // FileFsSizeInformation
+                    out.extend_from_slice(&total_units.to_le_bytes());
+                    out.extend_from_slice(&free_units.to_le_bytes());
+                    out.extend_from_slice(&8u32.to_le_bytes());
+                    out.extend_from_slice(&512u32.to_le_bytes());
+                }
+                4 => {
+                    // FileFsDeviceInformation: fixed disk
+                    out.extend_from_slice(&7u32.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                }
+                5 => {
+                    // FileFsAttributeInformation: NTFS defaults
+                    out.extend_from_slice(&0x1800u32.to_le_bytes());
+                    out.extend_from_slice(&255i32.to_le_bytes());
+                    out.extend_from_slice(&8u32.to_le_bytes());
+                    for c in "NTFS".encode_utf16() {
+                        out.extend_from_slice(&c.to_le_bytes());
+                    }
+                }
+                1 => {
+                    // FileFsVolumeInformation
+                    out.extend_from_slice(&0i64.to_le_bytes());
+                    out.extend_from_slice(&0x1234_ABCDu32.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                    out.push(0);
+                }
+                _ => {}
+            }
+            let written = out.len() as u32;
+            if buf >= 0x10000 && len > 0 {
+                out.resize(len, 0);
+                let _ = uc.mem_write(buf, &out[..len.min(out.len())]);
+            }
+            if ret_p >= 0x10000 {
+                let _ = uc.mem_write(ret_p, &written.to_le_bytes());
+            }
+            0
+        }
+        "ntqueryinformationprocess" => {
+            // Zeroed answers (no debug port/handle), except ProcessDebugFlags
+            // (31): there 0 reads as "a debugger is present", so report 1.
+            let class = arg(args, 1);
+            if class == 30 {
+                return 0xC000_0225; // STATUS_NOT_FOUND: no debug object
+            }
+            let (buf, len, ret_p) = (arg(args, 2), arg(args, 3), arg(args, 4));
+            let n = len.min(0x10000);
+            if buf >= 0x10000 && n > 0 {
+                let mut out = vec![0u8; n as usize];
+                if class == 31 {
+                    let k = 4.min(out.len());
+                    out[..k].copy_from_slice(&1u32.to_le_bytes()[..k]);
+                }
+                let _ = uc.mem_write(buf, &out);
+            }
+            if ret_p >= 0x10000 {
+                let _ = uc.mem_write(ret_p, &(n as u32).to_le_bytes());
+            }
+            0
+        }
+        "ntqueryinformationthread" | "ntquerysysteminformation" => {
             // Zeroed answers: no debug port, no debugger, nothing found.
             let (buf, len, ret_p) = if norm == "ntquerysysteminformation" {
                 (arg(args, 1), arg(args, 2), arg(args, 3))
@@ -1855,15 +1961,36 @@ pub fn handle_api_call<E: GuestEmu>(
                     || creation_disposition == 5);
 
             if let Some(p) = path {
+                if api_state.is_self_path(&p) {
+                    api_state.file_positions.insert(handle, 0);
+                }
                 api_state.file_handles.insert(handle, (p, is_write));
             }
 
             handle
         }
         "readfile" => {
+            let handle = args.get(0).copied().unwrap_or(0);
             let buf_addr = args.get(1).copied().unwrap_or(0);
             let to_read = args.get(2).copied().unwrap_or(0) as u32;
             let read_ptr = args.get(3).copied().unwrap_or(0);
+
+            if api_state.is_self_handle(handle) {
+                // Self-reading loader: serve the actual sample bytes (overlay
+                // included) from the tracked file position.
+                let pos = *api_state.file_positions.get(&handle).unwrap_or(&0);
+                let data = &api_state.sample_data;
+                let start = (pos as usize).min(data.len());
+                let n = (to_read as usize).min(data.len() - start);
+                if buf_addr >= 0x10000 && n > 0 {
+                    let _ = uc.mem_write(buf_addr, &data[start..start + n]);
+                }
+                api_state.file_positions.insert(handle, pos + n as u64);
+                if read_ptr >= 0x10000 {
+                    let _ = uc.mem_write(read_ptr, &(n as u32).to_le_bytes());
+                }
+                return 1;
+            }
 
             if buf_addr != 0 && to_read > 0 {
                 let zero_len = (to_read as usize).min(65536);
@@ -1945,8 +2072,99 @@ pub fn handle_api_call<E: GuestEmu>(
         | "deletefilea" | "copyfilew" | "copyfilea" | "copyfileexw" | "copyfileexa"
         | "closehandle" => 1,
         "getfileattributesw" | "getfileattributesa" => 0x80, // FILE_ATTRIBUTE_NORMAL
-        "getfilesize" => 1024,
-        "setfilepointer" => 0,
+        "getdiskfreespaceexw" | "getdiskfreespaceexa" => {
+            // A roomy volume: loaders that bail when free space looks tiny
+            // (a sandbox tell) must not trip on the emulator's zeroed answers.
+            for (i, v) in [(1usize, 900_000_000_000u64), (2, 2_000_000_000_000), (3, 900_000_000_000)] {
+                if let Some(p) = args.get(i).copied().filter(|&p| p >= 0x10000) {
+                    let _ = uc.mem_write(p, &v.to_le_bytes());
+                }
+            }
+            1
+        }
+        "getdiskfreespacew" | "getdiskfreespacea" => {
+            for (i, v) in [(1usize, 8u32), (2, 512), (3, 10_000_000), (4, 20_000_000)] {
+                if let Some(p) = args.get(i).copied().filter(|&p| p >= 0x10000) {
+                    let _ = uc.mem_write(p, &v.to_le_bytes());
+                }
+            }
+            1
+        }
+        "getfilesize" => {
+            let h = args.get(0).copied().unwrap_or(0);
+            if api_state.is_self_handle(h) {
+                let size = api_state.sample_data.len() as u64;
+                if let Some(high_p) = args.get(1).copied().filter(|&p| p >= 0x10000) {
+                    let _ = uc.mem_write(high_p, &((size >> 32) as u32).to_le_bytes());
+                }
+                size & 0xFFFF_FFFF
+            } else {
+                1024
+            }
+        }
+        "getfilesizeex" => {
+            let h = args.get(0).copied().unwrap_or(0);
+            let size = if api_state.is_self_handle(h) {
+                api_state.sample_data.len() as u64
+            } else {
+                1024
+            };
+            if let Some(p) = args.get(1).copied().filter(|&p| p >= 0x10000) {
+                let _ = uc.mem_write(p, &size.to_le_bytes());
+            }
+            1
+        }
+        "setfilepointer" => {
+            let h = args.get(0).copied().unwrap_or(0);
+            if !api_state.is_self_handle(h) {
+                0
+            } else {
+                let low = args.get(1).copied().unwrap_or(0) as u32;
+                let high_p = args.get(2).copied().unwrap_or(0);
+                let high = if high_p >= 0x10000 {
+                    let mut b = [0u8; 4];
+                    if uc.mem_read(high_p, &mut b).is_ok() {
+                        i32::from_le_bytes(b) as i64
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                let dist = (((high as u64) << 32) | u64::from(low)) as i64;
+                let method = args.get(3).copied().unwrap_or(0);
+                let cur = *api_state.file_positions.get(&h).unwrap_or(&0) as i64;
+                let len = api_state.sample_data.len() as i64;
+                let new_pos = match method {
+                    1 => cur + dist,
+                    2 => len + dist,
+                    _ => dist,
+                }
+                .max(0) as u64;
+                api_state.file_positions.insert(h, new_pos);
+                new_pos & 0xFFFF_FFFF
+            }
+        }
+        "setfilepointerex" => {
+            let h = args.get(0).copied().unwrap_or(0);
+            if api_state.is_self_handle(h) {
+                let dist = args.get(1).copied().unwrap_or(0) as i64;
+                let method = args.get(3).copied().unwrap_or(0);
+                let cur = *api_state.file_positions.get(&h).unwrap_or(&0) as i64;
+                let len = api_state.sample_data.len() as i64;
+                let new_pos = match method {
+                    1 => cur + dist,
+                    2 => len + dist,
+                    _ => dist,
+                }
+                .max(0) as u64;
+                api_state.file_positions.insert(h, new_pos);
+                if let Some(p) = args.get(2).copied().filter(|&p| p >= 0x10000) {
+                    let _ = uc.mem_write(p, &new_pos.to_le_bytes());
+                }
+            }
+            1
+        }
 
         // --- Time & Anti-Evasion ---
         "gettickcount" | "timegettime" => {
@@ -2212,7 +2430,33 @@ pub fn handle_api_call<E: GuestEmu>(
             }
         }
         "getmodulehandleexa" | "getmodulehandleexw" => 1,
-        "getmodulefilenamea" | "getmodulefilenamew" => 12,
+        "getmodulefilenamea" | "getmodulefilenamew" => {
+            // Report the emulated module's own path and actually write it, so a
+            // loader that reopens itself (overlay/stager pattern) finds it.
+            let buf = args.get(1).copied().unwrap_or(0);
+            let cap = args.get(2).copied().unwrap_or(0) as usize;
+            if buf < 0x10000 || cap == 0 {
+                return api_state.self_path.chars().count() as u64;
+            }
+            if norm.ends_with('w') {
+                let units: Vec<u16> = api_state.self_path.encode_utf16().collect();
+                let n = units.len().min(cap - 1);
+                let mut bytes = Vec::with_capacity((n + 1) * 2);
+                for u in &units[..n] {
+                    bytes.extend_from_slice(&u.to_le_bytes());
+                }
+                bytes.extend_from_slice(&0u16.to_le_bytes());
+                let _ = uc.mem_write(buf, &bytes);
+                n as u64
+            } else {
+                let bytes = api_state.self_path.as_bytes();
+                let n = bytes.len().min(cap - 1);
+                let mut out = bytes[..n].to_vec();
+                out.push(0);
+                let _ = uc.mem_write(buf, &out);
+                n as u64
+            }
+        }
         "virtualalloc" => {
             let req_addr = args.get(0).copied().unwrap_or(0);
             let raw_size = args.get(1).copied().unwrap_or(0x1000);

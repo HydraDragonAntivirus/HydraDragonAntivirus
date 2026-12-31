@@ -2243,6 +2243,55 @@ fn run_api_stub<E: GuestEmu>(
     }
 }
 
+/// A plausible, per-run module path for `GetModuleFileName*` when the sample
+/// has no path of its own: varying it keeps self-reading loaders from keying
+/// on one fixed emulator path.
+fn plausible_self_path(raw: &[u8]) -> String {
+    let mut seed = 0xcbf2_9ce4_8422_2325u64;
+    for &b in raw.iter().take(8192).chain(raw.iter().rev().take(8192)) {
+        seed ^= u64::from(b);
+        seed = seed.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    seed ^= nanos ^ ((std::process::id() as u64) << 32);
+    if seed == 0 {
+        seed = 0x9e37_79b9_7f4a_7c15;
+    }
+    let mut next = move || {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        seed.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    };
+    const USERS: [&str; 8] = ["alex", "maria", "ahmet", "john", "user", "admin", "emre", "sara"];
+    const VENDORS: [(&str, &str); 5] = [
+        ("Microsoft", "OneDrive"),
+        ("Google", "Chrome"),
+        ("Mozilla", "Firefox"),
+        ("Adobe", "Acrobat"),
+        ("Spotify", "Spotify"),
+    ];
+    const APPS: [&str; 7] = ["update", "setup", "service", "client", "agent", "helper", "app"];
+    let mut pick = |n: u64| (next() % n) as usize;
+    let user = USERS[pick(USERS.len() as u64)];
+    let (vendor, app_dir) = VENDORS[pick(VENDORS.len() as u64)];
+    let base = APPS[pick(APPS.len() as u64)];
+    let file = if next() % 2 == 0 {
+        format!("{base}{:04}", next() % 10000)
+    } else {
+        base.to_string()
+    };
+    match next() % 4 {
+        0 => format!(r"C:\Users\{user}\Downloads\{file}.exe"),
+        1 => format!(r"C:\Users\{user}\AppData\Local\Temp\{file}.exe"),
+        2 => format!(r"C:\Windows\Temp\{file}.exe"),
+        _ => format!(r"C:\Program Files\{vendor}\{app_dir}\{file}.exe"),
+    }
+}
+
 impl UnpackerEngine {
     pub fn new(sample: Sample, unpack_path: &str) -> Self {
         let peb_base = PEB_ADDR;
@@ -2258,6 +2307,12 @@ impl UnpackerEngine {
             .map(|d| (d.virtual_address, d.size))
             .unwrap_or((0, 0));
         let trace_mode = unpacker.trace_mode;
+        let sample_data = std::sync::Arc::new(sample.raw_bytes.clone());
+        let self_path = if sample.path.is_empty() {
+            plausible_self_path(&sample.raw_bytes)
+        } else {
+            sample.path.clone()
+        };
         let is_64 = PeArch::from_pe(sample.pe_header.machine, sample.opt_header.magic).is_64();
         let dllname_to_functionlist = sample.dllname_to_functionlist.clone();
 
@@ -2356,6 +2411,8 @@ impl UnpackerEngine {
                 api_state: ApiState {
                     image_base,
                     is_64,
+                    sample_data,
+                    self_path,
                     ..ApiState::default()
                 },
                 behavior_trace: BehaviorTrace::default(),
@@ -2730,6 +2787,40 @@ impl UnpackerEngine {
             let peb = Peb64::new(image_base, LDR_ADDR);
             uc.mem_write(PEB_ADDR, &peb.to_bytes())
                 .map_err(|e| UnpackerError::EmulatorError(format!("mem_write PEB: {:?}", e)))?;
+            // RTL_USER_PROCESS_PARAMETERS with ImagePathName/CommandLine set to
+            // the per-run self path: real system DLL code (GetModuleFileName)
+            // reads it from the PEB, and loaders that walk exports to resolve
+            // that API bail out when it comes back empty.
+            let self_path = self.hook_state.borrow().api_state.self_path.clone();
+            if !self_path.is_empty() {
+                let params = PEB_ADDR + 0x800;
+                let image_buf = PEB_ADDR + 0x900;
+                let cmd_buf = PEB_ADDR + 0xB00;
+                let wide = |s: &str| -> Vec<u8> {
+                    s.encode_utf16()
+                        .chain(std::iter::once(0))
+                        .flat_map(|c| c.to_le_bytes())
+                        .collect()
+                };
+                let set_us = |params: &mut [u8], off: usize, chars: usize, buf: u64| {
+                    params[off..off + 2].copy_from_slice(&((chars * 2) as u16).to_le_bytes());
+                    params[off + 2..off + 4]
+                        .copy_from_slice(&(((chars + 1) * 2) as u16).to_le_bytes());
+                    params[off + 8..off + 16].copy_from_slice(&buf.to_le_bytes());
+                };
+                let mut params_bytes = vec![0u8; 0x80];
+                params_bytes[0..4].copy_from_slice(&0x80u32.to_le_bytes());
+                params_bytes[4..8].copy_from_slice(&0x80u32.to_le_bytes());
+                let img_chars = self_path.encode_utf16().count();
+                set_us(&mut params_bytes, 0x60, img_chars, image_buf);
+                let cmd = format!("\"{self_path}\"");
+                let cmd_chars = cmd.encode_utf16().count();
+                set_us(&mut params_bytes, 0x70, cmd_chars, cmd_buf);
+                let _ = uc.mem_write(params, &params_bytes);
+                let _ = uc.mem_write(image_buf, &wide(&self_path));
+                let _ = uc.mem_write(cmd_buf, &wide(&cmd));
+                let _ = uc.mem_write(PEB_ADDR + 0x20, &params.to_le_bytes());
+            }
         } else {
             let peb = Peb::new(image_base as u32, LDR_ADDR as u32);
             uc.mem_write(PEB_ADDR, &peb.to_bytes())
@@ -3875,6 +3966,10 @@ impl UnpackerEngine {
             uc.clear_wx_pages();
             uc.set_wx_stop(true);
             let _ = uc.reg_write(pc_reg, run_from);
+            // Hooks allocated at run time (GetProcAddress) are not in the
+            // initial breakpoint set: arm them as they appear, or the guest
+            // faults on the unmapped stub address instead of stopping there.
+            let mut armed_dynamic: Vec<u64> = Vec::new();
             loop {
                 {
                     let hs = self.hook_state.borrow();
@@ -3888,6 +3983,20 @@ impl UnpackerEngine {
                         self.hook_state.borrow_mut().stopped_by_limit = true;
                         break;
                     }
+                }
+                {
+                    let new_addrs: Vec<u64> = {
+                        let hs = self.hook_state.borrow();
+                        hs.dllname_to_functionlist
+                            .values()
+                            .flat_map(|list| list.iter().map(|(_, addr)| *addr))
+                            .filter(|addr| !armed_bps.contains(addr) && !armed_dynamic.contains(addr))
+                            .collect()
+                    };
+                    for &bp in &new_addrs {
+                        uc.set_breakpoint(bp);
+                    }
+                    armed_dynamic.extend(new_addrs);
                 }
                 let (used, exit) = uc.run_to_exit_ticks_exit(2_000_000);
                 let wx_hit = uc.take_wx_hit();
@@ -3992,6 +4101,9 @@ impl UnpackerEngine {
                 }
             }
             for &bp in &armed_bps {
+                uc.clear_breakpoint(bp);
+            }
+            for &bp in &armed_dynamic {
                 uc.clear_breakpoint(bp);
             }
             uc.set_fault_exit(false);
