@@ -677,8 +677,6 @@ def _in_fp_dirs(path, fp_dirs):
 
 SIZE_FEATURES = ['shell_sz_file_log', 'shell_sz_code_share', 'shell_sz_data_share',
                  'shell_sz_image_file_ratio', 'shell_sz_code_per_section', 'shell_sz_headers_share']
-
-
 def validate_v2_names(names, source):
     if (len(names) != PE_V2_FEATURE_COUNT or list(names[179:]) != SIZE_FEATURES
             or any(n.startswith('shell_emu_') for n in names)):

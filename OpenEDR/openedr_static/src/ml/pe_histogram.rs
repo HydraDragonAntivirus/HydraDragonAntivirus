@@ -1,6 +1,16 @@
-//! Experimental PE content features. Separate from the deployed 185-column schema.
+//! PE content histogram features appended to the v2 vector.
 pub const BINS: usize = 256;
+pub const LEN: usize = BINS * 2;
 const WINDOW: usize = 2048;
+
+/// Feature names in `histogram` order: byte frequencies, then joint
+/// entropy-band/high-nibble frequencies.
+pub fn names() -> Vec<String> {
+    let mut names = Vec::with_capacity(LEN);
+    names.extend((0..BINS).map(|i| format!("shell_hist_byte_{i:03}")));
+    names.extend((0..BINS).map(|i| format!("shell_hist_ent_{i:03}")));
+    names
+}
 
 /// Normalized byte frequencies followed by a joint distribution of local byte
 /// entropy (16 half-bit bins) and high nibble. Weight partial windows by length.
