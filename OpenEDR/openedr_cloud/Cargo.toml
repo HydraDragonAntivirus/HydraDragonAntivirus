@@ -18,7 +18,7 @@ hex = "0.4"
 brotli = { version = "8", default-features = false, features = ["std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Cryptography",
