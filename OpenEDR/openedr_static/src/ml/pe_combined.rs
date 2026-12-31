@@ -1183,7 +1183,80 @@ pub const PE_V2_FEATURE_COUNT: usize = 65
     + super::pe_signature::LEN
     + PeOverlayMetrics::LEN
     + PeImportMetrics::LEN
-    + PeEmuMetrics::LEN;
+    + PeEmuMetrics::LEN
+    + PeSizeMetrics::LEN;
+
+/// Code bytes against the real file size.
+///
+/// A virus that injects its stub into a large host leaves a file whose code is a sliver of
+/// the whole (`code_share` near 0), a program built normally has most of the file as code,
+/// and a packer's / dropper's tiny image makes `image_file_ratio` huge. The vector had
+/// `size_of_code` and `size_of_image` but never the file size itself, so no ratio could be
+/// taken and "10 KB of code in a 10 MB file" was not expressible at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PeSizeMetrics {
+    /// ln(1 + file size in bytes).
+    pub file_log: f32,
+    /// size_of_code / file size.
+    pub code_share: f32,
+    /// size_of_initialized_data / file size.
+    pub data_share: f32,
+    /// ln(1 + size_of_image / file size).
+    pub image_file_ratio: f32,
+    /// ln(1 + size_of_code / max(sections, 1)).
+    pub code_per_section: f32,
+    /// size_of_headers / file size.
+    pub headers_share: f32,
+}
+
+impl PeSizeMetrics {
+    pub const NAMES: [&'static str; 6] = [
+        "shell_sz_file_log",
+        "shell_sz_code_share",
+        "shell_sz_data_share",
+        "shell_sz_image_file_ratio",
+        "shell_sz_code_per_section",
+        "shell_sz_headers_share",
+    ];
+    pub const LEN: usize = 6;
+
+    /// Positions in `PeFeatureVector::NAMES` (features.rs); the values there are ln(1 + x).
+    const IDX_CODE: usize = 5;
+    const IDX_DATA: usize = 6;
+    const IDX_IMAGE: usize = 18;
+    const IDX_HEADERS: usize = 19;
+    const IDX_SECTIONS: usize = 45;
+
+    pub fn to_array(&self) -> [f32; Self::LEN] {
+        [
+            self.file_log,
+            self.code_share,
+            self.data_share,
+            self.image_file_ratio,
+            self.code_per_section,
+            self.headers_share,
+        ]
+    }
+
+    /// `shell` is `extract_pe_features(data).to_array()`; `file_len` is the real file size.
+    pub fn of(shell: &[f32; 65], file_len: usize) -> Self {
+        let file = file_len.max(1) as f32;
+        let raw = |v: f32| v.exp_m1().max(0.0);
+        let code = raw(shell[Self::IDX_CODE]);
+        let data = raw(shell[Self::IDX_DATA]);
+        let image = raw(shell[Self::IDX_IMAGE]);
+        let headers = raw(shell[Self::IDX_HEADERS]);
+        let sections = shell[Self::IDX_SECTIONS].max(1.0);
+        Self {
+            file_log: file.ln_1p(),
+            code_share: (code / file).min(1.0),
+            data_share: (data / file).min(1.0),
+            image_file_ratio: (image / file).ln_1p(),
+            code_per_section: (code / sections).ln_1p(),
+            headers_share: (headers / file).min(1.0),
+        }
+    }
+}
 /// Where the shell / inner `PeMimicryMetrics` and shell `PeInfectorMetrics` start in the v2 vector.
 #[cfg(test)]
 const SHELL_MIMICRY: usize = 145;
@@ -1283,6 +1356,7 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         let trace = own_run.then_some(inner.trace.as_ref()).flatten();
         PeEmuMetrics::of(trace, inner.source == InnerSource::UnpackFailed).to_array()
     });
+    put(&PeSizeMetrics::of(&shell, data.len()).to_array());
     Some(v)
 }
 
@@ -1346,6 +1420,7 @@ pub fn pe_v2_feature_names() -> Vec<String> {
     n.extend(PeOverlayMetrics::NAMES.iter().map(|s| s.to_string()));
     n.extend(PeImportMetrics::NAMES.iter().map(|s| s.to_string()));
     n.extend(PeEmuMetrics::NAMES.iter().map(|s| s.to_string()));
+    n.extend(PeSizeMetrics::NAMES.iter().map(|s| s.to_string()));
     n
 }
 
@@ -1545,7 +1620,7 @@ mod tests {
                 "{removed} removed from PE ML"
             );
         }
-        assert_eq!(PE_V2_FEATURE_COUNT, 187);
+        assert_eq!(PE_V2_FEATURE_COUNT, 193);
         assert_eq!(SHELL_INFECTOR, 153);
         assert_eq!(names[SHELL_INFECTOR], "shell_inf_ep_section_position");
         assert_eq!(names[161], "shell_inf_overlay_pe_share");
@@ -1553,7 +1628,9 @@ mod tests {
         assert_eq!(names[163], "shell_ov_entropy");
         assert_eq!(names[171], "shell_imp_dlls_log");
         assert_eq!(names[179], "shell_emu_calls_log");
-        assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_emu_failed");
+        assert_eq!(names[PE_V2_FEATURE_COUNT - 7], "shell_emu_failed");
+        assert_eq!(names[PE_V2_FEATURE_COUNT - 6], "shell_sz_file_log");
+        assert_eq!(names[PE_V2_FEATURE_COUNT - 1], "shell_sz_headers_share");
         assert_eq!(pe_v2_feature_names_static().len(), PE_V2_FEATURE_COUNT);
         assert!(extract_pe_features_v2(b"not a pe").is_none());
     }
