@@ -17,7 +17,7 @@ vendored = ["windivert-sys/vendored"]
 static = ["vendored", "windivert-sys/static"]
 
 [dependencies]
-etherparse = "0.13"
+etherparse = "0.21"
 thiserror = "1"
 windivert-sys = { version = "0.10.0", path = "../windivert-sys" }
 
