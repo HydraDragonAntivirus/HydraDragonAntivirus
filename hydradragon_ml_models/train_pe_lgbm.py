@@ -381,22 +381,29 @@ def parse_args():
                         help="Training weight of benign rows from the --fp-dirs folders (collected false "
                              "positives; 1 = no extra weight). Measured 2026-11-13 at 1/20/50: the held-out "
                              "collected FPs scored the same (1 of 8 still >= 0.95 at every weight), so it is opt-in")
-    parser.add_argument("--fp-dirs", type=str, default="ml_fp_benign",
+    parser.add_argument("--fp-dirs", type=str, default="",
                         help="Comma-separated folder names: a benign file with one of them in its path is a "
                              "collected false positive (needs chunks that store paths)")
-    parser.add_argument("--group-split", choices=("random", "cluster"), default="random",
+    parser.add_argument("--group-split", choices=("random", "cluster"), default="cluster",
                         help="random: the old row split (sibling samples of one family can land on both "
                              "sides, which inflates recall). cluster: near-duplicate clusters stay on one "
                              "side, so the test numbers are a real generalisation estimate")
     parser.add_argument("--group-clusters", type=int, default=4000,
                         help="Number of near-duplicate clusters for --group-split cluster")
     parser.add_argument("--no-sync", action="store_true", help="Do not copy pe_trees.bin into the engine model folders")
+    parser.add_argument("--compare-size", action="store_true", help="Evaluate the 187-column baseline on the same v2 split")
     parser.add_argument("--features", choices=("v1", "v2"), default="v1",
                         help="v1: the 65 shell features (default). v2: unified model on the full feature "
-                             "vector (shell + inner + meta + combined + string / URL ML + file-infector traces, 163 "
+                             "vector (shell + inner + meta + combined + size metrics, 193 "
                              "features), from pe_feature_dump "
                              "(openedr_static ml/pe_combined.rs); uses its own chunk folder")
     args = parser.parse_args()
+    if args.compare_size and (args.features != 'v2' or args.group_split != 'cluster'):
+        parser.error('--compare-size requires --features v2 --group-split cluster')
+    if not 0 <= args.target_fpr < 1:
+        parser.error("--target-fpr must be in [0, 1)")
+    if args.fp_weight != 1 and not args.fp_dirs:
+        parser.error("--fp-weight requires --fp-dirs")
     if args.features == "v2":
         if args.chunk_dir == "cache_chunks_pe":
             args.chunk_dir = "cache_chunks_pe_v2"
@@ -677,7 +684,11 @@ def _in_fp_dirs(path, fp_dirs):
     return any(d in parts for d in fp_dirs)
 
 
-def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=None, fp_dirs=()):
+SIZE_FEATURES = ['shell_sz_file_log', 'shell_sz_code_share', 'shell_sz_data_share',
+                 'shell_sz_image_file_ratio', 'shell_sz_code_per_section', 'shell_sz_headers_share']
+
+
+def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=None, fp_dirs=(), v2=False):
     """Load every feature chunk. By default ALL samples are used (benign > malicious is
     fine and lowers false positives); `balance` restores the old 50/50 undersampling.
     Exact duplicate feature rows are removed, and rows that occur in BOTH classes
@@ -697,6 +708,9 @@ def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=Non
     X_mal_list, X_ben_list = [], []
     for cf in chunk_files:
         data = joblib.load(cf)
+        if v2 and (data['X'].shape != (len(data['y']), 193) or len(data.get('names', [])) != 193
+                   or list(data['names'][-6:]) != SIZE_FEATURES):
+            raise ValueError(f"{cf}: expected 193 PE v2 columns including size metrics; finish extraction first")
         if len(data["y"]) == 0:
             continue
         if "names" in data and RETIRED_V2_FEATURES.intersection(data["names"]):
@@ -761,52 +775,64 @@ def load_chunks(chunk_dir, balance=False, max_benign_ratio=0.0, exclude_rows=Non
     return X, y, fp
 
 
-def recall_at_fpr_table(y_true, prob, fprs=(0.0, 1e-5, 1e-4, 1e-3, 5e-3, 1e-2, 5e-2)):
+def required_threshold(benign, fpr):
+    # >= flags ties. Step one representable score above the first excluded row.
+    if not len(benign) or not np.isfinite(benign).all():
+        raise ValueError("Expected finite benign scores")
+    i = len(benign) - 1 - math.floor(len(benign) * fpr)
+    return float(np.nextafter(np.partition(benign, i)[i], benign.dtype.type(np.inf)))
+
+
+def recall_at_fpr_table(y_true, prob, fprs=(0.0, 1e-5, 1e-4, 1e-3, 5e-3, 1e-2)):
     """Recall at fixed false-positive rates: the honest way to read a detection model.
 
     A single threshold hides where the curve actually flattens. The threshold for each row is
-    placed so that exactly this share of the test benign is flagged.
+    chosen on test for descriptive ROC analysis only, never for deployment.
     """
     ben = np.sort(prob[y_true == 0])
     mal = prob[y_true == 1]
     n_ben = len(ben)
     if n_ben == 0 or len(mal) == 0:
         return
-    print("  recall@FPR  (threshold placed so this share of the test benign is flagged)")
+    print(f"  Test ROC only (uncapped); benign={n_ben}, malicious={len(mal)}, one FP={1/n_ben:.8g}")
+    print(f"  Zero FP: nominal 95% upper bound (independent rows)={-math.expm1(math.log(.05)/n_ben):.8g}")
     print("      FPR target        thr     recall    FP   FP per 1M benign")
     for fpr in fprs:
-        k = int(np.ceil(n_ben * (1.0 - fpr))) - 1
-        thr = float(ben[min(max(k, 0), n_ben - 1)]) + 1e-9
+        thr = required_threshold(ben, fpr)
         rec = float((mal >= thr).mean()) * 100.0
         fp = int((prob[y_true == 0] >= thr).sum())
-        print(f"      {fpr * 100:9.5f}%  {thr:.6f}  {rec:7.2f}%  {fp:5d}  {fp / n_ben * 1e6:10.1f}")
+        print(f"      {fpr * 100:9.5f}%  {thr:.10g}  {rec:7.2f}%  {fp:5d}  {fp / n_ben * 1e6:10.1f}")
 
 
 def group_split_masks(X, y, n_clusters):
     """Cluster-disjoint 70 / 15 / 15 masks.
 
-    Near-duplicate samples (one malware family, one build of an installer) fall into the same
-    cluster; a whole cluster goes to one side only, so siblings cannot leak from train into
-    test. Clusters are assigned inside each class so both sides keep both labels.
+    Use scaled distances only for grouping. A cluster is a proxy, not a family ID.
     """
     from sklearn.cluster import MiniBatchKMeans
     k = max(2, min(int(n_clusters), len(y) // 20))
-    cl = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=4096, n_init=3).fit_predict(X)
-    tr = np.zeros(len(y), bool)
-    va = np.zeros(len(y), bool)
-    rng = np.random.default_rng(42)
-    for c in (0, 1):
-        m = np.where(y == c)[0]
-        uc = np.unique(cl[m])
-        rng.shuffle(uc)
-        for j, u in enumerate(uc):
-            idx = m[cl[m] == u]
-            frac = j / max(len(uc), 1)
-            if frac < 0.70:
-                tr[idx] = True
-            elif frac < 0.85:
-                va[idx] = True
-    return tr, va, ~(tr | va)
+    from sklearn.preprocessing import StandardScaler
+    scaled = StandardScaler().fit_transform(X)
+    cl = MiniBatchKMeans(n_clusters=k, random_state=42, batch_size=4096, n_init=3).fit_predict(scaled)
+    return assign_clusters(cl, y), cl
+
+
+def assign_clusters(cl, y):
+    # Largest groups first; minimise squared error in the two class fractions.
+    counts = np.bincount(2 * cl + y, minlength=2 * (int(cl.max()) + 1)).reshape(-1, 2)
+    if np.any((counts > 0).sum(axis=0) < 3):
+        raise ValueError("Need >=3 distinct clusters per class")
+    shares = counts / counts.sum(axis=0)
+    remaining = np.array([[.70, .70], [.15, .15], [.15, .15]])
+    owner = np.empty(len(counts), dtype=np.int8)
+    for i in np.argsort(-shares.max(axis=1)):
+        side = np.argmax(remaining @ shares[i])
+        owner[i] = side
+        remaining[side] -= shares[i]
+    masks = tuple(owner[cl] == i for i in range(3))
+    if any(len(np.unique(y[m])) != 2 for m in masks):
+        raise ValueError("Cluster split left a partition without both labels")
+    return masks
 
 
 def report(name, y_true, prob, thr):
@@ -815,7 +841,42 @@ def report(name, y_true, prob, thr):
     tn, fp, fn, tp = cm.ravel()
     fpr = fp / (fp + tn) * 100.0 if (fp + tn) else 0.0
     rec = tp / (tp + fn) * 100.0 if (tp + fn) else 0.0
-    print(f"  {name:<28} thr={thr:.4f}  Recall={rec:6.2f}%  FPR={fpr:7.4f}%  (TP={tp} FN={fn} TN={tn} FP={fp})")
+    print(f"  {name:<28} thr={thr:.10g}  Recall={rec:6.2f}%  FPR={fpr:7.5f}%  (TP={tp} FN={fn} TN={tn} FP={fp})")
+
+
+def fit_model(X_train, y_train, w_train, X_val, y_val, target_fpr):
+    def low_fpr_recall(labels, scores):
+        cut = required_threshold(scores[labels == 0], target_fpr)
+        return 'recall_at_target', float((scores[labels == 1] >= cut).mean()), True
+
+    clf = lgb.LGBMClassifier(
+        n_estimators=500, learning_rate=0.03, num_leaves=127, max_depth=10,
+        min_child_samples=50, subsample=0.85, subsample_freq=1, colsample_bytree=0.85,
+        random_state=42, n_jobs=-1, metric='None')
+    clf.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_val, y_val)],
+            eval_metric=low_fpr_recall, callbacks=[lgb.early_stopping(100, first_metric_only=True)])
+    val_ben = clf.predict_proba(X_val[y_val == 0])[:, 1].astype(np.float32)
+    required = required_threshold(val_ben, target_fpr)
+    thr = min(max(required, 0.5), 0.9999)
+    print(f'Validation benign={len(val_ben)}, required={required:.10g}, cap reached={thr == 0.9999}, '
+          f'actual validation FPR={(val_ben >= np.float32(thr)).mean():.8g}')
+    return clf, thr
+
+
+def evaluate(clf, X_test, y_test, thr, target_fpr):
+    scores = clf.predict_proba(X_test)[:, 1].astype(np.float32)
+    raw = clf.predict(X_test, raw_score=True)
+    bmax = raw[y_test == 0].max()
+    print(f"Benign max={scores[y_test == 0].max():.10g} logit={bmax:.6f}")
+    for p in (1, 10):
+        q = np.percentile(raw[y_test == 1], p)
+        print(f"Malware p{p:02}={np.percentile(scores[y_test == 1], p):.10g} logit={q:.6f} "
+              f"margin (malware - benign max)={q-bmax:+.6f}")
+    report('fixed', y_test, scores, 0.999)
+    report('engine ceiling', y_test, scores, 0.9999)
+    report(f'calibrated (target FPR {target_fpr * 100:.5f}%)', y_test, scores, thr)
+    recall_at_fpr_table(y_test, scores)
+    return scores
 
 
 def main():
@@ -843,13 +904,14 @@ def main():
         return
 
     X, y, fp = load_chunks(args.chunk_dir, balance=args.balance, max_benign_ratio=args.max_benign_ratio,
-                           exclude_rows=args.exclude_rows, fp_dirs=args.fp_dirs.split(","))
+                           exclude_rows=args.exclude_rows, fp_dirs=args.fp_dirs.split(","), v2=args.features == 'v2')
     weight = np.where(fp, args.fp_weight, 1.0)
 
     # 70 % train, 15 % validation (threshold), 15 % test (final numbers).
     if args.group_split == "cluster":
-        tr_m, va_m, te_m = group_split_masks(X, y, args.group_clusters)
-        split_name = "cluster-disjoint (near-duplicate clusters stay on one side)"
+        # Group on shared columns so identical baseline vectors stay together.
+        (tr_m, va_m, te_m), clusters = group_split_masks(X[:, :-6] if args.compare_size else X, y, args.group_clusters)
+        split_name = f"cluster-disjoint ({len(np.unique(clusters))} clusters)"
     else:
         idx = np.arange(len(y))
         i_tr, i_rest = train_test_split(idx, test_size=0.30, random_state=42, stratify=y)
@@ -866,44 +928,18 @@ def main():
               f"{int(fp_val.sum())} validation, {int(fp_test.sum())} test")
     print(f"[*] Train: {len(X_train)} | Validation: {len(X_val)} | Test: {len(X_test)}")
 
-    print("[*] Training LightGBM Classifier (no class re-weighting: extra benign keeps FPs down)...")
-    clf = lgb.LGBMClassifier(
-        n_estimators=500,
-        learning_rate=0.03,
-        num_leaves=127,
-        max_depth=10,
-        min_child_samples=50,
-        subsample=0.85,
-        colsample_bytree=0.85,
-        scale_pos_weight=1.0,
-        random_state=42,
-        n_jobs=-1
-    )
-    clf.fit(X_train, y_train, sample_weight=w_train)
-
-    # Threshold from the validation benign scores: at most target-fpr of them above it.
-    val_ben = np.sort(clf.predict_proba(X_val[y_val == 0])[:, 1])
-    k = int(np.ceil(len(val_ben) * (1.0 - args.target_fpr)))
-    thr = float(val_ben[min(k, len(val_ben) - 1)]) + 1e-6 if len(val_ben) else 0.9
-    thr = min(max(thr, 0.5), 0.9999)
-
-    prob_test = clf.predict_proba(X_test)[:, 1]
-    print("\n" + "=" * 30 + " EVALUATION REPORT (test set) " + "=" * 30)
-    report("default 0.50", y_test, prob_test, 0.50)
-    report("0.90", y_test, prob_test, 0.90)
-    report("engine PE_TREE_THRESHOLD 0.95", y_test, prob_test, 0.95)  # openedr_static engine.rs
-    report(f"calibrated (target FPR {args.target_fpr * 100:.3f}%)", y_test, prob_test, thr)
-    recall_at_fpr_table(y_test, prob_test)
-    if args.target_fpr == 0 and np.any(prob_test[y_test == 0] >= thr):
-        thr = min(max(thr, float(prob_test[y_test == 0].max()) + 1e-6), 0.9999)
-        report("above every held-out benign (val+test)", y_test, prob_test, thr)
+    if args.compare_size:
+        print('[*] Baseline: 187 columns')
+        baseline, base_thr = fit_model(X_train[:, :-6], y_train, w_train, X_val[:, :-6], y_val, args.target_fpr)
+        base_scores = evaluate(baseline, X_test[:, :-6], y_test, base_thr, args.target_fpr)
+    print(f'[*] Full model: {X.shape[1]} columns')
+    clf, thr = fit_model(X_train, y_train, w_train, X_val, y_val, args.target_fpr)
+    prob_test = evaluate(clf, X_test, y_test, thr, args.target_fpr)
     if fp_test.any():
         fp_scores = prob_test[fp_test]
         print(f"  collected false positives in test: {int((fp_scores >= 0.95).sum())}/{len(fp_scores)} at 0.95, "
               f"{int((fp_scores >= thr).sum())}/{len(fp_scores)} at {thr:.4f} (max score {fp_scores.max():.4f})")
-    print(f"\n[!] Set the PE threshold to {thr:.4f} for this model (dashboard: ML thresholds).")
-    with open(os.path.splitext(args.output_bin)[0] + "_threshold.json", "w") as f:
-        json.dump({"pe_tree_threshold": round(thr, 4), "target_fpr": args.target_fpr}, f)
+    print(f"\n[!] PE threshold: {thr:.10g}")
     print("=" * 89)
 
     print(f"[*] Converting LightGBM model to ONNX: {args.output_onnx}...")
@@ -915,6 +951,15 @@ def main():
 
     print(f"[*] Exporting standard binary tree bundle: {args.output_bin}...")
     export_standard_tree_bundle(clf, args.output_bin)
+    stem = os.path.splitext(args.output_bin)[0]
+    with open(stem + "_threshold.json", "w") as f:
+        json.dump({"pe_tree_threshold": thr, "target_fpr": args.target_fpr,
+                   "features": args.features, "columns": X.shape[1], "split": args.group_split,
+                   "best_iteration": clf.best_iteration_}, f)
+    if args.group_split == 'cluster':
+        np.savez_compressed(stem + '_evaluation.npz', clusters=clusters, train=tr_m, validation=va_m,
+                            test=te_m, labels=y, test_scores=prob_test, names=TRAIN_FEATURE_NAMES,
+                            **({'baseline_scores': base_scores, 'baseline_threshold': base_thr} if args.compare_size else {}))
 
     if args.no_sync:
         print(f"[*] --no-sync: {args.output_bin} not copied into the engine model folders")
