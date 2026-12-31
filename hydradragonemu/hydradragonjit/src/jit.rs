@@ -3667,6 +3667,26 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // MOVLHPS / MOVHLPS xmm, xmm: the low or high qword of the source
+            // goes into the high qword of the destination (a 64-bit lane move).
+            Mnemonic::Movlhps | Mnemonic::Movhlps
+                if insn.op0_kind() == OpKind::Register
+                    && insn.op1_kind() == OpKind::Register =>
+            {
+                let (Some(d), Some(s)) = (
+                    map_xmm(insn.op0_register()),
+                    map_xmm(insn.op1_register()),
+                ) else {
+                    return EmitResult::Unsupported;
+                };
+                let d_off = OFF_XMM + (d as i32) * 16;
+                let s_off = OFF_XMM + (s as i32) * 16;
+                let src = if m == Mnemonic::Movlhps { 0 } else { 8 };
+                self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, s_off + src);
+                self.code.store_r64(CodeBuf::R12, d_off + 8, CodeBuf::RAX);
+                EmitResult::Continue
+            }
+
             // ROL / ROR / RCL / RCR r/m, imm8|cl (memory destination)
             Mnemonic::Rol | Mnemonic::Ror | Mnemonic::Rcl | Mnemonic::Rcr
                 if insn.op0_kind() == OpKind::Memory

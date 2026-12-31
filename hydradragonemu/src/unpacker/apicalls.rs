@@ -1833,7 +1833,6 @@ pub fn handle_api_call<E: GuestEmu>(
                 return 0;
             };
             api_state.toolhelp_index = idx + 1;
-            eprintln!("[dbg-mod] {} idx={idx} base={mod_base:#x}", mod_name);
             let is_64 = api_state.is_64;
             // MODULEENTRY32W: 1080 bytes on x64, 1064 on x86.
             let (entry_size, base_off, size_off, hmod_off, mod_off, path_off) = if is_64 {

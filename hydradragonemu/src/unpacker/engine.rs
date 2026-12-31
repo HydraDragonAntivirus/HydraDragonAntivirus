@@ -2033,7 +2033,6 @@ fn run_api_stub<E: GuestEmu>(
                     api_name
                 );
                 st.api_end = Some(EmuEnd::Exited);
-                eprintln!("[dbg-exit] {} caller={ret_addr:#x}", api_name);
                 true
             } else if !can_continue
                 || ret_addr == 0
@@ -2201,7 +2200,6 @@ fn run_api_stub<E: GuestEmu>(
                     st.behavior_trace.truncated = true;
                 } else {
                     st.trace_bytes += call_size;
-                    eprintln!("[dbg] {} caller={ret_addr:#x} ret={ret_val:#x}", api_name);
                     st.behavior_trace.calls.push(ApiCall {
                         api: api_name.clone(),
                         args: formatted_args.clone(),
