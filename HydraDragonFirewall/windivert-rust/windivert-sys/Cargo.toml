@@ -24,7 +24,7 @@ vendored = []
 static = ["vendored"]
 
 [dependencies]
-thiserror = "1"
+thiserror = "2"
 
 [dependencies.windows]
 version = "0.48"
