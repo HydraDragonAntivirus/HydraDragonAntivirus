@@ -36,7 +36,7 @@ fn main() {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: pe_feature_dump [--v2] @<files.lst> <out.csv>\n       pe_feature_dump --similarity @<files.lst> <out.csv>\n       pe_feature_dump --harvest-strings @<files.lst> <out.bin>\n       pe_feature_dump --show <file>\n       pe_feature_dump --similarity --show <file>");
+    eprintln!("usage: pe_feature_dump [--v2] @<files.lst> <out.csv>\n       pe_feature_dump --study @<files.lst> <out.bin>\n       pe_feature_dump --similarity @<files.lst> <out.csv>\n       pe_feature_dump --harvest-strings @<files.lst> <out.bin>\n       pe_feature_dump --show <file>\n       pe_feature_dump --similarity --show <file>");
     std::process::exit(2);
 }
 
@@ -107,7 +107,7 @@ fn harvest_strings(list: &str, out: &str) {
 }
 
 /// Plain std threads, one emulation per worker (no rayon).
-fn extract(files: &[&str], v2: bool, similarity: bool) -> Vec<(usize, Vec<f32>)> {
+fn extract(files: &[&str], v2: bool, similarity: bool, study: bool) -> Vec<(usize, Vec<f32>)> {
     if files.is_empty() {
         return Vec::new();
     }
@@ -141,6 +141,12 @@ fn extract(files: &[&str], v2: bool, similarity: bool) -> Vec<(usize, Vec<f32>)>
                             std::panic::catch_unwind(|| extract_similarity_features(&bytes))
                                 .ok()
                                 .map(|v| v.to_vec())
+                        } else if study {
+                            std::panic::catch_unwind(|| {
+                                let mut row = extract_pe_features_v2(&bytes)?.to_vec();
+                                row.extend(openedr_static::ml::pe_histogram::histogram(&bytes));
+                                Some(row)
+                            }).ok().flatten()
                         } else if v2 {
                             std::panic::catch_unwind(|| extract_pe_features_v2(&bytes))
                                 .ok()
@@ -188,6 +194,10 @@ fn run() {
         }
         return;
     }
+    let study = a.first().map(String::as_str) == Some("--study");
+    if study {
+        a.remove(0);
+    }
     let v2 = a.first().map(String::as_str) == Some("--v2");
     if v2 {
         a.remove(0);
@@ -206,12 +216,24 @@ fn run() {
     let files: Vec<&str> = text.lines().map(str::trim).collect();
     std::panic::set_hook(Box::new(|_| {})); // malformed PE: skip the file quietly
 
-    let rows = extract(&files, v2, similarity);
+    let rows = extract(&files, v2, similarity, study);
 
     let mut w = std::io::BufWriter::new(std::fs::File::create(out).unwrap_or_else(|e| {
         eprintln!("cannot create {out}: {e}");
         std::process::exit(2);
     }));
+    if study {
+        // Each record starts with the original list index, even if other files failed.
+        w.write_all(b"PEH1").unwrap();
+        for (i, row) in rows {
+            w.write_all(&(i as u32).to_le_bytes()).unwrap();
+            for value in row {
+                w.write_all(&value.to_le_bytes()).unwrap();
+            }
+        }
+        w.flush().unwrap();
+        return;
+    }
     let names: Vec<String> = if similarity {
         similarity_feature_names().iter().map(|s| s.to_string()).collect()
     } else if v2 {
