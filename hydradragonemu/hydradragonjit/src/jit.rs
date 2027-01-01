@@ -3750,6 +3750,62 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // SHL / SHR / SAR [mem], imm8|cl (memory destination)
+            Mnemonic::Shl | Mnemonic::Shr | Mnemonic::Sar
+                if insn.op0_kind() == OpKind::Memory
+                    && (is_imm_kind(insn.op1_kind())
+                        || insn.op1_kind() == OpKind::Register) =>
+            {
+                let width = insn.memory_size().size();
+                if !matches!(width, 1 | 2 | 4 | 8) {
+                    return EmitResult::Unsupported;
+                }
+                let ext: u8 = match m {
+                    Mnemonic::Shl => 4,
+                    Mnemonic::Shr => 5,
+                    _ => 7,
+                };
+                let by_cl = insn.op1_kind() == OpKind::Register;
+                if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
+                    return EmitResult::Unsupported;
+                }
+                let ptr = self.emit_tlb_addr_check(CodeBuf::RCX, true, cur_ip, retired);
+                match width {
+                    8 => self.code.load_r64(CodeBuf::RAX, ptr, 0),
+                    4 => self.code.load_r32(CodeBuf::RAX, ptr, 0),
+                    2 => self.code.load_u16_zext(CodeBuf::RAX, ptr, 0),
+                    _ => self.code.load_u8_zext(CodeBuf::RAX, ptr, 0),
+                }
+                // The pointer sits in RCX, which CL would overwrite: park it in R8
+                // first (the rotate arm below does the same).
+                self.code.mov_r64_r64(CodeBuf::R8, ptr);
+                if by_cl {
+                    self.code.load_u8_zext(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 8);
+                }
+                if width == 8 {
+                    self.code.u8(0x48);
+                } else if width == 2 {
+                    self.code.u8(0x66);
+                }
+                if by_cl {
+                    self.code.u8(if width == 1 { 0xd2 } else { 0xd3 });
+                    self.code.u8(0xc0 | (ext << 3) | CodeBuf::RAX);
+                } else {
+                    self.code.u8(if width == 1 { 0xc0 } else { 0xc1 });
+                    self.code.u8(0xc0 | (ext << 3) | CodeBuf::RAX);
+                    self.code.u8(insn.immediate(1) as u8);
+                }
+                // the shift sets the guest flags; the TLB check above clobbered them
+                self.emit_save_flags();
+                match width {
+                    8 => self.code.store_r64(CodeBuf::R8, 0, CodeBuf::RAX),
+                    4 => self.code.store_r32(CodeBuf::R8, 0, CodeBuf::RAX),
+                    2 => self.code.store_u16(CodeBuf::R8, 0, CodeBuf::RAX),
+                    _ => self.code.store_u8(CodeBuf::R8, 0, CodeBuf::RAX),
+                }
+                EmitResult::Continue
+            }
+
             // ADC / SBB [mem], r | imm (all widths)
             Mnemonic::Adc | Mnemonic::Sbb if insn.op0_kind() == OpKind::Memory => {
                 let width = insn.memory_size().size();

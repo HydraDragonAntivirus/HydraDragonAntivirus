@@ -25,7 +25,7 @@ const TIMEOUT_US: u64 = 30_000_000;
 // PE) need well past the first 100M instructions: this sample finishes at ~150M.
 const EXTRA_INSTRUCTIONS: usize = 150_000_000;
 const EXTRA_TIMEOUT_US: u64 = 0;
-const MAX_BYTES: usize = 64 << 20;
+const MAX_BYTES: usize = 128 << 20;
 
 fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);

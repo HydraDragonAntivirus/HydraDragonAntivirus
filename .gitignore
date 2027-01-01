@@ -74,9 +74,6 @@ hydradragon/website/DomainsPopularityWhiteList.csv
 hydradragon/website/SubDomainsPopularityWhiteList.csv
 # Website cleaned
 hydradragon/website/cleaned
-# Big Yara Rule files
-hydradragon/yara-x/veryoldcompiled_rule.yar
-hydradragon/yara-x/nocomments.yar
 
 # Detect-It-Easy
 hydradragon/detectiteasy
