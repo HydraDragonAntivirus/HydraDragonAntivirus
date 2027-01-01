@@ -88,6 +88,13 @@ enum Cmd {
         #[arg(long)]
         cloud: bool,
     },
+    /// Score a JavaScript file with the JS model (+ static deobfuscation)
+    Js {
+        file: PathBuf,
+        /// Print the deobfuscated source
+        #[arg(long)]
+        show: bool,
+    },
     /// VirusKov cloud API (ping / URL verdict / sample upload)
     Cloud {
         /// What to do: ping, url <url>, or file <path>
@@ -205,6 +212,7 @@ fn main() {
             *no_download,
             *cloud,
         ),
+        Cmd::Js { file, show } => cmd_js(&cfg, &base, file, *show),
         Cmd::Cloud { action, target } => cmd_cloud(&cfg, &base, action, target.as_deref()),
         Cmd::Download { url, tag } => cmd_download(&cfg, &base, url, tag.as_deref()),
         Cmd::Classify {
@@ -657,7 +665,53 @@ fn cmd_webhooks(
     Ok(out)
 }
 
-fn cmd_cloud(cfg: &Settings, base: &Path, action: &str, target: Option<&str>) -> Result<String, String> {
+fn cmd_js(cfg: &Settings, base: &Path, file: &Path, show: bool) -> Result<String, String> {
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let model = jsml::JsModel::load(&Settings::resolve(base, &cfg.JsModelPath));
+    if model.is_none() {
+        return Err(format!(
+            "JS model not found: {}",
+            disp(&Settings::resolve(base, &cfg.JsModelPath))
+        ));
+    }
+    let a = jsml::analyze(&src, model.as_ref());
+    let verdict = if a.best_probability >= cfg.JsMlThreshold as f32 {
+        "MALICIOUS"
+    } else {
+        "BENIGN"
+    };
+    let mut out = format!(
+        "{}
+  raw    : {}
+  deob   : {}
+  best   : {:.4} -> {verdict} (threshold {:.2})
+  deobfuscated: {} ({} bytes, {} iterations, {} modifications, converged {})
+",
+        file.display(),
+        a.raw_probability.map(|p| format!("{p:.4}")).unwrap_or_else(|| "n/a".into()),
+        a.deob_probability.map(|p| format!("{p:.4}")).unwrap_or_else(|| "n/a".into()),
+        a.best_probability,
+        cfg.JsMlThreshold,
+        a.deobfuscated,
+        a.deob_bytes,
+        a.iterations,
+        a.modifications,
+        a.converged,
+    );
+    if show {
+        if let Some(code) = jsml::deobfuscate(&src) {
+            out.push_str("\n--- deobfuscated source ---\n");
+            out.push_str(&code.chars().take(20000).collect::<String>());
+            out.push('\n');
+        } else {
+            out.push_str("\n(no deobfuscation applied)\n");
+        }
+    }
+    Ok(out)
+}
+
+fn cmd_cloud(cfg: &Settings, _base: &Path, action: &str, target: Option<&str>) -> Result<String, String> {
     let client = cloud::CloudClient::new(&cfg.CloudApiBase);
     match action.to_ascii_lowercase().as_str() {
         "ping" => client.ping().map(|r| format!("viruskov api: {r}")),
