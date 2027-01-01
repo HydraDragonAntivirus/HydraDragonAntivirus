@@ -534,7 +534,10 @@ fn inner_of_with_features(data: &[u8]) -> (Inner, Option<PeFeatureVector>) {
                     InnerSource::Image
                 },
                 members: 0,
-                strings: StringCounts::of(d),
+                strings: {
+                    let _t = crate::memtrack::stage("ml:inner_strings");
+                    StringCounts::of(d)
+                },
                 bytes: d.len(),
                 pe: pe_feats.is_some().then_some(image),
                 trace: Some(emu.trace.clone()),
@@ -559,10 +562,13 @@ fn inner_of_members(entries: &[hydradragonextractor::ExtractedEntry]) -> Inner {
         }
         let d = &e.data[..e.data.len().min(INNER_MAX_BYTES - inner.bytes)];
         inner.bytes += d.len();
-        inner.strings = inner.strings.add(StringCounts::of(d));
+        inner.strings = {
+            let _t = crate::memtrack::stage("ml:inner_strings");
+            inner.strings.add(StringCounts::of(d))
+        };
         if e.data.starts_with(b"MZ")
             && best.is_none_or(|b| e.data.len() > b.len())
-            && extract_pe_features(&e.data).is_some()
+            && super::pe_features::is_pe(&e.data)
         {
             best = Some(&e.data);
         }
@@ -1217,8 +1223,11 @@ pub fn extract_pe_features_v2(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT]>
 }
 
 fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT]> {
-    if !has_code(data) {
-        return None;
+    {
+        let _t = crate::memtrack::stage("ml:has_code");
+        if !has_code(data) {
+            return None;
+        }
     }
     // Sub-stages (own time each) so the scan timing shows where the features cost.
     let shell = {
@@ -1229,7 +1238,10 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         let _t = crate::memtrack::stage("ml:string_counts");
         StringCounts::of(data)
     };
-    let (inner, inner_pe_cached) = inner_of_with_features(data);
+    let (inner, inner_pe_cached) = {
+        let _t = crate::memtrack::stage("ml:inner_of");
+        inner_of_with_features(data)
+    };
     let inner_pe = inner_pe_cached
         .or_else(|| {
             let _t = crate::memtrack::stage("ml:pe_header_features");
@@ -1260,10 +1272,13 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         },
     ]);
     put(&shell_strings.add(inner.strings).features());
-    put(&[
-        dotnet_kind(data) as f32,
-        inner.pe.as_deref().map_or(0.0, |p| dotnet_kind(p) as f32),
-    ]);
+    put(&{
+        let _t = crate::memtrack::stage("ml:dotnet_kind");
+        [
+            dotnet_kind(data) as f32,
+            inner.pe.as_deref().map_or(0.0, |p| dotnet_kind(p) as f32),
+        ]
+    });
     let mimicry = |d: &[u8]| {
         let _t = crate::memtrack::stage("ml:mimicry");
         extract_pe_mimicry(d).unwrap_or_default().to_array()

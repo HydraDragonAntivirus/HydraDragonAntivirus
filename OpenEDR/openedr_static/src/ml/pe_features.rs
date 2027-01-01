@@ -83,6 +83,12 @@ struct ParsedPe {
     sections: Vec<Section>,
 }
 
+/// Whether `data` parses as a PE (the cheap test `inner_of_members` needs; the
+/// full `extract_pe_features` also decodes the code section).
+pub fn is_pe(data: &[u8]) -> bool {
+    parse_pe_lenient(data).is_some()
+}
+
 fn parse_pe_lenient(data: &[u8]) -> Option<ParsedPe> {
     if data.len() < 64 {
         return None;
