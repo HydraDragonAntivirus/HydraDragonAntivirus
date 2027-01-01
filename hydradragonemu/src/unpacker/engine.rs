@@ -1371,6 +1371,48 @@ fn begin_x64_seh<E: GuestEmu>(
             if h.establisher_frame == 0 {
                 h.establisher_frame = fault_rsp;
             }
+            // The handler reads its context back from the frame (`+0xc8` RIP,
+            // `+0xd0` RSP). A fabricated unwind can hand a frame that does not
+            // hold one; the protector's own frame is on the stack, so find it
+            // by its shape: RIP inside the image, RSP inside the stack.
+            let shaped = |p: u64| -> bool {
+                stack_read_u64(uc, p + 0xc8).is_some_and(|r| r >= base && r < base + image_size)
+                    && stack_read_u64(uc, p + 0xd0)
+                        .is_some_and(|sp| sp >= STACK_ADDR && sp < STACK_ADDR + STACK_SIZE)
+            };
+            eprintln!(
+                "[seh64] frame check: est={:#x} shaped={} r+0xc8={:?} r+0xd0={:?} base={:#x} size={:#x}",
+                h.establisher_frame,
+                shaped(h.establisher_frame),
+                stack_read_u64(uc, h.establisher_frame + 0xc8),
+                stack_read_u64(uc, h.establisher_frame + 0xd0),
+                base,
+                image_size
+            );
+            if !shaped(h.establisher_frame) {
+                // The frame can sit anywhere on the stack: read it whole once and
+                // look for the shape (RIP in the image, RSP in the stack).
+                let whole = GuestEmu::mem_read_vec(uc, STACK_ADDR, STACK_SIZE as usize).ok();
+                if let Some(buf) = whole {
+                    for off in (0..buf.len().saturating_sub(0x100)).step_by(8) {
+                        let p = STACK_ADDR + off as u64;
+                        if p + 0xc8 + 8 > STACK_ADDR + STACK_SIZE {
+                            break;
+                        }
+                        let r = u64::from_le_bytes(buf[off + 0xc8..off + 0xd0].try_into().unwrap());
+                        let sp = u64::from_le_bytes(buf[off + 0xd0..off + 0xd8].try_into().unwrap());
+                        if r >= base
+                            && r < base + image_size
+                            && sp >= STACK_ADDR
+                            && sp < STACK_ADDR + STACK_SIZE
+                        {
+                            eprintln!("[seh64] stack frame candidate {p:#x} rip={r:#x} sp={sp:#x}");
+                            h.establisher_frame = p;
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     eprintln!(

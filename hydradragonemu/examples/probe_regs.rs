@@ -59,10 +59,12 @@ fn main() {
     eng.init_uc().expect("init");
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
+    let dump_path = args.get(4).cloned();
     if let Some(uc) = eng.emu_mut() {
         for a in &addrs {
             let (lo, hi) = (*a, *a);
             let mut hits = 0usize;
+            let dp = dump_path.clone();
             uc.add_code_hook(lo, hi, move |uc, addr, _size| {
                 if hits >= max_hits {
                     return;
@@ -70,6 +72,14 @@ fn main() {
                 hits += 1;
                 println!("HIT {addr:#x} #{hits}");
                 dump(uc);
+                if let Some(p) = &dp {
+                    let lo = 0x1f0000u64;
+                    let hi = 0x200000u64;
+                    if let Ok(b) = uc.mem_read_as_vec(lo, (hi - lo) as usize) {
+                        let _ = std::fs::write(p, &b);
+                        println!("  stack dumped to {p}");
+                    }
+                }
             })
             .ok();
         }
