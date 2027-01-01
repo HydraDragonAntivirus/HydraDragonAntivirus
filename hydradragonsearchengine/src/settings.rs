@@ -35,6 +35,9 @@ fn d_pot_down_codes() -> String {
 fn d_urlml_threshold() -> f64 {
     0.5
 }
+fn d_urlml_download_threshold() -> f64 {
+    0.85
+}
 fn d_input_dir() -> String {
     "../hydradragon/website".to_string()
 }
@@ -95,6 +98,9 @@ pub struct Settings {
     pub UrlWhitelistXf: String,
     /// Probability above which a URL is called malicious.
     pub UrlMlThreshold: f64,
+    /// Probability above which a flagged URL is actually downloaded and
+    /// written to the URLhaus lists (higher: CDN scripts score high too).
+    pub UrlMlDownloadThreshold: f64,
     /// Turn the URL machine learning classifier on/off.
     pub UrlMlEnabled: bool,
     /// Skip IPs that are on the whitelist filter (they can never be reported).
@@ -141,6 +147,7 @@ impl Default for Settings {
             UrlModelPath: d_model_path(),
             UrlWhitelistXf: d_url_whitelist_xf(),
             UrlMlThreshold: d_urlml_threshold(),
+            UrlMlDownloadThreshold: d_urlml_download_threshold(),
             UrlMlEnabled: d_true(),
             SkipWhitelistedSeeds: d_true(),
             MaxSeeds: 0,

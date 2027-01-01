@@ -413,6 +413,7 @@ fn cmd_scan(
         randomize: cfg.RandomizeQueue,
         url_ml: model.is_some(),
         url_ml_threshold: cfg.UrlMlThreshold as f32,
+        url_ml_download_threshold: cfg.UrlMlDownloadThreshold as f32,
         skip_whitelisted: cfg.SkipWhitelistedSeeds,
         flush_every: flush_every.unwrap_or(cfg.FlushEvery),
         dry_run,

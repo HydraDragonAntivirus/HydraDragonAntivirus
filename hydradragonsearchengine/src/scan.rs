@@ -21,6 +21,7 @@ pub struct ScanOptions {
     pub randomize: bool,
     pub url_ml: bool,
     pub url_ml_threshold: f32,
+    pub url_ml_download_threshold: f32,
     pub skip_whitelisted: bool,
     pub flush_every: usize,
     pub dry_run: bool,
@@ -106,6 +107,20 @@ pub fn render_template(
         i += 1;
     }
     out
+}
+
+/// Static assets that every normal site loads: a script/styles/font/image
+/// link is not a malware payload on its own.
+fn is_benign_web_asset(url: &str) -> bool {
+    let tail = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    matches!(
+        tail.rsplit('.').next(),
+        Some("css" | "png" | "jpg" | "jpeg" | "gif" | "svg" | "ico" | "woff" | "woff2" | "ttf" | "map")
+    )
 }
 
 /// URLhaus-style tags for a URL: the file extension plus our verdict words.
@@ -494,6 +509,14 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                         .unwrap_or_default()
                 };
                 for (u, score) in flagged.iter().take(5) {
+                    // Only high-confidence URLs become URLhaus rows / downloads:
+                    // the model also scores ordinary CDN scripts fairly high.
+                    if *score < state.opts.url_ml_download_threshold {
+                        continue;
+                    }
+                    if is_benign_web_asset(u) {
+                        continue;
+                    }
                     let tags = tags_from_url(u, &verdict);
                     let mut saved_note = String::new();
                     if state.samples.enabled {
