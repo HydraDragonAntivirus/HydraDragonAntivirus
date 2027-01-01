@@ -3304,12 +3304,16 @@ impl UnpackerEngine {
                     // times (a ring of the last blocks would be full of API stubs
                     // when the loop calls one every round). The stub addresses
                     // (0x7F..) stay out.
-                    let ring_blocks: Vec<(u64, u32)> = st
-                        .block_hits
-                        .iter()
-                        .filter(|(a, c, _)| *c >= 1024 && (*a >> 24) != 0x7F && *a != 0)
-                        .map(|(a, _, sz)| (*a, *sz))
-                        .collect();
+                    // The loop body (the blocks that also ran more than a thousand
+                    // times; the stub addresses 0x7F.. stay out) is only built when a
+                    // skip is actually attempted - scanning the 1024-entry hit table
+                    // per block cost 6x on every emulation.
+                    let loop_body = |hits: &Vec<(u64, u32, u32)>| -> Vec<(u64, u32)> {
+                        hits.iter()
+                            .filter(|(a, c, _)| *c >= 1024 && (*a >> 24) != 0x7F && *a != 0)
+                            .map(|(a, _, sz)| (*a, *sz))
+                            .collect()
+                    };
                     let same_as_last = st
                         .delay_loop
                         .as_ref()
@@ -3317,9 +3321,12 @@ impl UnpackerEngine {
                     if same_as_last {
                         let n = st.delay_loop.as_ref().map_or(0, |(_, n)| *n) + 1;
                         st.delay_loop = Some((addr, n));
-                        if n >= 64 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks) {
-                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
-                            st.delay_loop = Some((addr, 0));
+                        if n >= 64 {
+                            let body = loop_body(&st.block_hits);
+                            if delay_loop_skip(uc, st.is_64, addr, size, &body) {
+                                st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                                st.delay_loop = Some((addr, 0));
+                            }
                         }
                     } else {
                         st.delay_loop = Some((addr, 1));
@@ -3331,9 +3338,11 @@ impl UnpackerEngine {
                             *e = (addr, 1, size);
                         }
                         let hits = e.1;
-                        if hits == 2048 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks)
-                        {
-                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                        if hits == 2048 {
+                            let body = loop_body(&st.block_hits);
+                            if delay_loop_skip(uc, st.is_64, addr, size, &body) {
+                                st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                            }
                         }
                     }
                     let out_of_time = st.blocks_seen & 255 == 0
@@ -5890,6 +5899,50 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
 /// that keeps repeating still holds a `cmp reg, imm` whose bound is more than 100k
 /// away, the counter is put one step below the bound, so the loop exits at the next
 /// compare. A real loop over data is not that long.
+/// Whether `reg` is incremented (by a small step) somewhere in the loop body: the
+/// mark of a loop counter rather than a value compared against a constant.
+fn reg_is_loop_counter<E: GuestEmu>(
+    uc: &E,
+    is_64: bool,
+    blocks: &[(u64, u32)],
+    reg: GuestReg,
+) -> bool {
+    for (addr, size) in blocks {
+        if *size > 0x400 {
+            continue;
+        }
+        let Ok(buf) = uc.mem_read_vec(*addr, *size as usize) else {
+            continue;
+        };
+        let mut dec = iced_x86::Decoder::with_ip(
+            if is_64 { 64 } else { 32 },
+            &buf,
+            *addr,
+            iced_x86::DecoderOptions::NONE,
+        );
+        while dec.can_decode() {
+            let i = dec.decode();
+            let inc = match i.mnemonic() {
+                iced_x86::Mnemonic::Inc => {
+                    i.op0_kind() == iced_x86::OpKind::Register
+                        && iced_gpr(i.op0_register()) == Some(reg)
+                }
+                iced_x86::Mnemonic::Add => {
+                    i.op0_kind() == iced_x86::OpKind::Register
+                        && iced_gpr(i.op0_register()) == Some(reg)
+                        && matches!(i.op1_kind(), iced_x86::OpKind::Immediate8 | iced_x86::OpKind::Immediate16 | iced_x86::OpKind::Immediate32 | iced_x86::OpKind::Immediate8to32 | iced_x86::OpKind::Immediate32to64 | iced_x86::OpKind::Immediate8to64)
+                        && i.immediate(1) <= 0x1000
+                }
+                _ => false,
+            };
+            if inc {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn delay_loop_skip<E: GuestEmu>(
     uc: &mut E,
     is_64: bool,
@@ -5959,7 +6012,14 @@ fn delay_loop_skip<E: GuestEmu>(
                 | iced_x86::OpKind::Immediate32to64
         ) {
             let bound = instr.immediate(1);
-            if bound > cur && bound - cur > 100_000 {
+            // Only a real loop counter: the same register is incremented inside the
+            // loop (`inc eax` / `add eax, 1`). A `cmp hash, 0x...` is a hash check
+            // against a constant (the protectors' API-name hashing), not a counter -
+            // overwriting that register breaks the lookup.
+            if bound > cur
+                && bound - cur > 100_000
+                && reg_is_loop_counter(uc, is_64, blocks, reg)
+            {
                 let _ = uc.reg_write(reg, bound.wrapping_sub(1));
                 return true;
             }
