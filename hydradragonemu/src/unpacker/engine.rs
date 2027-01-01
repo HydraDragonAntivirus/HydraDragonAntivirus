@@ -399,6 +399,8 @@ struct HookState {
     block_hits: Vec<(u64, u32)>,
     /// Delay loops that were cut short (diagnostic).
     pub delay_loops_skipped: u64,
+    /// Blocks that kept repeating and could not be skipped (wait loops).
+    pub stuck_loop: Vec<u64>,
     /// How many imports `api_index` was built from; the list grows when a
     /// `GetProcAddress` resolves one at run time, and then it is rebuilt.
     api_index_len: usize,
@@ -2423,8 +2425,8 @@ fn run_api_stub<E: GuestEmu>(
                     st.behavior_trace.truncated = true;
                 } else {
                     st.trace_bytes += call_size;
-                    if api_name.to_ascii_lowercase().contains("charupperbuff") {
-                        eprintln!("[dbg-call] {api_name} caller={ret_addr:#x}");
+                    if api_name.eq_ignore_ascii_case("sleep") {
+                        eprintln!("[dbg-call] {api_name} ({}) caller={ret_addr:#x}", formatted_args.join(","));
                     }
                     st.behavior_trace.calls.push(ApiCall {
                         api: api_name.clone(),
@@ -2599,6 +2601,7 @@ impl UnpackerEngine {
             fast_apis: std::collections::HashSet::new(),
             delay_loop: None,
             block_hits: vec![(0, 0); 1024],
+            stuck_loop: Vec::new(),
             delay_loops_skipped: 0,
             traced_api_names: std::collections::HashSet::new(),
                 seh_active: None,
@@ -3372,9 +3375,19 @@ impl UnpackerEngine {
                         } else {
                             *e = (addr, 1);
                         }
-                        if e.1 == 2048 && delay_loop_skip(uc, st.is_64, addr, size) {
-                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                        if e.1 == 2048 {
+                            if delay_loop_skip(uc, st.is_64, addr, size) {
+                                st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                            } else if st.stuck_loop.len() < 16 {
+                                // Not a skipable delay loop: might be a wait loop that
+                                // can never finish (a thread the emulator does not run,
+                                // a Sleep nothing wakes up) - watch it.
+                                st.stuck_loop.push(addr);
+                            }
                         }
+                        // (A "stop on a stuck loop" was tried here at 65536 turns:
+                        // it cut a loop that would have finished, so the delay-loop
+                        // skip above is the only acceleration.)
                     }
                     let out_of_time = st.blocks_seen & 255 == 0
                         && st.deadline.is_some_and(|d| Instant::now() >= d);
