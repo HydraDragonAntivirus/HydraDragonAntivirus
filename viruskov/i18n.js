@@ -773,7 +773,7 @@
       'res.telemetry_query_btn': 'TELEMETRİDE SORGULA →',
 
       // Footer
-      'footer.copy': '© 2026 <b>VIRUSKOV</b> • Açık Kaynak Kurumsal EDR & Antivirüs Sistemi.',
+      'footer.copy': '© 2027 <b>VIRUSKOV</b> • Açık Kaynak Kurumsal EDR & Antivirüs Sistemi.',
       'footer.lead': 'Kurucu & Proje Lideri: <b>Emirhan Uçan</b>',
 
       // Wiki Specific
@@ -856,7 +856,7 @@
       'wiki.h2_20': '<span class="num">20</span> Kaynak Haritası',
       'wiki.support_title': 'Bu Doküman Açık Kaynak Topluluğu İçin Yazıldı',
       'wiki.support_text': '<strong>MLE_RANSOM_BEHAVIOR</strong>, fidye yazılımlarının işletim sistemi çekirdeğindeki davranışlarını açığa çıkaran kritik bir savunma kalkanıdır. Sorularınız, hata bildirimleriniz veya katkılarınız için doğrudan proje liderine ulaşabilirsiniz:',
-      'wiki.footer_copy': '&copy; 2026 <strong>VIRUSKOV</strong> &bull; Açık Kaynak Kurumsal EDR &amp; Antivirüs Sistemi.<br>Wiki: <strong>MLE_RANSOM_BEHAVIOR</strong> &mdash; kaynak kodla birebir doğrulanmış teknik dokümantasyon.<br>Kurucu &amp; Proje Lideri: <strong>Emirhan Uçan</strong>.',
+      'wiki.footer_copy': '&copy; 2027 <strong>VIRUSKOV</strong> &bull; Açık Kaynak Kurumsal EDR &amp; Antivirüs Sistemi.<br>Wiki: <strong>MLE_RANSOM_BEHAVIOR</strong> &mdash; kaynak kodla birebir doğrulanmış teknik dokümantasyon.<br>Kurucu &amp; Proje Lideri: <strong>Emirhan Uçan</strong>.',
 
       // Portal Sections (index.html)
       'hero.meta_badge': '<span></span> AÇIK KAYNAK SAVUNMA MANİFESTOSU & KURUMSAL EDR EVRİMİ',
@@ -922,7 +922,7 @@
       'wiki_sec.why_email': '<strong>Neden doğrudan e-posta, neden sponsor butonu değil?</strong> Bu sitenin kuruluş amacı <em>şeffaflık</em>: projenin ne yaptığını, nasıl çalıştığını ve nerede zayıf olduğunu aynı sayfada göstermek. Aracı bir platforma bağış butonu koymak, o şeffaflığın kendisiyle çelişirdi. Bu yüzden tek adres, tek muhatap, aracısız akış.',
       'wiki_sec.btn_scan': ' CANLI TARAYICI',
       'wiki_sec.btn_wiki': 'DOKÜMANTASYON WİKİSİ',
-      'footer.copy': '© 2026 <strong>VIRUSKOV</strong> • Açık Kaynak Kurumsal EDR & Antivirüs Sistemi.<br>Kurucu & Proje Lideri: <strong>Emirhan Uçan</strong> (<span class="text-red">hydra_dragon_antivirus</span>).',
+      'footer.copy': '© 2027 <strong>VIRUSKOV</strong> • Açık Kaynak Kurumsal EDR & Antivirüs Sistemi.<br>Kurucu & Proje Lideri: <strong>Emirhan Uçan</strong> (<span class="text-red">hydra_dragon_antivirus</span>).',
       'nav.eula': 'EULA & Koşullar',
       'drop.eula_notice': 'Yükleme yaparak <a href="../eula.html" style="color:var(--accent-cyan); text-decoration:underline;">EULA &amp; Hizmet Koşulları</a>\'nı (Multron Win Cleaner &amp; VirusKov Web) kabul etmiş olursunuz.',
       'eula.doc_title': 'VIRUSKOV | EULA & Bulut Tarama Hizmet Koşulları',
@@ -1773,7 +1773,7 @@
       'res.telemetry_query_btn': 'QUERY IN TELEMETRY →',
 
       // Footer
-      'footer.copy': '© 2026 <b>VIRUSKOV</b> • Open Source Enterprise EDR & Antivirus System.',
+      'footer.copy': '© 2027 <b>VIRUSKOV</b> • Open Source Enterprise EDR & Antivirus System.',
       'footer.lead': 'Founder & Project Lead: <b>Emirhan Uçan</b>',
 
       // Wiki Specific
@@ -1856,7 +1856,7 @@
       'wiki.h2_20': '<span class="num">20</span> Source Code & Directory Map',
       'wiki.support_title': 'Authored for the Global Cyber Security Community',
       'wiki.support_text': '<strong>MLE_RANSOM_BEHAVIOR</strong> is a critical active defense shield that exposes ransomware actions at the OS kernel level. For questions, bug reports, or telemetry contributions, reach out directly to the project lead:',
-      'wiki.footer_copy': '&copy; 2026 <strong>VIRUSKOV</strong> &bull; Open Source Enterprise EDR &amp; Antivirus System.<br>Wiki: <strong>MLE_RANSOM_BEHAVIOR</strong> &mdash; source-verified technical documentation.<br>Founder &amp; Project Lead: <strong>Emirhan Uçan</strong>.',
+      'wiki.footer_copy': '&copy; 2027 <strong>VIRUSKOV</strong> &bull; Open Source Enterprise EDR &amp; Antivirus System.<br>Wiki: <strong>MLE_RANSOM_BEHAVIOR</strong> &mdash; source-verified technical documentation.<br>Founder &amp; Project Lead: <strong>Emirhan Uçan</strong>.',
 
       // Portal Sections (index.html)
       'hero.meta_badge': '<span></span> OPEN SOURCE DEFENSE MANIFESTO & ENTERPRISE EDR EVOLUTION',
@@ -1921,7 +1921,7 @@
       'wiki_sec.why_email': '<strong>Why direct email instead of a sponsor button?</strong> The purpose of this site is <em>transparency</em>: to show what the project does, how it works, and where its weaknesses lie on the same page. Putting a third-party donation button would contradict that transparency. Hence one direct address, no middlemen.',
       'wiki_sec.btn_scan': ' LIVE SCANNER',
       'wiki_sec.btn_wiki': 'DOCUMENTATION WIKI',
-      'footer.copy': '© 2026 <strong>VIRUSKOV</strong> • Open Source Enterprise EDR & Antivirus System.<br>Founder & Project Lead: <strong>Emirhan Ucan</strong> (<span class="text-red">hydra_dragon_antivirus</span>).',
+      'footer.copy': '© 2027 <strong>VIRUSKOV</strong> • Open Source Enterprise EDR & Antivirus System.<br>Founder & Project Lead: <strong>Emirhan Ucan</strong> (<span class="text-red">hydra_dragon_antivirus</span>).',
       'nav.eula': 'EULA & Terms',
       'drop.eula_notice': 'By uploading, you agree to the <a href="../eula.html" style="color:var(--accent-cyan); text-decoration:underline;">EULA &amp; Terms of Service</a> (Multron Win Cleaner &amp; VirusKov Web).',
       'eula.doc_title': 'VIRUSKOV | EULA & Cloud Scanning Terms of Service',

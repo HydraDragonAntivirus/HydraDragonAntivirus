@@ -4273,9 +4273,16 @@ impl JitEngine {
                     self.code.u8(0x66);
                 }
                 if bit_is_reg {
+                    // Register-bit forms have their own opcodes and take the bit
+                    // index from the ModRM reg field: 0F A3 / AB / B3 / BB.
                     self.code.u8(0x0f);
-                    self.code.u8(0xa3); // bt/bts/btr/btc rax, rdx
-                    self.code.u8(0xc0 | (ext << 3) | CodeBuf::RAX);
+                    self.code.u8(match m {
+                        Mnemonic::Bt => 0xa3,
+                        Mnemonic::Bts => 0xab,
+                        Mnemonic::Btr => 0xb3,
+                        _ => 0xbb,
+                    });
+                    self.code.u8(0xc0 | (CodeBuf::RDX << 3) | CodeBuf::RAX);
                 } else {
                     self.code.u8(0x0f);
                     self.code.u8(0xba);

@@ -30,6 +30,15 @@ fn dump(uc: &GuestCpu<'static, ()>) {
         s.push_str(&format!("{n}={:#x} ", uc.reg_read(r as i32).unwrap_or(0)));
     }
     println!("  {s}");
+    let rsp = uc.reg_read(R::RSP as i32).unwrap_or(0);
+    let mut st = String::new();
+    for i in 0..6u64 {
+        let mut b = [0u8; 8];
+        if uc.mem_read(rsp + i * 8, &mut b).is_ok() {
+            st.push_str(&format!("[rsp+{:#x}]={:#x} ", i * 8, u64::from_le_bytes(b)));
+        }
+    }
+    println!("  {st}");
 }
 
 fn main() {
