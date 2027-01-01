@@ -257,11 +257,6 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
         self.inner_ref().is_64
     }
 
-    /// Guest byte length of the compiled block at `pc` (0 when not cached).
-    pub fn block_bytes(&self, pc: u64) -> u32 {
-        self.inner_ref().jit.block_bytes(pc)
-    }
-
     pub fn jit_stats(&self) -> Option<JitStats> {
         let inner = self.inner_ref();
         Some(JitStats {

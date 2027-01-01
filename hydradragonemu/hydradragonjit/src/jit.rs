@@ -10,7 +10,7 @@ use crate::mem::PROT_EXEC;
 use crate::state::{
     CpuState, ExitReason, OFF_EXIT, OFF_FAULT_ADDR, OFF_FS_BASE, OFF_GS_BASE, OFF_INSN_COUNT,
     OFF_K, OFF_SCRATCH, OFF_YMM_HI, OFF_ZMM_HI,
-    OFF_HOT, OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_X87, OFF_X87_CW,
+    OFF_INSN_LIMIT, OFF_MEMHOOK_SKIP, OFF_REGS, OFF_RFLAGS, OFF_RIP, OFF_X87, OFF_X87_CW,
     OFF_X87_SW, OFF_X87_TOP, OFF_XMM, REG_RSP,
 };
 
@@ -253,9 +253,6 @@ pub struct JitEngine {
     /// Tracks how many blocks were compiled and executed.
     pub compiled_blocks: u64,
     pub executed_entries: u64,
-    /// Direct-mapped block-hit table `(address, hits)` for the hot-loop exit:
-    /// a block that ran 2048 times may be a delay loop the caller can skip.
-    hot: Vec<(u64, u32)>,
 }
 
 impl JitEngine {
@@ -279,7 +276,6 @@ impl JitEngine {
             insn_cap: MAX_BLOCK_INSNS,
             compiled_blocks: 0,
             executed_entries: 0,
-            hot: vec![(0, 0); 1024],
         })
     }
 
@@ -359,21 +355,6 @@ impl JitEngine {
 
     /// Run until `budget` guest instructions execute, W^X triggers, a fault /
     /// unmapped access occurs, or an unsupported instruction is reached.
-    /// Guest byte length of the compiled block at `pc` (0 when it is not cached).
-    pub fn block_bytes(&self, pc: u64) -> u32 {
-        self.blocks.get(&pc).map_or(0, |b| b.bytes)
-    }
-
-    /// The hot blocks: `(address, size)` of every block in the hit table that ran
-    /// more than a thousand times recently (the loop body for the delay-loop skip).
-    pub fn hot_blocks(&self) -> Vec<(u64, u32)> {
-        self.hot
-            .iter()
-            .filter(|(a, c)| *a != 0 && *c >= 1024)
-            .map(|(a, _)| (*a, self.blocks.get(a).map_or(0, |b| b.bytes)))
-            .collect()
-    }
-
     pub fn run(&mut self, budget: u64) -> ExitReason {
         // The guest trap flag: every instruction traps (#DB), so a block may
         // only hold one instruction and the run answers with a fault.
@@ -450,22 +431,6 @@ impl JitEngine {
             };
 
             self.executed_entries += 1;
-            // A block that keeps coming back is a loop: let the caller look at it.
-            {
-                let slot = ((pc >> 4) as usize) & 1023;
-                let e = &mut self.hot[slot];
-                if e.0 == pc {
-                    e.1 = e.1.wrapping_add(1);
-                } else {
-                    *e = (pc, 1);
-                }
-                if e.1 == 2048 {
-                    e.1 = 0;
-                    self.state.fault_addr = pc;
-                    self.state.exit = ExitReason::HotLoop as u32;
-                    return ExitReason::HotLoop;
-                }
-            }
             self.state.exit = ExitReason::None as u32;
             unsafe {
                 (self.trampoline)(
