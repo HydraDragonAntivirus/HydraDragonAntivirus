@@ -31,7 +31,7 @@ pub struct ScanOptions {
 pub struct WorkItem {
     pub ip: IpAddr,
     pub cats: u16,
-    pub refs: Vec<u32>,
+    pub refs: crate::seeds::Refs,
     pub parent_text: Option<Arc<String>>,
 }
 
@@ -255,7 +255,7 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
         let mut results = state.results.lock().unwrap();
         let e = results.entry(ip).or_insert_with(Entry::new);
         e.cats |= item.cats;
-        for r in &item.refs {
+        for r in item.refs.slice() {
             if !e.refs.contains(r) && e.refs.len() < 8 {
                 e.refs.push(*r);
             }
@@ -356,7 +356,7 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                 state.enqueue(WorkItem {
                     ip: cand,
                     cats,
-                    refs: vec![self_ref_id],
+                    refs: crate::seeds::Refs::from_one(self_ref_id),
                     parent_text: Some(Arc::new(text.clone())),
                 });
             }
@@ -567,6 +567,22 @@ pub fn run_scan(state: Arc<ScanState>, seeds: Vec<crate::seeds::Seed>) -> String
         });
     }
 
+    if state.opts.dry_run {
+        // No network traffic at all: report what would be probed.
+        for s in filtered.iter().take(total) {
+            pbar.inc(1);
+        }
+        pbar.finish_with_message("dry run finished");
+        state.stop.store(true, Ordering::SeqCst);
+        let _ = tx;
+        return format!(
+            "dry run: {total} seed(s) would be probed with {} thread(s); whitelist filter: {}, blacklist filter: {}",
+            opts_threads,
+            state.filters.ip_whitelist.is_some(),
+            state.filters.ip_blacklist.is_some()
+        );
+    }
+
     let mut handles = Vec::new();
     for _ in 0..opts_threads.min(total.max(1)) {
         let state = state.clone();
@@ -576,31 +592,8 @@ pub fn run_scan(state: Arc<ScanState>, seeds: Vec<crate::seeds::Seed>) -> String
     }
     drop(rx);
 
-    if state.opts.dry_run {
+    {
         let mut n = 0usize;
-        for s in &filtered {
-            if state.should_stop() {
-                break;
-            }
-            let item = WorkItem {
-                ip: s.ip,
-                cats: s.cats,
-                refs: s.refs.clone(),
-                parent_text: None,
-            };
-            state.pending.fetch_add(1, Ordering::SeqCst);
-            if tx.send_timeout(item, Duration::from_secs(5)).is_err() {
-                state.pending.fetch_sub(1, Ordering::SeqCst);
-                break;
-            }
-            n += 1;
-            if n % 256 == 0 {
-                pbar.set_position(n as u64);
-                pbar.set_message(format!("pending {}", state.pending.load(Ordering::Relaxed)));
-            }
-        }
-        pbar.set_position(n as u64);
-    } else {
         let mut n = 0usize;
         for s in filtered.iter() {
             if state.should_stop() {
