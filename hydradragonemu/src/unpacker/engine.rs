@@ -4311,19 +4311,6 @@ impl UnpackerEngine {
                     uc.set_wx_stop(false);
                 }
                 if let Some(exit) = exit {
-                    // A block that ran 2048 times: the JIT's hit table has the loop
-                    // body, so the delay-loop skip works here too (the block hook
-                    // that carries it in the interpreter path is off in this loop).
-                    if exit.reason == hydradragonjit::ExitReason::HotLoop {
-                        // The block that ran 2048 times (the JIT emits the counter).
-                        let sz = uc.block_bytes(exit.address);
-                        let blocks = [(exit.address, sz)];
-                        if delay_loop_skip(uc, x64, exit.address, sz, &blocks) {
-                            let mut hs = self.hook_state.borrow_mut();
-                            hs.delay_loops_skipped = hs.delay_loops_skipped.wrapping_add(1);
-                        }
-                        continue;
-                    }
                     // An architectural fault: hand it to the guest's SEH chain,
                     // exactly as the interpreted path does through its hooks.
                     if exit.reason == hydradragonjit::ExitReason::Fault {
