@@ -1150,24 +1150,13 @@ fn x64_unwind_chain<E: GuestEmu>(
             break;
         }
         if let Some(rf) = x64_runtime_function(uc, base, image_size, rva, size, control_pc) {
-            eprintln!(
-                "[unwind] pc={control_pc:#x} rsp={rsp:#x} rf={:#x}..{:#x} unwind={:#x}",
-                base + rf.begin as u64,
-                base + rf.end as u64,
-                base + rf.unwind as u64
-            );
             if let Some((pc, new_rsp)) = x64_unwind_epilog(uc, base, rf, &mut context) {
-                eprintln!("[unwind]   epilog -> pc={pc:#x} rsp={new_rsp:#x}");
                 control_pc = pc;
                 rsp = new_rsp;
                 continue;
             }
             match x64_unwind_one(uc, base, image_size, rf, control_pc, &mut context, 0) {
                 Some((pc, new_rsp, handler)) => {
-                    eprintln!(
-                        "[unwind]   -> pc={pc:#x} rsp={new_rsp:#x} handler={:?}",
-                        handler.as_ref().map(|h| (h.address, h.establisher_frame))
-                    );
                     if let Some(h) = handler {
                         handlers.push(h);
                     }
@@ -1177,13 +1166,9 @@ fn x64_unwind_chain<E: GuestEmu>(
                     control_pc = pc;
                     rsp = new_rsp;
                 }
-                None => {
-                    eprintln!("[unwind]   unwind_one -> None");
-                    break;
-                }
+                None => break,
             }
         } else {
-            eprintln!("[unwind] pc={control_pc:#x} rsp={rsp:#x} no runtime function");
             let Some(pc) = stack_read_u64(uc, rsp) else {
                 break;
             };
@@ -3371,6 +3356,7 @@ impl UnpackerEngine {
                     // instructions doing nothing (`i < 199_940_940`).
                     let ring_blocks: Vec<(u64, u32)> = (0..st.ring_len.min(32))
                         .map(|i| st.block_ring[(st.ring_len - st.ring_len.min(32) + i) % 32])
+                        .filter(|(a, sz)| *a != 0 && *sz != 0)
                         .collect();
                     if st
                         .delay_loop
@@ -5873,7 +5859,7 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
         return false;
     }
     for (addr, size) in blocks {
-        if *size == 0 || *size > 0x400 {
+        if *size > 0x400 {
             return false;
         }
         let Ok(buf) = uc.mem_read_vec(*addr, *size as usize) else {
@@ -5887,8 +5873,16 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
         );
         while dec.can_decode() {
             let i = dec.decode();
-            if matches!(i.mnemonic(), iced_x86::Mnemonic::Div | iced_x86::Mnemonic::Idiv) {
-                return false;
+            // A branch that leaves the loop body (to code the ring does not hold) is
+            // a side effect: the skipped iterations could have taken it. Branches
+            // that stay inside the body (a `div` split that re-joins the loop) do not
+            // count.
+            if i.flow_control() == iced_x86::FlowControl::ConditionalBranch {
+                let target = i.near_branch_target();
+                if !blocks.iter().any(|(a, _)| *a == target) {
+                    eprintln!("[pure] branch {:#x} -> {:#x} leaves the ring", i.ip(), target);
+                    return false;
+                }
             }
             // A write to memory that is not the stack (push/pop are the stack).
             if i.op0_kind() == iced_x86::OpKind::Memory
@@ -5905,6 +5899,7 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
                         | iced_x86::Register::RBP
                 );
                 if !base_is_stack {
+                    eprintln!("[pure] write {:#x} {} leaves the stack", i.ip(), i);
                     return false;
                 }
             }
