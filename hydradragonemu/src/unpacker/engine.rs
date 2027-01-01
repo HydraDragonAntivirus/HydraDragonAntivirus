@@ -1138,13 +1138,24 @@ fn x64_unwind_chain<E: GuestEmu>(
             break;
         }
         if let Some(rf) = x64_runtime_function(uc, base, image_size, rva, size, control_pc) {
+            eprintln!(
+                "[unwind] pc={control_pc:#x} rsp={rsp:#x} rf={:#x}..{:#x} unwind={:#x}",
+                base + rf.begin as u64,
+                base + rf.end as u64,
+                base + rf.unwind as u64
+            );
             if let Some((pc, new_rsp)) = x64_unwind_epilog(uc, base, rf, &mut context) {
+                eprintln!("[unwind]   epilog -> pc={pc:#x} rsp={new_rsp:#x}");
                 control_pc = pc;
                 rsp = new_rsp;
                 continue;
             }
             match x64_unwind_one(uc, base, image_size, rf, control_pc, &mut context, 0) {
                 Some((pc, new_rsp, handler)) => {
+                    eprintln!(
+                        "[unwind]   -> pc={pc:#x} rsp={new_rsp:#x} handler={:?}",
+                        handler.as_ref().map(|h| (h.address, h.establisher_frame))
+                    );
                     if let Some(h) = handler {
                         handlers.push(h);
                     }
@@ -1154,9 +1165,13 @@ fn x64_unwind_chain<E: GuestEmu>(
                     control_pc = pc;
                     rsp = new_rsp;
                 }
-                None => break,
+                None => {
+                    eprintln!("[unwind]   unwind_one -> None");
+                    break;
+                }
             }
         } else {
+            eprintln!("[unwind] pc={control_pc:#x} rsp={rsp:#x} no runtime function");
             let Some(pc) = stack_read_u64(uc, rsp) else {
                 break;
             };
@@ -1317,10 +1332,54 @@ fn begin_x64_seh<E: GuestEmu>(
         })
         .collect();
     handlers.extend(x64_unwind_chain(uc, base, image_size, rva, size, &ctx));
+    // A fabricated .pdata can make the unwind chain stop after one frame. Walk
+    // the stack by hand (return addresses) to reach the handlers of the frames
+    // above, skipping any handler the chain already gave.
+    {
+        let mut sp = u64::from_le_bytes(ctx[0x98..0xa0].try_into().unwrap_or([0; 8]));
+        let mut seen_handlers: HashSet<u64> = handlers.iter().map(|h| h.address).collect();
+        for _ in 0..128 {
+            let Some(pc) = stack_read_u64(uc, sp) else { break };
+            sp = sp.wrapping_add(8);
+            if pc == 0 {
+                break;
+            }
+            if let Some(rf) = x64_runtime_function(uc, base, image_size, rva, size, pc) {
+                let mut c = ctx.clone();
+                if let Some((_, _, Some(h))) =
+                    x64_unwind_one(uc, base, image_size, rf, pc, &mut c, 0)
+                {
+                    if seen_handlers.insert(h.address) {
+                        eprintln!(
+                            "[unwind-walk] pc={pc:#x} -> handler={:#x} establisher={:#x}",
+                            h.address, h.establisher_frame
+                        );
+                        handlers.push(h);
+                    }
+                }
+            }
+        }
+    }
+    // The unwind data of a protected image can be fabricated (one huge
+    // RUNTIME_FUNCTION, no real unwind codes), so the chain yields an
+    // establisher frame of 0. The handler reads through it (frame + 0xc8), so
+    // fall back to the faulting frame's own RSP - that is what the unwinder
+    // would have produced for the frame the exception came from.
+    {
+        let fault_rsp = GuestEmu::reg_read(uc, GuestReg::Rsp).unwrap_or(0);
+        for h in handlers.iter_mut() {
+            if h.establisher_frame == 0 {
+                h.establisher_frame = fault_rsp;
+            }
+        }
+    }
     eprintln!(
         "[seh64-begin] handlers={} table_entries={:?}",
         handlers.len(),
-        handlers.iter().map(|h| (h.address, h.table)).collect::<Vec<_>>()
+        handlers
+            .iter()
+            .map(|h| (h.address, h.table, h.establisher_frame, h.control_pc))
+            .collect::<Vec<_>>()
     );
     if handlers.is_empty() {
         return None;
@@ -1388,7 +1447,17 @@ fn finish_x64_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> O
         return None;
     }
     active.next_handler += 1;
-    let _ = active.handlers.get(active.next_handler)?;
+    if active.handlers.get(active.next_handler).is_none() {
+        // The search reached the top of the chain. A handler of a protected
+        // image may have rewritten the context (RIP, RSP, the registers) before
+        // saying "continue search": resume from that context instead of
+        // dropping the exception. When nothing was rewritten this is the same
+        // as the faulting context again.
+        let context = GuestEmu::mem_read_vec(uc, active.context_ptr, 0x4d0).ok()?;
+        let ip = u64::from_le_bytes(context[0xf8..0x100].try_into().ok()?);
+        eprintln!("[seh64] chain exhausted, resuming at {ip:#x}");
+        return restore_x64_context(uc, &context);
+    }
     let next = setup_x64_handler(uc, &active)?;
     shared.borrow_mut().seh64_active = Some(active);
     Some(next)

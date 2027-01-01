@@ -25,10 +25,18 @@ fn main() {
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
 
+    let stop_at: u64 = args
+        .get(3)
+        .and_then(|s| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok())
+        .unwrap_or(0);
     let ring: Rc<RefCell<VecDeque<u64>>> = Rc::new(RefCell::new(VecDeque::with_capacity(tail_len)));
     let r2 = Rc::clone(&ring);
     if let Some(uc) = eng.emu_mut() {
-        uc.add_code_hook(0, u64::MAX, move |_uc, addr, _size| {
+        uc.add_code_hook(0, u64::MAX, move |uc, addr, _size| {
+            if stop_at != 0 && addr == stop_at {
+                uc.emu_stop().ok();
+                return;
+            }
             let mut g = r2.borrow_mut();
             if g.len() == g.capacity() {
                 g.pop_front();
