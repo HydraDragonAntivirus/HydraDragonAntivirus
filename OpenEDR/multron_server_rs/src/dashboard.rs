@@ -530,7 +530,10 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             post(handle_remove_incoming_duplicates),
         )
         .route("/api/suspicious-moves", get(handle_suspicious_moves))
-        .route("/api/suspicious-moves.csv", get(handle_suspicious_moves_csv))
+        .route(
+            "/api/suspicious-moves.csv",
+            get(handle_suspicious_moves_csv),
+        )
         .route(
             "/api/suspicious-moves/apply",
             post(handle_suspicious_moves_apply),
@@ -1377,19 +1380,14 @@ async fn handle_suspicious_moves_csv() -> Response {
         .unwrap_or_default();
     axum::response::Response::builder()
         .status(axum::http::StatusCode::OK)
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "text/csv; charset=utf-8",
-        )
+        .header(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")
         .header(
             axum::http::header::CONTENT_DISPOSITION,
             "attachment; filename=\"suspicious_moves.csv\"",
         )
         .header(axum::http::header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from(body))
-        .unwrap_or_else(|e| {
-            (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()
-        })
+        .unwrap_or_else(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response())
 }
 
 #[derive(Debug, Deserialize)]
