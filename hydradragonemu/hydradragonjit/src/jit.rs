@@ -1231,6 +1231,43 @@ impl JitEngine {
                 EmitResult::Continue
             }
 
+            // ADC / SBB r, r (1, 2, 4, 8 bytes): the guest CF is an input, so the
+            // guest RFLAGS go into the CPU flags first and the result stays there.
+            Mnemonic::Adc | Mnemonic::Sbb
+                if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Register =>
+            {
+                let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
+                    return EmitResult::Unsupported;
+                };
+                if !matches!(width, 1 | 2 | 4 | 8) {
+                    return EmitResult::Unsupported;
+                }
+                if !self.emit_load_reg(CodeBuf::RAX, insn.op0_register())
+                    || !self.emit_load_reg(CodeBuf::RCX, insn.op1_register())
+                {
+                    return EmitResult::Unsupported;
+                }
+                // No flag clobber happened between the previous instruction and
+                // this one (only movs), so the CPU flags already are the guest
+                // CF/OF the adc/sbb has to read -- reloading OFF_RFLAGS here
+                // would feed it stale flags.
+                match width {
+                    8 => self.code.u8(0x48),
+                    2 => self.code.u8(0x66),
+                    _ => {}
+                }
+                let op = match (m, width) {
+                    (Mnemonic::Adc, 1) => 0x10,
+                    (Mnemonic::Adc, _) => 0x11,
+                    (_, 1) => 0x18,
+                    _ => 0x19,
+                };
+                self.code.u8(op);
+                self.code.u8(0xc0 | (CodeBuf::RCX << 3) | CodeBuf::RAX);
+                self.emit_store_reg(insn.op0_register(), CodeBuf::RAX);
+                EmitResult::Continue
+            }
+
             // ALU r, imm (1, 2, 4, 8 bytes)
             _ if alu_op_code(m).is_some()
                 && insn.op0_kind() == OpKind::Register
@@ -1550,7 +1587,7 @@ impl JitEngine {
             }
 
             // SHL / SHR / SAR r, imm8 (1, 2, 4, 8 bytes)
-            Mnemonic::Shl | Mnemonic::Shr | Mnemonic::Sar
+            Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar
                 if insn.op0_kind() == OpKind::Register && is_imm_kind(insn.op1_kind()) =>
             {
                 let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
@@ -1561,7 +1598,7 @@ impl JitEngine {
                     return EmitResult::Unsupported;
                 }
                 let ext = match m {
-                    Mnemonic::Shl => 0xe0,
+                    Mnemonic::Shl | Mnemonic::Sal => 0xe0,
                     Mnemonic::Shr => 0xe8,
                     _ => 0xf8,
                 };
@@ -1598,7 +1635,7 @@ impl JitEngine {
             }
 
             // SHL / SHR / SAR r, cl (1, 2, 4, 8 bytes)
-            Mnemonic::Shl | Mnemonic::Shr | Mnemonic::Sar
+            Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar
                 if insn.op0_kind() == OpKind::Register && insn.op1_kind() == OpKind::Register =>
             {
                 let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
@@ -1609,7 +1646,7 @@ impl JitEngine {
                 }
                 self.code.load_u8_zext(CodeBuf::RCX, CodeBuf::R12, OFF_REGS + 8); // CL
                 let ext = match m {
-                    Mnemonic::Shl => 0xe0,
+                    Mnemonic::Shl | Mnemonic::Sal => 0xe0,
                     Mnemonic::Shr => 0xe8,
                     _ => 0xf8,
                 };
@@ -1860,7 +1897,7 @@ impl JitEngine {
                 let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
                     return EmitResult::Unsupported;
                 };
-                if width != 4 && width != 8 {
+                if !matches!(width, 2 | 4 | 8) {
                     return EmitResult::Unsupported;
                 }
                 if !self.emit_load_reg(CodeBuf::RAX, insn.op0_register()) {
@@ -1870,16 +1907,21 @@ impl JitEngine {
                     if !self.emit_load_reg(CodeBuf::RCX, insn.op1_register()) {
                         return EmitResult::Unsupported;
                     }
-                    if width == 8 {
-                        self.code.u8(0x48);
+                    match width {
+                        8 => self.code.u8(0x48),
+                        // 16-bit form: `bt ax, cx`
+                        2 => self.code.u8(0x66),
+                        _ => {}
                     }
                     self.code.u8(0x0f);
                     self.code.u8(0xa3);
                     self.code.u8(0xc8); // bt eax, ecx
                 } else if is_imm_kind(insn.op1_kind()) {
                     let bit = insn.immediate(1) as u8;
-                    if width == 8 {
-                        self.code.u8(0x48);
+                    match width {
+                        8 => self.code.u8(0x48),
+                        2 => self.code.u8(0x66),
+                        _ => {}
                     }
                     self.code.u8(0x0f);
                     self.code.u8(0xba);
@@ -3751,7 +3793,7 @@ impl JitEngine {
             }
 
             // SHL / SHR / SAR [mem], imm8|cl (memory destination)
-            Mnemonic::Shl | Mnemonic::Shr | Mnemonic::Sar
+            Mnemonic::Shl | Mnemonic::Sal | Mnemonic::Shr | Mnemonic::Sar
                 if insn.op0_kind() == OpKind::Memory
                     && (is_imm_kind(insn.op1_kind())
                         || insn.op1_kind() == OpKind::Register) =>
@@ -3761,7 +3803,7 @@ impl JitEngine {
                     return EmitResult::Unsupported;
                 }
                 let ext: u8 = match m {
-                    Mnemonic::Shl => 4,
+                    Mnemonic::Shl | Mnemonic::Sal => 4,
                     Mnemonic::Shr => 5,
                     _ => 7,
                 };

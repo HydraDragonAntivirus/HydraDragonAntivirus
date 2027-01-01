@@ -1295,6 +1295,14 @@ fn begin_x64_seh<E: GuestEmu>(
         )
     };
     let ip = fault.instruction;
+    eprintln!(
+        "[seh64-begin] code={:#x} addr={:#x} ip={:#x} access={} rsp={:#x}",
+        fault.code,
+        fault.address,
+        fault.instruction,
+        fault.access,
+        GuestEmu::reg_read(uc, GuestReg::Rsp).unwrap_or(0)
+    );
     let ctx = x64_context(uc)?;
     let mut handlers: Vec<Seh64Handler> = veh_handlers
         .into_iter()
@@ -1309,6 +1317,11 @@ fn begin_x64_seh<E: GuestEmu>(
         })
         .collect();
     handlers.extend(x64_unwind_chain(uc, base, image_size, rva, size, &ctx));
+    eprintln!(
+        "[seh64-begin] handlers={} table_entries={:?}",
+        handlers.len(),
+        handlers.iter().map(|h| (h.address, h.table)).collect::<Vec<_>>()
+    );
     if handlers.is_empty() {
         return None;
     }
@@ -1347,12 +1360,24 @@ fn begin_x64_seh<E: GuestEmu>(
 }
 
 fn finish_x64_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
-    let mut active = shared.borrow_mut().seh64_active.take()?;
-    let ret = GuestEmu::reg_read(uc, GuestReg::Rax).ok()? as u32;
+    let Some(mut active) = shared.borrow_mut().seh64_active.take() else {
+        eprintln!("[seh64] sentinel reached with no active dispatch");
+        return None;
+    };
+    let raw_rax = GuestEmu::reg_read(uc, GuestReg::Rax).ok()?;
+    let ret = raw_rax as u32;
     let is_table = active
         .handlers
         .get(active.next_handler)
         .is_some_and(|h| h.table);
+    eprintln!(
+        "[seh64] rax={raw_rax:#x} table={is_table} next={}/{} handler={:#x} ctx={:#x} rsp={:#x}",
+        active.next_handler,
+        active.handlers.len(),
+        active.handlers.get(active.next_handler).map(|h| h.address).unwrap_or(0),
+        active.context_ptr,
+        GuestEmu::reg_read(uc, GuestReg::Rsp).unwrap_or(0)
+    );
     let continue_exec = if is_table { ret == 0 } else { ret == u32::MAX };
     let continue_search = if is_table { ret == 1 } else { ret == 0 };
     if continue_exec {
