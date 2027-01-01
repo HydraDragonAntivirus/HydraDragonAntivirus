@@ -38,6 +38,30 @@ pub const UNPACK_MAX_INSTRUCTIONS: usize = 200_000_000;
 /// Defender puts on scanning one file.
 const UNPACK_TIMEOUT_US: u64 = 30_000_000;
 
+/// Per-file budget override for bulk runs (`pe_feature_dump` over 150k samples):
+/// a 30 s cap on the few files that never finish costs hours of dataset time for
+/// no extra feature. 0 means "use the constants above".
+static BUDGET_INSTRUCTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BUDGET_TIMEOUT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Trades emulation depth for speed in bulk feature extraction. The scanner keeps
+/// the full 200M / 30 s budget; the dataset builder lowers it.
+pub fn set_unpack_budget(max_instructions: usize, timeout_us: u64) {
+    BUDGET_INSTRUCTIONS.store(max_instructions as u64, std::sync::atomic::Ordering::Relaxed);
+    BUDGET_TIMEOUT_US.store(timeout_us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `(max_instructions, timeout_us)` the emulation uses right now.
+fn unpack_budget() -> (usize, u64) {
+    let i = BUDGET_INSTRUCTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    let t = BUDGET_TIMEOUT_US.load(std::sync::atomic::Ordering::Relaxed);
+    if i == 0 || t == 0 {
+        (UNPACK_MAX_INSTRUCTIONS, UNPACK_TIMEOUT_US)
+    } else {
+        (i as usize, t)
+    }
+}
+
 /// A PE is emulated only when one of these says it looks suspicious (see `emulation_reason`).
 /// Section entropy (bits per byte) at or above which a section counts as packed / encrypted.
 const EMU_ENTROPY_MIN: f64 = 6.5;
@@ -645,9 +669,10 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     }
     // The recipe of the unpacker signature that recognises the file; a failed step
     // means the recipe does not fit this file: the generic run below.
+    let (max_instructions, timeout_us) = unpack_budget();
     let budget = Budget {
-        max_instructions: UNPACK_MAX_INSTRUCTIONS,
-        timeout_us: UNPACK_TIMEOUT_US,
+        max_instructions,
+        timeout_us,
     };
     if let Some(run) = UnpackRules::active().unpack(data, budget) {
         if let Some(payload) = run.main_payload() {
@@ -699,7 +724,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
     eng.init_uc().ok()?;
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
-    let _ = eng.emu_from(ep, UNPACK_TIMEOUT_US, UNPACK_MAX_INSTRUCTIONS);
+    let _ = eng.emu_from(ep, timeout_us, max_instructions);
     let trace = eng.behavior_trace().clone();
     // Code ran from memory it wrote: in the image, or in VirtualAlloc'd memory.
     let unpacked = eng.wx_hit.is_some();

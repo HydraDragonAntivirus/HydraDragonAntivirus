@@ -1781,6 +1781,45 @@ pub fn handle_api_call<E: GuestEmu>(
             }
             1
         }
+        // CharUpperBuffA/W, CharLowerBuffA/W: the buffer is cased in place and the
+        // length comes back. Without it (the generic stub returns 0) the caller
+        // retried in a loop and pinned a whole emulation at its time cap.
+        "charupperbuffa" | "charlowerbuffa" | "charupperbuffw" | "charlowerbuffw" => {
+            let wide = norm.ends_with('w');
+            let upper = norm.starts_with("charupper");
+            let buf = arg(args, 0);
+            let count = arg(args, 1).min(0x10000) as usize;
+            if buf >= 0x10000 && count > 0 {
+                let unit = if wide { 2 } else { 1 };
+                if let Ok(mut b) = uc.mem_read_vec(buf, count * unit) {
+                    if wide {
+                        for i in (0..b.len() - 1).step_by(2) {
+                            let c = u16::from_le_bytes([b[i], b[i + 1]]);
+                            let t = if upper {
+                                if (0x61..=0x7a).contains(&c) { c - 0x20 } else { c }
+                            } else if (0x41..=0x5a).contains(&c) {
+                                c + 0x20
+                            } else {
+                                c
+                            };
+                            b[i..i + 2].copy_from_slice(&t.to_le_bytes());
+                        }
+                    } else {
+                        for x in b.iter_mut() {
+                            *x = if upper {
+                                if (0x61..=0x7a).contains(x) { *x - 0x20 } else { *x }
+                            } else if (0x41..=0x5a).contains(x) {
+                                *x + 0x20
+                            } else {
+                                *x
+                            };
+                        }
+                    }
+                    let _ = uc.mem_write(buf, &b);
+                }
+            }
+            count as u64
+        }
         // A fresh snapshot restarts the module walk.
         "createtoolhelp32snapshot" => {
             api_state.toolhelp_index = 0;
@@ -2319,7 +2358,25 @@ pub fn handle_api_call<E: GuestEmu>(
             api_state.simulated_tick_count = api_state.simulated_tick_count.wrapping_add(ms);
             0
         }
-        "queryperformancecounter" | "queryperformancefrequency" => 1,
+        // Kaspersky-style time skipping: every clock query moves the emulated
+        // clock forward, so a sample that waits for time to pass (a sleep loop, a
+        // timed bomb) finishes at once instead of burning the whole budget.
+        "queryperformancecounter" => {
+            let ptr = args.first().copied().unwrap_or(0);
+            api_state.simulated_tick_count = api_state.simulated_tick_count.wrapping_add(1000);
+            let v = api_state.simulated_tick_count.wrapping_mul(10_000);
+            if ptr >= 0x10000 {
+                let _ = uc.mem_write(ptr, &v.to_le_bytes());
+            }
+            1
+        }
+        "queryperformancefrequency" => {
+            let ptr = args.first().copied().unwrap_or(0);
+            if ptr >= 0x10000 {
+                let _ = uc.mem_write(ptr, &10_000_000u64.to_le_bytes());
+            }
+            1
+        }
 
         // --- Dynamic API Resolution ---
         "getprocaddress" => {

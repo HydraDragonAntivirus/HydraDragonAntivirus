@@ -1881,10 +1881,82 @@ pub struct UnpackerEngine {
 /// emulated program uses as timing or error state.
 fn native_api_return(norm: &str) -> Option<u64> {
     Some(match norm {
-        "sleep" | "sleepex" | "gettickcount" | "gettickcount64" | "switchtothread" => 0,
+        // GetTickCount* are not here: their answer is the simulated clock, which
+        // only the handler advances (see `simulated_tick_count`).
+        "sleep" | "sleepex" | "switchtothread" => 0,
         "getlasterror" | "setlasterror" => 0,
         _ => return None,
     })
+}
+
+/// Installs the native fast stub for an API whose hook address only appeared while
+/// the program runs (GetProcAddress): `install_fast_api_stubs` sees just the imports
+/// that existed at start-up. A delay loop calling such an API hundreds of thousands
+/// of times would otherwise pay a Rust round trip on every call.
+fn install_fast_api_stub_after_resolve<E: GuestEmu>(uc: &mut E, st: &mut HookState, addr: u64) {
+    if addr == 0 || st.fast_apis.contains(&addr) {
+        return;
+    }
+    let Some((dll, name)) = st.dllname_to_functionlist.iter().find_map(|(dll, list)| {
+        list.iter()
+            .find(|(_, a)| *a == addr)
+            .map(|(n, _)| (dll.clone(), n.clone()))
+    }) else {
+        return;
+    };
+    let norm = apicalls::normalize_api_name_cow(&name).to_string();
+    if st.traced_api_names.contains(&norm) {
+        return;
+    }
+    if let Some(ret) = native_api_return(&norm) {
+        let arg_bytes: u32 = apicalls::get_api_spec(&norm)
+            .map(|s| s.arg_count as u32 * 4)
+            .unwrap_or(0);
+        let mut stub = vec![0xb8u8, 0, 0, 0, 0];
+        stub[1..5].copy_from_slice(&(ret as u32).to_le_bytes());
+        if st.is_64 {
+            stub.push(0xc3);
+        } else if arg_bytes > 0 {
+            stub.push(0xc2);
+            stub.extend_from_slice(&(arg_bytes as u16).to_le_bytes());
+        } else {
+            stub.push(0xc3);
+        }
+        if uc.mem_write(addr, &stub).is_ok() {
+            st.fast_apis.insert(addr);
+        }
+        return;
+    }
+    if !matches!(
+        norm.as_str(),
+        "charupperbuffa" | "charlowerbuffa" | "charupperbuffw" | "charlowerbuffw"
+    ) {
+        return;
+    }
+    let alias = st.api_state.next_hook_addr;
+    st.api_state.next_hook_addr = alias.wrapping_add(8);
+    st.dllname_to_functionlist
+        .entry(dll)
+        .or_default()
+        .push((name, alias));
+    let mut stub: Vec<u8> = if st.is_64 {
+        vec![0x89, 0xd0, 0x85, 0xd2, 0x74, 0x09, 0x85, 0xc9, 0x74, 0x05, 0xe9]
+    } else {
+        vec![
+            0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x74, 0x07, 0x83, 0x7c, 0x24, 0x04, 0x00, 0x75,
+            0x03, 0xc2, 0x08, 0x00, 0xe9,
+        ]
+    };
+    let jmp_at = stub.len() as u64;
+    let next = addr + jmp_at + 4;
+    let rel = (alias as i64).wrapping_sub(next as i64) as i32;
+    stub.extend_from_slice(&rel.to_le_bytes());
+    if st.is_64 {
+        stub.push(0xc3);
+    }
+    if uc.mem_write(addr, &stub).is_ok() {
+        st.fast_apis.insert(addr);
+    }
 }
 
 fn run_api_stub<E: GuestEmu>(
@@ -2202,6 +2274,12 @@ fn run_api_stub<E: GuestEmu>(
                     &mut st.dllname_to_functionlist,
                 );
 
+                // GetProcAddress creates a hook address after the fast stubs were
+                // installed: give it its native stub right away.
+                if norm == "getprocaddress" {
+                    install_fast_api_stub_after_resolve(uc, st, ret_val);
+                }
+
                 // Model Windows VEH registration in-process (both x86 and x64, including
                 // handlers inside VirtualAlloc'd regions).
                 if norm == "addvectoredexceptionhandler" || norm == "rtladdvectoredexceptionhandler"
@@ -2336,6 +2414,9 @@ fn run_api_stub<E: GuestEmu>(
                     st.behavior_trace.truncated = true;
                 } else {
                     st.trace_bytes += call_size;
+                    if api_name.to_ascii_lowercase().contains("charupperbuff") {
+                        eprintln!("[dbg-call] {api_name} caller={ret_addr:#x}");
+                    }
                     st.behavior_trace.calls.push(ApiCall {
                         api: api_name.clone(),
                         args: formatted_args.clone(),
@@ -3634,6 +3715,20 @@ impl UnpackerEngine {
         };
         let mut fast = std::collections::HashSet::new();
         let traced = self.hook_state.borrow().traced_api_names.clone();
+        // CharUpperBuff* / CharLowerBuff*: a delay loop calls them with a NULL buffer
+        // and a zero length thousands of times (`CharUpperBuffA(0,0)`); that call has
+        // nothing to do and is answered natively. A real call jumps to an alias
+        // address that keeps its hook, so the conversion still happens.
+        let char_calls: Vec<(u64, String)> = targets
+            .iter()
+            .filter(|(_, n)| {
+                matches!(
+                    apicalls::normalize_api_name_cow(n).as_ref(),
+                    "charupperbuffa" | "charlowerbuffa" | "charupperbuffw" | "charlowerbuffw"
+                )
+            })
+            .cloned()
+            .collect();
         for (addr, name) in targets {
             let norm = apicalls::normalize_api_name_cow(&name).to_string();
             let Some(ret) = native_api_return(&norm) else {
@@ -3654,6 +3749,46 @@ impl UnpackerEngine {
                 stub.push(0xc2); // ret imm16 (stdcall pops its arguments)
                 stub.extend_from_slice(&(arg_bytes as u16).to_le_bytes());
             } else {
+                stub.push(0xc3);
+            }
+            if uc.mem_write(addr, &stub).is_ok() {
+                fast.insert(addr);
+            }
+        }
+        for (addr, name) in char_calls {
+            let norm = apicalls::normalize_api_name_cow(&name).to_string();
+            if traced.contains(&norm) {
+                continue;
+            }
+            let alias = {
+                let mut hs = self.hook_state.borrow_mut();
+                let a = hs.api_state.next_hook_addr;
+                hs.api_state.next_hook_addr = a.wrapping_add(8);
+                for list in hs.dllname_to_functionlist.values_mut() {
+                    if list.iter().any(|(_, x)| *x == addr) {
+                        list.push((name.clone(), a));
+                        break;
+                    }
+                }
+                a
+            };
+            let mut stub: Vec<u8> = if is_64 {
+                // mov eax, edx / test edx, edx / jz done / test ecx, ecx / jz done /
+                // jmp alias / done: ret
+                vec![0x89, 0xd0, 0x85, 0xd2, 0x74, 0x09, 0x85, 0xc9, 0x74, 0x05, 0xe9]
+            } else {
+                // mov eax, [esp+8] / test eax, eax / jz done /
+                // cmp dword [esp+4], 0 / jne slow / done: ret 8 / slow: jmp alias
+                vec![
+                    0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x74, 0x07, 0x83, 0x7c, 0x24, 0x04, 0x00,
+                    0x75, 0x03, 0xc2, 0x08, 0x00, 0xe9,
+                ]
+            };
+            let jmp_at = stub.len() as u64; // offset of the rel32 that follows `e9`
+            let next = addr + jmp_at + 4;
+            let rel = (alias as i64).wrapping_sub(next as i64) as i32;
+            stub.extend_from_slice(&rel.to_le_bytes());
+            if is_64 {
                 stub.push(0xc3);
             }
             if uc.mem_write(addr, &stub).is_ok() {
@@ -4092,13 +4227,31 @@ impl UnpackerEngine {
                         hs.dllname_to_functionlist
                             .values()
                             .flat_map(|list| list.iter().map(|(_, addr)| *addr))
-                            .filter(|addr| !armed_bps.contains(addr) && !armed_dynamic.contains(addr))
+                            .filter(|addr| {
+                                !armed_bps.contains(addr)
+                                    && !armed_dynamic.contains(addr)
+                                    && !hs.fast_apis.contains(addr)
+                            })
                             .collect()
                     };
                     for &bp in &new_addrs {
                         uc.set_breakpoint(bp);
                     }
                     armed_dynamic.extend(new_addrs);
+                    // An API that just got its native stub (a GetProcAddress result)
+                    // must lose its breakpoint or every call would still stop the JIT.
+                    let became_fast: Vec<u64> = {
+                        let hs = self.hook_state.borrow();
+                        armed_dynamic
+                            .iter()
+                            .copied()
+                            .filter(|a| hs.fast_apis.contains(a))
+                            .collect()
+                    };
+                    for a in became_fast {
+                        uc.clear_breakpoint(a);
+                        armed_dynamic.retain(|x| *x != a);
+                    }
                 }
                 let (used, exit) = uc.run_to_exit_ticks_exit(2_000_000);
                 let wx_hit = uc.take_wx_hit();

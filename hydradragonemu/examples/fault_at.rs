@@ -40,8 +40,10 @@ fn main() {
             println!("  {n} = {:#x}", uc.reg_read(r as i32).unwrap_or(0));
         }
     }
-    println!("api_calls={}", eng.behavior_trace().calls.len());
-    for c in eng.behavior_trace().calls.iter().take(10) {
-        println!("  {}", c.api);
+    let calls = &eng.behavior_trace().calls;
+    println!("api_calls={}", calls.len());
+    for c in calls.iter().rev().take(14).rev() {
+        let a = c.args.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        println!("  {} ({a}) = {:#x}", c.api, c.ret);
     }
 }
