@@ -396,7 +396,7 @@ struct HookState {
     delay_loop: Option<(u64, u32)>,
     /// Direct-mapped block-hit cache `(address, hits)` for the delay-loop check:
     /// an array instead of a map, a lookup per block must stay nearly free.
-    block_hits: Vec<(u64, u32)>,
+    block_hits: Vec<(u64, u32, u32)>,
     /// Delay loops that were cut short (diagnostic).
     pub delay_loops_skipped: u64,
     /// Last 32 blocks `(address, size)` – the loop body for the purity check.
@@ -2539,7 +2539,7 @@ impl UnpackerEngine {
                 seh_fault: None,
             fast_apis: std::collections::HashSet::new(),
             delay_loop: None,
-            block_hits: vec![(0, 0); 1024],
+            block_hits: vec![(0, 0, 0); 1024],
             block_ring: [(0, 0); 32],
             ring_len: 0,
             delay_loops_skipped: 0,
@@ -3300,15 +3300,21 @@ impl UnpackerEngine {
                     // iterations away, the counter jumps to just below it (see
                     // `delay_loop_skip`). Without it a sample burns billions of
                     // instructions doing nothing (`i < 199_940_940`).
-                    let ring_blocks: Vec<(u64, u32)> = (0..st.ring_len.min(32))
-                        .map(|i| st.block_ring[(st.ring_len - st.ring_len.min(32) + i) % 32])
-                        .filter(|(a, sz)| *a != 0 && *sz != 0)
+                    // The loop body: the blocks that also ran more than a thousand
+                    // times (a ring of the last blocks would be full of API stubs
+                    // when the loop calls one every round). The stub addresses
+                    // (0x7F..) stay out.
+                    let ring_blocks: Vec<(u64, u32)> = st
+                        .block_hits
+                        .iter()
+                        .filter(|(a, c, _)| *c >= 1024 && (*a >> 24) != 0x7F && *a != 0)
+                        .map(|(a, _, sz)| (*a, *sz))
                         .collect();
-                    if st
+                    let same_as_last = st
                         .delay_loop
                         .as_ref()
-                        .is_some_and(|(a, n)| *a == addr && *n < 64)
-                    {
+                        .is_some_and(|(a, n)| *a == addr && *n < 64);
+                    if same_as_last {
                         let n = st.delay_loop.as_ref().map_or(0, |(_, n)| *n) + 1;
                         st.delay_loop = Some((addr, n));
                         if n >= 64 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks) {
@@ -3322,9 +3328,10 @@ impl UnpackerEngine {
                         if e.0 == addr {
                             e.1 = e.1.saturating_add(1);
                         } else {
-                            *e = (addr, 1);
+                            *e = (addr, 1, size);
                         }
-                        if e.1 == 2048 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks)
+                        let hits = e.1;
+                        if hits == 2048 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks)
                         {
                             st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
                         }
@@ -5795,6 +5802,8 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
     if blocks.is_empty() {
         return false;
     }
+    // All instructions of the loop body, in order.
+    let mut insns: Vec<iced_x86::Instruction> = Vec::new();
     for (addr, size) in blocks {
         if *size > 0x400 {
             return false;
@@ -5809,35 +5818,67 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
             iced_x86::DecoderOptions::NONE,
         );
         while dec.can_decode() {
-            let i = dec.decode();
-            // A branch that leaves the loop body (to code the ring does not hold) is
-            // a side effect: the skipped iterations could have taken it. Branches
-            // that stay inside the body (a `div` split that re-joins the loop) do not
-            // count.
-            if i.flow_control() == iced_x86::FlowControl::ConditionalBranch {
-                let target = i.near_branch_target();
-                if !blocks.iter().any(|(a, _)| *a == target) {
-                    return false;
-                }
+            insns.push(dec.decode());
+        }
+    }
+    // The absolute addresses the body writes to (outside the stack).
+    let abs_write = |i: &iced_x86::Instruction| -> Option<u64> {
+        (i.op0_kind() == iced_x86::OpKind::Memory
+            && i.memory_base() == iced_x86::Register::None
+            && i.memory_index() == iced_x86::Register::None)
+            .then(|| i.memory_displacement64())
+    };
+    let written: Vec<u64> = insns.iter().filter_map(abs_write).collect();
+    for i in &insns {
+        // A branch that leaves the loop body (to code the ring does not hold) is a
+        // side effect: the skipped iterations could have taken it. Branches that stay
+        // inside the body (a `div` split that re-joins the loop) do not count.
+        if i.flow_control() == iced_x86::FlowControl::ConditionalBranch {
+            let target = i.near_branch_target();
+            if !blocks.iter().any(|(a, _)| *a == target) {
+                return false;
             }
-            // A write to memory that is not the stack (push/pop are the stack).
-            if i.op0_kind() == iced_x86::OpKind::Memory
-                && !matches!(
-                    i.mnemonic(),
-                    iced_x86::Mnemonic::Cmp | iced_x86::Mnemonic::Test | iced_x86::Mnemonic::Lea
-                )
-            {
-                let base_is_stack = matches!(
-                    i.memory_base(),
-                    iced_x86::Register::ESP
-                        | iced_x86::Register::RSP
-                        | iced_x86::Register::EBP
-                        | iced_x86::Register::RBP
-                );
-                if !base_is_stack {
-                    return false;
-                }
-            }
+        }
+        if i.op0_kind() != iced_x86::OpKind::Memory
+            || matches!(
+                i.mnemonic(),
+                iced_x86::Mnemonic::Cmp | iced_x86::Mnemonic::Test | iced_x86::Mnemonic::Lea
+            )
+        {
+            continue;
+        }
+        let base_is_stack = matches!(
+            i.memory_base(),
+            iced_x86::Register::ESP
+                | iced_x86::Register::RSP
+                | iced_x86::Register::EBP
+                | iced_x86::Register::RBP
+        );
+        if base_is_stack {
+            continue;
+        }
+        let Some(at) = abs_write(i) else {
+            return false;
+        };
+        // `mov [global], reg` where the same loop loads that register from another
+        // global it never writes (`mov eax, [g2]; mov [g1], eax`): every iteration
+        // stores the same bytes, so the skipped iterations change nothing.
+        let harmless = i.mnemonic() == iced_x86::Mnemonic::Mov
+            && i.op1_kind() == iced_x86::OpKind::Register
+            && iced_gpr(i.op1_register()).is_some_and(|r| {
+                insns.iter().any(|j| {
+                    j.mnemonic() == iced_x86::Mnemonic::Mov
+                        && j.op0_kind() == iced_x86::OpKind::Register
+                        && iced_gpr(j.op0_register()) == Some(r)
+                        && j.op1_kind() == iced_x86::OpKind::Memory
+                        && j.memory_base() == iced_x86::Register::None
+                        && j.memory_index() == iced_x86::Register::None
+                        && !written.contains(&j.memory_displacement64())
+                        && j.memory_displacement64() != at
+                })
+            });
+        if !harmless {
+            return false;
         }
     }
     true
@@ -5856,6 +5897,7 @@ fn delay_loop_skip<E: GuestEmu>(
     size: u32,
     blocks: &[(u64, u32)],
 ) -> bool {
+
     if size == 0 || size > 0x200 {
         return false;
     }
@@ -5870,6 +5912,32 @@ fn delay_loop_skip<E: GuestEmu>(
     );
     while dec.can_decode() {
         let instr = dec.decode();
+        // `dec dword ptr [esp+0xc]; jne loop` - a countdown kept in memory (the
+        // sample that showed this also calls API thunks inside the loop). The
+        // counter is put at 1 so the next decrement ends the loop; only when the
+        // loop body has no side effect.
+        if instr.mnemonic() == iced_x86::Mnemonic::Dec
+            && instr.op0_kind() == iced_x86::OpKind::Memory
+            && instr.memory_index() == iced_x86::Register::None
+        {
+
+            let bytes = instr.memory_size().size();
+            if matches!(bytes, 4 | 8)
+                && let Some(base) = iced_gpr(instr.memory_base())
+                && let Ok(base_v) = uc.reg_read(base)
+            {
+                let at = base_v.wrapping_add(instr.memory_displacement64());
+                if let Ok(b) = uc.mem_read_vec(at, bytes) {
+                    let mut v = [0u8; 8];
+                    v[..bytes].copy_from_slice(&b);
+                    if u64::from_le_bytes(v) > 100_000 && loop_body_is_pure(uc, is_64, blocks) {
+                        let one = 1u64.to_le_bytes();
+                        let _ = uc.mem_write(at, &one[..bytes]);
+                        return true;
+                    }
+                }
+            }
+        }
         if instr.mnemonic() != iced_x86::Mnemonic::Cmp
             || instr.op0_kind() != iced_x86::OpKind::Register
         {
