@@ -218,6 +218,16 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                     }),
                 )
             }
+            ExitReason::HotLoop => (
+                used,
+                Some(CoreExit {
+                    reason: UcExitReason::HotLoop,
+                    detail: 0,
+                    access: ExitAccess::Read,
+                    address: fault_addr,
+                    pc,
+                }),
+            ),
             _ => (used, None),
         }
     }
@@ -293,7 +303,9 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
                 inner.jit.run(budget)
             };
             match exit {
-                ExitReason::Budget | ExitReason::None => continue,
+                // HotLoop is the unpacker's own signal (run_to_exit_ticks_exit);
+                // this loop just keeps going.
+                ExitReason::Budget | ExitReason::None | ExitReason::HotLoop => continue,
                 ExitReason::Breakpoint => break,
                 ExitReason::Halted | ExitReason::ApiStub => break,
                 ExitReason::WxHit => break,

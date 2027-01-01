@@ -31,6 +31,9 @@ pub enum ExitReason {
     /// A memory-write hook is armed; `fault_addr` is the guest address the
     /// instruction about to execute writes to. The store has not happened yet.
     MemWriteHook = 13,
+    /// A block ran 2048 times: the caller checks whether it is a delay loop it
+    /// can skip (`fault_addr` is the block address).
+    HotLoop = 14,
 }
 
 /// The generated code addresses the XMM slots with aligned SSE instructions
@@ -72,6 +75,8 @@ pub struct CpuState {
     /// next store to it is reported once and then re-executed with the skip
     /// armed so the instruction can actually retire.
     pub memhook_skip_addr: u64,
+    /// Block-entry counter for the hot-loop exit (incremented by every block).
+    pub hot_count: u64,
     /// XMM0..XMM15 (16 × 128-bit registers, little-endian `[lo, hi]`).
     pub xmm: [[u64; 2]; 16],
     /// x87 register stack, kept as `f64` bit patterns (rare instructions are
@@ -115,6 +120,7 @@ impl CpuState {
             block_bytes: 0,
             _pad2: 0,
             memhook_skip_addr: u64::MAX,
+            hot_count: 0,
             xmm: [[0; 2]; 16],
             x87: [0; 8],
             x87_top: 0,
@@ -162,7 +168,8 @@ pub const OFF_WX_HIT: i32 = OFF_FAULT_ADDR + 8;
 pub const OFF_EXIT: i32 = OFF_WX_HIT + 8;
 pub const OFF_BLOCK_BYTES: i32 = OFF_EXIT + 16;
 pub const OFF_MEMHOOK_SKIP: i32 = OFF_BLOCK_BYTES + 8;
-pub const OFF_XMM: i32 = OFF_MEMHOOK_SKIP + 8;
+pub const OFF_HOT: i32 = OFF_MEMHOOK_SKIP + 8;
+pub const OFF_XMM: i32 = OFF_HOT + 8;
 /// The x87 register stack follows the XMM file (16 × 16 bytes).
 pub const OFF_X87: i32 = OFF_XMM + 16 * 16;
 pub const OFF_X87_TOP: i32 = OFF_X87 + 8 * 8;
@@ -183,6 +190,7 @@ pub const OFF_SCRATCH: i32 = OFF_K + 8 * 8;
 const _: () = assert!(std::mem::offset_of!(CpuState, exit) as i32 == OFF_EXIT);
 const _: () = assert!(std::mem::offset_of!(CpuState, block_bytes) as i32 == OFF_BLOCK_BYTES);
 const _: () = assert!(std::mem::offset_of!(CpuState, memhook_skip_addr) as i32 == OFF_MEMHOOK_SKIP);
+const _: () = assert!(std::mem::offset_of!(CpuState, hot_count) as i32 == OFF_HOT);
 const _: () = assert!(std::mem::offset_of!(CpuState, xmm) as i32 == OFF_XMM);
 const _: () = assert!(std::mem::offset_of!(CpuState, x87) as i32 == OFF_X87);
 const _: () = assert!(std::mem::offset_of!(CpuState, x87_top) as i32 == OFF_X87_TOP);
