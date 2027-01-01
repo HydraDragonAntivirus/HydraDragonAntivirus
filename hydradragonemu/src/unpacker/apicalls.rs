@@ -785,8 +785,9 @@ pub fn read_ansi_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Optio
         return None;
     }
     let limit = max_len.min(512);
-    let mut buf = vec![0u8; limit];
-    if uc.mem_read(addr, &mut buf).is_err() {
+    let mut buf = [0u8; 512];
+    let buf = &mut buf[..limit];
+    if uc.mem_read(addr, buf).is_err() {
         return None;
     }
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
@@ -802,8 +803,9 @@ pub fn read_wide_string<E: GuestEmu>(uc: &E, addr: u64, max_len: usize) -> Optio
         return None;
     }
     let limit = max_len.min(512);
-    let mut buf = vec![0u8; limit * 2];
-    if uc.mem_read(addr, &mut buf).is_err() {
+    let mut buf = [0u8; 1024];
+    let buf = &mut buf[..limit * 2];
+    if uc.mem_read(addr, buf).is_err() {
         return None;
     }
     let mut u16_chars = Vec::with_capacity(limit);

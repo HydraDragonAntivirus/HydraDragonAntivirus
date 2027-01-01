@@ -1,8 +1,43 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
+
+/// Minimal fast non-cryptographic hasher for hot emulator lookup tables.
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+struct ApiIndexEntry {
+    name: String,
+    norm: String,
+    spec: Option<&'static apicalls::ApiStubSpec>,
+    is_cdecl: bool,
+}
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 use crate::emu::uc_const::{
@@ -391,7 +426,7 @@ struct HookState {
     /// `resolve_api_and_dll` walks every imported function to find an address,
     /// and the API hook runs on every call: an emulated `isspace` loop called
     /// it two million times and spent most of the run in that scan.
-    api_index: HashMap<u64, (String, Option<String>)>,
+    api_index: FastMap<u64, ApiIndexEntry>,
     /// Delay-loop skip: `(block address, times it ran in a row)`.
     delay_loop: Option<(u64, u32)>,
     /// Direct-mapped block-hit cache `(address, hits)` for the delay-loop check:
@@ -408,7 +443,7 @@ struct HookState {
     /// `return address -> push count` for an API no stub spec names, memoised:
     /// the estimate disassembles the call site's pushes, and a CRT loop calls
     /// the same site millions of times.
-    arg_count_cache: HashMap<u64, Option<usize>>,
+    arg_count_cache: FastMap<u64, Option<usize>>,
     breakpoints: Vec<u64>,
     mem_breakpoints: Vec<(u64, u64)>,
     /// Bytes written / executed per section, by index into `sample_sections` (the
@@ -479,7 +514,7 @@ struct HookState {
     /// `emu_from` callers so a timed-out run is not mistaken for a clean completion.
     stopped_by_limit: bool,
     /// `(insn_count, ends_with_indirect_branch)` of each (block address, size), decoded once.
-    block_insns: HashMap<(u64, u32), (u32, bool)>,
+    block_insns: FastMap<(u64, u32), (u32, bool)>,
     blocks_seen: u32,
     total_blocks: u64,
     vm_indirect_blocks: u64,
@@ -1838,6 +1873,8 @@ fn native_api_return(norm: &str) -> Option<u64> {
         // expensive part of them.
         "sleep" | "sleepex" | "switchtothread" => 0,
         "getlasterror" | "setlasterror" => 0,
+        "tlsgetvalue" => 0,
+        "tlssetvalue" => 1,
         _ => return None,
     })
 }
@@ -1943,19 +1980,35 @@ fn run_api_stub<E: GuestEmu>(
             st.api_index.clear();
             for (dll, functions) in &st.dllname_to_functionlist {
                 for (name, hook_addr) in functions {
-                    st.api_index
-                        .entry(*hook_addr)
-                        .or_insert_with(|| (name.clone(), Some(dll.clone())));
+                    st.api_index.entry(*hook_addr).or_insert_with(|| {
+                        let norm = apicalls::normalize_api_name_cow(name).into_owned();
+                        let spec = apicalls::get_api_spec(&norm)
+                            .or_else(|| apicalls::get_ordinal_spec(&norm, Some(dll.as_str())));
+                        let is_cdecl = apicalls::is_cdecl_api(&norm, Some(dll.as_str()));
+                        ApiIndexEntry {
+                            name: name.clone(),
+                            norm,
+                            spec,
+                            is_cdecl,
+                        }
+                    });
                 }
             }
             st.api_index_len = total;
         }
-        let (api_name_opt, dll_name_opt) = match st.api_index.get(&addr) {
-            Some((name, dll)) => (Some(name.clone()), dll.clone()),
-            None => apicalls::resolve_api_and_dll(addr, &st.dllname_to_functionlist),
+        let (api_name, norm, spec, is_cdecl) = match st.api_index.get(&addr) {
+            Some(e) => (e.name.clone(), e.norm.clone(), e.spec, e.is_cdecl),
+            None => {
+                let (name_opt, dll_opt) =
+                    apicalls::resolve_api_and_dll(addr, &st.dllname_to_functionlist);
+                let name = name_opt.unwrap_or_else(|| format!("UnknownHook_{:#x}", addr));
+                let norm = apicalls::normalize_api_name_cow(&name).into_owned();
+                let spec = apicalls::get_api_spec(&norm)
+                    .or_else(|| apicalls::get_ordinal_spec(&norm, dll_opt.as_deref()));
+                let is_cdecl = apicalls::is_cdecl_api(&norm, dll_opt.as_deref());
+                (name, norm, spec, is_cdecl)
+            }
         };
-        let api_name = api_name_opt.unwrap_or_else(|| format!("UnknownHook_{:#x}", addr));
-        let norm = apicalls::normalize_api_name_cow(&api_name);
 
         match st.apicall_counter.get_mut(&api_name) {
             Some(c) => *c += 1,
@@ -2027,8 +2080,6 @@ fn run_api_stub<E: GuestEmu>(
                 true
             }
         } else {
-            let spec = apicalls::get_api_spec(&api_name)
-                .or_else(|| apicalls::get_ordinal_spec(&api_name, dll_name_opt.as_deref()));
             let is_64 = st.is_64;
             let hook_addr_base = st.hook_addr;
 
@@ -2056,7 +2107,7 @@ fn run_api_stub<E: GuestEmu>(
                             };
                             if let Some(count) = estimate {
                                 (count, true)
-                            } else if apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref()) {
+                            } else if is_cdecl {
                                 // The caller cleans the stack: only the return address is popped.
                                 (0, true)
                             } else {
@@ -2085,7 +2136,6 @@ fn run_api_stub<E: GuestEmu>(
                             args.push(val);
                         }
                         // Handle __cdecl (caller cleans stack, only pop return address) vs __stdcall
-                        let is_cdecl = apicalls::is_cdecl_api(&api_name, dll_name_opt.as_deref());
                         let pop = if is_cdecl {
                             4
                         } else {
@@ -2131,42 +2181,82 @@ fn run_api_stub<E: GuestEmu>(
                 }
             };
 
+            const MAX_TRACE_CALLS: usize = 20_000;
+            const MAX_TRACE_BYTES: usize = 2 * 1024 * 1024; // 2 MB budget
+            let trace_full = st.behavior_trace.calls.len() >= MAX_TRACE_CALLS
+                || st.trace_bytes >= MAX_TRACE_BYTES;
+            let needs_category_strings = norm.starts_with("deletefile")
+                || norm.starts_with("movefile")
+                || norm.starts_with("copyfile")
+                || norm.starts_with("reg")
+                || norm.starts_with("createprocess")
+                || norm.starts_with("shellexecute")
+                || norm.starts_with("winexec")
+                || norm.starts_with("winhttp")
+                || norm.starts_with("internet")
+                || norm.starts_with("urldownload")
+                || norm.starts_with("gethostbyname");
+            let need_fmt = !trace_full
+                || log::log_enabled!(log::Level::Info)
+                || norm == "exitprocess"
+                || norm == "corlexitprocess"
+                || norm == "exitthread"
+                || norm == "exit"
+                || norm == "quick_exit"
+                || norm == "abort"
+                || norm == "terminateprocess";
+            let need_strings = need_fmt || needs_category_strings;
+
             let string_specs = spec.map(|s| s.string_args).unwrap_or(&[]);
             let is_wide_hint = api_name.ends_with('w') || api_name.ends_with('W');
-            let mut formatted_args = Vec::with_capacity(raw_args.len());
+            let mut formatted_args = if need_fmt {
+                Vec::with_capacity(raw_args.len())
+            } else {
+                Vec::new()
+            };
             let mut detected_strings = Vec::new();
 
-            for (idx, &arg_val) in raw_args.iter().enumerate() {
-                let str_val = if let Some(&(_, str_type)) =
-                    string_specs.iter().find(|(i, _)| *i == idx)
-                {
-                    match str_type {
-                        apicalls::StringType::Ansi => apicalls::read_ansi_string(uc, arg_val, 512),
-                        apicalls::StringType::Wide => apicalls::read_wide_string(uc, arg_val, 512),
-                    }
-                } else if norm == "readfile"
-                    || norm == "writefile"
-                    || norm == "send"
-                    || norm == "recv"
-                {
-                    // Do NOT probe string on raw file/network data buffers
-                    None
-                } else {
-                    apicalls::probe_string_arg(uc, arg_val, is_wide_hint)
-                };
-
-                if let Some(ref s) = str_val {
-                    detected_strings.push(s.clone());
-                    // Bound argument string length in trace (512 characters)
-                    if s.len() > 512 {
-                        let mut tr: String = s.chars().take(509).collect();
-                        tr.push_str("...");
-                        formatted_args.push(tr);
+            if need_strings {
+                for (idx, &arg_val) in raw_args.iter().enumerate() {
+                    let str_val = if let Some(&(_, str_type)) =
+                        string_specs.iter().find(|(i, _)| *i == idx)
+                    {
+                        match str_type {
+                            apicalls::StringType::Ansi => {
+                                apicalls::read_ansi_string(uc, arg_val, 512)
+                            }
+                            apicalls::StringType::Wide => {
+                                apicalls::read_wide_string(uc, arg_val, 512)
+                            }
+                        }
+                    } else if norm == "readfile"
+                        || norm == "writefile"
+                        || norm == "send"
+                        || norm == "recv"
+                    {
+                        // Do NOT probe string on raw file/network data buffers
+                        None
                     } else {
-                        formatted_args.push(s.clone());
+                        apicalls::probe_string_arg(uc, arg_val, is_wide_hint)
+                    };
+
+                    if let Some(ref s) = str_val {
+                        if needs_category_strings {
+                            detected_strings.push(s.clone());
+                        }
+                        if need_fmt {
+                            // Bound argument string length in trace (512 characters)
+                            if s.len() > 512 {
+                                let mut tr: String = s.chars().take(509).collect();
+                                tr.push_str("...");
+                                formatted_args.push(tr);
+                            } else {
+                                formatted_args.push(s.clone());
+                            }
+                        }
+                    } else if need_fmt {
+                        formatted_args.push(format!("{:#x}", arg_val));
                     }
-                } else {
-                    formatted_args.push(format!("{:#x}", arg_val));
                 }
             }
 
@@ -2356,22 +2446,22 @@ fn run_api_stub<E: GuestEmu>(
                 }
 
                 // Record trace entry (bounded by call count and total payload budget)
-                const MAX_TRACE_CALLS: usize = 20_000;
-                const MAX_TRACE_BYTES: usize = 2 * 1024 * 1024; // 2 MB budget
-                let call_size = api_name.len()
-                    + formatted_args.iter().map(|s| s.len()).sum::<usize>()
-                    + 16;
-                if st.behavior_trace.calls.len() >= MAX_TRACE_CALLS
-                    || st.trace_bytes + call_size > MAX_TRACE_BYTES
-                {
+                if trace_full {
                     st.behavior_trace.truncated = true;
                 } else {
-                    st.trace_bytes += call_size;
-                    st.behavior_trace.calls.push(ApiCall {
-                        api: api_name.clone(),
-                        args: formatted_args.clone(),
-                        ret: ret_val,
-                    });
+                    let call_size = api_name.len()
+                        + formatted_args.iter().map(|s| s.len()).sum::<usize>()
+                        + 16;
+                    if st.trace_bytes + call_size > MAX_TRACE_BYTES {
+                        st.behavior_trace.truncated = true;
+                    } else {
+                        st.trace_bytes += call_size;
+                        st.behavior_trace.calls.push(ApiCall {
+                            api: api_name.clone(),
+                            args: formatted_args.clone(),
+                            ret: ret_val,
+                        });
+                    }
                 }
 
                 log::info!(
@@ -2515,9 +2605,9 @@ impl UnpackerEngine {
             uc: None,
             hook_ids: Vec::new(),
             hook_state: Rc::new(RefCell::new(HookState {
-                api_index: HashMap::new(),
+                api_index: FastMap::default(),
                 api_index_len: 0,
-                arg_count_cache: HashMap::new(),
+                arg_count_cache: FastMap::default(),
                 syscall_names: HashMap::new(),
                 breakpoints: Vec::new(),
                 mem_breakpoints: Vec::new(),
@@ -2560,7 +2650,7 @@ impl UnpackerEngine {
                 insn_budget: 0,
                 insn_count: 0,
                 stopped_by_limit: false,
-                block_insns: HashMap::new(),
+                block_insns: FastMap::default(),
                 blocks_seen: 0,
                 total_blocks: 0,
                 vm_indirect_blocks: 0,
@@ -3739,6 +3829,16 @@ impl UnpackerEngine {
             })
             .cloned()
             .collect();
+        let gmh_calls: Vec<(u64, String)> = targets
+            .iter()
+            .filter(|(_, n)| {
+                matches!(
+                    apicalls::normalize_api_name_cow(n).as_ref(),
+                    "getmodulehandlea" | "getmodulehandlew"
+                )
+            })
+            .cloned()
+            .collect();
         for (addr, name) in targets {
             let norm = apicalls::normalize_api_name_cow(&name).to_string();
             let Some(ret) = native_api_return(&norm) else {
@@ -3803,6 +3903,56 @@ impl UnpackerEngine {
             }
             if uc.mem_write(addr, &stub).is_ok() {
                 fast.insert(addr);
+            }
+        }
+        // GetModuleHandleA/W(NULL) returns the process image_base without touching
+        // any state. Tight CRT/unpacker loops call it tens of thousands of times.
+        // IAT hook slots may be spaced by only 4–8 bytes, so write a 5-byte `jmp`
+        // into `addr` and place the stub body at a freshly allocated 32-byte slot.
+        let image_base = self.hook_state.borrow().image_base;
+        for (addr, name) in gmh_calls {
+            let norm = apicalls::normalize_api_name_cow(&name).to_string();
+            if traced.contains(&norm) {
+                continue;
+            }
+            let (tramp, alias) = {
+                let mut hs = self.hook_state.borrow_mut();
+                let t = (hs.api_state.next_hook_addr + 15) & !15;
+                let a = t + 32;
+                hs.api_state.next_hook_addr = a + 16;
+                for list in hs.dllname_to_functionlist.values_mut() {
+                    if list.iter().any(|(_, x)| *x == addr) {
+                        list.push((name.clone(), a));
+                        break;
+                    }
+                }
+                (t, a)
+            };
+            let mut stub: Vec<u8> = if is_64 {
+                // test rcx, rcx / jnz slow (+11) / mov rax, image_base / ret / slow: jmp alias
+                let mut v = vec![0x48, 0x85, 0xc9, 0x75, 0x0b, 0x48, 0xb8];
+                v.extend_from_slice(&image_base.to_le_bytes());
+                v.push(0xc3);
+                v.push(0xe9);
+                v
+            } else {
+                // mov eax, [esp+4] / test eax, eax / jnz slow (+8) / mov eax, image_base / ret 4 / slow: jmp alias
+                let mut v = vec![0x8b, 0x44, 0x24, 0x04, 0x85, 0xc0, 0x75, 0x08, 0xb8];
+                v.extend_from_slice(&(image_base as u32).to_le_bytes());
+                v.extend_from_slice(&[0xc2, 0x04, 0x00, 0xe9]);
+                v
+            };
+            let jmp_at = stub.len() as u64;
+            let next = tramp + jmp_at + 4;
+            let rel = (alias as i64).wrapping_sub(next as i64) as i32;
+            stub.extend_from_slice(&rel.to_le_bytes());
+
+            let mut entry_jmp = vec![0xe9u8];
+            let entry_rel = (tramp as i64).wrapping_sub((addr + 5) as i64) as i32;
+            entry_jmp.extend_from_slice(&entry_rel.to_le_bytes());
+            if uc.mem_write(tramp, &stub).is_ok() && uc.mem_write(addr, &entry_jmp).is_ok() {
+                fast.insert(addr);
+                fast.insert(tramp);
             }
         }
         self.hook_state.borrow_mut().fast_apis = fast;

@@ -1,6 +1,30 @@
 //! Fast user-mode x86/x86-64 JIT compiler and direct block-chaining runner.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Minimal fast non-cryptographic hasher for `u64` guest PCs.
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 use iced_x86::{Decoder, DecoderOptions, EncodingKind, Instruction, Mnemonic, OpKind, Register};
 
@@ -210,6 +234,33 @@ fn alu_op_code(m: Mnemonic) -> Option<(u8, u8)> {
     })
 }
 
+/// True when `insn` unconditionally writes all 6 arithmetic flags
+/// (OF, SF, ZF, AF, PF, CF) without reading any flag or accessing memory.
+#[inline]
+fn insn_clobbers_arith_flags_no_mem(insn: &Instruction) -> bool {
+    use Mnemonic::*;
+    if insn.has_rep_prefix() || insn.has_repe_prefix() || insn.has_repne_prefix() {
+        return false;
+    }
+    if !matches!(insn.mnemonic(), Add | Or | And | Sub | Xor | Cmp | Test) {
+        return false;
+    }
+    insn.op0_kind() == OpKind::Register
+        && insn.op1_kind() != OpKind::Memory
+        && !is_special_reg(insn.op0_register())
+        && !is_special_reg(insn.op1_register())
+}
+
+/// True when `insn` neither reads nor writes architectural flags (safe to
+/// defer `popfq` across it when flags are known dead later in the block).
+#[inline]
+fn insn_ignores_flags_simple(insn: &Instruction) -> bool {
+    use Mnemonic::*;
+    matches!(insn.mnemonic(), Mov | Lea | Nop | Fnop)
+        && !is_special_reg(insn.op0_register())
+        && !is_special_reg(insn.op1_register())
+}
+
 /// Information about a patchable direct branch exit at the end of a block.
 struct ChainSite {
     /// Byte offset of the `jmp rel32` displacement inside `CodeBuf`.
@@ -220,9 +271,33 @@ struct ChainSite {
 
 struct CompiledBlock {
     entry: *const u8,
+    /// Alternate entry used by direct block-to-block chains when the block's
+    /// first instruction overwrites all arithmetic flags (`OF,SF,ZF,AF,PF,CF`)
+    /// without reading any flags: skips the expensive `popfq` reload since host
+    /// `DF` is already live from the predecessor block.
+    chain_entry: *const u8,
     exits: Vec<ChainSite>,
     /// Byte length of the guest instructions in this block.
     bytes: u32,
+}
+
+enum ColdStub {
+    /// Block-entry budget exhausted.
+    Budget { slot_off: usize, pc: u64 },
+    /// TLB miss (read or write).
+    TlbMiss {
+        slot_off: usize,
+        addr_reg: u8,
+        reason: ExitReason,
+        cur_ip: u64,
+        retired: usize,
+    },
+    /// Memory-write hook report (only when `mem_write_hook` is enabled).
+    MemWriteHook {
+        slot_off: usize,
+        cur_ip: u64,
+        retired: usize,
+    },
 }
 
 pub struct JitEngine {
@@ -231,7 +306,15 @@ pub struct JitEngine {
     code: CodeBuf,
     trampoline: TrampolineFn,
     epilogue_ptr: *const u8,
-    blocks: HashMap<u64, CompiledBlock>,
+    blocks: FastMap<u64, CompiledBlock>,
+    /// Out-of-line cold stubs accumulated while compiling the current block.
+    cold_stubs: Vec<ColdStub>,
+    /// True during `compile_block` when the current instruction's arithmetic
+    /// flags are dead (overwritten by a later reg/imm ALU op before any reader).
+    skip_flag_restore: bool,
+    /// True when `[r12 + OFF_RFLAGS]` already holds the live guest flags
+    /// across a consecutive run of flag-dead memory MOVs.
+    flags_already_saved: bool,
     /// 4 KiB-aligned guest pages that have at least one compiled block.
     code_pages: std::collections::BTreeSet<u64>,
     /// Optional execution breakpoints (zero overhead when empty).
@@ -266,7 +349,10 @@ impl JitEngine {
             code,
             trampoline,
             epilogue_ptr,
-            blocks: HashMap::new(),
+            blocks: FastMap::default(),
+            cold_stubs: Vec::new(),
+            skip_flag_restore: false,
+            flags_already_saved: false,
             code_pages: std::collections::BTreeSet::new(),
             breakpoints: std::collections::BTreeSet::new(),
             code_hook_ranges: Vec::new(),
@@ -400,16 +486,19 @@ impl JitEngine {
                 self.state.exit = ExitReason::CodeHook as u32;
                 return ExitReason::CodeHook;
             } else if self.block_hook {
-                if !self.blocks.contains_key(&pc) {
-                    match self.compile_block(pc) {
+                let bytes = match self.blocks.get(&pc) {
+                    Some(b) => b.bytes,
+                    None => match self.compile_block(pc) {
                         Some(b) => {
+                            let bytes = b.bytes;
                             self.blocks.insert(pc, b);
                             self.compiled_blocks += 1;
+                            bytes
                         }
                         None => return self.state.exit_reason(),
-                    }
-                }
-                self.state.block_bytes = self.blocks.get(&pc).map_or(0, |b| b.bytes);
+                    },
+                };
+                self.state.block_bytes = bytes;
                 self.state.fault_addr = pc;
                 self.state.exit = ExitReason::BlockHook as u32;
                 return ExitReason::BlockHook;
@@ -470,21 +559,23 @@ impl JitEngine {
                         return ExitReason::WxHit;
                     }
                     // Try to compile next_pc and patch exit slot in `pc`!
-                    if !self.blocks.contains_key(&next_pc) {
-                        if let Some(nb) = self.compile_block(next_pc) {
-                            self.blocks.insert(next_pc, nb);
-                            self.compiled_blocks += 1;
-                        } else {
-                            return self.state.exit_reason();
-                        }
-                    }
-                    if let Some(target_entry) = self.blocks.get(&next_pc).map(|b| b.entry) {
-                        if let Some(src_block) = self.blocks.get_mut(&pc) {
-                            for site in &src_block.exits {
-                                if site.target_pc == next_pc {
-                                    unsafe {
-                                        self.code.patch_rel32_ptr(site.slot_off, target_entry);
-                                    }
+                    let target_entry = match self.blocks.get(&next_pc) {
+                        Some(b) => b.chain_entry,
+                        None => match self.compile_block(next_pc) {
+                            Some(nb) => {
+                                let e = nb.chain_entry;
+                                self.blocks.insert(next_pc, nb);
+                                self.compiled_blocks += 1;
+                                e
+                            }
+                            None => return self.state.exit_reason(),
+                        },
+                    };
+                    if let Some(src_block) = self.blocks.get_mut(&pc) {
+                        for site in &src_block.exits {
+                            if site.target_pc == next_pc {
+                                unsafe {
+                                    self.code.patch_rel32_ptr(site.slot_off, target_entry);
                                 }
                             }
                         }
@@ -595,67 +686,146 @@ impl JitEngine {
         let mut decoder =
             Decoder::with_ip(bitness, &fetch_buf[..fetch_len], start_pc, DecoderOptions::NONE);
 
-        // Emit block-entry budget check:
-        //   mov rax, [r12 + OFF_INSN_COUNT]
-        //   cmp rax, [r12 + OFF_INSN_LIMIT]
-        //   jb  +ok
-        //   mov dword [r12 + OFF_EXIT], Budget
-        //   mov [r12 + OFF_RIP], start_pc
-        //   jmp epilogue
-        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_COUNT);
-        self.code.rex_cmp_mem(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_LIMIT);
-        let ok_budget = self.code.jcc_rel32_slot(0x2); // jb
-        self.emit_exit_imm(start_pc, ExitReason::Budget);
-        let ok_pos = self.code.len();
-        self.code.patch_rel32(ok_budget, ok_pos);
+        self.cold_stubs.clear();
+        self.skip_flag_restore = false;
+        self.flags_already_saved = false;
 
-        // Load guest RFLAGS into host RFLAGS (never leak guest TF into host!).
-        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_RFLAGS);
-        self.code.alu_r64_imm32(4, CodeBuf::RAX, !0x100i32);
-        self.code.load_flags(CodeBuf::RAX);
-
-        let mut count = 0usize;
-        let mut exits = Vec::new();
-        let mut terminated = false;
-        let mut insn = Instruction::default();
         let start_page = start_pc & !PAGE_MASK;
-        let max_bytes = PAGE_SIZE - (start_pc & PAGE_MASK) as usize;
+        let max_page_bytes = PAGE_SIZE - (start_pc & PAGE_MASK) as usize;
 
-        let mut last_ip = start_pc;
-        while count < self.insn_cap && decoder.can_decode() {
+        // Pre-decode the block so we can run a tiny backward flag-liveness pass
+        // (eliminates expensive `popfq` reloads at block entry and after MOVs).
+        let mut decoded: Vec<Instruction> = Vec::with_capacity(16);
+        let mut tmp_insn = Instruction::default();
+        while decoded.len() < self.insn_cap && decoder.can_decode() {
             let cur_ip = decoder.ip();
-            if (cur_ip - start_pc) as usize >= max_bytes {
+            if (cur_ip - start_pc) as usize >= max_page_bytes {
                 break;
             }
-            // Stop block right before an armed breakpoint (after at least 1 insn).
-            if count > 0 && !self.breakpoints.is_empty() && self.breakpoints.contains(&cur_ip) {
+            if !decoded.is_empty()
+                && !self.breakpoints.is_empty()
+                && self.breakpoints.contains(&cur_ip)
+            {
                 break;
             }
-            // A hooked instruction starts a block of its own so the hook fires.
-            if count > 0 && self.has_code_hook_at(cur_ip) {
+            if !decoded.is_empty() && self.has_code_hook_at(cur_ip) {
                 break;
             }
-            decoder.decode_out(&mut insn);
-            if insn.is_invalid() {
-                if count == 0 {
+            decoder.decode_out(&mut tmp_insn);
+            if tmp_insn.is_invalid() {
+                if decoded.is_empty() {
                     self.state.fault_addr = cur_ip;
                     self.state.exit = ExitReason::Fault as u32;
                     return None;
                 }
                 break;
             }
+            let next_ip = tmp_insn.next_ip();
+            let stop = matches!(
+                tmp_insn.flow_control(),
+                iced_x86::FlowControl::UnconditionalBranch
+                    | iced_x86::FlowControl::IndirectBranch
+                    | iced_x86::FlowControl::ConditionalBranch
+                    | iced_x86::FlowControl::Return
+                    | iced_x86::FlowControl::Call
+                    | iced_x86::FlowControl::IndirectCall
+                    | iced_x86::FlowControl::Interrupt
+                    | iced_x86::FlowControl::XbeginXabortXend
+                    | iced_x86::FlowControl::Exception
+            );
+            decoded.push(tmp_insn);
+            if stop || (next_ip & !PAGE_MASK) != start_page {
+                break;
+            }
+        }
 
+        // Compute `flags_dead_after[i]`: true when all 6 arithmetic flags
+        // (OF, SF, ZF, AF, PF, CF) are unconditionally overwritten by a later
+        // reg/imm ALU op before any instruction reads flags or exits the block.
+        let mut flags_dead_after = vec![false; decoded.len()];
+        let mut dead = false;
+        for i in (0..decoded.len()).rev() {
+            flags_dead_after[i] = dead;
+            let ins = &decoded[i];
+            if insn_clobbers_arith_flags_no_mem(ins) {
+                dead = true;
+            } else if !insn_ignores_flags_simple(ins) {
+                dead = false;
+            }
+        }
+        let skip_entry_popfq = decoded
+            .first()
+            .is_some_and(insn_clobbers_arith_flags_no_mem);
+
+        // Emit block-entry budget check (cold exit placed out-of-line at block end):
+        //   mov rax, [r12 + OFF_INSN_COUNT]
+        //   cmp rax, [r12 + OFF_INSN_LIMIT]
+        //   jae cold_budget
+        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_COUNT);
+        self.code.rex_cmp_mem(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_LIMIT);
+        let budget_slot = self.code.jcc_rel32_slot(0x3); // jae
+        self.cold_stubs.push(ColdStub::Budget {
+            slot_off: budget_slot,
+            pc: start_pc,
+        });
+
+        // Load guest RFLAGS into host RFLAGS (never leak guest TF into host!).
+        self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_RFLAGS);
+        self.code.alu_r64_imm32(4, CodeBuf::RAX, !0x100i32);
+        self.code.load_flags(CodeBuf::RAX);
+
+        let body_off = self.code.len();
+        let chain_entry = if skip_entry_popfq {
+            // Alternate entry for direct block chains: skips `load_flags` (popfq)
+            // because host DF is live from the predecessor and insn[0] immediately
+            // overwrites OF, SF, ZF, AF, PF, CF.
+            let jmp_over = self.code.jmp_rel32_slot();
+            self.code.align(16);
+            let ce = self.code.cursor();
+            self.code.load_r64(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_COUNT);
+            self.code.rex_cmp_mem(CodeBuf::RAX, CodeBuf::R12, OFF_INSN_LIMIT);
+            let ce_budget = self.code.jcc_rel32_slot(0x3); // jae
+            self.cold_stubs.push(ColdStub::Budget {
+                slot_off: ce_budget,
+                pc: start_pc,
+            });
+            let ce_jmp = self.code.jmp_rel32_slot();
+            self.code.patch_rel32(ce_jmp, self.code.len());
+            let after_ce = self.code.len();
+            self.code.patch_rel32(jmp_over, after_ce);
+            let _ = body_off;
+            ce
+        } else {
+            entry
+        };
+
+        let mut count = 0usize;
+        let mut exits = Vec::new();
+        let mut terminated = false;
+        let mut last_ip = start_pc;
+        let mut fall_pc = start_pc;
+        for (idx, insn) in decoded.iter().enumerate() {
+            let cur_ip = insn.ip();
             let next_ip = insn.next_ip();
-            match self.emit_insn(&insn, is_64, count, start_pc, &mut exits) {
+            self.skip_flag_restore = flags_dead_after[idx];
+            match self.emit_insn(insn, is_64, count, start_pc, &mut exits) {
                 EmitResult::Continue => {
+                    if !insn_ignores_flags_simple(insn) {
+                        self.flags_already_saved = false;
+                    }
                     count += 1;
+                    fall_pc = next_ip;
                 }
                 EmitResult::Terminated => {
+                    self.flags_already_saved = false;
                     count += 1;
                     terminated = true;
+                    last_ip = next_ip;
+                    fall_pc = next_ip;
                     break;
                 }
                 EmitResult::Unsupported => {
+                    self.flags_already_saved = false;
                     if count == 0 {
                         self.state.fault_addr = cur_ip;
                         self.state.exit = ExitReason::Unsupported as u32;
@@ -668,21 +838,18 @@ impl JitEngine {
                     self.emit_store_rip(cur_ip);
                     self.emit_jmp_epilogue();
                     terminated = true;
+                    fall_pc = cur_ip;
                     break;
                 }
             }
-
             last_ip = next_ip;
-            // Do not cross a guest page boundary within one block.
-            if (next_ip & !PAGE_MASK) != start_page {
-                break;
-            }
         }
+        self.skip_flag_restore = false;
+        self.flags_already_saved = false;
 
         let bytes = last_ip.saturating_sub(start_pc) as u32;
 
         if !terminated {
-            let fall_pc = decoder.ip();
             self.emit_count_add(count as i32);
             self.emit_save_flags();
             self.emit_store_rip(fall_pc);
@@ -696,8 +863,17 @@ impl JitEngine {
             });
         }
 
+        // Emit all out-of-line cold stubs after the hot block body so every
+        // hit path stays straight-line with dense I-cache packing.
+        self.emit_cold_stubs();
+
         self.code_pages.insert(start_pc & !PAGE_MASK);
-        Some(CompiledBlock { entry, exits, bytes })
+        Some(CompiledBlock {
+            entry,
+            chain_entry,
+            exits,
+            bytes,
+        })
     }
 
     /// Advance the retired-instruction counter. Must not disturb the guest
@@ -815,6 +991,50 @@ impl JitEngine {
         self.emit_jmp_epilogue();
     }
 
+    fn emit_cold_stubs(&mut self) {
+        let stubs = std::mem::take(&mut self.cold_stubs);
+        for stub in stubs {
+            let pos = self.code.len();
+            match stub {
+                ColdStub::Budget { slot_off, pc } => {
+                    self.code.patch_rel32(slot_off, pos);
+                    self.emit_exit_imm(pc, ExitReason::Budget);
+                }
+                ColdStub::TlbMiss {
+                    slot_off,
+                    addr_reg,
+                    reason,
+                    cur_ip,
+                    retired,
+                } => {
+                    self.code.patch_rel32(slot_off, pos);
+                    self.code.store_r64(CodeBuf::R12, OFF_FAULT_ADDR, addr_reg);
+                    self.code.store_m32_imm32(CodeBuf::R12, OFF_EXIT, reason as u32);
+                    // Restart block at cur_ip after Rust fills TLB.
+                    self.emit_count_add(retired as i32);
+                    self.emit_store_rip(cur_ip);
+                    self.emit_jmp_epilogue();
+                }
+                ColdStub::MemWriteHook {
+                    slot_off,
+                    cur_ip,
+                    retired,
+                } => {
+                    self.code.patch_rel32(slot_off, pos);
+                    self.code.store_r64(CodeBuf::R12, OFF_FAULT_ADDR, CodeBuf::R15);
+                    self.code.store_m32_imm32(
+                        CodeBuf::R12,
+                        OFF_EXIT,
+                        ExitReason::MemWriteHook as u32,
+                    );
+                    self.emit_count_add(retired as i32);
+                    self.emit_store_rip(cur_ip);
+                    self.emit_jmp_epilogue();
+                }
+            }
+        }
+    }
+
     fn emit_tlb_addr_check(&mut self, addr_reg: u8, is_write: bool, cur_ip: u64, retired: usize) -> u8 {
         // Scratch: r8 (index), r9 (page tag). Result: `addr_reg` becomes host pointer.
         let tlb_reg = if is_write { CodeBuf::R14 } else { CodeBuf::R13 };
@@ -829,55 +1049,39 @@ impl JitEngine {
         if is_write && self.mem_write_hook {
             self.code.mov_r64_r64(CodeBuf::R15, addr_reg);
         }
-        // Save guest flags in R11? No, caller preserves flags when needed.
-        // We save flags into CpuState before calling the miss path!
+        // `(addr >> 12 & 4095) << 4` == `(addr >> 8) & 0xfff0`.
+        // Compute index (r8) and page tag (r9) in parallel.
         self.code.mov_r64_r64(CodeBuf::R8, addr_reg);
-        self.code.shr_r64_imm8(CodeBuf::R8, 12);
-        self.code.alu_r32_imm32(4, CodeBuf::R8, 4095); // and r8d, 4095
-        self.code.shl_r64_imm8(CodeBuf::R8, 4); // * 16 bytes
         self.code.mov_r64_r64(CodeBuf::R9, addr_reg);
+        self.code.shr_r64_imm8(CodeBuf::R8, 8);
+        self.code.alu_r32_imm32(4, CodeBuf::R8, 0xfff0); // and r8d, 0xfff0
         self.code.alu_r64_imm32(4, CodeBuf::R9, -4096); // and r9, !0xfff
         self.code.cmp_r64_mem_idx(CodeBuf::R9, tlb_reg, CodeBuf::R8);
-        let miss = self.code.jcc_rel32_slot(0x5); // jne miss
-        // Hit path:
+        let miss = self.code.jcc_rel32_slot(0x5); // jne cold_miss
+        self.cold_stubs.push(ColdStub::TlbMiss {
+            slot_off: miss,
+            addr_reg,
+            reason,
+            cur_ip,
+            retired,
+        });
+        // Hit path falls straight through (zero taken jumps!):
         self.code.add_r64_mem_idx8(addr_reg, tlb_reg, CodeBuf::R8);
-        let done = self.code.jmp_rel32_slot();
 
-        // Miss path (rare: first access to a page):
-        let miss_pos = self.code.len();
-        self.code.patch_rel32(miss, miss_pos);
-        self.code.store_r64(CodeBuf::R12, OFF_FAULT_ADDR, addr_reg);
-        self.code.store_m32_imm32(CodeBuf::R12, OFF_EXIT, reason as u32);
-        // Restart block at cur_ip after Rust fills TLB.
-        self.emit_count_add(retired as i32);
-        self.emit_store_rip(cur_ip);
-        self.emit_jmp_epilogue();
-
-        let done_pos = self.code.len();
-        self.code.patch_rel32(done, done_pos);
         if is_write && self.mem_write_hook {
             // Report the store before it happens, unless this is the re-run of
             // an instruction whose store was just reported (`memhook_skip_addr`).
             self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_MEMHOOK_SKIP);
             self.code.cmp_r64_r64(CodeBuf::R10, CodeBuf::R15);
-            let report = self.code.jcc_rel32_slot(0x5); // jne report
+            let report = self.code.jcc_rel32_slot(0x5); // jne cold_report
+            self.cold_stubs.push(ColdStub::MemWriteHook {
+                slot_off: report,
+                cur_ip,
+                retired,
+            });
             // Already reported for this store: consume the skip and write.
             self.code.mov_r64_imm64(CodeBuf::R10, u64::MAX);
             self.code.store_r64(CodeBuf::R12, OFF_MEMHOOK_SKIP, CodeBuf::R10);
-            let skip_done = self.code.jmp_rel32_slot();
-            let report_pos = self.code.len();
-            self.code.patch_rel32(report, report_pos);
-            self.code.store_r64(CodeBuf::R12, OFF_FAULT_ADDR, CodeBuf::R15);
-            self.code.store_m32_imm32(
-                CodeBuf::R12,
-                OFF_EXIT,
-                ExitReason::MemWriteHook as u32,
-            );
-            self.emit_count_add(retired as i32);
-            self.emit_store_rip(cur_ip);
-            self.emit_jmp_epilogue();
-            let skip_done_pos = self.code.len();
-            self.code.patch_rel32(skip_done, skip_done_pos);
         }
         addr_reg
     }
@@ -1107,7 +1311,12 @@ impl JitEngine {
                 let Some((_, width, _)) = map_gpr(insn.op0_register()) else {
                     return EmitResult::Unsupported;
                 };
-                self.emit_save_flags();
+                if !self.skip_flag_restore || !self.flags_already_saved {
+                    self.emit_save_flags();
+                    if self.skip_flag_restore {
+                        self.flags_already_saved = true;
+                    }
+                }
                 if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
                     return EmitResult::Unsupported;
                 }
@@ -1122,8 +1331,10 @@ impl JitEngine {
                 if !self.emit_store_reg(insn.op0_register(), CodeBuf::RAX) {
                     return EmitResult::Unsupported;
                 }
-                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
-                self.code.load_flags(CodeBuf::R10);
+                if !self.skip_flag_restore {
+                    self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                    self.code.load_flags(CodeBuf::R10);
+                }
                 EmitResult::Continue
             }
 
@@ -1132,7 +1343,12 @@ impl JitEngine {
                 let Some((_, width, _)) = map_gpr(insn.op1_register()) else {
                     return EmitResult::Unsupported;
                 };
-                self.emit_save_flags();
+                if !self.skip_flag_restore || !self.flags_already_saved {
+                    self.emit_save_flags();
+                    if self.skip_flag_restore {
+                        self.flags_already_saved = true;
+                    }
+                }
                 if !self.emit_load_reg(CodeBuf::RAX, insn.op1_register()) {
                     return EmitResult::Unsupported;
                 }
@@ -1147,8 +1363,10 @@ impl JitEngine {
                     1 => self.code.store_u8(ptr_reg, 0, CodeBuf::RAX),
                     _ => return EmitResult::Unsupported,
                 }
-                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
-                self.code.load_flags(CodeBuf::R10);
+                if !self.skip_flag_restore {
+                    self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                    self.code.load_flags(CodeBuf::R10);
+                }
                 EmitResult::Continue
             }
 
@@ -1156,7 +1374,12 @@ impl JitEngine {
             Mnemonic::Mov if insn.op0_kind() == OpKind::Memory && is_imm_kind(insn.op1_kind()) => {
                 let width = insn.memory_size().size();
                 let imm = insn.immediate(1);
-                self.emit_save_flags();
+                if !self.skip_flag_restore || !self.flags_already_saved {
+                    self.emit_save_flags();
+                    if self.skip_flag_restore {
+                        self.flags_already_saved = true;
+                    }
+                }
                 if !self.emit_effective_addr(insn, is_64, CodeBuf::RCX) {
                     return EmitResult::Unsupported;
                 }
@@ -1177,8 +1400,10 @@ impl JitEngine {
                     }
                     _ => return EmitResult::Unsupported,
                 }
-                self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
-                self.code.load_flags(CodeBuf::R10);
+                if !self.skip_flag_restore {
+                    self.code.load_r64(CodeBuf::R10, CodeBuf::R12, OFF_RFLAGS);
+                    self.code.load_flags(CodeBuf::R10);
+                }
                 EmitResult::Continue
             }
 
