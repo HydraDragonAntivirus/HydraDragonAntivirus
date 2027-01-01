@@ -21,14 +21,22 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openedr_static::ml::features::PeFeatureVector;
-use openedr_static::ml::pe_combined::{extract_pe_features_v2, inner_of, pe_v2_feature_names, InnerSource};
+use openedr_static::ml::pe_combined::{
+    extract_pe_features_v2, inner_of, pe_v2_feature_names, set_unpack_budget, InnerSource,
+    UNPACK_MAX_INSTRUCTIONS,
+};
 use openedr_static::ml::pe_features::extract_pe_features;
 use openedr_static::ml::similarity_features::{extract_similarity_features, similarity_feature_names};
 
 /// Emulation and archive parsing go deep; give every worker room.
 const STACK: usize = 64 * 1024 * 1024;
 
+/// Bulk dataset extraction timeout: keep full 200M instruction depth, cap
+/// pathological stalls at 20 s instead of 30 s.
+const DUMP_TIMEOUT_US: u64 = 20_000_000;
+
 fn main() {
+    set_unpack_budget(UNPACK_MAX_INSTRUCTIONS, DUMP_TIMEOUT_US);
     let worker = std::thread::Builder::new().stack_size(STACK).spawn(run).expect("work thread");
     if worker.join().is_err() {
         std::process::exit(1);
@@ -273,7 +281,7 @@ fn unpack_trace(bytes: &[u8]) {
     // Same settings as pe_combined::unpack.
     eng.set_controls(false, false);
     eng.set_end_addr(u64::MAX);
-    let r = eng.emu_from(ep, 30_000_000, UNPACK_MAX_INSTRUCTIONS);
+    let r = eng.emu_from(ep, DUMP_TIMEOUT_US, UNPACK_MAX_INSTRUCTIONS);
     let mut exec: Vec<_> = eng.sections_executed.iter().collect();
     exec.sort();
     println!("unpack: emu {:?}; sections executed {exec:?}; write ranges {}; wx {:?}; api calls {:?}", r, eng.write_targets.len(), eng.wx_hit, eng.apicall_counter);
