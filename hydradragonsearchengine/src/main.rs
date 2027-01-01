@@ -434,8 +434,9 @@ fn cmd_scan(
     let summary = scan::run_scan(state.clone(), seeds_list);
     let counts = state.reporter.lock().unwrap().bucket_counts();
     let mut out = format!(
-        "scan finished: {summary}\npayloads downloaded (URLhaus samples): {}\nreports written to {}\n",
+        "scan finished: {summary}\npayloads downloaded (URLhaus samples): {}\nwebhook API endpoints found: {}\nreports written to {}\n",
         state.downloaded.load(std::sync::atomic::Ordering::Relaxed),
+        state.webhook_hits.load(std::sync::atomic::Ordering::Relaxed),
         disp(&reports_dir)
     );
     for (bucket, n) in counts {

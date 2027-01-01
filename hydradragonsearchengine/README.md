@@ -33,6 +33,8 @@ in this crate sets `-C target-feature=+aes,+sse2` for you.
 | `hdse scan` | The deep recursive scan (main command) |
 | `hdse classify <url...>` | URL ML score for URLs / domains / IPs |
 | `hdse check <ip...>` | Instant blacklist / whitelist answer from the filters |
+| `hdse download <url>` | Fetch one payload and record it in URLhaus format |
+| `hdse webhooks [--file f]` | Find Telegram/Discord/Slack/Teams webhook API endpoints |
 | `hdse post` | `FilteredBulkReport.csv` + `AbuseIPDB_Report.csv` |
 | `hdse split <file>` | Split a huge report into <N> MB parts |
 
@@ -77,6 +79,59 @@ strings, and it is what makes these checks essentially free:
   has to run,
 * URLs on `url_whitelist.xf` skip the URL model entirely.
 
+### Malicious payload collection (abuse.ch URLhaus)
+
+When a probe answers with an executable (`MZ` / `ELF`) or a URL flagged by the
+URL model serves a payload, the bytes are downloaded and stored hash-named:
+
+```
+samples/<sha256>.<ext>          # exe / elf / zip / rar / 7z / pdf / doc / js / bin
+samples/urlhaus_urls.csv        # URLhaus URL dump columns
+samples/urlhaus_payloads.csv    # payload metadata + hashes + source IP
+```
+
+`urlhaus_urls.csv` uses the URLhaus dump layout:
+
+```
+id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter
+```
+
+`urlhaus_payloads.csv` keeps the hash / file metadata for every stored payload:
+
+```
+firstseen,url,urlhaus_link,filename,filesize,filetype,md5_hash,sha256_hash,sha1_hash,source_ip,verdict
+```
+
+Disable with `--no-download` (or `"DownloadSamples": false`), cap the size with
+`"MaxSampleBytes"`. One-off download:
+
+```bash
+hdse download "http://185.220.101.5/payload.bin" --tag exe
+```
+
+### Webhook / C2 API discovery
+
+Every page is scanned for messaging API endpoints that malware uses for
+exfiltration - Telegram bots (`api.telegram.org/bot<token>/...` and bare bot
+tokens), Discord webhooks (`discord.com/api/webhooks/...`), Slack
+(`hooks.slack.com/services/...`), Teams (`*.webhook.office.com/webhookb2/...`),
+Mattermost (`/hooks/<id>`) and any other `.../webhook...` endpoint.
+
+Hits are added as the `Webhook` category, appended to the report comment and
+logged to `reports/webhooks.csv`:
+
+```
+IP,SourceURL,Type,Value,FirstSeen
+```
+
+Terminal output is redacted (`api.telegram.org/bot123456789:AbCdEf...`) so the
+token is not spilled on screen while the CSV keeps the full URL.
+
+```bash
+hdse webhooks --file suspicious.js
+hdse webhooks https://paste.example/raw/abc123
+```
+
 ### `classify`
 
 ```bash
@@ -104,6 +159,10 @@ meaning. New keys (all optional):
 | `MaxSeeds` | `0` | Cap on loaded seeds (0 = all) |
 | `FlushEvery` | `0` | Write reports every N results (0 = at the end) |
 | `DomainBlacklistFiles` / `DomainWhitelistFiles` | (built-in list) | Override the domain list files |
+| `DownloadSamples` | `true` | Download payloads + write URLhaus CSVs |
+| `SamplesDir` | `samples` | Where payloads and `urlhaus_*.csv` go |
+| `MaxSampleBytes` | `10485760` | Largest payload that is stored |
+| `ReportWebhooks` | `true` | Write webhook hits to `reports/webhooks.csv` |
 
 Relative paths are resolved against the directory that holds `settings.json`.
 
@@ -148,6 +207,8 @@ src/iputil.rs    public-IP rules, IPv4/IPv6/URL extraction
 src/urlml.rs     32 URL features + LightGBM forest evaluator
 src/scan.rs      the scanner (queue, threads, time limit, URL ML)
 src/report.rs    report buckets + CSV writer
+src/samples.rs   payload download + abuse.ch URLhaus CSV writer
+src/webhooks.rs  Telegram/Discord/Slack/Teams webhook discovery
 src/post.rs      FilteredBulkReport + AbuseIPDB report
 src/split.rs     file splitter
 ```
