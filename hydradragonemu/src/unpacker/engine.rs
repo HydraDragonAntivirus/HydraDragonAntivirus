@@ -399,8 +399,6 @@ struct HookState {
     block_hits: Vec<(u64, u32)>,
     /// Delay loops that were cut short (diagnostic).
     pub delay_loops_skipped: u64,
-    /// Blocks that kept repeating and could not be skipped (wait loops).
-    pub stuck_loop: Vec<u64>,
     /// Last 32 blocks `(address, size)` – the loop body for the purity check.
     block_ring: [(u64, u32); 32],
     ring_len: usize,
@@ -1307,14 +1305,6 @@ fn begin_x64_seh<E: GuestEmu>(
         )
     };
     let ip = fault.instruction;
-    eprintln!(
-        "[seh64-begin] code={:#x} addr={:#x} ip={:#x} access={} rsp={:#x}",
-        fault.code,
-        fault.address,
-        fault.instruction,
-        fault.access,
-        GuestEmu::reg_read(uc, GuestReg::Rsp).unwrap_or(0)
-    );
     let ctx = x64_context(uc)?;
     let mut handlers: Vec<Seh64Handler> = veh_handlers
         .into_iter()
@@ -1347,10 +1337,6 @@ fn begin_x64_seh<E: GuestEmu>(
                     x64_unwind_one(uc, base, image_size, rf, pc, &mut c, 0)
                 {
                     if seen_handlers.insert(h.address) {
-                        eprintln!(
-                            "[unwind-walk] pc={pc:#x} -> handler={:#x} establisher={:#x}",
-                            h.address, h.establisher_frame
-                        );
                         handlers.push(h);
                     }
                 }
@@ -1377,15 +1363,6 @@ fn begin_x64_seh<E: GuestEmu>(
                     && stack_read_u64(uc, p + 0xd0)
                         .is_some_and(|sp| sp >= STACK_ADDR && sp < STACK_ADDR + STACK_SIZE)
             };
-            eprintln!(
-                "[seh64] frame check: est={:#x} shaped={} r+0xc8={:?} r+0xd0={:?} base={:#x} size={:#x}",
-                h.establisher_frame,
-                shaped(h.establisher_frame),
-                stack_read_u64(uc, h.establisher_frame + 0xc8),
-                stack_read_u64(uc, h.establisher_frame + 0xd0),
-                base,
-                image_size
-            );
             if !shaped(h.establisher_frame) {
                 // The frame can sit anywhere on the stack: read it whole once and
                 // look for the shape (RIP in the image, RSP in the stack).
@@ -1403,7 +1380,6 @@ fn begin_x64_seh<E: GuestEmu>(
                             && sp >= STACK_ADDR
                             && sp < STACK_ADDR + STACK_SIZE
                         {
-                            eprintln!("[seh64] stack frame candidate {p:#x} rip={r:#x} sp={sp:#x}");
                             h.establisher_frame = p;
                             break;
                         }
@@ -1412,14 +1388,6 @@ fn begin_x64_seh<E: GuestEmu>(
             }
         }
     }
-    eprintln!(
-        "[seh64-begin] handlers={} table_entries={:?}",
-        handlers.len(),
-        handlers
-            .iter()
-            .map(|h| (h.address, h.table, h.establisher_frame, h.control_pc))
-            .collect::<Vec<_>>()
-    );
     if handlers.is_empty() {
         return None;
     }
@@ -1458,24 +1426,12 @@ fn begin_x64_seh<E: GuestEmu>(
 }
 
 fn finish_x64_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> Option<u64> {
-    let Some(mut active) = shared.borrow_mut().seh64_active.take() else {
-        eprintln!("[seh64] sentinel reached with no active dispatch");
-        return None;
-    };
-    let raw_rax = GuestEmu::reg_read(uc, GuestReg::Rax).ok()?;
-    let ret = raw_rax as u32;
+    let mut active = shared.borrow_mut().seh64_active.take()?;
+    let ret = GuestEmu::reg_read(uc, GuestReg::Rax).ok()? as u32;
     let is_table = active
         .handlers
         .get(active.next_handler)
         .is_some_and(|h| h.table);
-    eprintln!(
-        "[seh64] rax={raw_rax:#x} table={is_table} next={}/{} handler={:#x} ctx={:#x} rsp={:#x}",
-        active.next_handler,
-        active.handlers.len(),
-        active.handlers.get(active.next_handler).map(|h| h.address).unwrap_or(0),
-        active.context_ptr,
-        GuestEmu::reg_read(uc, GuestReg::Rsp).unwrap_or(0)
-    );
     let continue_exec = if is_table { ret == 0 } else { ret == u32::MAX };
     let continue_search = if is_table { ret == 1 } else { ret == 0 };
     if continue_exec {
@@ -1493,8 +1449,6 @@ fn finish_x64_seh<E: GuestEmu>(uc: &mut E, shared: &Rc<RefCell<HookState>>) -> O
         // dropping the exception. When nothing was rewritten this is the same
         // as the faulting context again.
         let context = GuestEmu::mem_read_vec(uc, active.context_ptr, 0x4d0).ok()?;
-        let ip = u64::from_le_bytes(context[0xf8..0x100].try_into().ok()?);
-        eprintln!("[seh64] chain exhausted, resuming at {ip:#x}");
         return restore_x64_context(uc, &context);
     }
     let next = setup_x64_handler(uc, &active)?;
@@ -2413,13 +2367,6 @@ fn run_api_stub<E: GuestEmu>(
                     st.behavior_trace.truncated = true;
                 } else {
                     st.trace_bytes += call_size;
-                    if api_name.eq_ignore_ascii_case("sleep") && st.ring_len > 0 {
-                        let n = st.ring_len.min(32);
-                        let ring: Vec<String> = (0..n)
-                            .map(|i| format!("{:#x}", st.block_ring[(st.ring_len - n + i) % 32].0))
-                            .collect();
-                        eprintln!("[dbg-call] Sleep caller={ret_addr:#x} blocks={}", ring.join(" "));
-                    }
                     st.behavior_trace.calls.push(ApiCall {
                         api: api_name.clone(),
                         args: formatted_args.clone(),
@@ -2593,7 +2540,6 @@ impl UnpackerEngine {
             fast_apis: std::collections::HashSet::new(),
             delay_loop: None,
             block_hits: vec![(0, 0); 1024],
-            stuck_loop: Vec::new(),
             block_ring: [(0, 0); 32],
             ring_len: 0,
             delay_loops_skipped: 0,
@@ -3378,19 +3324,10 @@ impl UnpackerEngine {
                         } else {
                             *e = (addr, 1);
                         }
-                        if e.1 == 2048 {
-                            if delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks) {
-                                st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
-                            } else if st.stuck_loop.len() < 16 {
-                                // Not a skipable delay loop: might be a wait loop that
-                                // can never finish (a thread the emulator does not run,
-                                // a Sleep nothing wakes up) - watch it.
-                                st.stuck_loop.push(addr);
-                            }
+                        if e.1 == 2048 && delay_loop_skip(uc, st.is_64, addr, size, &ring_blocks)
+                        {
+                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
                         }
-                        // (A "stop on a stuck loop" was tried here at 65536 turns:
-                        // it cut a loop that would have finished, so the delay-loop
-                        // skip above is the only acceleration.)
                     }
                     let out_of_time = st.blocks_seen & 255 == 0
                         && st.deadline.is_some_and(|d| Instant::now() >= d);
@@ -5880,7 +5817,6 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
             if i.flow_control() == iced_x86::FlowControl::ConditionalBranch {
                 let target = i.near_branch_target();
                 if !blocks.iter().any(|(a, _)| *a == target) {
-                    eprintln!("[pure] branch {:#x} -> {:#x} leaves the ring", i.ip(), target);
                     return false;
                 }
             }
@@ -5899,7 +5835,6 @@ fn loop_body_is_pure<E: GuestEmu>(uc: &E, is_64: bool, blocks: &[(u64, u32)]) ->
                         | iced_x86::Register::RBP
                 );
                 if !base_is_stack {
-                    eprintln!("[pure] write {:#x} {} leaves the stack", i.ip(), i);
                     return false;
                 }
             }
