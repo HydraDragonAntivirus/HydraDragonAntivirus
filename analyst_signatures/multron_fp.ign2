@@ -905,3 +905,103 @@ GSM_toast_ulaw_u2s__16_big_512_
 # 2026-12-05 19:20 UTC | analyst: Emirhan Uçan | sample: 139ba94b8122a1c0fc4d75d625a0e0cb84fc5da4d2b03688a54d2839a173ebec OverwolfUpdater.exe
 # reason: This was known false positive and only has one detection from virustotal
 Njrat
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+file_car
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+macho_ui_swiftui
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+Logger_Macho_EntryPoint_LCMain
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+SUSP_Macho_Bin_Ref_sh
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+SUSP_Macho_Execution_Bin_sh
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+SUSP_Macho_Execution_BinZsh
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+SUSP_Macho_Usr_Ref_bin
+
+# 2026-12-21 18:08 UTC | analyst: Emirhan Uçan | sample: 17e71001ab6a8116378bf026e80344622fdcb37c2cc07ca06415ac70fccb1321 Pearcleaner-intel.zip
+# reason: https://github.com/alienator88/Pearcleaner/issues/381
+SUSP_Macho_Usr_Ref_li
+
+# 2026-12-21 18:29 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_ConventionEngine_Hook
+
+# 2026-12-21 18:29 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_ConventionEngine_Loader
+
+# 2026-12-21 18:29 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_Evasion_AntiDebug_sysctl
+
+# 2026-12-21 18:29 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_Evasion_AntiDebug_sysctlbyname
+
+# 2026-12-21 18:30 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_Usr_Ref_lib
+
+# 2026-12-21 18:30 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_Usr_Ref_lib_libSystem
+
+# 2026-12-21 18:30 UTC | analyst: Emirhan Uçan | sample: 910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 better-sqlite3.node
+# reason: https://www.virustotal.com/gui/file/910575a68c306d311c457b9c9df6a827fefdc284686fb6f81f176783c1a0e4a7 zero detections
+SUSP_Macho_Usr_Ref_lib_libc
+
+# 2026-12-22 01:10 UTC | analyst: Emirhan Uçan | sample: 1aa9ceb7018bffcbea6f0dc67cef3da857088adbac08874c94e2ec1caf8be562 rj-install_x64(1).exe
+# reason: not a virus only DeepInstinct detects it
+redkit_bin_basic
+
+# 2026-12-22 01:10 UTC | analyst: Emirhan Uçan | sample: 1aa9ceb7018bffcbea6f0dc67cef3da857088adbac08874c94e2ec1caf8be562 rj-install_x64(1).exe
+# reason: not a virus only DeepInstinct detects it
+webshell_asp_generic__converted_for_hunting
+
+# 2026-12-22 19:58 UTC | analyst: Gemini | sample: 0cd81d97ad2d2809a9b516a1697a887e21ef7620591f9cb4cbc437e83230baf2 calc.exe
+# reason: FP on legitimate Microsoft Windows OS binaries using Warbird protection (calc.exe, explorer.exe, ActionCenter.dll, authui.dll, gpresult.exe; verified FLS=safe).
+WarBird
+
+# 2026-12-22 19:58 UTC | analyst: Gemini | sample: 1a778e690180df80d4acc707ceeaf80d7ca1b7e8d50edbf66fbc47eb8b122d83 ntdll.dll
+# reason: FP on legitimate Windows x64 OS core syscall DLLs (ntdll.dll, wow64win.dll, winsrv.dll, vertdll.dll; verified FLS=safe).
+Truncated_win10_x64_NativeSysCall
+
+# 2026-12-22 19:58 UTC | analyst: Gemini | sample: 94ef0fb230196f777f42083264b52cdbce8ffb4076f3a1f008fc2ee212e3223b html.iec
+# reason: FP on legitimate Microsoft Windows/Office HTML import filter DLLs (html.iec, TEW31.DLL; verified FLS=safe).
+includepicture_http
+
+# 2026-12-23 21:13 UTC | analyst: Emirhan Uçan | sample: fe10a84b8f81d62b863e43814d9383db8a2274f4b544d7d8cb6cc88525c6a461 SRFeature.exe
+# reason: No detections from virustotal.
+trojan_win_possible_dridex
+
+# 2026-12-23 21:13 UTC | analyst: Emirhan Uçan | sample: fe10a84b8f81d62b863e43814d9383db8a2274f4b544d7d8cb6cc88525c6a461 SRFeature.exe
+# reason: No detections from virustotal.
+DITEKSHEN_INDICATOR_RMM_Splashtopstreamer_CERT
+
+# 2026-12-23 21:14 UTC | analyst: Emirhan Uçan | sample: adc342432280a045339c3810715140fad3d69ecb3225457262a6ed50940567a8 TDMEAgent.exe
+# reason: Trend Micro file only one detection from Virustotal.
+TrojanWinNTNecursSample
+
+# 2026-12-24 15:22 UTC | analyst: Emirhan Uçan | sample: fa14dd6087739e90bdcd2dc15722a327a71faf082394ae38726a3496f4ec9b7d browserdownloadsview.exe
+# reason: visual cpp is not virus
+_Visual_Cpp_2003_EXE__Microsoft_
+
+# 2026-12-30 21:39 UTC | analyst: Emirhan Uçan | sample: 1ab12a2c9ee614abf6e041c30618a2eb1472c93356292a45115b5b9c12d100ae WinContig.exe
+# reason: Not a virus signature
+pelles_c_300_400_450_exe_x86_crtlib

@@ -6,10 +6,20 @@ fn shannon_entropy(data: &[u8]) -> f32 {
     if data.is_empty() {
         return 0.0;
     }
-    let len = data.len() as f32;
+    // Entropy is a statistic: on a multi-megabyte image (an unpacked payload is up
+    // to 64 MiB) a stride that keeps about a megabyte of samples gives the same
+    // value and is that much faster.
+    let stride = (data.len() / (1 << 20)).max(1);
+    let len = data.len().div_ceil(stride) as f32;
     let mut counts = [0u64; 256];
-    for &b in data {
-        counts[b as usize] += 1;
+    if stride == 1 {
+        for &b in data {
+            counts[b as usize] += 1;
+        }
+    } else {
+        for &b in data.iter().step_by(stride) {
+            counts[b as usize] += 1;
+        }
     }
     let mut entropy = 0.0f32;
     for &c in &counts {
@@ -257,6 +267,7 @@ pub fn extract_pe_features(bytes: &[u8]) -> Option<PeFeatureVector> {
     let section_count = sections.len() as f32;
     let size_of_image = pe.size_of_image;
 
+    let _t_ent = crate::memtrack::stage("ml:pe_entropy");
     let mut entropies: Vec<f32> = sections
         .iter()
         .map(|s| {

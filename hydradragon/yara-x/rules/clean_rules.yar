@@ -46960,34 +46960,6 @@ rule NetWiredRC_B: RAT {
     $mutex or (1 of ($str*) and 1 of ($klg*))
 }
 
-rule Njrat: RAT {
-  meta:
-    description = "Njrat"
-    author      = "botherder https://github.com/botherder"
-
-  strings:
-    $string1  = /(F)romBase64String/
-    $string2  = /(B)ase64String/
-    $string3  = /(C)onnected/ wide ascii
-    $string4  = /(R)eceive/
-    $string5  = /(S)end/ wide ascii
-    $string6  = /(D)ownloadData/ wide ascii
-    $string7  = /(D)eleteSubKey/ wide ascii
-    $string8  = /(g)et_MachineName/
-    $string9  = /(g)et_UserName/
-    $string10 = /(g)et_LastWriteTime/
-    $string11 = /(G)etVolumeInformation/
-    $string12 = /(O)SFullName/ wide ascii
-    $string13 = /(n)etsh firewall/ wide
-    $string14 = /(c)md\.exe \/k ping 0 & del/ wide
-    $string15 = /(c)md\.exe \/c ping 127\.0\.0\.1 & del/ wide
-    $string16 = /(c)md\.exe \/c ping 0 -n 2 & del/ wide
-    $string17 = { 7C 00 27 00 7C 00 27 00 7C }
-
-  condition:
-    10 of them
-}
-
 rule njrat1: RAT {
   meta:
     author       = "Brian Wallace @botnet_hunter"
@@ -727882,14 +727854,6 @@ rule anti_debug__INT_3_s_with_SoftICE_s_I3HERE__8_byt_20_ {
 }
 
 
-rule GSM_toast_ulaw_u2s__16_big_512_ {
-  strings:
-    $a0 = { 82 00 86 04 8a 08 8e 0c 92 11 96 15 9a 19 9e 1d a2 21 a6 26 aa 2a ae 2e b2 32 b6 37 ba 3b be 3f c1 42 c3 44 c5 47 c7 49 c9 4b cb 4d cd 4f cf 51 d1 53 d3 55 d5 58 d7 5a d9 5c db 5e dd 60 df 62 e0 e4 e1 e5 e2 e6 e3 e7 e4 e8 e5 e9 e6 ea e7 eb e8 ec e9 ed ea ee eb ef ec f0 ed f1 ee f3 ef f4 f0 b4 f1 35 f1 b5 f2 36 f2 b6 f3 37 f3 b8 f4 38 f4 b9 f5 39 f5 ba f6 3a f6 bb f7 3b f7 bc f8 3c f8 9d f8 dd f9 1d f9 5e f9 9e f9 de fa 1e fa 5f fa 9f fa df fb 1f fb 60 fb a0 fb e0 fc 20 fc 61 fc 91 fc b1 fc d1 fc f1 fd 11 fd 32 fd 52 fd 72 fd 92 fd b2 fd d2 fd f2 fe 12 fe 33 fe 53 fe 73 fe 8b fe 9b fe ab fe bb fe cb fe db fe eb fe fb ff 0b ff 1c ff 2c ff 3c ff 4c ff 5c ff 6c ff 7c ff 88 ff 90 ff 98 ff a0 ff a8 ff b0 ff b8 ff c0 ff c8 ff d0 ff d8 ff e0 ff e8 ff f0 ff f8 00 00 7e 00 79 fc 75 f8 71 f4 6d ef 69 eb 65 e7 61 e3 5d df 59 da 55 d6 51 d2 4d ce 49 c9 45 c5 41 c1 3e be 3c bc 3a b9 38 b7 36 b5 34 b3 32 b1 30 af 2e ad 2c ab 2a a8 28 a6 26 a4 24 a2 22 a0 20 9e 1f 1c 1e 1b 1d 1a 1c 19 1b 18 1a 17 19 16 18 15 17 14 16 13 15 12 14 11 13 10 12 0f 11 0d 10 0c 0f 4c 0e cb 0e 4b 0d ca 0d 4a 0c c9 0c 48 0b c8 0b 47 0a c7 0a 46 09 c6 09 45 08 c5 08 44 07 c4 07 63 07 23 06 e3 06 a2 06 62 06 22 05 e2 05 a1 05 61 05 21 04 e1 04 a0 04 60 04 20 03 e0 03 9f 03 6f 03 4f 03 2f 03 0f 02 ef 02 ce 02 ae 02 8e 02 6e 02 4e 02 2e 02 0e 01 ee 01 cd 01 ad 01 8d 01 75 01 65 01 55 01 45 01 35 01 25 01 15 01 05 00 f5 00 e4 00 d4 00 c4 00 b4 00 a4 00 94 00 84 00 78 00 70 00 68 00 60 00 58 00 50 00 48 00 40 00 38 00 30 00 28 00 20 00 18 00 10 00 08 00 00 }
-
-  condition:
-    $a0
-}
-
 rule STARMOD_transport_key__8_byt_64_ {
   strings:
     $a0 = { a2 6f a6 a2 f8 5e 83 8d be 62 34 c1 cb f7 2f bf bd 94 73 ef bc 46 d6 b4 db 24 31 39 de 0c 68 49 8a 67 d5 fd 2a 6d 3a 70 2a e4 dc d1 07 87 d5 31 0e 27 0c 45 6a 28 1a e1 22 93 c7 d0 d5 f6 ef 6d }
@@ -732312,14 +732276,6 @@ rule phoenix_pdf3 {
 
   condition:
     11 of them
-}
-
-rule redkit_bin_basic: exploit_kit {
-  strings:
-    $str1 = /\/\d{2}.html\s/
-
-  condition:
-    $str1
 }
 
 rule sakura_jar {
@@ -738020,44 +737976,6 @@ rule TrojanWin32NecursSample {
     (8 of them) or $a
 }
 
-rule TrojanWinNTNecursSample {
-  meta:
-    Description = "Trojan.Necurs.sm"
-    ThreatLevel = "5"
-
-  strings:
-    $a = "F:\\cut\\abler\\detecting\\overlapping\\am.pdb" ascii wide
-    $  = "VirusBuster Ltd" ascii wide
-    $  = "Beijing Jiangmin" ascii wide
-    $  = "SUNBELT SOFTWARE" ascii wide
-    $  = "Sunbelt Software" ascii wide
-    $  = "K7 Computing" ascii wide
-    $  = "Immunet Corporation" ascii wide
-    $  = "Beijing Rising" ascii wide
-    $  = "G DATA Software" ascii wide
-    $  = "Quick Heal Technologies" ascii wide
-    $  = "Comodo Security Solutions" ascii wide
-    $  = "CJSC Returnil Software" ascii wide
-    $  = "NovaShield Inc" ascii wide
-    $  = "BullGuard Ltd" ascii wide
-    $  = "Check Point Software Technologies Ltd" ascii wide
-    $  = "Panda Software International" ascii wide
-    $  = "Kaspersky Lab" ascii wide
-    $  = "FRISK Software International Ltd" ascii wide
-    $  = "ESET, spol. s r.o." ascii wide
-    $  = "Doctor Web Ltd" ascii wide
-    $  = "BitDefender SRL" ascii wide
-    $  = "BITDEFENDER LLC" ascii wide
-    $  = "Avira GmbH" ascii wide
-    $  = "GRISOFT, s.r.o." ascii wide
-    $  = "PC Tools" ascii wide
-    $  = "ALWIL Software" ascii wide
-    $  = "Agnitum Ltd" ascii wide
-
-  condition:
-    (8 of them) or $a
-}
-
 rule TrojanWin32NedsymGSample {
   meta:
     Description = "Trojan.Nedsym.sm"
@@ -740252,21 +740170,6 @@ rule spora_pki: malware {
     //file_type contains "MZ"
     uint16(0) == 0x5a4d
     and all of ($spora_key1_*)
-}
-
-rule trojan_win_possible_dridex {
-  meta:
-    description = "Possibly Dridex sample"
-    author      = "hidd3ncod3s@gmail.com"
-    date        = "2015-12-26"
-
-  strings:
-    $s1 = "str" fullword ascii
-    $s2 = "SVWATAUAWUH" fullword ascii
-    $s3 = { 56 57 53 55 81 EC 80 00 }
-
-  condition:
-    ($s2 or $s3) and $s1
 }
 
 rule trojan_win_dridex {
@@ -783190,17 +783093,6 @@ rule _UPX_V200V3X__Markus_Oberhumer__Laszlo_Molnar__John_Reiser_ {
     $0 at pe.entry_point
 }
 
-rule _Visual_Cpp_2003_EXE__Microsoft_ {
-  meta:
-    description = "Visual C++ 2003 EXE -> Microsoft"
-
-  strings:
-    $0 = { 6A ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 33 FF 57 }
-
-  condition:
-    $0 at pe.entry_point
-}
-
 rule _PESpin_v11_by_cyberbob_ {
   meta:
     description = "PESpin v1.1 by cyberbob"
@@ -816570,20 +816462,6 @@ rule VMProtectOlder: VMProtect Software {  //needs more testing
     $a0 or $a1 or $a2
 }
 
-rule WarBird {
-  meta:
-    author      = "Nukem9"
-    date        = "2016-08"
-    description = "Match the PEB.Ldr assembly for warbird function resolution"
-    link        = "https://thisissecurity.net/2014/10/15/warbird-operation/"
-
-  strings:
-    $a = { 64 A1 30 00 00 00 2B CA D1 F9 8B 40 0C 83 C0 0C }
-
-  condition:
-    $a
-}
-
 rule ZipMaster_ZipSFX {
   meta:
     author = "_pusher_"
@@ -822671,28 +822549,6 @@ rule exploit_cve_2023_23397 {
     any of them
 }
 
-rule file_car {
-  meta:
-    description = "Identify Apple Compiled Asset Record files (.car). Inspect contents with `assetutil -I`"
-    author      = "@shellcromancer"
-    version     = "1.0"
-    date        = "2023.01.30"
-    reference   = "https://blog.timac.org/2018/1018-reverse-engineering-the-car-file-format/"
-    DaysofYARA  = "30/100"
-
-  strings:
-    $bomstore = "BOMStore"
-    $block1   = "CARHEADER"
-    $block2   = "EXTENDED_METADATA"
-    $block3   = "KEYFORMAT"
-    $tree1    = "FACETKEYS"
-    $tree2    = "RENDITIONS"
-
-  condition:
-    $bomstore at 0 and
-    all of them
-}
-
 rule file_dmg {
   meta:
     description = "Identify Apple DMG files."
@@ -827232,19 +827088,6 @@ rule JPEG_EXIF_Contains_eval {
   condition:
     uint16be(0x00) == 0xFFD8 and $a and $b in (@a + 0x12..@a + 0x02 + uint16be(@a + 0x02) - 0x06)
 }
-
-rule includepicture_http {
-  meta:
-    author = "Didier Stevens (https://DidierStevens.com)"
-
-  strings:
-    $a1 = "INCLUDEPICTURE"
-    $a2 = "http" nocase
-
-  condition:
-    $a1 and $a2
-}
-
 
 rule solarwinds_detector4 {
   strings:
@@ -1069185,24 +1069028,6 @@ rule hunt_lsass_ntds_ext {
     (pe.exports("InitializeLsaDbExtension") or pe.exports("InitializeSamDsExtension")) and not all of ($s*)
 }
 
-rule Truncated_win10_x64_NativeSysCall {
-  meta:
-    description = "hunt of at least 3 occurences of truncated win10 x64 NativeSyscall"
-    author      = "SBousseaden"
-    date        = "2020-07-05"
-
-  strings:
-    // mov r10,rcx
-    // mov eax,syscallid
-    // syscall
-    // ret
-    $s1 = { (49 89 CA | 4C 8B D1) B8 ?? ?? ?? ?? 0F 05 C3 }
-    $s2 = { B8 ?? ?? ?? ?? (49 89 CA | 4C 8B D1) 0F 05 C3 }
-
-  condition:
-    uint16(0) == 0x5a4d and (#s1 >= 3 or #s2 >= 3)
-}
-
 rule mimikatz_memssp_hookfn {
   meta:
     description = "hunt for default mimikatz memssp module both ondisk and in memory artifacts"
@@ -1241611,25 +1241436,6 @@ rule DITEKSHEN_INDICATOR_RMM_Splashtopstreamer: FILE {
 
   condition:
     uint16(0) == 0x5a4d and 4 of them
-}
-
-rule DITEKSHEN_INDICATOR_RMM_Splashtopstreamer_CERT: FILE {
-  meta:
-    description = "Detects Splashtop Streamer by certificate. Review RMM Inventory"
-    author      = "ditekSHen"
-    id          = "7e0e4d6f-38a3-5cac-8a82-8aea7943d373"
-    date        = "2023-11-16"
-    modified    = "2023-11-16"
-    reference   = "https://www.cisa.gov/sites/default/files/2023-08/JCDC_RMM_Cyber_Defense_Plan_TLP_CLEAR_508c_1.pdf"
-    source_url  = "https://github.com/ditekshen/detection/blob/2ddbbe14eea1f342bca2cfd09a643a40ae2fcaf6/yara/indicator_rmm.yar#L405-L419"
-    license_url = "https://github.com/ditekshen/detection/blob/2ddbbe14eea1f342bca2cfd09a643a40ae2fcaf6/LICENSE.txt"
-    logic_hash  = "0a1225a79ff30678846b9cb4315419be04b46276b3e05310a21d088b30f01b72"
-    score       = 75
-    quality     = 75
-    tags        = "FILE"
-
-  condition:
-    uint16(0) == 0x5a4d and for any i in (0..pe.signatures.len()): (pe.signatures[i].issuer contains "DigiCert" and pe.signatures[i].subject contains "Splashtop Inc.")
 }
 
 rule DITEKSHEN_INDICATOR_RMM_Aeroadmin: FILE {
@@ -1423410,36 +1423216,6 @@ rule AuroraStealer {
     25 of them
 }
 
-rule AutoIT_Script {
-  meta:
-    id             = "vpilwARgwZCuMLJPuubYB"
-    fingerprint    = "87dfe76f69bd344860faf3dc46f16b56a2c86a0a3f3763edf8f51860346a16c2"
-    version        = "1.0"
-    creation_date  = "2020-09-01"
-    first_imported = "2021-12-30"
-    last_modified  = "2023-10-29"
-    status         = "RELEASED"
-    sharing        = "TLP:WHITE"
-    source         = "BARTBLAZE"
-    author         = "@bartblaze"
-    description    = "Identifies AutoIT script."
-    category       = "MALWARE"
-
-  strings:
-    $ = "#OnAutoItStartRegister" ascii wide
-    $ = "#pragma compile" ascii wide
-    $ = "/AutoIt3ExecuteLine" ascii wide
-    $ = "/AutoIt3ExecuteScript" ascii wide
-    $ = "/AutoIt3OutputDebug" ascii wide
-    $ = ">>>AUTOIT NO CMDEXECUTE<<<" ascii wide
-    $ = ">>>AUTOIT SCRIPT<<<" ascii wide
-    $ = "This is a third-party compiled AutoIt script." ascii wide
-    $ = "AU3!EA06" ascii wide
-
-  condition:
-    uint16(0) != 0x5A4D and any of them
-}
-
 rule Gmer {
   meta:
     id             = "8rI4CpbchoNUbZrro3sSW"
@@ -1457930,191 +1457706,6 @@ rule webshell_asp_generic_tiny__converted_for_hunting: WEBSHELL HUNT_CONVERTED {
           (any of ($asp_streamwriter*)))))
 }
 
-rule webshell_asp_generic__converted_for_hunting: WEBSHELL HUNT_CONVERTED {
-  meta:
-    key   = "Generic ASP webshell which uses any eval/exec function indirectly on user input or writes a file"
-    key   = "https://creativecommons.org/licenses/by-nc/4.0/"
-    key   = "Arnim Rupp"
-    key   = "2021/03/07"
-    score = 40
-
-  strings:
-    $asp_much_sus7            = "Web Shell" nocase
-    $asp_much_sus8            = "WebShell" nocase
-    $asp_much_sus3            = "hidded shell"
-    $asp_much_sus4            = "WScript.Shell.1" nocase
-    $asp_much_sus5            = "AspExec"
-    $asp_much_sus14           = "\\pcAnywhere\\" nocase
-    $asp_much_sus15           = "antivirus" nocase
-    $asp_much_sus16           = "McAfee" nocase
-    $asp_much_sus17           = "nishang"
-    $asp_much_sus18           = "\"unsafe" fullword wide ascii
-    $asp_much_sus19           = "'unsafe" fullword wide ascii
-    $asp_much_sus28           = "exploit" fullword wide ascii
-    $asp_much_sus30           = "TVqQAAMAAA" wide ascii
-    $asp_much_sus31           = "HACKED" fullword wide ascii
-    $asp_much_sus32           = "hacked" fullword wide ascii
-    $asp_much_sus33           = "hacker" wide ascii
-    $asp_much_sus34           = "grayhat" nocase wide ascii
-    $asp_much_sus35           = "Microsoft FrontPage" wide ascii
-    $asp_much_sus36           = "Rootkit" wide ascii
-    $asp_much_sus37           = "rootkit" wide ascii
-    $asp_much_sus38           = "/*-/*-*/" wide ascii
-    $asp_much_sus39           = "u\"+\"n\"+\"s" wide ascii
-    $asp_much_sus40           = "\"e\"+\"v" wide ascii
-    $asp_much_sus41           = "a\"+\"l\"" wide ascii
-    $asp_much_sus42           = "\"+\"(\"+\"" wide ascii
-    $asp_much_sus43           = "q\"+\"u\"" wide ascii
-    $asp_much_sus44           = "\"u\"+\"e" wide ascii
-    $asp_much_sus45           = "/*//*/" wide ascii
-    $asp_much_sus46           = "(\"/*/\"" wide ascii
-    $asp_much_sus47           = "eval(eval(" wide ascii
-    $asp_much_sus48           = "Shell.Users" wide ascii
-    $asp_much_sus49           = "PasswordType=Regular" wide ascii
-    $asp_much_sus50           = "-Expire=0" wide ascii
-    $asp_much_sus51           = "sh\"&\"el" wide ascii
-    $asp_gen_sus1             = /:\s{0,20}eval\\\}/ nocase wide ascii
-    $asp_gen_sus2             = /\.replace\(\/\w\/g/ nocase wide ascii
-    $asp_gen_sus6             = "self.delete"
-    $asp_gen_sus9             = "\"cmd /c" nocase
-    $asp_gen_sus10            = "\"cmd\"" nocase
-    $asp_gen_sus11            = "\"cmd.exe" nocase
-    $asp_gen_sus12            = "%comspec%" wide ascii
-    $asp_gen_sus13            = "%COMSPEC%" wide ascii
-    $asp_gen_sus18            = "Hklm.GetValueNames();" nocase
-    $asp_gen_sus19            = "http://schemas.microsoft.com/exchange/" wide ascii
-    $asp_gen_sus21            = "\"upload\"" wide ascii
-    $asp_gen_sus22            = "\"Upload\"" wide ascii
-    $asp_gen_sus25            = "shell_" wide ascii
-    $asp_gen_sus29            = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" fullword wide ascii
-    $asp_gen_sus30            = "serv-u" wide ascii
-    $asp_gen_sus31            = "Serv-u" wide ascii
-    $asp_gen_sus32            = "Army" fullword wide ascii
-    $asp_slightly_sus1        = "<pre>" wide ascii
-    $asp_slightly_sus2        = "<PRE>" wide ascii
-    $asp_gen_obf1             = "\"+\"" wide ascii
-    $fp1                      = "DataBinder.Eval"
-    $tagasp_short1            = /<%[^"]/ wide ascii
-    $tagasp_short2            = "%>" wide ascii
-    $tagasp_classid1          = "72C24DD5-D70A-438B-8A42-98424B88AFB8" nocase wide ascii
-    $tagasp_classid2          = "F935DC22-1CF0-11D0-ADB9-00C04FD58A0B" nocase wide ascii
-    $tagasp_classid3          = "093FF999-1EA0-4079-9525-9614C3504B74" nocase wide ascii
-    $tagasp_classid4          = "F935DC26-1CF0-11D0-ADB9-00C04FD58A0B" nocase wide ascii
-    $tagasp_classid5          = "0D43FE01-F093-11CF-8940-00A0C9054228" nocase wide ascii
-    $tagasp_long10            = "<%@ " wide ascii
-    $tagasp_long11            = /<% \w/ nocase wide ascii
-    $tagasp_long12            = "<%ex" nocase wide ascii
-    $tagasp_long13            = "<%ev" nocase wide ascii
-    $tagasp_long20            = /<(%|script|msxsl:script).{0,60}language="?(vb|jscript|c#)/ nocase wide ascii
-    $tagasp_long32            = /<script\s{1,30}runat=/ wide ascii
-    $tagasp_long33            = /<SCRIPT\s{1,30}RUNAT=/ wide ascii
-    $php1                     = "<?php"
-    $php2                     = "<?="
-    $jsp1                     = "=\"java." wide ascii
-    $jsp2                     = "=\"javax." wide ascii
-    $jsp3                     = "java.lang." wide ascii
-    $jsp4                     = "public" fullword wide ascii
-    $jsp5                     = "throws" fullword wide ascii
-    $jsp6                     = "getValue" fullword wide ascii
-    $jsp7                     = "getBytes" fullword wide ascii
-    $perl1                    = "PerlScript" fullword
-    $dex                      = { 64 65 (78 | 79) 0a 30 }
-    $pack                     = { 50 41 43 4b 00 00 00 02 00 }
-    $asp_input1               = "request" fullword nocase wide ascii
-    $asp_input2               = "Page_Load" fullword nocase wide ascii
-    $asp_input3               = "UmVxdWVzdC5Gb3JtK" fullword wide ascii
-    $asp_xml_http             = "Microsoft.XMLHTTP" fullword nocase wide ascii
-    $asp_xml_method1          = "GET" fullword wide ascii
-    $asp_xml_method2          = "POST" fullword wide ascii
-    $asp_xml_method3          = "HEAD" fullword wide ascii
-    $asp_form1                = "<form " wide ascii
-    $asp_form2                = "<Form " wide ascii
-    $asp_form3                = "<FORM " wide ascii
-    $asp_asp                  = "<asp:" wide ascii
-    $asp_text1                = ".text" wide ascii
-    $asp_text2                = ".Text" wide ascii
-    $asp_payload0             = "eval_r" fullword nocase wide ascii
-    $asp_payload1             = /\beval\s/ nocase wide ascii
-    $asp_payload2             = /\beval\(/ nocase wide ascii
-    $asp_payload3             = /\beval\"\"/ nocase wide ascii
-    $asp_payload4             = /:\s{0,10}eval\b/ nocase wide ascii
-    $asp_payload8             = /\bexecute\s?\(/ nocase wide ascii
-    $asp_payload9             = /\bexecute\s[\w"]/ nocase wide ascii
-    $asp_payload11            = "WSCRIPT.SHELL" fullword nocase wide ascii
-    $asp_payload13            = "ExecuteGlobal" fullword nocase wide ascii
-    $asp_payload14            = "ExecuteStatement" fullword nocase wide ascii
-    $asp_payload15            = "ExecuteStatement" fullword nocase wide ascii
-    $asp_multi_payload_one1   = "CreateObject" nocase fullword wide ascii
-    $asp_multi_payload_one2   = "addcode" fullword wide ascii
-    $asp_multi_payload_one3   = /\.run\b/ wide ascii
-    $asp_multi_payload_two1   = "CreateInstanceFromVirtualPath" fullword wide ascii
-    $asp_multi_payload_two2   = "ProcessRequest" fullword wide ascii
-    $asp_multi_payload_two3   = "BuildManager" fullword wide ascii
-    $asp_multi_payload_three1 = "System.Diagnostics" wide ascii
-    $asp_multi_payload_three2 = "Process" fullword wide ascii
-    $asp_multi_payload_three3 = ".Start" wide ascii
-    $asp_multi_payload_four1  = "CreateObject" fullword nocase wide ascii
-    $asp_multi_payload_four2  = "TransformNode" fullword nocase wide ascii
-    $asp_multi_payload_four3  = "loadxml" fullword nocase wide ascii
-    $asp_multi_payload_five1  = "ProcessStartInfo" fullword nocase wide ascii
-    $asp_multi_payload_five2  = ".Start" nocase wide ascii
-    $asp_multi_payload_five3  = ".Filename" nocase wide ascii
-    $asp_multi_payload_five4  = ".Arguments" nocase wide ascii
-    $asp_always_write1        = /\.write/ nocase wide ascii
-    $asp_always_write2        = /\.swrite/ nocase wide ascii
-    $asp_write_way_one2       = "SaveToFile" fullword nocase wide ascii
-    $asp_write_way_one3       = "CREAtEtExtFiLE" fullword nocase wide ascii
-    $asp_cr_write1            = "CreateObject(" fullword nocase wide ascii
-    $asp_cr_write2            = "CreateObject (" fullword nocase wide ascii
-    $asp_streamwriter1        = "streamwriter" fullword nocase wide ascii
-    $asp_streamwriter2        = "filestream" fullword nocase wide ascii
-    $tagasp_capa_classid1     = "72C24DD5-D70A-438B-8A42-98424B88AFB8" nocase wide ascii
-    $tagasp_capa_classid2     = "F935DC22-1CF0-11D0-ADB9-00C04FD58A0B" nocase wide ascii
-    $tagasp_capa_classid3     = "093FF999-1EA0-4079-9525-9614C3504B74" nocase wide ascii
-    $tagasp_capa_classid4     = "F935DC26-1CF0-11D0-ADB9-00C04FD58A0B" nocase wide ascii
-    $tagasp_capa_classid5     = "0D43FE01-F093-11CF-8940-00A0C9054228" nocase wide ascii
-
-  condition:
-    ((any of ($tagasp_long*) or any of ($tagasp_classid*) or
-        ($tagasp_short1 and $tagasp_short2 in (filesize - 100..filesize)) or
-        ($tagasp_short2 and
-          ($tagasp_short1 in (0..1000) or $tagasp_short1 in (filesize - 1000..filesize)))) and not ((any of ($perl*) or $php1 at 0 or $php2 at 0) or
-        ((#jsp1 + #jsp2 + #jsp3) > 0 and
-          (#jsp4 + #jsp5 + #jsp6 + #jsp7) > 0))) and not (uint16(0) == 0x5a4d or $dex at 0 or $pack at 0 or uint16(0) == 0x4b50) and
-    (any of ($asp_input*) or
-      ($asp_xml_http and any of ($asp_xml_method*)) or
-      (any of ($asp_form*) and any of ($asp_text*) and $asp_asp)) and
-    (any of ($asp_payload*) or all of ($asp_multi_payload_one*) or all of ($asp_multi_payload_two*) or all of ($asp_multi_payload_three*) or all of ($asp_multi_payload_four*) or all of ($asp_multi_payload_five*)) and not any of ($fp*) and
-    (((filesize >= 3KB and filesize < 9KB
-        )
-        and
-        (1 of ($asp_slightly_sus*))) or
-      ((filesize >= 25KB and filesize < 75KB
-        )
-        and
-        (1 of ($asp_much_sus*) or 1 of ($asp_gen_sus*) or
-          (#asp_gen_obf1 > 2))) or
-      ((filesize >= 50KB and filesize < 150KB
-        )
-        and
-        (1 of ($asp_much_sus*) or 3 of ($asp_gen_sus*) or
-          (#asp_gen_obf1 > 6))) or
-      ((filesize >= 150KB and filesize < 450KB
-        )
-        and
-        (1 of ($asp_much_sus*) or 4 of ($asp_gen_sus*) or
-          (#asp_gen_obf1 > 6) or
-          ((any of ($asp_always_write*) and
-              (any of ($asp_write_way_one*) and any of ($asp_cr_write*)) or
-              (any of ($asp_streamwriter*))) and
-            (1 of ($asp_much_sus*) or 2 of ($asp_gen_sus*) or
-              (#asp_gen_obf1 > 3))))) or
-      ((filesize >= 100KB and filesize < 300KB
-        )
-        and
-        (any of ($tagasp_capa_classid*))))
-}
-
 rule webshell_asp_generic_registry_reader__converted_for_hunting: WEBSHELL HUNT_CONVERTED {
   meta:
     key   = "Generic ASP webshell which reads the registry (might look for passwords, license keys, database settings, general recon, ..."
@@ -1464512,24 +1464103,6 @@ rule mal_macos_cloudmensis {
 
 }
 
-rule macho_ui_swiftui {
-  meta:
-    description = "Identify *OS executable built w/ SwiftUI"
-    author      = "@shellcromancer"
-    version     = "0.1"
-    date        = "2023.01.28"
-    reference   = "https://blog.timac.org/2022/0818-state-of-appkit-catalyst-swiftui-mac/"
-    DaysofYARA  = "28/100"
-
-  strings:
-    $framework = "/System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI"
-    $symbol    = "s7SwiftUI3AppPAAE4mainyyFZ"
-
-  condition:
-    BINARYALERT_Macho_PRIVATE and
-    any of them
-}
-
 rule macho_ui_catalyst {
   meta:
     description = "Identify *OS executable built w/ Mac Catalyst"
@@ -1468225,20 +1467798,6 @@ rule SUSP_PList_Param_ProgramArguments_xor {
     all of them
 }
 
-rule Logger_Macho_EntryPoint_LCMain {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-01-27"
-    version     = "1.0"
-    description = "burp out the entry point from LCMain / MAIN_DYLIB load commands"
-
-  condition:
-    (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE) and
-    for any LCMain in (0..0x1000): (
-      uint32be(LCMain) == 0x28000080 and console.log("LCMain_entry_point_hash: ", hash.md5(uint32(LCMain + 8), 16))
-    )
-}
-
 rule Logger_Macho_EntryPoint_UnixThread_32Bit {
   meta:
     author      = "Greg Lesnewich"
@@ -1470948,28 +1470507,6 @@ rule SUSP_Macho_Bin_Ref_screencapture {
     and all of them
 }
 
-rule SUSP_Macho_Bin_Ref_sh {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-05"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /bin/ like sh"
-
-  strings:
-    $ = "bin/sh" ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
 rule SUSP_Macho_Bin_Ref_socat {
   meta:
     author      = "Greg Lesnewich"
@@ -1471161,21 +1470698,6 @@ rule SUSP_Macho_ConventionEngine_Base64 {
     1 of them
 }
 
-rule SUSP_Macho_ConventionEngine_Hook {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-01-31"
-    version     = "1.0"
-    description = "using ConventionEngine Style Rules Checking for Macho Files that share some potential functionality via the string Hook"
-
-  strings:
-    $ = "Hook" nocase ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE)
-    and all of them
-}
-
 rule SUSP_Macho_ConventionEngine_Shellcode {
   meta:
     author      = "Greg Lesnewich"
@@ -1471266,21 +1470788,6 @@ rule SUSP_Macho_ConventionEngine_Spreader {
     and all of them
 }
 
-rule SUSP_Macho_ConventionEngine_Loader {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-01-31"
-    version     = "1.0"
-    description = "using ConventionEngine Style Rules Checking for Macho Files that share some potential functionality via the string Loader"
-
-  strings:
-    $ = "Loader" nocase ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE)
-    and all of them
-}
-
 rule SUSP_Macho_ConventionEngine_Inject {
   meta:
     author      = "Greg Lesnewich"
@@ -1471311,22 +1470818,6 @@ rule SUSP_Macho_ConventionEngine_Reflect {
     and all of them
 }
 
-rule SUSP_Macho_Evasion_AntiDebug_sysctl {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-02"
-    version     = "1.0"
-    description = "check Macho files for likely anti-debugging related strings like sysctl"
-    reference   = "https://www.crowdstrike.com/blog/how-crowdstrike-analyzes-macos-malware-to-optimize-automated-detection-capabilities/"
-
-  strings:
-    $ = "sysctl" nocase ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCAFEBABE or uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE) and
-    all of them
-}
-
 rule SUSP_Macho_Evasion_AntiDebug_ptrace {
   meta:
     author      = "Greg Lesnewich"
@@ -1471337,22 +1470828,6 @@ rule SUSP_Macho_Evasion_AntiDebug_ptrace {
 
   strings:
     $ = "ptrace" nocase ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCAFEBABE or uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE) and
-    all of them
-}
-
-rule SUSP_Macho_Evasion_AntiDebug_sysctlbyname {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-02"
-    version     = "1.0"
-    description = "check Macho files for likely anti-debugging related strings like sysctlbyname"
-    reference   = "https://www.crowdstrike.com/blog/how-crowdstrike-analyzes-macos-malware-to-optimize-automated-detection-capabilities/"
-
-  strings:
-    $ = "sysctlbyname" nocase ascii wide
 
   condition:
     (uint32be(0x0) == 0xCAFEBABE or uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE) and
@@ -1471384,36 +1470859,6 @@ rule SUSP_Macho_Execution_BinBash {
 
   strings:
     $ = "bin/bash" ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE)
-    and all of them
-}
-
-rule SUSP_Macho_Execution_Bin_sh {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-01"
-    version     = "1.0"
-    description = "checking Macho files for additional execution strings like sh shell"
-
-  strings:
-    $ = "bin/sh" ascii wide
-
-  condition:
-    (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE)
-    and all of them
-}
-
-rule SUSP_Macho_Execution_BinZsh {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-01"
-    version     = "1.0"
-    description = "checking Macho files for additional execution strings like zsh shell"
-
-  strings:
-    $ = "bin/zsh" ascii wide
 
   condition:
     (uint32be(0x0) == 0xCFFAEDFE or uint32be(0x0) == 0xCEFAEDFE)
@@ -1471703,28 +1471148,6 @@ rule SUSP_Macho_Usr_Ref_4bdy {
 
   strings:
     $ = "usr/4b/dy" ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
-rule SUSP_Macho_Usr_Ref_bin {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-06"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /usr/ like bin "
-
-  strings:
-    $ = "usr/bin" ascii wide
 
   condition:
     (
@@ -1472398,50 +1471821,6 @@ rule SUSP_Macho_Usr_Ref_include_secure {
     and all of them
 }
 
-rule SUSP_Macho_Usr_Ref_li {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-06"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /usr/ like li "
-
-  strings:
-    $ = "usr/li" ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
-rule SUSP_Macho_Usr_Ref_lib {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-06"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /usr/ like lib "
-
-  strings:
-    $ = "usr/lib" ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
 rule SUSP_Macho_Usr_Ref_lib_apple_SDKs {
   meta:
     author      = "Greg Lesnewich"
@@ -1472539,50 +1471918,6 @@ rule SUSP_Macho_Usr_Ref_lib_libDiagnosticMessagesClient {
 
   strings:
     $ = "usr/lib/libDiagnosticMessagesClient." ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
-rule SUSP_Macho_Usr_Ref_lib_libSystem {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-06"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /usr/ like lib_libSystem "
-
-  strings:
-    $ = "usr/lib/libSystem" ascii wide
-
-  condition:
-    (
-      uint32(0) == 0xfeedface or  // Mach-O MH_MAGIC
-      uint32(0) == 0xcefaedfe or  // Mach-O MH_CIGAM
-      uint32(0) == 0xfeedfacf or  // Mach-O MH_MAGIC_64
-      uint32(0) == 0xcffaedfe or  // Mach-O MH_CIGAM_64
-      uint32(0) == 0xcafebabe or  // Mach-O FAT_MAGIC
-      uint32(0) == 0xbebafeca  // Mach-O FAT_CIGAM
-    )
-    and all of them
-}
-
-rule SUSP_Macho_Usr_Ref_lib_libc {
-  meta:
-    author      = "Greg Lesnewich"
-    date        = "2023-02-06"
-    version     = "1.0"
-    description = "check Macho files for the reference to file under /usr/ like lib_libc "
-
-  strings:
-    $ = "usr/lib/libc" ascii wide
 
   condition:
     (
@@ -1487280,20 +1486615,6 @@ rule pelles_c_300_400_450_exe_x86_crtdll {
 
   strings:
     $a0 = { 55 89 E5 6A FF 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 FF 35 ?? ?? ?? ?? 64 89 25 ?? ?? ?? ?? 83 EC ?? 53 56 57 89 65 E8 C7 45 FC ?? ?? ?? ?? 68 ?? ?? ?? ?? E8 ?? ?? ?? ?? 59 BE ?? ?? ?? ?? EB }
-
-  condition:
-    $a0
-}
-
-rule pelles_c_300_400_450_exe_x86_crtlib {
-  meta:
-    author      = "PEiD"
-    description = "Pelles C 3.00, 4.00, 4.50 EXE (X86 CRT-LIB)"
-    group       = "444"
-    function    = "0"
-
-  strings:
-    $a0 = { 55 89 E5 6A FF 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 FF 35 ?? ?? ?? ?? 64 89 25 ?? ?? ?? ?? 83 EC ?? 53 56 57 89 65 E8 68 00 00 00 02 E8 ?? ?? ?? ?? 59 A3 }
 
   condition:
     $a0
