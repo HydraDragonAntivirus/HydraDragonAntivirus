@@ -107,6 +107,14 @@ pub struct Settings {
     /// domain filters. Empty = the built-in HydraDragon list.
     pub DomainBlacklistFiles: Vec<String>,
     pub DomainWhitelistFiles: Vec<String>,
+    /// Download malicious payloads and write abuse.ch URLhaus style CSVs.
+    pub DownloadSamples: bool,
+    /// Where the samples and the urlhaus_*.csv files are written.
+    pub SamplesDir: String,
+    /// Refuse payloads larger than this (bytes).
+    pub MaxSampleBytes: usize,
+    /// Write Telegram/Discord/Slack/Teams webhook hits to reports/webhooks.csv
+    pub ReportWebhooks: bool,
 }
 
 impl Default for Settings {
@@ -139,6 +147,10 @@ impl Default for Settings {
             FlushEvery: 0,
             DomainBlacklistFiles: Vec::new(),
             DomainWhitelistFiles: Vec::new(),
+            DownloadSamples: d_true(),
+            SamplesDir: "samples".to_string(),
+            MaxSampleBytes: 10 * 1024 * 1024,
+            ReportWebhooks: d_true(),
         }
     }
 }

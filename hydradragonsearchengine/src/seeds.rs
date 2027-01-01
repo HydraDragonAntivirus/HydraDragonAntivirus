@@ -25,6 +25,7 @@ pub mod cat {
     pub const BRUTEFORCE: u16 = 1 << 6;
     pub const HEURISTIC: u16 = 1 << 7;
     pub const URLML: u16 = 1 << 8;
+    pub const WEBHOOK: u16 = 1 << 9;
 }
 
 /// Map a settings.json category name to its bit.
@@ -38,6 +39,7 @@ pub fn cat_from_name(name: &str) -> u16 {
         "bruteforce" | "brute_force" => cat::BRUTEFORCE,
         "heuristic" => cat::HEURISTIC,
         "urlml" | "url_ml" => cat::URLML,
+        "webhook" | "webhooks" => cat::WEBHOOK,
         _ => cat::UNKNOWN,
     }
 }
@@ -53,6 +55,7 @@ pub fn cat_names(bits: u16) -> Vec<&'static str> {
         (cat::BRUTEFORCE, "BruteForce"),
         (cat::HEURISTIC, "Heuristic"),
         (cat::URLML, "UrlML"),
+        (cat::WEBHOOK, "Webhook"),
         (cat::WHITELIST, "Whitelist"),
         (cat::UNKNOWN, "Unknown"),
     ] {

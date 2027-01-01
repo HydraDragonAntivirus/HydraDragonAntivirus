@@ -61,5 +61,9 @@
   "MaxSeeds": 0,
   "FlushEvery": 0,
   "DomainBlacklistFiles": [],
-  "DomainWhitelistFiles": []
+  "DomainWhitelistFiles": [],
+  "DownloadSamples": true,
+  "SamplesDir": "samples",
+  "MaxSampleBytes": 10485760,
+  "ReportWebhooks": true
 }

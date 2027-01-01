@@ -11,11 +11,13 @@ mod filters;
 mod iputil;
 mod post;
 mod report;
+mod samples;
 mod scan;
 mod seeds;
 mod settings;
 mod split;
 mod urlml;
+mod webhooks;
 
 use clap::{Parser, Subcommand};
 use filters::FilterSet;
@@ -77,6 +79,16 @@ enum Cmd {
         /// Flush the CSV reports every N results (0 = only at the end)
         #[arg(long)]
         flush_every: Option<usize>,
+        /// Do not download the malicious payloads (no URLhaus samples)
+        #[arg(long)]
+        no_download: bool,
+    },
+    /// Download a malicious payload and record it in URLhaus format
+    Download {
+        url: String,
+        /// Extra tag for the URLhaus row
+        #[arg(long)]
+        tag: Option<String>,
     },
     /// Score URLs / domains / IPs with the URL machine learning model
     Classify {
@@ -90,6 +102,17 @@ enum Cmd {
         /// Print a machine readable CSV
         #[arg(long)]
         csv: bool,
+    },
+    /// Find Telegram/Discord/Slack/Teams webhook API endpoints
+    Webhooks {
+        /// Text or URL to inspect
+        items: Vec<String>,
+        /// Read the content from a local file instead
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Fetch the URL and inspect its body
+        #[arg(long)]
+        fetch: bool,
     },
     /// Post processing: FilteredBulkReport.csv + AbuseIPDB_Report.csv
     Post,
@@ -154,6 +177,7 @@ fn main() {
             no_url_ml,
             dry_run,
             flush_every,
+            no_download,
         } => cmd_scan(
             &cfg,
             &base,
@@ -165,13 +189,18 @@ fn main() {
             *no_url_ml,
             *dry_run,
             *flush_every,
+            *no_download,
         ),
+        Cmd::Download { url, tag } => cmd_download(&cfg, &base, url, tag.as_deref()),
         Cmd::Classify {
             items,
             file,
             threshold,
             csv,
         } => cmd_classify(&cfg, &base, items, file.as_deref(), *threshold, *csv),
+        Cmd::Webhooks { items, file, fetch } => {
+            cmd_webhooks(&cfg, &base, items, file.as_deref(), *fetch)
+        }
         Cmd::Post => cmd_post(&cfg, &base),
         Cmd::Split {
             file,
@@ -303,6 +332,7 @@ fn cmd_scan(
     no_url_ml: bool,
     dry_run: bool,
     flush_every: Option<usize>,
+    no_download: bool,
 ) -> Result<String, String> {
     let (input_dir, _filters_dir, reports_dir) = dirs(cfg, base);
     if !input_dir.exists() {
@@ -361,6 +391,20 @@ fn cmd_scan(
     };
     let reporter = report::Reporter::new(&reports_dir, &outputs);
 
+    let samples_dir = Settings::resolve(base, &cfg.SamplesDir);
+    let samples = samples::SampleStore::new(
+        &samples_dir,
+        cfg.DownloadSamples && !no_download,
+        cfg.MaxSampleBytes,
+    );
+    if samples.enabled {
+        println!(
+            "[samples] malicious payloads -> {} (URLhaus CSV: urlhaus_urls.csv / urlhaus_payloads.csv)",
+            disp(&samples_dir)
+        );
+    }
+    let webhook_log = webhooks::WebhookLog::new(&reports_dir, cfg.ReportWebhooks);
+
     let opts = scan::ScanOptions {
         max_threads: threads.unwrap_or(cfg.MaxThreads),
         time_limit: Duration::from_secs(limit_secs.unwrap_or(cfg.ScanTimeLimitSeconds)),
@@ -376,13 +420,22 @@ fn cmd_scan(
         max_discover: max_discover.unwrap_or(0),
     };
 
-    let state = scan::ScanState::new(cfg.clone(), filters, model, reporter, opts);
+    let state = scan::ScanState::new(
+        cfg.clone(),
+        filters,
+        model,
+        reporter,
+        samples,
+        webhook_log,
+        opts,
+    );
     *state.interner.lock().unwrap() = interner;
 
     let summary = scan::run_scan(state.clone(), seeds_list);
     let counts = state.reporter.lock().unwrap().bucket_counts();
     let mut out = format!(
-        "scan finished: {summary}\nreports written to {}\n",
+        "scan finished: {summary}\npayloads downloaded (URLhaus samples): {}\nreports written to {}\n",
+        state.downloaded.load(std::sync::atomic::Ordering::Relaxed),
         disp(&reports_dir)
     );
     for (bucket, n) in counts {
@@ -430,6 +483,136 @@ fn cmd_classify(
         urls.len(),
         flagged,
         threshold
+    ));
+    Ok(out)
+}
+
+fn cmd_download(cfg: &Settings, base: &Path, url: &str, tag: Option<&str>) -> Result<String, String> {
+    let samples_dir = Settings::resolve(base, &cfg.SamplesDir);
+    let store = samples::SampleStore::new(&samples_dir, true, cfg.MaxSampleBytes);
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(cfg.RequestTimeout.max(10.0) as u64))
+        .user_agent("HydraDragonAntivirusSearchEngine/0.2 (Rust CLI)")
+        .build();
+    // A 4xx/5xx answer is still a response we can record, not a failure.
+    let resp = match agent.get(url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(format!("request failed for {url}: {e}")),
+    };
+    let status = resp.status();
+    let mime = resp
+        .header("content-type")
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let mut body = Vec::new();
+    use std::io::Read;
+    resp.into_reader()
+        .take(cfg.MaxSampleBytes as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if body.len() > cfg.MaxSampleBytes {
+        return Err(format!(
+            "payload is larger than MaxSampleBytes ({})",
+            cfg.MaxSampleBytes
+        ));
+    }
+    let kind = samples::detect_kind(&body, url).unwrap_or(samples::PayloadKind::Binary);
+    let host = iputil::url_host(url).unwrap_or_default();
+    let meta = samples::SampleMeta {
+        url: url.to_string(),
+        source_ip: host.clone(),
+        verdict: "Manual download".to_string(),
+        url_status: if (200..400).contains(&status) { "online" } else { "offline" },
+        tags: tag.unwrap_or("hydradragon").to_string(),
+        threat: "malware_download",
+        mime,
+        file_name: url
+            .split(['?', '#'])
+            .next()
+            .and_then(|u| u.rsplit('/').next())
+            .unwrap_or("payload")
+            .to_string(),
+    };
+    let saved = store
+        .save(&body, kind, &meta)
+        .ok_or_else(|| "payload was empty, too large or could not be written".to_string())?;
+    store.record_url(
+        url,
+        meta.url_status,
+        "malware_download",
+        &meta.tags,
+    );
+    Ok(format!(
+        "saved {} ({} bytes, type {})
+sha256: {}
+md5:    {}
+sha1:   {}
+URLhaus CSV: {}",
+        disp(Path::new(&saved.path)),
+        saved.size,
+        kind.extension(),
+        saved.sha256,
+        saved.md5,
+        saved.sha1,
+        disp(&samples_dir.join("urlhaus_urls.csv"))
+    ))
+}
+
+fn cmd_webhooks(
+    cfg: &Settings,
+    base: &Path,
+    items: &[String],
+    file: Option<&Path>,
+    fetch: bool,
+) -> Result<String, String> {
+    let (_, _, reports_dir) = dirs(cfg, base);
+    let log = webhooks::WebhookLog::new(&reports_dir, true);
+    let mut sources: Vec<(String, String)> = Vec::new(); // (source label, text)
+
+    if let Some(f) = file {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
+        sources.push((f.display().to_string(), text));
+    }
+    for it in items {
+        if fetch || it.starts_with("http://") || it.starts_with("https://") {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(10))
+                .timeout_read(std::time::Duration::from_secs(cfg.RequestTimeout.max(10.0) as u64))
+                .user_agent("HydraDragonAntivirusSearchEngine/0.2 (Rust CLI)")
+                .build();
+            let resp = match agent.get(it).call() {
+                Ok(r) => r,
+                Err(ureq::Error::Status(_, r)) => r,
+                Err(e) => {
+                    eprintln!("[warn] {it}: {e}");
+                    continue;
+                }
+            };
+            let mut body = Vec::new();
+            use std::io::Read;
+            let _ = resp.into_reader().take(2 * 1024 * 1024).read_to_end(&mut body);
+            sources.push((it.clone(), String::from_utf8_lossy(&body).to_string()));
+        } else {
+            sources.push(("(inline)".to_string(), it.clone()));
+        }
+    }
+
+    let mut out = String::new();
+    let mut total = 0usize;
+    for (label, text) in &sources {
+        let hits = webhooks::extract(text);
+        for h in &hits {
+            log.record(label, label, h);
+            out.push_str(&format!("{}	{}	{}
+", h.kind.name(), webhooks::redact(&h.value), label));
+            total += 1;
+        }
+    }
+    out.push_str(&format!(
+        "{total} webhook/API endpoint(s) found; log: {}",
+        disp(&reports_dir.join("webhooks.csv"))
     ));
     Ok(out)
 }

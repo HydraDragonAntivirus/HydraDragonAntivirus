@@ -47,6 +47,10 @@ pub struct ScanState {
     pub stop: AtomicBool,
     pub discovered: AtomicUsize,
     pub scanned: AtomicUsize,
+    pub downloaded: AtomicUsize,
+    pub samples: crate::samples::SampleStore,
+    pub webhooks: crate::webhooks::WebhookLog,
+    pub webhook_hits: AtomicUsize,
     pub started: Instant,
     pub opts: ScanOptions,
     pub tx: Mutex<Option<crossbeam_channel::Sender<WorkItem>>>,
@@ -104,6 +108,32 @@ pub fn render_template(
     out
 }
 
+/// URLhaus-style tags for a URL: the file extension plus our verdict words.
+fn tags_from_url(url: &str, verdict: &str) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    let lower = url.to_ascii_lowercase();
+    let tail = lower.split(['?', '#']).next().unwrap_or(&lower);
+    if let Some(ext) = tail.rsplit('/').next().and_then(|f| f.rsplit_once('.').map(|(_, e)| e)) {
+        if ext.len() <= 6 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+            tags.push(ext.to_string());
+        }
+    }
+    for v in verdict.split(',') {
+        let v = v.trim().to_ascii_lowercase();
+        if !v.is_empty() && !tags.contains(&v) {
+            tags.push(v);
+        }
+    }
+    tags.push("hydradragon".to_string());
+    tags.join(",")
+}
+
+/// Last path segment of a URL, used as the URLhaus `filename` column.
+fn file_name_of(url: &str) -> String {
+    let tail = url.split(['?', '#']).next().unwrap_or(url);
+    tail.rsplit('/').next().unwrap_or("").to_string()
+}
+
 /// Word-shingle Jaccard similarity in percent (0..100). Replaces the Python
 /// `difflib` helper that was computed on every page but never filled in.
 pub fn similarity_percent(a: &str, b: &str) -> f64 {
@@ -147,6 +177,8 @@ impl ScanState {
         filters: FilterSet,
         model: Option<UrlModel>,
         reporter: Reporter,
+        samples: crate::samples::SampleStore,
+        webhooks: crate::webhooks::WebhookLog,
         opts: ScanOptions,
     ) -> Arc<ScanState> {
         Arc::new(ScanState {
@@ -161,6 +193,10 @@ impl ScanState {
             stop: AtomicBool::new(false),
             discovered: AtomicUsize::new(0),
             scanned: AtomicUsize::new(0),
+            downloaded: AtomicUsize::new(0),
+            webhook_hits: AtomicUsize::new(0),
+            samples,
+            webhooks,
             started: Instant::now(),
             opts,
             tx: Mutex::new(None),
@@ -310,6 +346,35 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                 similarity = similarity_percent(parent, &text);
             }
 
+            // 1b. Telegram / Discord / Slack / Teams webhook API endpoints
+            let hooks = crate::webhooks::extract(&text);
+            if !hooks.is_empty() {
+                let mut names: Vec<String> = Vec::new();
+                for h in &hooks {
+                    state.webhooks.record(&ip_str, &url, h);
+                    state.webhook_hits.fetch_add(1, Ordering::Relaxed);
+                    let short = h.kind.short().to_string();
+                    if !names.contains(&short) {
+                        names.push(short);
+                    }
+                    if h.kind.is_exfil_endpoint() && names.len() <= 4 {
+                        eprintln!(
+                            "[webhook] {} on {}: {}",
+                            h.kind.name(),
+                            ip_str,
+                            crate::webhooks::redact(&h.value)
+                        );
+                    }
+                }
+                {
+                    let mut results = state.results.lock().unwrap();
+                    if let Some(e) = results.get_mut(&ip) {
+                        e.cats |= cat::WEBHOOK;
+                    }
+                }
+                ml_note.push_str(&format!(" | webhook API: {}", names.join(",")));
+            }
+
             // 2. discover new IPs (IPv4 + IPv6)
             let mut found: Vec<IpAddr> = extract_ipv4(&text);
             found.extend(extract_ipv6(&text));
@@ -362,6 +427,7 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
             }
 
             // 3. URL machine learning over every URL found in the page
+            let mut flagged: Vec<(String, f32)> = Vec::new();
             if state.opts.url_ml {
                 if let Some(model) = &state.model {
                     let mut best = 0.0f32;
@@ -386,6 +452,7 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                                     best = 1.0;
                                     best_url = Some(u.clone());
                                 }
+                                flagged.push((u.clone(), 1.0));
                                 continue;
                             }
                         }
@@ -394,6 +461,9 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                             break;
                         }
                         let p = model.probability(&norm);
+                        if p >= state.opts.url_ml_threshold {
+                            flagged.push((u.clone(), p));
+                        }
                         if p > best {
                             best = p;
                             best_url = Some(u);
@@ -409,6 +479,70 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                             }
                         }
                         ml_note = format!(" | URL-ML {:.1}% malicious: {}", best * 100.0, bu);
+                    }
+                }
+            }
+
+            // 3b. collect the payloads of the flagged URLs (abuse.ch URLhaus)
+            if !flagged.is_empty() {
+                flagged.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                let verdict = {
+                    let results = state.results.lock().unwrap();
+                    results
+                        .get(&ip)
+                        .map(|e| cat_names(e.cats).join(","))
+                        .unwrap_or_default()
+                };
+                for (u, score) in flagged.iter().take(5) {
+                    let tags = tags_from_url(u, &verdict);
+                    let mut saved_note = String::new();
+                    if state.samples.enabled {
+                        match agent.get(u).call() {
+                            Ok(resp) | Err(ureq::Error::Status(_, resp)) => {
+                                let status_txt = if (200..400).contains(&resp.status()) {
+                                    "online"
+                                } else {
+                                    "offline"
+                                };
+                                let mime = resp
+                                    .header("content-type")
+                                    .unwrap_or("application/octet-stream")
+                                    .to_string();
+                                let body = read_limited(resp.into_reader(), 8 * 1024 * 1024);
+                                if let Some(kind) = crate::samples::detect_kind(&body, u) {
+                                    let meta = crate::samples::SampleMeta {
+                                        url: u.clone(),
+                                        source_ip: ip_str.clone(),
+                                        verdict: format!("{verdict} (URL-ML {:.1}%)", score * 100.0),
+                                        url_status: status_txt,
+                                        tags: tags.clone(),
+                                        threat: "malware_download",
+                                        mime,
+                                        file_name: file_name_of(u),
+                                    };
+                                    if let Some(s) = state.samples.save(&body, kind, &meta) {
+                                        state
+                                            .downloaded
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        saved_note = format!(
+                                            " | payload saved: {} ({} bytes, {})",
+                                            crate::samples::short_hash(&s.sha256),
+                                            s.size,
+                                            kind.extension()
+                                        );
+                                    }
+                                }
+                                state.samples.record_url(u, status_txt, "malware_download", &tags);
+                            }
+                            Err(_) => {
+                                state.samples.record_url(u, "offline", "malware_download", &tags);
+                            }
+                        }
+                    } else {
+                        state.samples.record_url(u, "unknown", "malware_download", &tags);
+                    }
+                    if *score >= state.opts.url_ml_threshold && !saved_note.is_empty() {
+                        ml_note.push_str(&saved_note);
                     }
                 }
             }
