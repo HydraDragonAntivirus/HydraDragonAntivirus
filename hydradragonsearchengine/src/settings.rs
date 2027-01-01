@@ -44,6 +44,18 @@ fn d_input_dir() -> String {
 fn d_model_path() -> String {
     "../hydradragon_ml_models/url_trees_compact.json".to_string()
 }
+fn d_js_model_path() -> String {
+    "../../hydradragon_ml_models/js_trees.bin".to_string()
+}
+fn d_js_ml_threshold() -> f64 {
+    0.90
+}
+fn d_cloud_base() -> String {
+    "https://api.viruskov.com/api/v1".to_string()
+}
+fn d_false() -> bool {
+    false
+}
 fn d_url_whitelist_xf() -> String {
     "../hydradragon_ml_models/url_whitelist.xf".to_string()
 }
@@ -96,6 +108,14 @@ pub struct Settings {
     pub UrlModelPath: String,
     /// Optional URL whitelist filter (BinaryFuse).
     pub UrlWhitelistXf: String,
+    /// JavaScript model (js_trees.bin) - used for script payloads.
+    pub JsModelPath: String,
+    /// Probability above which a JS payload counts as malicious (engine: 0.90).
+    pub JsMlThreshold: f64,
+    /// VirusKov cloud lookups / sample upload.
+    pub CloudEnabled: bool,
+    /// VirusKov API base.
+    pub CloudApiBase: String,
     /// Probability above which a URL is called malicious.
     pub UrlMlThreshold: f64,
     /// Probability above which a flagged URL is actually downloaded and
@@ -146,6 +166,10 @@ impl Default for Settings {
             ReportsDir: d_reports_dir(),
             UrlModelPath: d_model_path(),
             UrlWhitelistXf: d_url_whitelist_xf(),
+            JsModelPath: d_js_model_path(),
+            JsMlThreshold: d_js_ml_threshold(),
+            CloudEnabled: d_false(),
+            CloudApiBase: d_cloud_base(),
             UrlMlThreshold: d_urlml_threshold(),
             UrlMlDownloadThreshold: d_urlml_download_threshold(),
             UrlMlEnabled: d_true(),

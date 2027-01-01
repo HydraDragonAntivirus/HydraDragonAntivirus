@@ -7,8 +7,10 @@
 //!   * the HydraDragon URL machine learning model (`url_trees_compact.json`),
 //!   * no GUI, no Python, no NLTK - one `hdse.exe`.
 
+mod cloud;
 mod filters;
 mod iputil;
+mod jsml;
 mod post;
 mod report;
 mod samples;
@@ -82,6 +84,16 @@ enum Cmd {
         /// Do not download the malicious payloads (no URLhaus samples)
         #[arg(long)]
         no_download: bool,
+        /// Send collected samples / flagged URLs to the VirusKov cloud API
+        #[arg(long)]
+        cloud: bool,
+    },
+    /// VirusKov cloud API (ping / URL verdict / sample upload)
+    Cloud {
+        /// What to do: ping, url <url>, or file <path>
+        action: String,
+        /// URL or file path for the url / file actions
+        target: Option<String>,
     },
     /// Download a malicious payload and record it in URLhaus format
     Download {
@@ -178,6 +190,7 @@ fn main() {
             dry_run,
             flush_every,
             no_download,
+            cloud,
         } => cmd_scan(
             &cfg,
             &base,
@@ -190,7 +203,9 @@ fn main() {
             *dry_run,
             *flush_every,
             *no_download,
+            *cloud,
         ),
+        Cmd::Cloud { action, target } => cmd_cloud(&cfg, &base, action, target.as_deref()),
         Cmd::Download { url, tag } => cmd_download(&cfg, &base, url, tag.as_deref()),
         Cmd::Classify {
             items,
@@ -333,6 +348,7 @@ fn cmd_scan(
     dry_run: bool,
     flush_every: Option<usize>,
     no_download: bool,
+    cloud_flag: bool,
 ) -> Result<String, String> {
     let (input_dir, _filters_dir, reports_dir) = dirs(cfg, base);
     if !input_dir.exists() {
@@ -360,6 +376,25 @@ fn cmd_scan(
                 None
             }
         }
+    } else {
+        None
+    };
+
+    let js_model = match jsml::JsModel::load(&Settings::resolve(base, &cfg.JsModelPath)) {
+        Some(m) => {
+            println!("[jsml] loaded {}", disp(&Settings::resolve(base, &cfg.JsModelPath)));
+            Some(m)
+        }
+        None => {
+            eprintln!("[warn] JS model unavailable - script payloads fall back to the URL score");
+            None
+        }
+    };
+
+    let cloud = if cfg.CloudEnabled || cloud_flag {
+        let c = std::sync::Arc::new(cloud::CloudClient::new(&cfg.CloudApiBase));
+        println!("[cloud] VirusKov API: {}", c.base());
+        Some(c)
     } else {
         None
     };
@@ -414,6 +449,7 @@ fn cmd_scan(
         url_ml: model.is_some(),
         url_ml_threshold: cfg.UrlMlThreshold as f32,
         url_ml_download_threshold: cfg.UrlMlDownloadThreshold as f32,
+        js_ml_threshold: cfg.JsMlThreshold as f32,
         skip_whitelisted: cfg.SkipWhitelistedSeeds,
         flush_every: flush_every.unwrap_or(cfg.FlushEvery),
         dry_run,
@@ -428,6 +464,8 @@ fn cmd_scan(
         reporter,
         samples,
         webhook_log,
+        js_model,
+        cloud,
         opts,
     );
     *state.interner.lock().unwrap() = interner;
@@ -617,6 +655,32 @@ fn cmd_webhooks(
         disp(&reports_dir.join("webhooks.csv"))
     ));
     Ok(out)
+}
+
+fn cmd_cloud(cfg: &Settings, base: &Path, action: &str, target: Option<&str>) -> Result<String, String> {
+    let client = cloud::CloudClient::new(&cfg.CloudApiBase);
+    match action.to_ascii_lowercase().as_str() {
+        "ping" => client.ping().map(|r| format!("viruskov api: {r}")),
+        "url" | "scan-url" => {
+            let url = target.ok_or("usage: hdse cloud url <url>")?;
+            let v = client.scan_url(url, None)?;
+            Ok(v.to_string())
+        }
+        "file" | "upload" => {
+            let path = Path::new(target.ok_or("usage: hdse cloud file <path>")?);
+            let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let sha = {
+                use sha2::{Digest, Sha256};
+                let d = Sha256::digest(&bytes);
+                d.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sample");
+            let v = client.upload_sample(&sha, name, "Manual upload", "", &bytes)?;
+            Ok(format!("sha256 {sha}
+{v}"))
+        }
+        other => Err(format!("unknown cloud action `{other}` (use: ping, url <url>, file <path>)")),
+    }
 }
 
 fn cmd_post(cfg: &Settings, base: &Path) -> Result<String, String> {

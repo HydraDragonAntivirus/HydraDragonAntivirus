@@ -14,6 +14,10 @@ path = "src/main.rs"
 # Shared BinaryFuse32 (.xf) container: byte-for-byte compatible with the
 # filters written by xorfilter_writer and queried on-device.
 hydradragonxorfilter = { path = "../hydradragonxorfilter" }
+# JS feature extractor + js_trees.bin evaluator: the exact code the engine runs.
+openedr_static = { path = "../OpenEDR/openedr_static" }
+# static JS deobfuscation (no execution)
+hydradragonjsdeob = { path = "../hydradragonjsdeob" }
 
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

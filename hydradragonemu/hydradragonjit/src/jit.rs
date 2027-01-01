@@ -454,6 +454,9 @@ impl JitEngine {
         self.state.insn_limit = start_insns.saturating_add(budget);
         self.state.exit = ExitReason::None as u32;
         self.state.fault_addr = 0;
+        let mut last_refill_insns = self.state.insn_count;
+        let mut last_refill_pc = u64::MAX;
+        let mut refill_streak = 0u32;
 
         loop {
             if self.state.insn_count >= self.state.insn_limit {
@@ -586,12 +589,36 @@ impl JitEngine {
                     if self.mem.fill_read_tlb(addr).is_none() {
                         return ExitReason::UnmappedRead;
                     }
+                    // Guard against direct-mapped TLB thrashing inside one instruction
+                    // (e.g. two operands aliasing the same TLB slot) spinning forever.
+                    if self.state.insn_count == last_refill_insns && self.state.rip == last_refill_pc {
+                        refill_streak += 1;
+                        if refill_streak >= 64 {
+                            self.state.exit = ExitReason::Budget as u32;
+                            return ExitReason::Budget;
+                        }
+                    } else {
+                        last_refill_insns = self.state.insn_count;
+                        last_refill_pc = self.state.rip;
+                        refill_streak = 1;
+                    }
                     // Retry the block now that TLB is filled!
                 }
                 ExitReason::UnmappedWrite => {
                     let addr = self.state.fault_addr;
                     if self.mem.fill_write_tlb(addr).is_none() {
                         return ExitReason::UnmappedWrite;
+                    }
+                    if self.state.insn_count == last_refill_insns && self.state.rip == last_refill_pc {
+                        refill_streak += 1;
+                        if refill_streak >= 64 {
+                            self.state.exit = ExitReason::Budget as u32;
+                            return ExitReason::Budget;
+                        }
+                    } else {
+                        last_refill_insns = self.state.insn_count;
+                        last_refill_pc = self.state.rip;
+                        refill_streak = 1;
                     }
                     // If W^X is active, a newly-written page might be our own
                     // block — check on next block entry.

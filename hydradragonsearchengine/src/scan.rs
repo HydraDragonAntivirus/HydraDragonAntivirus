@@ -22,6 +22,7 @@ pub struct ScanOptions {
     pub url_ml: bool,
     pub url_ml_threshold: f32,
     pub url_ml_download_threshold: f32,
+    pub js_ml_threshold: f32,
     pub skip_whitelisted: bool,
     pub flush_every: usize,
     pub dry_run: bool,
@@ -51,6 +52,9 @@ pub struct ScanState {
     pub downloaded: AtomicUsize,
     pub samples: crate::samples::SampleStore,
     pub webhooks: crate::webhooks::WebhookLog,
+    pub js_model: Option<crate::jsml::JsModel>,
+    pub cloud: Option<std::sync::Arc<crate::cloud::CloudClient>>,
+    pub uploaded: AtomicUsize,
     pub webhook_hits: AtomicUsize,
     pub started: Instant,
     pub opts: ScanOptions,
@@ -107,6 +111,38 @@ pub fn render_template(
         i += 1;
     }
     out
+}
+
+/// Send a stored sample to the VirusKov cloud (best effort, never fatal).
+fn upload_to_cloud(
+    state: &Arc<ScanState>,
+    saved: &crate::samples::SavedSample,
+    meta: &crate::samples::SampleMeta,
+    body: &[u8],
+) {
+    let Some(cloud) = state.cloud.as_ref() else {
+        return;
+    };
+    if !cloud.is_enabled() {
+        return;
+    }
+    match cloud.upload_sample(
+        &saved.sha256,
+        &meta.file_name,
+        &meta.verdict,
+        &meta.source_ip,
+        body,
+    ) {
+        Ok(v) => {
+            state.uploaded.fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "[cloud] uploaded {} -> {}",
+                crate::samples::short_hash(&saved.sha256),
+                v.to_string().chars().take(160).collect::<String>()
+            );
+        }
+        Err(e) => eprintln!("[cloud] upload failed for {}: {e}", crate::samples::short_hash(&saved.sha256)),
+    }
 }
 
 /// Static assets that every normal site loads: a script/styles/font/image
@@ -194,6 +230,8 @@ impl ScanState {
         reporter: Reporter,
         samples: crate::samples::SampleStore,
         webhooks: crate::webhooks::WebhookLog,
+        js_model: Option<crate::jsml::JsModel>,
+        cloud: Option<std::sync::Arc<crate::cloud::CloudClient>>,
         opts: ScanOptions,
     ) -> Arc<ScanState> {
         Arc::new(ScanState {
@@ -210,8 +248,11 @@ impl ScanState {
             scanned: AtomicUsize::new(0),
             downloaded: AtomicUsize::new(0),
             webhook_hits: AtomicUsize::new(0),
+            uploaded: AtomicUsize::new(0),
             samples,
             webhooks,
+            js_model,
+            cloud,
             started: Instant::now(),
             opts,
             tx: Mutex::new(None),
@@ -533,10 +574,35 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                                     .to_string();
                                 let body = read_limited(resp.into_reader(), 8 * 1024 * 1024);
                                 if let Some(kind) = crate::samples::detect_kind(&body, u) {
+                                    // Script payloads are judged by the JS model
+                                    // (+ static deobfuscation), not by the URL score.
+                                    let mut verdict_txt =
+                                        format!("{verdict} (URL-ML {:.1}%)", score * 100.0);
+                                    let mut accept = true;
+                                    if kind == crate::samples::PayloadKind::Script {
+                                        let src = String::from_utf8_lossy(&body).to_string();
+                                        let a = crate::jsml::analyze(&src, state.js_model.as_ref());
+                                        let p = a.best_probability;
+                                        if state.js_model.is_some() {
+                                            verdict_txt = format!(
+                                                "{verdict} (JS-ML {:.1}%{})",
+                                                p * 100.0,
+                                                if a.deobfuscated { ", deobfuscated" } else { "" }
+                                            );
+                                            accept = p >= state.opts.js_ml_threshold as f32;
+                                        }
+                                        if a.deobfuscated {
+                                            saved_note = format!(
+                                                " | deobfuscated {} bytes ({} iterations)",
+                                                a.deob_bytes, a.iterations
+                                            );
+                                        }
+                                    }
+                                    if accept {
                                     let meta = crate::samples::SampleMeta {
                                         url: u.clone(),
                                         source_ip: ip_str.clone(),
-                                        verdict: format!("{verdict} (URL-ML {:.1}%)", score * 100.0),
+                                        verdict: verdict_txt.clone(),
                                         url_status: status_txt,
                                         tags: tags.clone(),
                                         threat: "malware_download",
@@ -548,11 +614,13 @@ fn process_item(state: &Arc<ScanState>, agent: &ureq::Agent, item: WorkItem) {
                                             .downloaded
                                             .fetch_add(1, Ordering::Relaxed);
                                         saved_note = format!(
-                                            " | payload saved: {} ({} bytes, {})",
+                                            "{saved_note} | payload saved: {} ({} bytes, {})",
                                             crate::samples::short_hash(&s.sha256),
                                             s.size,
                                             kind.extension()
                                         );
+                                        upload_to_cloud(state, &s, &meta, &body);
+                                    }
                                     }
                                 }
                                 state.samples.record_url(u, status_txt, "malware_download", &tags);
