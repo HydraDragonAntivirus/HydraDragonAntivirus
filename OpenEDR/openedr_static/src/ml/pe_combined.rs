@@ -117,10 +117,8 @@ pub struct StringCounts {
 
 impl StringCounts {
     pub fn of(data: &[u8]) -> Self {
-        StringCounts {
-            ascii: ascii_runs(data),
-            utf16: utf16le_runs(data),
-        }
+        let (ascii, utf16) = ascii_and_utf16_runs(data);
+        StringCounts { ascii, utf16 }
     }
 
     fn add(self, o: StringCounts) -> Self {
@@ -150,33 +148,39 @@ fn is_print(b: u8) -> bool {
     crate::pe_strings::is_print(b)
 }
 
-fn ascii_runs(data: &[u8]) -> u64 {
-    let (mut n, mut run) = (0u64, 0usize);
-    for &b in data {
-        if is_print(b) {
-            run += 1;
+/// ASCII runs and UTF-16LE runs in one pass over the buffer: the two used to walk
+/// it separately (a memory image can be tens of megabytes, twice the traffic).
+/// The UTF-16 rule is the same as `pe_strings::extract_utf16le`: a printable byte
+/// followed by 0x00.
+fn ascii_and_utf16_runs(data: &[u8]) -> (u64, u64) {
+    let (mut an, mut arun) = (0u64, 0usize);
+    let (mut un, mut urun, mut i) = (0u64, 0usize, 0usize);
+    let len = data.len();
+    while i < len {
+        let b = data[i];
+        let printable = is_print(b);
+        if printable {
+            arun += 1;
         } else {
-            n += (run >= MIN_STRING) as u64;
-            run = 0;
+            an += (arun >= MIN_STRING) as u64;
+            arun = 0;
         }
-    }
-    n + (run >= MIN_STRING) as u64
-}
-
-fn utf16le_runs(data: &[u8]) -> u64 {
-    // Same rule as `pe_strings::extract_utf16le`: a printable byte followed by 0x00.
-    let (mut n, mut run, mut i) = (0u64, 0usize, 0usize);
-    while i + 1 < data.len() {
-        if data[i + 1] == 0 && data[i] != 0 && is_print(data[i]) {
-            run += 1;
+        if printable && b != 0 && i + 1 < len && data[i + 1] == 0 {
+            urun += 1;
+            // the 0x00 that pairs with it also ends the ASCII run
+            an += (arun >= MIN_STRING) as u64;
+            arun = 0;
             i += 2;
         } else {
-            n += (run >= MIN_STRING) as u64;
-            run = 0;
+            un += (urun >= MIN_STRING) as u64;
+            urun = 0;
             i += 1;
         }
     }
-    n + (run >= MIN_STRING) as u64
+    (
+        an + (arun >= MIN_STRING) as u64,
+        un + (urun >= MIN_STRING) as u64,
+    )
 }
 
 /// The inner part of a PE and what is known about it.
@@ -1270,11 +1274,11 @@ fn extract_pe_features_v2_inner(data: &[u8]) -> Option<[f32; PE_V2_FEATURE_COUNT
         .as_deref()
         .map_or([0.0; PeMimicryMetrics::LEN], mimicry));
     put(&{
-        let _t = crate::memtrack::stage("ml:pe_header_features");
+        let _t = crate::memtrack::stage("ml:pe_infector");
         extract_pe_infector(data).unwrap_or_default().to_array()
     });
     put(&{
-        let _t = crate::memtrack::stage("ml:pe_header_features");
+        let _t = crate::memtrack::stage("ml:pe_signature");
         super::pe_signature::to_array(data)
     });
     put(&{
