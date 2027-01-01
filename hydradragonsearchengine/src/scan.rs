@@ -569,7 +569,7 @@ pub fn run_scan(state: Arc<ScanState>, seeds: Vec<crate::seeds::Seed>) -> String
 
     if state.opts.dry_run {
         // No network traffic at all: report what would be probed.
-        for s in filtered.iter().take(total) {
+        for _ in filtered.iter().take(total) {
             pbar.inc(1);
         }
         pbar.finish_with_message("dry run finished");
@@ -593,7 +593,6 @@ pub fn run_scan(state: Arc<ScanState>, seeds: Vec<crate::seeds::Seed>) -> String
     drop(rx);
 
     {
-        let mut n = 0usize;
         let mut n = 0usize;
         for s in filtered.iter() {
             if state.should_stop() {

@@ -35,6 +35,7 @@ pub fn read_list_column(path: &Path) -> std::io::Result<Vec<String>> {
 }
 
 /// Build a BinaryFuse32 `.xf` file from string keys. Returns the entry count.
+#[allow(dead_code)]
 pub fn build_xf_from_strings(path: &Path, items: &[String]) -> Result<usize, String> {
     let keys: Vec<u64> = items.iter().map(|s| key(s)).collect();
     build_xf_from_keys(path, keys)
@@ -167,4 +168,40 @@ pub fn build_one(out: &Path, lists: &[PathBuf], label: &str) -> Result<(), Strin
     let n = build_xf_from_keys(out, keys)?;
     println!("[filters] {label}: {n} entries -> {}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bf32_roundtrip_through_a_file() {
+        let dir = std::env::temp_dir().join(format!("hdse_filter_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.xf");
+        let items: Vec<String> = (0..5000).map(|i| format!("10.{}.{}.{}", i / 65536, (i / 256) % 256, i % 256)).collect();
+        let n = build_xf_from_strings(&path, &items).unwrap();
+        assert_eq!(n, 5000);
+        let f = load_xf(&path).unwrap();
+        assert!(items.iter().all(|s| f.contains(s)), "every built key must hit");
+        assert!(!f.contains("10.255.255.254"), "a key that was never built must miss");
+        assert_eq!(f.fingerprint_bits(), 32, "blocklists use BinaryFuse32");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_column_skips_header() {
+        let dir = std::env::temp_dir().join(format!("hdse_list_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("l.csv");
+        std::fs::write(&p, "entry,reference
+1.2.3.4,ref
+
+# comment
+5.6.7.8,other
+").unwrap();
+        let items = read_list_column(&p).unwrap();
+        assert_eq!(items, vec!["1.2.3.4".to_string(), "5.6.7.8".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

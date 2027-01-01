@@ -451,7 +451,6 @@ fn cmd_check(cfg: &Settings, base: &Path, items: &[String], file: Option<&Path>)
     if ips.is_empty() {
         return Err("nothing to check: pass IPs or --file <list>".to_string());
     }
-    let _ = filters.url_is_whitelisted("");
     let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut out = String::new();
     for raw in &ips {
