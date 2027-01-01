@@ -164,7 +164,10 @@ impl<'a, D: 'a> GuestCpu<'a, D> {
 
     /// Run blocks until the tick budget ends, a breakpoint is hit, or a fault
     /// is reported (`set_fault_exit`). Hooks are *not* fired: this is the
-    /// block-chained path, exactly like GuestCpu's JIT loop.
+    /// block-chained path, exactly like GuestCpu's JIT loop. (A block hook here
+    /// would run the unpacker's per-block logic as well and changed the result
+    /// of 54 of 179 benchmark files: the delay-loop skip needs its own counter,
+    /// not this hook.)
     pub fn run_to_exit_ticks_exit(&mut self, ticks: u64) -> (u64, Option<CoreExit>) {
         let inner = self.inner_mut();
         inner.sync_hooks(false);

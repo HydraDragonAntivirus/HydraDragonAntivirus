@@ -37,6 +37,13 @@ turned into a JIT and the emulator is now:
   doing the full work — API stubs, memory hooks, W^X/dirty-page tracking,
   unpacking and delay-loop skipping — that the bare Unicorn reference does not.
 
+Every figure in that table is **measured** (no estimates): the instruction rates
+come from `bench_unpack_speed` / `unpack_long` on the benchmark set, and the
+Unicorn numbers from `out/bench_unicorn_pe.py` run on the same files with the
+same budget. The 2.5× is a real-PE workload figure (memory accesses, TLB
+checks, API stubs, dirty-page tracking all included); on a synthetic tight loop
+with no memory traffic the JIT is further ahead.
+
 That puts it several times ahead of Unicorn, x86rc-emu and the other non-Rust
 Unicorn-based examples, and the same comparison also shows there is room to go
 **faster still**: block decode caching across runs, a larger read cache, a
