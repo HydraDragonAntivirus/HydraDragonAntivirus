@@ -392,6 +392,13 @@ struct HookState {
     /// and the API hook runs on every call: an emulated `isspace` loop called
     /// it two million times and spent most of the run in that scan.
     api_index: HashMap<u64, (String, Option<String>)>,
+    /// Delay-loop skip: `(block address, times it ran in a row)`.
+    delay_loop: Option<(u64, u32)>,
+    /// Direct-mapped block-hit cache `(address, hits)` for the delay-loop check:
+    /// an array instead of a map, a lookup per block must stay nearly free.
+    block_hits: Vec<(u64, u32)>,
+    /// Delay loops that were cut short (diagnostic).
+    pub delay_loops_skipped: u64,
     /// How many imports `api_index` was built from; the list grows when a
     /// `GetProcAddress` resolves one at run time, and then it is rebuilt.
     api_index_len: usize,
@@ -1882,7 +1889,9 @@ pub struct UnpackerEngine {
 fn native_api_return(norm: &str) -> Option<u64> {
     Some(match norm {
         // GetTickCount* are not here: their answer is the simulated clock, which
-        // only the handler advances (see `simulated_tick_count`).
+        // only the handler advances (see `simulated_tick_count`). Sleep stays native:
+        // it is called in tight delay loops and a Rust round trip per call is the
+        // expensive part of them.
         "sleep" | "sleepex" | "switchtothread" => 0,
         "getlasterror" | "setlasterror" => 0,
         _ => return None,
@@ -2588,6 +2597,9 @@ impl UnpackerEngine {
                 faults: 0,
                 seh_fault: None,
             fast_apis: std::collections::HashSet::new(),
+            delay_loop: None,
+            block_hits: vec![(0, 0); 1024],
+            delay_loops_skipped: 0,
             traced_api_names: std::collections::HashSet::new(),
                 seh_active: None,
                 seh_count: 0,
@@ -3335,6 +3347,35 @@ impl UnpackerEngine {
                     let end = addr + (size as u64).max(1);
                     st.blocks_seen = st.blocks_seen.wrapping_add(1);
                     st.total_blocks = st.total_blocks.wrapping_add(1);
+                    // Delay-loop skip: a block that runs 2048 times in a row is a loop;
+                    // if it still holds a `cmp reg, imm` with the bound millions of
+                    // iterations away, the counter jumps to just below it (see
+                    // `delay_loop_skip`). Without it a sample burns billions of
+                    // instructions doing nothing (`i < 199_940_940`).
+                    if st
+                        .delay_loop
+                        .as_ref()
+                        .is_some_and(|(a, n)| *a == addr && *n < 64)
+                    {
+                        let n = st.delay_loop.as_ref().map_or(0, |(_, n)| *n) + 1;
+                        st.delay_loop = Some((addr, n));
+                        if n >= 64 && delay_loop_skip(uc, st.is_64, addr, size) {
+                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                            st.delay_loop = Some((addr, 0));
+                        }
+                    } else {
+                        st.delay_loop = Some((addr, 1));
+                        let slot = ((addr >> 4) as usize) & 1023;
+                        let e = &mut st.block_hits[slot];
+                        if e.0 == addr {
+                            e.1 = e.1.saturating_add(1);
+                        } else {
+                            *e = (addr, 1);
+                        }
+                        if e.1 == 2048 && delay_loop_skip(uc, st.is_64, addr, size) {
+                            st.delay_loops_skipped = st.delay_loops_skipped.wrapping_add(1);
+                        }
+                    }
                     let out_of_time = st.blocks_seen & 255 == 0
                         && st.deadline.is_some_and(|d| Instant::now() >= d);
                     let (n, indirect) = match st.block_insns.get(&(addr, size)) {
@@ -5770,6 +5811,80 @@ fn setup_ldr_entries(
 /// Index of the section that holds `addr` (an absolute address in the emulated image).
 /// Instructions in the basic block at `addr` (`size` bytes), decoded from the
 /// emulator's memory. At least 1; x86 / x64 only (other code: one per 4 bytes).
+/// iced register -> guest register (general purpose only).
+fn iced_gpr(r: iced_x86::Register) -> Option<GuestReg> {
+    use iced_x86::Register as R;
+    Some(match r {
+        R::RAX | R::EAX | R::AX | R::AL => GuestReg::Rax,
+        R::RCX | R::ECX | R::CX | R::CL => GuestReg::Rcx,
+        R::RDX | R::EDX | R::DX | R::DL => GuestReg::Rdx,
+        R::RBX | R::EBX | R::BX | R::BL => GuestReg::Rbx,
+        R::RSP | R::ESP | R::SP | R::SPL => GuestReg::Rsp,
+        R::RBP | R::EBP | R::BP | R::BPL => GuestReg::Rbp,
+        R::RSI | R::ESI | R::SI | R::SIL => GuestReg::Rsi,
+        R::RDI | R::EDI | R::DI | R::DIL => GuestReg::Rdi,
+        R::R8 | R::R8D | R::R8W | R::R8L => GuestReg::R8,
+        R::R9 | R::R9D | R::R9W | R::R9L => GuestReg::R9,
+        R::R10 | R::R10D | R::R10W | R::R10L => GuestReg::R10,
+        R::R11 | R::R11D | R::R11W | R::R11L => GuestReg::R11,
+        R::R12 | R::R12D | R::R12W | R::R12L => GuestReg::R12,
+        R::R13 | R::R13D | R::R13W | R::R13L => GuestReg::R13,
+        R::R14 | R::R14D | R::R14W | R::R14L => GuestReg::R14,
+        R::R15 | R::R15D | R::R15W | R::R15L => GuestReg::R15,
+        _ => return None,
+    })
+}
+
+/// A "delay loop" is a counter compared with a bound millions of iterations away
+/// (`for (i = 0; i < 199_940_940; i++) if (N % i == 0) break;`): a sample using it
+/// makes the emulator burn billions of instructions doing nothing. When a block
+/// that keeps repeating still holds a `cmp reg, imm` whose bound is more than 100k
+/// away, the counter is put one step below the bound, so the loop exits at the next
+/// compare. A real loop over data is not that long.
+fn delay_loop_skip<E: GuestEmu>(uc: &mut E, is_64: bool, addr: u64, size: u32) -> bool {
+    if size == 0 || size > 0x200 {
+        return false;
+    }
+    let Ok(buf) = uc.mem_read_vec(addr, size as usize) else {
+        return false;
+    };
+    let mut dec = iced_x86::Decoder::with_ip(
+        if is_64 { 64 } else { 32 },
+        &buf,
+        addr,
+        iced_x86::DecoderOptions::NONE,
+    );
+    while dec.can_decode() {
+        let instr = dec.decode();
+        if instr.mnemonic() != iced_x86::Mnemonic::Cmp
+            || instr.op0_kind() != iced_x86::OpKind::Register
+            || !matches!(
+                instr.op1_kind(),
+                iced_x86::OpKind::Immediate8
+                    | iced_x86::OpKind::Immediate16
+                    | iced_x86::OpKind::Immediate32
+                    | iced_x86::OpKind::Immediate64
+                    | iced_x86::OpKind::Immediate8to32
+                    | iced_x86::OpKind::Immediate8to64
+                    | iced_x86::OpKind::Immediate32to64
+            )
+        {
+            continue;
+        }
+        let Some(reg) = iced_gpr(instr.op0_register()) else {
+            continue;
+        };
+        let bound = instr.immediate(1);
+        let Ok(cur) = uc.reg_read(reg) else { continue };
+        let cur = if is_64 { cur } else { cur & 0xFFFF_FFFF };
+        if bound > cur && bound - cur > 100_000 {
+            let _ = uc.reg_write(reg, bound.wrapping_sub(1));
+            return true;
+        }
+    }
+    false
+}
+
 fn analyze_block_insns(uc: &GuestCpu<'_, ()>, addr: u64, size: u32, is_64: bool) -> (u32, bool) {
     let mut buf = vec![0u8; size as usize];
     if size == 0 || uc.mem_read(addr, &mut buf).is_err() {
