@@ -1,0 +1,4 @@
+# jdb_xorf (inside hydradragonxorfilter) pulls in gxhash, which needs the AES
+# intrinsics to be enabled at compile time.
+[build]
+rustflags = ["-C", "target-feature=+aes,+sse2"]

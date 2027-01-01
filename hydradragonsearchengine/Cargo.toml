@@ -1,0 +1,32 @@
+[package]
+name = "hydradragonsearchengine"
+version = "0.1.0"
+edition = "2021"
+authors = ["Emirhan Ucan"]
+description = "Hydra Dragon Antivirus Search Engine (Rust CLI) - zero-day malicious IP/URL discovery with BinaryFuse32 filters and URL machine learning"
+license = "GPL-2.0-or-later"
+
+[[bin]]
+name = "hdse"
+path = "src/main.rs"
+
+[dependencies]
+# Shared BinaryFuse32 (.xf) container: byte-for-byte compatible with the
+# filters written by xorfilter_writer and queried on-device.
+hydradragonxorfilter = { path = "../hydradragonxorfilter" }
+
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+rand = "0.8"
+csv = "1"
+chrono = "0.4"
+indicatif = "0.17"
+crossbeam-channel = "0.5"
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

@@ -9,4 +9,8 @@ license = "GPL-2.0-or-later"
 # Binary Fuse filters (Bf8/Bf16/Bf32). The `bitcode` feature is only used by
 # the crate's own benches/examples — our on-disk format (v2) is a plain
 # repr(C)-style header, so it is left disabled.
-jdb_xorf = { version = "0.13" }
+# Pinned: the vendored query code in src/lib.rs mirrors jdb_xorf 0.13.11's
+# internal hash derivation byte-for-byte. A newer 0.13.x (e.g. 0.13.16) changed
+# that derivation, so a build against it would answer `contains() == false`
+# for keys that ARE in the filter (silent false negatives, no error).
+jdb_xorf = { version = "=0.13.11" }
