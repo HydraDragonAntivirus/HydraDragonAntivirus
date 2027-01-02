@@ -844,7 +844,7 @@ def fit_model(X_train, y_train, w_train, X_val, y_val, target_fpr):
         return 'recall_at_target', float((scores[labels == 1] >= cut).mean()), True
 
     clf = lgb.LGBMClassifier(
-        n_estimators=500, learning_rate=0.03, num_leaves=127, max_depth=10,
+        n_estimators=2500, learning_rate=0.03, num_leaves=127, max_depth=10,
         min_child_samples=50, subsample=0.85, subsample_freq=1, colsample_bytree=0.85,
         random_state=42, n_jobs=-1, metric='None')
     clf.fit(X_train, y_train, sample_weight=w_train, eval_set=[(X_val, y_val)],

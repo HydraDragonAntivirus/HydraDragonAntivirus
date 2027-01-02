@@ -22,28 +22,54 @@ use serde::Serialize;
 
 /// Moved hashes, with where each file went.
 const DB: &str = "suspicious_moves.db";
-/// Verdict given to a moved candidate: suspicious, never malicious (triage, not proof).
+/// Verdict given to a moved candidate when the caller does not pick one.
 const VERDICT: &str = "suspicious";
 /// Default analyst for a manifest that does not name one.
 const DEFAULT_ANALYST: &str = "triage";
+
+/// Maps a requested verdict name (`suspicious`, `unknown`, `not_scanned`,
+/// `malicious`/`malware`, `benign`/`clean`) to the canonical verdict string
+/// stored by the server.
+pub fn normalize_verdict(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "suspicious" => Ok("suspicious"),
+        "unknown" => Ok("unknown"),
+        "not_scanned" | "not-scanned" | "not scanned" | "notscanned" => Ok("not_scanned"),
+        "malicious" | "malware" => Ok("malicious"),
+        "benign" | "clean" => Ok("clean"),
+        other => Err(format!(
+            "unsupported verdict \"{other}\": use suspicious, unknown, not_scanned, malicious, or benign"
+        )),
+    }
+}
+
+fn cache_score(verdict: &str) -> f64 {
+    match verdict {
+        "malicious" => 100.0,
+        "suspicious" => 60.0,
+        _ => 0.0,
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Move {
     /// SHA-256, lower case.
     pub sha256: String,
-    /// pe32 / pe64 (empty when the manifest does not say).
+    /// pe32 / pe64 / apk (empty when the manifest does not say).
     pub kind: String,
     pub size: i64,
     pub name: String,
     /// Where the file was (clean dataset folder).
     pub from: String,
-    /// Where it went (the archive's suspicious pool).
+    /// Where it went (the archive's suspicious pool or dataset folder).
     pub to: String,
     /// FLS verdict on the file (`malicious`, `absent`, ...).
     pub fls: String,
     /// Emsisoft detection name, empty when there was none.
     pub eek: String,
     pub reason: String,
+    /// Verdict applied to this move (`suspicious`, `malicious`, `clean`).
+    pub verdict: String,
     /// RFC 3339 time the move was recorded here.
     pub at: String,
 }
@@ -84,17 +110,23 @@ fn open() -> rusqlite::Result<Connection> {
              fls       TEXT NOT NULL,
              eek       TEXT NOT NULL,
              reason    TEXT NOT NULL,
+             verdict   TEXT NOT NULL DEFAULT 'suspicious',
              at        TEXT NOT NULL
          ) WITHOUT ROWID;",
     )?;
+    // Existing databases created before the `verdict` column existed.
+    let _ = conn.execute(
+        "ALTER TABLE moves ADD COLUMN verdict TEXT NOT NULL DEFAULT 'suspicious'",
+        [],
+    );
     Ok(conn)
 }
 
 /// Records one move; false when the hash was already known (it is left as it was).
 fn record(conn: &Connection, m: &Move) -> rusqlite::Result<bool> {
     let n = conn.execute(
-        "INSERT OR IGNORE INTO moves (sha, kind, size, name, from_path, to_path, fls, eek, reason, at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT OR IGNORE INTO moves (sha, kind, size, name, from_path, to_path, fls, eek, reason, verdict, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             m.sha256,
             m.kind,
@@ -105,6 +137,7 @@ fn record(conn: &Connection, m: &Move) -> rusqlite::Result<bool> {
             m.fls,
             m.eek,
             m.reason,
+            m.verdict,
             m.at
         ],
     )?;
@@ -117,7 +150,7 @@ pub fn all() -> Vec<Move> {
         return Vec::new();
     };
     let Ok(mut st) = conn.prepare(
-        "SELECT sha, kind, size, name, from_path, to_path, fls, eek, reason, at FROM moves ORDER BY sha",
+        "SELECT sha, kind, size, name, from_path, to_path, fls, eek, reason, verdict, at FROM moves ORDER BY sha",
     ) else {
         return Vec::new();
     };
@@ -132,7 +165,8 @@ pub fn all() -> Vec<Move> {
             fls: r.get(6)?,
             eek: r.get(7)?,
             reason: r.get(8)?,
-            at: r.get(9)?,
+            verdict: r.get(9)?,
+            at: r.get(10)?,
         })
     });
     match rows {
@@ -143,10 +177,10 @@ pub fn all() -> Vec<Move> {
 
 /// The recorded moves as a CSV file (header first), ready to download.
 pub fn csv() -> String {
-    let mut out = String::from("sha256,kind,size,name,from,to,fls,eek,reason,at\n");
+    let mut out = String::from("sha256,kind,size,name,from,to,fls,eek,reason,verdict,at\n");
     for m in all() {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
             m.sha256,
             field(&m.kind),
             m.size,
@@ -156,6 +190,7 @@ pub fn csv() -> String {
             field(&m.fls),
             field(&m.eek),
             field(&m.reason),
+            field(&m.verdict),
             m.at
         ));
     }
@@ -250,6 +285,7 @@ pub fn parse_manifest(text: &str) -> Vec<Move> {
                     fls: String::new(),
                     eek: String::new(),
                     reason: "clean-dataset triage: moved out of the benign set".into(),
+                    verdict: VERDICT.into(),
                     at: now.clone(),
                 });
             }
@@ -284,6 +320,9 @@ pub fn parse_manifest(text: &str) -> Vec<Move> {
                 "clean-dataset triage: FLS/Emsisoft detection moved out of the benign set"
                     .to_string()
             });
+        let verdict = get(&["verdict"])
+            .and_then(|v| normalize_verdict(&v).ok())
+            .unwrap_or(VERDICT);
         out.push(Move {
             sha256: sha,
             kind: get(&["kind", "file_kind", "type"]).unwrap_or_default(),
@@ -294,6 +333,7 @@ pub fn parse_manifest(text: &str) -> Vec<Move> {
             fls,
             eek,
             reason,
+            verdict: verdict.into(),
             at: now.clone(),
         });
     }
@@ -318,8 +358,15 @@ pub struct Report {
 }
 
 /// The analyst note kept with each verdict.
-fn note_of(m: &Move) -> String {
-    let mut parts = vec!["Clean-dataset triage".to_string()];
+fn note_of(m: &Move, verdict: &str) -> String {
+    let head = match verdict {
+        "malicious" => "Dataset move (malicious)",
+        "clean" => "Dataset move (benign)",
+        "unknown" => "Dataset move (unknown)",
+        "not_scanned" => "Dataset move (not scanned)",
+        _ => "Clean-dataset triage",
+    };
+    let mut parts = vec![head.to_string()];
     if !m.eek.is_empty() {
         parts.push(format!("Emsisoft: {}", m.eek));
     }
@@ -329,20 +376,39 @@ fn note_of(m: &Move) -> String {
     parts.join("; ")
 }
 
-/// Applies a manifest: records every hash here and writes the `suspicious` verdict into
-/// the server's stores. A hash already completed by an analyst is not overwritten with a
-/// weaker verdict — its own verdict stays; the move itself is still recorded.
+/// Applies a manifest using each row's `verdict` column (`suspicious` when absent).
 pub fn apply(
     server: &crate::scan_server::ScanServer,
     text: &str,
     analyst: &str,
+) -> Result<Report, String> {
+    apply_with_override(server, text, analyst, None)
+}
+
+/// Applies a manifest forcing every row to `verdict` (`suspicious`, `unknown`,
+/// `malicious`, or `clean`/`benign`).
+pub fn apply_with_verdict(
+    server: &crate::scan_server::ScanServer,
+    text: &str,
+    analyst: &str,
+    verdict: &str,
+) -> Result<Report, String> {
+    let verdict = normalize_verdict(verdict)?;
+    apply_with_override(server, text, analyst, Some(verdict))
+}
+
+fn apply_with_override(
+    server: &crate::scan_server::ScanServer,
+    text: &str,
+    analyst: &str,
+    verdict_override: Option<&'static str>,
 ) -> Result<Report, String> {
     if crate::config::is_archive() {
         return Err(
             "the archive server is read-only: apply the manifest on the main server".into(),
         );
     }
-    let moves = parse_manifest(text);
+    let mut moves = parse_manifest(text);
     if moves.is_empty() {
         return Err("no SHA-256 found in the manifest".into());
     }
@@ -356,16 +422,52 @@ pub fn apply(
         total: moves.len(),
         ..Default::default()
     };
-    for m in &moves {
+    for m in &mut moves {
+        let verdict = match verdict_override {
+            Some(v) => v,
+            None => normalize_verdict(&m.verdict).unwrap_or(VERDICT),
+        };
+        let score = cache_score(verdict);
+        m.verdict = verdict.into();
         match record(&conn, m) {
             Ok(true) => rep.new += 1,
             Ok(false) => rep.known += 1,
             Err(e) => rep.errors.push(format!("{}: {e}", m.sha256)),
         }
+        // `not_scanned` must NOT write a completed human verdict (that would lock out
+        // future automatic scans). Instead use the server's real `not_scanned_since`
+        // marker so the next upload/scan re-scans it and clears the flag automatically.
+        if verdict == "not_scanned" {
+            if let Some(existing) = server.threat_intel.reviews.completed(&m.sha256) {
+                if let Some(v) = existing.verdict.as_deref() {
+                    rep.errors.push(format!(
+                        "{}: already completed as {v}; left as it is",
+                        m.sha256
+                    ));
+                    continue;
+                }
+            }
+            if server
+                .threat_intel
+                .mark_not_scanned(&m.sha256, "dataset_move")
+            {
+                rep.verdicts += 1;
+            }
+            crate::missing_files::set_unknown(&m.sha256);
+            if server
+                .threat_intel
+                .reviews
+                .get(&m.sha256)
+                .is_some_and(|r| !r.is_completed())
+            {
+                server.threat_intel.reviews.remove(&m.sha256);
+            }
+            continue;
+        }
         // A different, already completed verdict (e.g. clean from an analyst) is kept.
         if let Some(existing) = server.threat_intel.reviews.completed(&m.sha256) {
             if let Some(v) = existing.verdict.as_deref() {
-                if v != VERDICT {
+                if v != verdict {
                     rep.errors.push(format!(
                         "{}: already completed as {v}; left as it is",
                         m.sha256
@@ -374,11 +476,11 @@ pub fn apply(
                 }
             }
         }
-        let note = note_of(m);
+        let note = note_of(m, verdict);
         match server
             .threat_intel
             .reviews
-            .complete(&m.sha256, VERDICT, None, &note, &m.reason, analyst)
+            .complete(&m.sha256, verdict, None, &note, &m.reason, analyst)
         {
             Ok(_) => rep.verdicts += 1,
             Err(e) => rep.errors.push(format!("{}: {e}", m.sha256)),
@@ -393,17 +495,17 @@ pub fn apply(
             server.cache.put(
                 sha,
                 crate::cache::CachedVerdict {
-                    verdict: VERDICT.into(),
+                    verdict: verdict.into(),
                     threat,
                     detail: Some(note),
-                    score: 60.0,
+                    score,
                     at: crate::cache::now_secs(),
                 },
             );
             rep.cached += 1;
         }
         if let Some(ds) = server.engine.dataset.get() {
-            if let Some(label) = crate::dataset::human_label(VERDICT) {
+            if let Some(label) = crate::dataset::human_label(verdict) {
                 rep.dataset_files += ds.apply_human_verdict(&m.sha256, label);
             }
         }

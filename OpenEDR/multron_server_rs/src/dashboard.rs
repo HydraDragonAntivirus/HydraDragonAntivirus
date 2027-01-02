@@ -535,6 +535,16 @@ pub fn dashboard_router(state: Arc<AppState>) -> Router {
             "/api/suspicious-moves/apply",
             post(handle_suspicious_moves_apply),
         )
+        .route(
+            "/api/malicious-moves/apply",
+            post(handle_malicious_moves_apply),
+        )
+        .route("/api/benign-moves/apply", post(handle_benign_moves_apply))
+        .route("/api/unknown-moves/apply", post(handle_unknown_moves_apply))
+        .route(
+            "/api/not-scanned-moves/apply",
+            post(handle_not_scanned_moves_apply),
+        )
         .route("/api/kept/sort-by-type", post(handle_sort_kept_by_type))
         .route("/api/kept/unpack-xz", post(handle_unpack_kept_xz))
         .route("/api/compress-low-disk", post(handle_compress_low_disk))
@@ -1401,17 +1411,75 @@ struct SuspiciousMovesApplyBody {
     path: Option<String>,
     #[serde(default)]
     analyst: String,
+    /// Optional verdict override: `suspicious` (default), `malicious`, or `benign`/`clean`.
+    #[serde(default)]
+    verdict: Option<String>,
 }
 
 /// Applies a moved-hash manifest to the server's stores through the same calls the
-/// analyst panel makes: human verdict (suspicious), verdict history, verdict cache and
-/// the dataset folders. Nothing is deleted; a hash with a different completed verdict is
-/// left as it is.
+/// analyst panel makes: human verdict (`suspicious` by default, or `malicious`/`clean`),
+/// verdict history, verdict cache and the dataset folders. Nothing is deleted; a hash
+/// with a different completed verdict is left as it is.
 async fn handle_suspicious_moves_apply(
     State(app): State<Arc<AppState>>,
     who: Option<Extension<AnalystId>>,
-    Json(mut b): Json<SuspiciousMovesApplyBody>,
+    Json(b): Json<SuspiciousMovesApplyBody>,
 ) -> Response {
+    let verdict = b.verdict.clone();
+    apply_moves_manifest(app, who, b, verdict.as_deref()).await
+}
+
+async fn handle_malicious_moves_apply(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(b): Json<SuspiciousMovesApplyBody>,
+) -> Response {
+    apply_moves_manifest(app, who, b, Some("malicious")).await
+}
+
+async fn handle_benign_moves_apply(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(b): Json<SuspiciousMovesApplyBody>,
+) -> Response {
+    apply_moves_manifest(app, who, b, Some("clean")).await
+}
+
+async fn handle_unknown_moves_apply(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(b): Json<SuspiciousMovesApplyBody>,
+) -> Response {
+    apply_moves_manifest(app, who, b, Some("unknown")).await
+}
+
+async fn handle_not_scanned_moves_apply(
+    State(app): State<Arc<AppState>>,
+    who: Option<Extension<AnalystId>>,
+    Json(b): Json<SuspiciousMovesApplyBody>,
+) -> Response {
+    apply_moves_manifest(app, who, b, Some("not_scanned")).await
+}
+
+async fn apply_moves_manifest(
+    app: Arc<AppState>,
+    who: Option<Extension<AnalystId>>,
+    mut b: SuspiciousMovesApplyBody,
+    verdict_raw: Option<&str>,
+) -> Response {
+    let verdict = match verdict_raw {
+        Some(raw) => match crate::suspicious_moves::normalize_verdict(raw) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": e})),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
     apply_analyst(&who, &mut b.analyst);
     let inline = b.csv.filter(|c| !c.trim().is_empty());
     let text = match (inline, b.path.filter(|p| !p.trim().is_empty())) {
@@ -1438,8 +1506,10 @@ async fn handle_suspicious_moves_apply(
     };
     let server = Arc::clone(&app.scan_server);
     let analyst = b.analyst;
-    let result = tokio::task::spawn_blocking(move || {
-        crate::suspicious_moves::apply(&server, &text, &analyst)
+    let label = verdict.unwrap_or("manifest");
+    let result = tokio::task::spawn_blocking(move || match verdict {
+        Some(v) => crate::suspicious_moves::apply_with_verdict(&server, &text, &analyst, v),
+        None => crate::suspicious_moves::apply(&server, &text, &analyst),
     })
     .await;
     match result {
@@ -1447,11 +1517,11 @@ async fn handle_suspicious_moves_apply(
             info_event(
                 &app,
                 format!(
-                    "suspicious moves applied: {} hashes ({} new), {} verdicts, {} cached",
-                    rep.total, rep.new, rep.verdicts, rep.cached
+                    "{label} moves applied: {} hashes ({} new), {} verdicts, {} cached, {} dataset files",
+                    rep.total, rep.new, rep.verdicts, rep.cached, rep.dataset_files
                 ),
             );
-            Json(serde_json::json!({"ok": true, "report": rep})).into_response()
+            Json(serde_json::json!({"ok": true, "verdict": label, "report": rep})).into_response()
         }
         Ok(Err(e)) => (
             StatusCode::BAD_REQUEST,
