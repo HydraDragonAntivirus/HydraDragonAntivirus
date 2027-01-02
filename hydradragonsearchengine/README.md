@@ -35,6 +35,8 @@ in this crate sets `-C target-feature=+aes,+sse2` for you.
 | `hdse check <ip...>` | Instant blacklist / whitelist answer from the filters |
 | `hdse download <url>` | Fetch one payload and record it in URLhaus format |
 | `hdse webhooks [--file f]` | Find Telegram/Discord/Slack/Teams webhook API endpoints |
+| `hdse js <file>` | Score a JavaScript file with the JS model + static deobfuscation |
+| `hdse cloud ping|url|file` | VirusKov cloud API lookup / sample upload |
 | `hdse post` | `FilteredBulkReport.csv` + `AbuseIPDB_Report.csv` |
 | `hdse split <file>` | Split a huge report into <N> MB parts |
 
@@ -109,6 +111,35 @@ Disable with `--no-download` (or `"DownloadSamples": false`), cap the size with
 hdse download "http://185.220.101.5/payload.bin" --tag exe
 ```
 
+### JavaScript model + deobfuscation
+
+Script payloads are judged by the HydraDragon **JS model** (`js_trees.bin`, 48
+features, threshold 0.90) - the same extractor and tree evaluator the static
+engine uses (`openedr_static`). Every script is scored twice: as delivered and
+after static deobfuscation (`hydradragonjsdeob`: P.A.C.K.E.R. unpacking,
+folding, propagation - nothing is executed). The higher probability wins, so a
+packed/obfuscated script cannot hide. A `.js` payload only reaches the URLhaus
+payload list when the JS model says malicious.
+
+```bash
+hdse js suspicious.js          # raw / deob / best probability + verdict
+hdse js suspicious.js --show   # also print the deobfuscated source
+```
+
+### Cloud mode (VirusKov)
+
+`api.viruskov.com/api/v1`, the same API the VirusKov web scanner calls:
+
+| Call | Endpoint |
+|---|---|
+| `hdse cloud ping` | `GET /stats/ping` |
+| `hdse cloud url <url>` | `POST /scan/url` `{url, content, content_status}` |
+| `hdse cloud file <path>` | `POST /scan/file` `{sha256, filename, size, verdict, source_ip, content_b64}` |
+
+`hdse scan --cloud` (or `"CloudEnabled": true`) uploads every payload it saves
+during the scan. The API is optional: a transport error or 5xx disables cloud
+calls for the rest of the run instead of slowing the scanner down.
+
 ### Webhook / C2 API discovery
 
 Every page is scanned for messaging API endpoints that malware uses for
@@ -163,6 +194,10 @@ meaning. New keys (all optional):
 | `SamplesDir` | `samples` | Where payloads and `urlhaus_*.csv` go |
 | `MaxSampleBytes` | `10485760` | Largest payload that is stored |
 | `ReportWebhooks` | `true` | Write webhook hits to `reports/webhooks.csv` |
+| `JsModelPath` | `../../hydradragon_ml_models/js_trees.bin` | JS model |
+| `JsMlThreshold` | `0.90` | JS malicious threshold (engine value) |
+| `CloudEnabled` | `false` | Upload samples / query VirusKov |
+| `CloudApiBase` | `https://api.viruskov.com/api/v1` | Cloud API base |
 
 Relative paths are resolved against the directory that holds `settings.json`.
 
@@ -209,6 +244,8 @@ src/scan.rs      the scanner (queue, threads, time limit, URL ML)
 src/report.rs    report buckets + CSV writer
 src/samples.rs   payload download + abuse.ch URLhaus CSV writer
 src/webhooks.rs  Telegram/Discord/Slack/Teams webhook discovery
+src/jsml.rs      JS model (js_trees.bin) + static deobfuscation
+src/cloud.rs     VirusKov cloud API (ping / scan url / upload sample)
 src/post.rs      FilteredBulkReport + AbuseIPDB report
 src/split.rs     file splitter
 ```
