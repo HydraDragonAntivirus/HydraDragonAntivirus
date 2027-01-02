@@ -633,6 +633,10 @@ pub struct Emulation {
     /// The emulator failed the run (fault, or an API it could not return from) before
     /// the program unpacked anything: packed or not is unknown.
     pub failed: bool,
+    /// Assemblies carved statically out of a Fody/Costura bundle: the loader only
+    /// deflates them into memory at startup, so nothing else would see them. Empty
+    /// for a normal PE.
+    pub members: Vec<hydradragonemu::unpacker::costura::Member>,
 }
 
 thread_local! {
@@ -674,6 +678,26 @@ pub fn forget_emulation() {
 fn run_emulation(data: &[u8]) -> Option<Emulation> {
     use hydradragonemu::unpacker::engine::{Sample, UnpackerEngine, entrypoint};
     use hydradragonemu::unpacker::plan::{Budget, UnpackRules};
+    // Fody/Costura: a .NET bundler stores its dependencies as deflated manifest
+    // resources (costura.<file>.dll.compressed) that the loader inflates in memory at
+    // startup, so a file scanner never sees them. Carved statically instead: no
+    // emulation, milliseconds, and it works for the IL-only images the emulator would
+    // not even load. Checked before `should_unpack` because such a file looks ordinary.
+    let costura = crate::memtrack::measure(
+        "scan:costura_static",
+        crate::memtrack::Kind::Scan,
+        data.len(),
+        || hydradragonemu::unpacker::costura::unpack(data),
+    );
+    if !costura.is_empty() {
+        return Some(Emulation {
+            dump: None,
+            unpacked: false,
+            trace: Default::default(),
+            failed: false,
+            members: costura,
+        });
+    }
     if !should_unpack(data) {
         return None;
     }
@@ -691,6 +715,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
                 unpacked: true,
                 trace: run.trace.clone(),
                 failed: false,
+                members: Vec::new(),
             });
         }
         // A recipe that only extracts values (`iocs`: a config's C2, install path): its
@@ -704,6 +729,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
                 unpacked: false,
                 trace: run.trace,
                 failed: false,
+                members: Vec::new(),
             });
         }
     }
@@ -724,6 +750,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
             unpacked: true,
             trace: Default::default(),
             failed: false,
+            members: Vec::new(),
         });
     }
     let sample = Sample::from_bytes(data).ok()?;
@@ -751,6 +778,7 @@ fn run_emulation(data: &[u8]) -> Option<Emulation> {
         unpacked,
         trace,
         failed,
+        members: Vec::new(),
     })
 }
 

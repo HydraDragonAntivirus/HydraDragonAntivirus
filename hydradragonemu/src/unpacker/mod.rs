@@ -1,5 +1,6 @@
 pub mod apicalls;
 pub mod codecs;
+pub mod costura;
 pub mod engine;
 pub mod error;
 pub mod expr;

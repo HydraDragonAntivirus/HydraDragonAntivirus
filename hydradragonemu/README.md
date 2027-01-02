@@ -9,6 +9,28 @@ stubs, SEH, W^X tracking) written in Rust.
 - `hydradragonjit/` — the x86/x86-64 JIT (block cache, TLB, code emitter).
 - `hydradragonarm/` — the AArch64 decoder + interpreter core.
 
+## Static unpackers
+
+Some packers are undone without running a single instruction (`unpacker::*`):
+
+- **UPX** (`unpacker::upx`) — the stub's steps done directly: filter, LZMA/NRV,
+  imports. `upx::unpack_pe` returns a rebuilt PE, `upx::unpack` the raw image.
+- **Fody/Costura** (`unpacker::costura`) — a .NET bundler stores its dependency
+  DLLs as `costura.<file>.dll.compressed` manifest resources that the loader only
+  inflates into memory at startup. The PE header, the CLI header and the metadata
+  `#~` table stream are parsed directly (no .NET runtime, no dnlib) to reach the
+  ManifestResource rows; the resources are then carved out of the CLI resources
+  blob and raw-DEFLATE inflated. `costura::unpack` hands back up to
+  `MAX_MEMBERS` (8) assemblies with their names.
+
+In the OpenEDR static engine both are tried before the emulator
+(`ml/pe_combined.rs::run_emulation`), and every carved member is scanned as an
+object of its own (`engine.rs`, origin `CosturaMember` / `UnpackedPE`).
+
+`examples/costura_static <file-or-folder>...` reports and dumps Costura members:
+
+    cargo run --release --example costura_static -- --out out /path/to/app.exe
+
 ## Performance
 
 The emulator is compared against **Unicorn**, the QEMU-TCG based CPU emulator

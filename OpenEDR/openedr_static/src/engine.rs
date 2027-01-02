@@ -146,8 +146,10 @@ struct MemberScan {
     object: ExtractedObject,
     /// Behavior-rule hits on the member's emulation trace (named `Archive:<member>:Emulation:...`).
     emulated: Vec<DetectionItem>,
-    /// The member's unpacked payload, scanned as an object of its own.
-    payload: Option<ExtractedObject>,
+    /// The member's unpacked payloads, each scanned as an object of its own: the
+    /// image an unpacking stub produced, or the assemblies a Fody/Costura bundler
+    /// carves out.
+    payloads: Vec<ExtractedObject>,
 }
 const OBJECT_THREAD_STACK: usize = 32 * 1024 * 1024;
 
@@ -1611,12 +1613,13 @@ impl StaticEngine {
     /// for the model and again for the trace.
     fn scan_member(&self, object: &ScanObject, scan_payload: bool) -> MemberScan {
         let _t = crate::memtrack::stage("scan:object");
-        let mut member = MemberScan { object: self.scan_object_bytes(object), emulated: Vec::new(), payload: None };
+        let mut member = MemberScan { object: self.scan_object_bytes(object), emulated: Vec::new(), payloads: Vec::new() };
         let bytes = &object.bytes;
         if object.origin_type == "ArchiveMember"
             && !member.object.sha256.is_empty()
             && bytes.starts_with(b"MZ")
-            && crate::ml::pe_combined::should_unpack(bytes)
+            && (crate::ml::pe_combined::should_unpack(bytes)
+                || hydradragonemu::unpacker::costura::is_costura(bytes))
         {
             let _t = crate::memtrack::stage("scan:member_unpack");
             if let Some(emu) = crate::ml::pe_combined::emulate(bytes) {
@@ -1638,6 +1641,7 @@ impl StaticEngine {
                     }
                 }
                 let dump = emu.dump.clone().filter(|d| scan_payload && emu.unpacked && d.len() > 12 && d.as_slice() != bytes.as_slice());
+                let costura = if scan_payload { emu.members.clone() } else { Vec::new() };
                 drop(emu);
                 crate::ml::pe_combined::forget_emulation();
                 if let Some(dump) = dump {
@@ -1649,7 +1653,19 @@ impl StaticEngine {
                         "UnpackedPE",
                     )
                     .with_parent(object.name.clone(), bytes);
-                    member.payload = Some(self.scan_object(&payload));
+                    member.payloads.push(self.scan_object(&payload));
+                }
+                // Fody/Costura: the bundled assemblies carved statically.
+                for m in costura.iter().filter(|m| m.data.len() > 12) {
+                    let payload = ScanObject::new(
+                        format!("{}.costura.{}", object.name, m.name),
+                        format!("{} -> [hydradragonemu:Costura] {}", object.path, m.name),
+                        m.data.clone(),
+                        object.depth + 1,
+                        "CosturaMember",
+                    )
+                    .with_parent(object.name.clone(), bytes);
+                    member.payloads.push(self.scan_object(&payload));
                 }
             }
         }
@@ -2107,6 +2123,43 @@ impl StaticEngine {
         // Preserve the packed file's own score before combining it with child
         // objects, so a clean unpacked payload can be reported as an FP review hint.
         let parent_score_before_unpack = max_score;
+        // Fody/Costura: a .NET bundler deflates its dependency DLLs into manifest
+        // resources that the loader only inflates in memory at startup, so nothing
+        // else in the scan sees them. Carved statically (milliseconds, no emulation),
+        // so it also runs when the PE model already scored the file high — from 0.95
+        // up the emulation step below is skipped.
+        if is_pe_candidate {
+            let members = crate::memtrack::measure(
+                "scan:costura_static",
+                crate::memtrack::Kind::Scan,
+                data.len(),
+                || hydradragonemu::unpacker::costura::unpack(data),
+            );
+            for mem in members.iter().take(MAX_MEMBER_PAYLOADS) {
+                if mem.data.len() <= 12 {
+                    continue;
+                }
+                let obj = ScanObject::new(
+                    format!("{target_name}.costura.{}", mem.name),
+                    format!("{target_name} -> [hydradragonemu:Costura] {}", mem.name),
+                    mem.data.clone(),
+                    1,
+                    "CosturaMember",
+                )
+                .with_parent(target_name, data);
+                let extracted = self.scan_object(&obj);
+                max_score = max_score.max(extracted.max_threat_score);
+                for d in &extracted.detections {
+                    detections.push(DetectionItem {
+                        layer: format!("Costura_{}", d.layer),
+                        name: format!("Costura:{}:{}", mem.name, d.name),
+                        score: d.score,
+                        details: d.details.clone(),
+                    });
+                }
+                extracted_objects.push(extracted);
+            }
+        }
         // Every PE is emulated (not only ones whose section names or entropy look
         // packed); the dump is used only when the program ran code it had written.
         let should_unpack = is_pe_candidate && (max_score < 0.95);
@@ -2471,7 +2524,7 @@ impl StaticEngine {
                                 max_score = max_score.max(d.score.unwrap_or(0.0));
                                 detections.push(d.clone());
                             }
-                            if let Some(payload) = &member.payload {
+                            for payload in &member.payloads {
                                 max_score = max_score.max(payload.max_threat_score);
                                 for d in &payload.detections {
                                     detections.push(DetectionItem {
