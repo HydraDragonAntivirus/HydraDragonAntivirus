@@ -114,6 +114,16 @@ APK_FEATURE_NAMES = [
     "has_hidden_payload_in_assets",
     "is_protector_packed",
     "has_non_standard_dex",
+
+    # 52..59: Structural ratios & behavioral combinations
+    "dex_size_share",
+    "assets_size_share",
+    "so_size_share",
+    "methods_per_class",
+    "dangerous_perm_ratio",
+    "high_risk_perm_combo",
+    "suspicious_api_combo",
+    "components_per_perm",
 ]
 
 
@@ -248,18 +258,19 @@ def sync_bundle(bundle_path):
 # Base LightGBM parameters; --auto-tune searches num_leaves / min_child_samples around them.
 BASE_PARAMS = dict(
     learning_rate=0.03,
-    num_leaves=63,
+    num_leaves=31,
     max_depth=8,
-    min_child_samples=25,
+    min_child_samples=15,
     subsample=0.85,
     subsample_freq=1,
-    colsample_bytree=0.85,
+    colsample_bytree=0.80,
+    reg_lambda=1.0,
     scale_pos_weight=1.0,
     random_state=42,
     n_jobs=-1,
     verbose=-1,
 )
-TUNE_GRID = {"num_leaves": (31, 63, 127), "min_child_samples": (10, 25, 50)}
+TUNE_GRID = {"num_leaves": (15, 31, 63), "min_child_samples": (5, 10, 15, 25)}
 MAX_TREES = 2000
 EARLY_STOP_ROUNDS = 100
 

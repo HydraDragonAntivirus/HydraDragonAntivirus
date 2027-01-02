@@ -58,6 +58,10 @@ fn keep() -> usize {
 type Key = (usize, u64);
 
 static CACHE: Mutex<VecDeque<(Key, Arc<Decompiled>)>> = Mutex::new(VecDeque::new());
+/// Separate cache for `string_ml_only` so callers that never need HydraSig's
+/// ASCII/wide pass still avoid re-disassembling the same buffer.
+static ML_ONLY_CACHE: Mutex<VecDeque<(Key, Arc<Vec<ExtractedString>>)>> =
+    Mutex::new(VecDeque::new());
 
 /// A fast 64-bit hash of the whole buffer (8 bytes at a time).
 fn content_hash(data: &[u8]) -> u64 {
@@ -102,7 +106,22 @@ pub fn string_ml_only(data: &[u8]) -> Vec<ExtractedString> {
     if let Some(hit) = cached(key) {
         return hit.string_ml.clone();
     }
-    hydradragondecompiler::extract_strings(data, &string_ml_options())
+    if let Some(hit) = cached_ml_only(key) {
+        return (*hit).clone();
+    }
+    let out = Arc::new(hydradragondecompiler::extract_strings(
+        data,
+        &string_ml_options(),
+    ));
+    if let Ok(mut cache) = ML_ONLY_CACHE.lock() {
+        if !cache.iter().any(|(k, _)| *k == key) {
+            if cache.len() >= keep() {
+                cache.pop_front();
+            }
+            cache.push_back((key, Arc::clone(&out)));
+        }
+    }
+    (*out).clone()
 }
 
 /// `MZ` with a `PE\0\0` header where `e_lfanew` says.
@@ -113,8 +132,22 @@ fn looks_like_pe(data: &[u8]) -> bool {
 }
 
 fn cached(key: Key) -> Option<Arc<Decompiled>> {
-    let cache = CACHE.lock().ok()?;
-    cache.iter().find(|(k, _)| *k == key).map(|(_, v)| v.clone())
+    let mut cache = CACHE.lock().ok()?;
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    let entry = cache.remove(pos)?;
+    let value = Arc::clone(&entry.1);
+    // Promote to back (LRU) so active buffers survive multi-worker scans.
+    cache.push_back(entry);
+    Some(value)
+}
+
+fn cached_ml_only(key: Key) -> Option<Arc<Vec<ExtractedString>>> {
+    let mut cache = ML_ONLY_CACHE.lock().ok()?;
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    let entry = cache.remove(pos)?;
+    let value = Arc::clone(&entry.1);
+    cache.push_back(entry);
+    Some(value)
 }
 
 /// Both option sets' strings of `data`, computed once per content.

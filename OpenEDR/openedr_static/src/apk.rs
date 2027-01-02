@@ -17,7 +17,7 @@ use std::collections::HashSet;
 /// manifest permissions, deep Dalvik API invocation, and packaging/protector signals.
 /// String ML and URL ML features were retired from the APK model so they are used
 /// only in VirusKovAlyzer.
-pub const APK_TREE_FEATURE_COUNT: usize = 52;
+pub const APK_TREE_FEATURE_COUNT: usize = 60;
 
 pub const APK_TREE_FEATURE_NAMES: [&str; APK_TREE_FEATURE_COUNT] = [
     // 0..23: Original frozen features
@@ -81,6 +81,16 @@ pub const APK_TREE_FEATURE_NAMES: [&str; APK_TREE_FEATURE_COUNT] = [
     "has_hidden_payload_in_assets",
     "is_protector_packed",
     "has_non_standard_dex",
+
+    // 52..59: Structural ratios & behavioral combinations
+    "dex_size_share",
+    "assets_size_share",
+    "so_size_share",
+    "methods_per_class",
+    "dangerous_perm_ratio",
+    "high_risk_perm_combo",
+    "suspicious_api_combo",
+    "components_per_perm",
 ];
 
 /// Per-entry / total decompression caps so a hostile 200 MB APK cannot OOM
@@ -1071,7 +1081,13 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
                         if m.contains("getDeviceId") || m.contains("getSubscriberId") { api_device_id += 1; }
                         if m.contains("HttpURLConnection") || m.contains("HttpClient") || m.contains("okhttp") { api_network += 1; }
                         if m.contains("getInstalledPackages") || m.contains("getInstalledApplications") { api_pkg_manager += 1; }
-                        if m.contains("su") || m.contains("isDebuggerConnected") { api_anti_debug += 1; }
+                        if m.contains("isDebuggerConnected")
+                            || m.contains("/su")
+                            || m.contains("Superuser")
+                            || m.contains("magisk")
+                        {
+                            api_anti_debug += 1;
+                        }
                     }
                 }
             } else if l.starts_with("lib/") && l.ends_with(".so") {
@@ -1159,6 +1175,16 @@ pub fn apk_tree_features(apk: &[u8]) -> Option<[f32; APK_TREE_FEATURE_COUNT]> {
         hidden_payload_assets,
         is_protector,
         has_non_standard_dex,
+
+        // 52..59: Structural ratios & behavioral combinations
+        p.dex_size as f32 / (apk.len().max(1) as f32),
+        assets_size as f32 / (apk.len().max(1) as f32),
+        p.so_size as f32 / (apk.len().max(1) as f32),
+        p.dex_methods as f32 / (p.dex_classes.max(1) as f32),
+        p.dangerous_perm_count as f32 / (p.perm_total.max(1) as f32),
+        perm_boot + perm_accessibility + perm_admin + perm_alert + perm_install + perm_phone_state + perm_storage,
+        ln1p((api_reflection + api_dynamic_loading + api_process + api_sms + api_device_id) as f32),
+        (p.activities + p.services + p.receivers) as f32 / (p.perm_total.max(1) as f32),
     ])
 }
 
@@ -1619,8 +1645,9 @@ pub(crate) mod test_helpers {
         assert_eq!(f[3], 1.0);
         assert_eq!(f[18], 1.0);
         assert_eq!(f[19], 1.0);
-        assert_eq!(APK_TREE_FEATURE_COUNT, 52);
+        assert_eq!(APK_TREE_FEATURE_COUNT, 60);
         assert_eq!(APK_TREE_FEATURE_NAMES[51], "has_non_standard_dex");
+        assert_eq!(APK_TREE_FEATURE_NAMES[59], "components_per_perm");
         for removed in [
             "mal_str_hits",
             "mal_str_density",
