@@ -2078,9 +2078,16 @@ impl StaticEngine {
         let is_js = file_type.source_language.as_deref() == Some("javascript")
             || is_js_content(data);
 
+        // A compiled AutoIt stub is a tiny generic PE with an encrypted blob: the PE
+        // model was trained on such files as malicious and scores every one of them
+        // near 1.0, so it is skipped here and the file is judged by the signature
+        // layers instead (YARA, ClamAV, HydraSig, string rules) plus the script the
+        // AutoIt extractor recovers.
+        let is_autoit_sample = hydradragonemu::unpacker::autoit::looks_like_autoit(data);
+
         if !is_apk_file {
             let _t = crate::memtrack::stage("scan:ml");
-            if is_pe {
+            if is_pe && !is_autoit_sample {
                 if let Some(prob) = self.ml.predict_pe(data) {
                     if prob >= pe_tree_threshold() {
                         detections.push(DetectionItem {
@@ -2107,6 +2114,20 @@ impl StaticEngine {
                     }
                 }
             }
+        }
+
+        // The PE model was skipped above: say so, so an analyst looking at a result
+        // knows this file's score is a signature verdict and not a model verdict.
+        if is_autoit_sample {
+            detections.push(DetectionItem {
+                layer: "Unpack_Analysis".to_string(),
+                name: "PossibleFalsePositive.AutoItPeModelSkipped".to_string(),
+                score: None,
+                details: Some(
+                    "Compiled AutoIt script: the PE machine-learning model was skipped for this file (it scores AutoIt stubs near 1.0, a known false-positive source). The verdict rests on the signature layers only. Treat a low-score result as possible clean."
+                        .to_string(),
+                ),
+            });
         }
 
         // 5b. Deobfuscated JavaScript, scanned as an object of its own.

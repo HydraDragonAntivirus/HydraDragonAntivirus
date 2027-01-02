@@ -40,6 +40,17 @@ pub fn is_autoit(data: &[u8]) -> bool {
     !extract(data).is_empty()
 }
 
+/// Marker-only check (no decryption): does the AutoIt / AutoHotkey magic appear
+/// in the file? For callers that only need to know whether the sample is one
+/// before spending work on it.
+pub fn looks_like_autoit(data: &[u8]) -> bool {
+    let ea05: [u8; 20] = [
+        0xA3, 0x48, 0x4B, 0xBE, 0x98, 0x6C, 0x4A, 0xA9, 0x99, 0x4C, 0x53, 0x0A, 0x86, 0xD6, 0x48,
+        0x7D, 0x41, 0x55, 0x33, 0x21,
+    ];
+    data.windows(ea05.len()).any(|w| w == ea05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
