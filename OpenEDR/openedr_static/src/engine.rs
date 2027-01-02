@@ -2160,6 +2160,43 @@ impl StaticEngine {
                 extracted_objects.push(extracted);
             }
         }
+        // AutoIt / AutoHotkey: the compiled script is encrypted and deflated inside
+        // the sample and only exists in memory at runtime. Recoving the source is
+        // purely static (a few milliseconds, no emulation), so it runs before the
+        // `should_unpack` gate too: the recovered `.au3` is scanned as a text object
+        // of its own (YARA / ClamAV / HydraSig string rules see the script).
+        if data.len() >= 0x400 {
+            let items = crate::memtrack::measure(
+                "scan:autoit_static",
+                crate::memtrack::Kind::Scan,
+                data.len(),
+                || hydradragonemu::unpacker::autoit::extract(data),
+            );
+            for item in items.iter().take(MAX_MEMBER_PAYLOADS) {
+                if item.data.len() <= 12 {
+                    continue;
+                }
+                let obj = ScanObject::new(
+                    format!("{target_name}.autoit.{}", item.name),
+                    format!("{target_name} -> [hydradragonemu:AutoIt] {}", item.name),
+                    item.data.clone(),
+                    1,
+                    "AutoItScript",
+                )
+                .with_parent(target_name, data);
+                let extracted = self.scan_object(&obj);
+                max_score = max_score.max(extracted.max_threat_score);
+                for d in &extracted.detections {
+                    detections.push(DetectionItem {
+                        layer: format!("AutoIt_{}", d.layer),
+                        name: format!("AutoIt:{}:{}", item.name, d.name),
+                        score: d.score,
+                        details: d.details.clone(),
+                    });
+                }
+                extracted_objects.push(extracted);
+            }
+        }
         // Every PE is emulated (not only ones whose section names or entropy look
         // packed); the dump is used only when the program ran code it had written.
         let should_unpack = is_pe_candidate && (max_score < 0.95);

@@ -1,4 +1,5 @@
 pub mod apicalls;
+pub mod autoit;
 pub mod codecs;
 pub mod costura;
 pub mod engine;
